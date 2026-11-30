@@ -1,4 +1,4 @@
-FROM node:22-alpine AS assets
+FROM node:24-alpine AS assets
 WORKDIR /src
 COPY package.json package-lock.json turbo.json ./
 COPY packages/web-assets/package.json packages/web-assets/package.json

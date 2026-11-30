@@ -2,11 +2,23 @@
   "name": "talus",
   "private": true,
   "packageManager": "npm@10.9.9",
-  "workspaces": ["packages/*", "apps/*"],
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
     "assets": "turbo run assets",
     "build": "turbo run compile",
-    "compile": "CGO_ENABLED=0 go build -trimpath -o talus ."
+    "compile": "CGO_ENABLED=0 go build -trimpath -o talus .",
+    "dev": "turbo run serve:dev",
+    "serve:dev": "PORTLESS_UNPRIVILEGED=1 PORTLESS_PORT=${PORTLESS_PORT:-1355} portless run sh scripts/dev.sh",
+    "test:dev": "node --test scripts/dev.test.mjs"
   },
-  "devDependencies": { "turbo": "2.11.13" }
+  "devDependencies": {
+    "portless": "0.18.1",
+    "turbo": "2.11.13"
+  },
+  "engines": {
+    "node": ">=24"
+  }
 }

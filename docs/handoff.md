@@ -5,7 +5,7 @@ Keep this file current at every completed slice. The product brief and stack doc
 ## Checkout and working conventions
 
 - Branch: pilot/leadville. Existing private GitHub PR: andrew-bierman/fieldlibrary#4.
-- Andrew requested local verification while hosted CI is unavailable, small gitmoji commits, and strong behavior-level regression tests as features land. The trip-pack work is local.
+- Andrew requested local verification while hosted CI is unavailable, small gitmoji commits, and strong behavior-level regression tests as features land. Use the private PR for publishing and leave the final merge to Andrew.
 - Keep browser work on the isolated Arch CUA desktop. Use the existing local terminal for builds and tests.
 - Keep acquired datasets, containers' working data, binaries and test artifacts out of Git.
 
@@ -16,6 +16,10 @@ Talus is the appliance name. Build and run the talus CLI with TALUS_ configurati
 ## Web UI preference
 
 Bun, React and TypeScript are an option if the trip planner and download workflows justify a richer client. The current explorer still uses the embedded MapLibre UI. See the [stack decision](stack.md#web-framework-decision).
+
+## Local development and release
+
+Use Node.js 24+, Go 1.27+, and npm ci. Run npm run dev to build through Turborepo and open Talus through Portless at http://talus.localhost:1355. Set TALUS_DATA for a specific library. The developer URL is separate from the Compose deployment and planned talus.local mDNS endpoint. Run npm run test:dev for the real proxy and bundled asset smoke test.
 
 ## Current slice
 

@@ -4,7 +4,7 @@ Self-hosted maps and trip packs for offline overlanding. Keep regional map archi
 
 ## Try the reference deployment
 
-Install Go 1.27+, Node.js 22+, and curl on Linux. From the repository root:
+Install Go 1.27+, Node.js 24+, and curl on Linux. From the repository root:
 
     npm ci --ignore-scripts
     npm run build
@@ -36,6 +36,10 @@ Set TALUS_KIWIX_URL, TALUS_MARTIN_URL, TALUS_ROUTING_URL, TALUS_SEARCH_URL, or T
 The explorer previews individual vector or raster basemaps with independently toggleable GeoJSON overlays. Import a small WGS84 FeatureCollection using the same import command with a .geojson file. Integrated routing/search controls, browser import, acquisition jobs, and automated fleet deployment are backlog items.
 
 [Run the Leadville pilot](docs/leadville-pilot.md) for an actual Colorado map, agency overlays, Martin XYZ tiles, Kiwix, and optional Valhalla routing.
+
+## Local development
+
+After installing dependencies and importing the demo library, run **npm run dev**. Turborepo prepares the map assets and builds Talus before starting it behind Portless at http://talus.localhost:1355. Use the URL printed by Portless for linked worktrees. Set TALUS_DATA to use a different library directory. The developer proxy accepts loopback connections only and does not require a system trust or hosts-file change. Appliance installs use the native or Compose commands above.
 
 ## Developer API
 
