@@ -146,6 +146,14 @@ func open(path, mode string) (*sql.DB, error) {
 
 // Find performs a token-prefix search and optionally limits results to a bbox.
 func Find(ctx context.Context, path, query string, bounds *[4]float64) ([]Place, error) {
+	return FindLimit(ctx, path, query, bounds, 20)
+}
+
+// FindLimit performs a token-prefix search with an explicit result limit (1..50).
+func FindLimit(ctx context.Context, path, query string, bounds *[4]float64, limit int) ([]Place, error) {
+	if limit <= 0 || limit > 50 {
+		return nil, errors.New("search limit must be between 1 and 50")
+	}
 	words := strings.FieldsFunc(query, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r)
 	})
@@ -169,7 +177,8 @@ func Find(ctx context.Context, path, query string, bounds *[4]float64) ([]Place,
 		west, south, east, north := bounds[0], bounds[1], bounds[2], bounds[3]
 		arguments = append(arguments, east, west, north, south, west, east, south, north)
 	}
-	statement += ` ORDER BY bm25(place_search), p.name, p.id LIMIT 20`
+	statement += ` ORDER BY bm25(place_search), p.name, p.id LIMIT ?`
+	arguments = append(arguments, limit)
 	rows, err := db.QueryContext(ctx, statement, arguments...)
 	if err != nil {
 		return nil, err
