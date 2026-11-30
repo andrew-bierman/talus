@@ -7,9 +7,10 @@ This document records reproducible local appliance measurements from [`scripts/b
 ```bash
 scripts/benchmark.sh
 bun run drill:faults
+bash scripts/profile-prep.sh
 ```
 
-Both scripts run inside isolated temporary workspaces (automatically falling back to `.local-tmp/` when `/tmp` is constrained), print structured JSON receipts to stdout, and clean up all temporary files on exit.
+All three scripts run inside isolated temporary workspaces (automatically falling back to short cache paths when `/tmp` is constrained), print structured JSON receipts to stdout, and clean up all temporary files on exit. See [`docs/preparation.md`](preparation.md) for the stage-by-stage `FL-02` preparation, Planetiler evaluation, Ed25519 manifest signing, and `FL-11` online backup/restore measurements (`57.3 MiB` peak RSS for 5-layer + FTS5/R-Tree pack build in `517 ms`; `13.22 MiB` compressed full-appliance backup restored cold in `1.68 s`).
 
 ## Measured workstation baseline (2026-11-29)
 

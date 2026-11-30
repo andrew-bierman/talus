@@ -119,6 +119,8 @@ type CollectionInspection struct {
 	Key                 string              `json:"key"`
 	State               string              `json:"state"`
 	Verified            bool                `json:"verified"`
+	SignatureVerified   bool                `json:"signatureVerified,omitempty"`
+	SignerKeyID         string              `json:"signerKeyId,omitempty"`
 	InstalledBytes      int64               `json:"installedBytes"`
 	UsableLayers        []string            `json:"usableLayers"`
 	MissingDependencies []MissingDependency `json:"missingDependencies"`
@@ -155,6 +157,9 @@ func resolveStateDir(root, explicit string) string {
 		return filepath.Clean(v)
 	}
 	if v := strings.TrimSpace(os.Getenv("TALUS_STATE_DIR")); v != "" {
+		return filepath.Clean(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("TALUS_STATE")); v != "" {
 		return filepath.Clean(v)
 	}
 	if strings.TrimSpace(root) == "" {
@@ -242,7 +247,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 		break
 	}
 	if len(args) == 0 {
-		return errors.New("usage: talus collection list|inspect|build|stage|sync|activate|rollback [options]")
+		return errors.New("usage: talus collection list|inspect|build|sign|stage|sync|activate|rollback [options]")
 	}
 
 	sub := args[0]
@@ -267,6 +272,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 		return enc.Encode(items)
 
 	case "inspect":
+		pubkey := flags.String("pubkey", "", "optional trusted Ed25519 public key (.pub)")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -277,13 +283,29 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 		if flags.NArg() == 1 {
 			target = flags.Arg(0)
 		}
-		report, err := inspectCollection(*root, target, configuredServicesFromEnv())
+		report, err := inspectCollectionWithKey(*root, target, *pubkey, configuredServicesFromEnv())
 		if err != nil {
 			return err
 		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(report)
+
+	case "sign":
+		key := flags.String("key", "", "Ed25519 private key (.key)")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 1 || strings.TrimSpace(*key) == "" {
+			return errors.New("supply -key and one collection directory")
+		}
+		sig, err := signCollectionDirectory(flags.Arg(0), *key)
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(sig)
 
 	case "build":
 		fromLib := flags.String("from-library", "", "source flat library directory")
@@ -341,6 +363,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 
 	case "stage":
 		src := flags.String("src", "", "source collection directory")
+		pubkey := flags.String("pubkey", "", "optional trusted Ed25519 public key (.pub)")
 		activate := flags.Bool("activate", false, "immediately activate after staging passes verification")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
@@ -355,7 +378,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 			return errors.New("supply one source collection directory")
 		}
 		stateDir := resolveStateDir(*root, *state)
-		summary, err := stageCollection(*root, stateDir, sourceDir, "cli")
+		summary, err := stageCollectionWithKey(*root, stateDir, sourceDir, *pubkey, "cli")
 		if err != nil {
 			return err
 		}
@@ -371,6 +394,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 
 	case "sync":
 		method := flags.String("method", "auto", "transfer method: auto, rsync, or copy")
+		pubkey := flags.String("pubkey", "", "optional trusted Ed25519 public key (.pub)")
 		activate := flags.Bool("activate", false, "immediately activate after sync passes verification")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
@@ -379,7 +403,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 			return errors.New("supply one source collection directory")
 		}
 		stateDir := resolveStateDir(*root, *state)
-		summary, err := syncCollection(ctx, *root, stateDir, flags.Arg(0), *method, "cli")
+		summary, err := syncCollectionWithKey(ctx, *root, stateDir, flags.Arg(0), *method, *pubkey, "cli")
 		if err != nil {
 			return err
 		}
@@ -1032,6 +1056,10 @@ func writeCollectionManifestFile(dir string, manifest CollectionManifest) error 
 }
 
 func stageCollection(root, stateDir, sourceDir, trigger string) (CollectionSummary, error) {
+	return stageCollectionWithKey(root, stateDir, sourceDir, "", trigger)
+}
+
+func stageCollectionWithKey(root, stateDir, sourceDir, pubKeyPath, trigger string) (CollectionSummary, error) {
 	var summary CollectionSummary
 	manifestHint, _ := readCollectionManifest(sourceDir)
 	target := sourceDir
@@ -1040,6 +1068,11 @@ func stageCollection(root, stateDir, sourceDir, trigger string) (CollectionSumma
 	}
 
 	err := runRecordedJob(stateDir, "stage", target, trigger, func() (int64, string, error) {
+		if strings.TrimSpace(pubKeyPath) != "" {
+			if _, err := verifyManifestSignature(sourceDir, collectionManifestName, pubKeyPath); err != nil {
+				return 0, "", err
+			}
+		}
 		manifest, err := readCollectionManifest(sourceDir)
 		if err != nil {
 			return 0, "", err
@@ -1098,8 +1131,23 @@ func stageCollection(root, stateDir, sourceDir, trigger string) (CollectionSumma
 			copiedBytes += n
 		}
 
-		if err := writeCollectionManifestFile(workDir, manifest); err != nil {
+		// Preserve exact collection.json bytes (and detached signature if present) so Ed25519 signatures remain valid.
+		if _, _, err := copyAndSyncFile(filepath.Join(sourceDir, collectionManifestName), filepath.Join(workDir, collectionManifestName)); err != nil {
 			return 0, "", err
+		}
+		srcSig := filepath.Join(sourceDir, collectionSigName)
+		if info, statErr := os.Lstat(srcSig); statErr == nil && info.Mode().IsRegular() {
+			if _, _, err := copyAndSyncFile(srcSig, filepath.Join(workDir, collectionSigName)); err != nil {
+				return 0, "", err
+			}
+		}
+		if err := syncDirectory(workDir); err != nil {
+			return 0, "", err
+		}
+		if strings.TrimSpace(pubKeyPath) != "" {
+			if _, err := verifyManifestSignature(workDir, collectionManifestName, pubKeyPath); err != nil {
+				return 0, "", err
+			}
 		}
 		if _, installedBytes, err := verifyCollectionDir(workDir); err != nil {
 			return 0, "", err
@@ -1124,6 +1172,10 @@ func stageCollection(root, stateDir, sourceDir, trigger string) (CollectionSumma
 }
 
 func syncCollection(ctx context.Context, root, stateDir, sourceDir, method, trigger string) (CollectionSummary, error) {
+	return syncCollectionWithKey(ctx, root, stateDir, sourceDir, method, "", trigger)
+}
+
+func syncCollectionWithKey(ctx context.Context, root, stateDir, sourceDir, method, pubKeyPath, trigger string) (CollectionSummary, error) {
 	var summary CollectionSummary
 	manifestHint, _ := readCollectionManifest(sourceDir)
 	target := sourceDir
@@ -1138,6 +1190,11 @@ func syncCollection(ctx context.Context, root, stateDir, sourceDir, method, trig
 		}
 		if method != "auto" && method != "rsync" && method != "copy" {
 			return 0, "", fmt.Errorf("unsupported sync method %q (want auto, rsync, or copy)", method)
+		}
+		if strings.TrimSpace(pubKeyPath) != "" {
+			if _, err := verifyManifestSignature(sourceDir, collectionManifestName, pubKeyPath); err != nil {
+				return 0, "", err
+			}
 		}
 		manifest, err := readCollectionManifest(sourceDir)
 		if err != nil {
@@ -1205,10 +1262,21 @@ func syncCollection(ctx context.Context, root, stateDir, sourceDir, method, trig
 			if err != nil {
 				return 0, "", err
 			}
+			if _, err := resumableCopyFile(filepath.Join(sourceDir, collectionManifestName), filepath.Join(partialDir, collectionManifestName), 0, ""); err != nil {
+				return 0, "", err
+			}
+			srcSig := filepath.Join(sourceDir, collectionSigName)
+			if info, statErr := os.Lstat(srcSig); statErr == nil && info.Mode().IsRegular() {
+				if _, err := resumableCopyFile(srcSig, filepath.Join(partialDir, collectionSigName), info.Size(), ""); err != nil {
+					return 0, "", err
+				}
+			}
 		}
 
-		if err := writeCollectionManifestFile(partialDir, manifest); err != nil {
-			return 0, "", err
+		if strings.TrimSpace(pubKeyPath) != "" {
+			if _, err := verifyManifestSignature(partialDir, collectionManifestName, pubKeyPath); err != nil {
+				return 0, "", err
+			}
 		}
 		_, installedBytes, err := verifyCollectionDir(partialDir)
 		if err != nil {
@@ -1599,8 +1667,25 @@ func listCollections(root string, services map[string]string) ([]CollectionSumma
 }
 
 func inspectCollection(root, selector string, services map[string]string) (CollectionInspection, error) {
+	return inspectCollectionWithKey(root, selector, "", services)
+}
+
+func inspectCollectionWithKey(root, selector, pubKeyPath string, services map[string]string) (CollectionInspection, error) {
 	cleanRoot := filepath.Clean(root)
 	selector = strings.TrimSpace(selector)
+	checkSig := func(dir string, ins *CollectionInspection) error {
+		if strings.TrimSpace(pubKeyPath) == "" {
+			return nil
+		}
+		sig, err := verifyManifestSignature(dir, collectionManifestName, pubKeyPath)
+		if err != nil {
+			return err
+		}
+		ins.SignatureVerified = true
+		ins.SignerKeyID = sig.KeyID
+		return nil
+	}
+
 	if selector == "" || selector == "active" {
 		activeDir, err := resolveActiveLibrary(cleanRoot)
 		if err != nil {
@@ -1609,11 +1694,13 @@ func inspectCollection(root, selector string, services map[string]string) (Colle
 		manifest, installedBytes, verifyErr := verifyCollectionDir(activeDir)
 		if verifyErr != nil {
 			if m, readErr := readCollectionManifest(activeDir); readErr == nil {
-				return evaluateCollectionStatus(activeDir, "active", m, 0, false, services), nil
+				ins := evaluateCollectionStatus(activeDir, "active", m, 0, false, services)
+				return ins, checkSig(activeDir, &ins)
 			}
 			return CollectionInspection{}, errors.New("no active collection is configured")
 		}
-		return evaluateCollectionStatus(activeDir, "active", manifest, installedBytes, true, services), nil
+		ins := evaluateCollectionStatus(activeDir, "active", manifest, installedBytes, true, services)
+		return ins, checkSig(activeDir, &ins)
 	}
 
 	// Allow inspecting an explicit directory path on disk.
@@ -1625,9 +1712,11 @@ func inspectCollection(root, selector string, services map[string]string) (Colle
 				if readErr != nil {
 					return CollectionInspection{}, readErr
 				}
-				return evaluateCollectionStatus(selector, "external", m, 0, false, services), nil
+				ins := evaluateCollectionStatus(selector, "external", m, 0, false, services)
+				return ins, checkSig(selector, &ins)
 			}
-			return evaluateCollectionStatus(selector, "external", manifest, installedBytes, true, services), nil
+			ins := evaluateCollectionStatus(selector, "external", manifest, installedBytes, true, services)
+			return ins, checkSig(selector, &ins)
 		}
 	}
 
@@ -1651,9 +1740,11 @@ func inspectCollection(root, selector string, services map[string]string) (Colle
 		if readErr != nil {
 			return CollectionInspection{}, readErr
 		}
-		return evaluateCollectionStatus(dir, state, m, 0, false, services), nil
+		ins := evaluateCollectionStatus(dir, state, m, 0, false, services)
+		return ins, checkSig(dir, &ins)
 	}
-	return evaluateCollectionStatus(dir, state, manifest, installedBytes, true, services), nil
+	ins := evaluateCollectionStatus(dir, state, manifest, installedBytes, true, services)
+	return ins, checkSig(dir, &ins)
 }
 
 func verifyActiveCollectionIfPresent(root string) error {

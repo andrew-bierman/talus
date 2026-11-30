@@ -42,7 +42,7 @@ type packManifest struct {
 
 func runPack(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: talus pack build|verify|find|fetch")
+		return errors.New("usage: talus pack build|verify|sign|find|fetch")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	switch args[0] {
@@ -75,14 +75,28 @@ func runPack(ctx context.Context, args []string) error {
 			return errors.New("supply -out and the pack manifest URL")
 		}
 		return fetchPack(ctx, flags.Arg(0), *out)
+	case "sign":
+		key := flags.String("key", "", "Ed25519 private key file (.key)")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 1 || strings.TrimSpace(*key) == "" {
+			return errors.New("supply -key and one trip pack directory")
+		}
+		sig, err := signPackDirectory(flags.Arg(0), *key)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(sig)
 	case "verify":
+		pubkey := flags.String("pubkey", "", "optional trusted Ed25519 public key file (.pub)")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 1 {
 			return errors.New("supply one trip pack directory")
 		}
-		return verifyPack(flags.Arg(0))
+		return verifySignedPackDirectory(flags.Arg(0), *pubkey)
 	case "find":
 		bbox := flags.String("bbox", "", "optional west,south,east,north search bounds")
 		if err := flags.Parse(args[1:]); err != nil {

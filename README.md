@@ -18,16 +18,15 @@ Talus is a self-hosted geographic library and portable trip-pack appliance for o
 
 ## Field Showcase
 
-| Web Explorer · Terrain, BLM Context & Local Search | Web Explorer · Orthoimagery, MVUM & Valhalla Routing |
+| Daylight Theme · 4-Tab Explorer, Opacity & Layers | Night Cabin Theme · Field Notes, Waypoints & Advisories |
 | --- | --- |
-| ![Talus web explorer showing 3DEP hillshade, BLM surface management context, GPX track, and offline Leadville FTS5 place search](docs/assets/explorer-terrain-search.png) | ![Talus web explorer showing USGS aerial orthoimagery, USFS MVUM roads, turn-by-turn Valhalla routing, and MVUM legality notice](docs/assets/explorer-imagery-route.png) |
-| **Zero-CDN embedded MapLibre GL explorer** compositing vector basemap + USGS 3DEP shaded relief + BLM surface-management boundaries + GPX 1.1 tracks + local 133-place SQLite FTS5 search (`GET /api/search`). | **Offline routing with explicit field disclaimers** combining USDA/USGS orthoimagery + USFS Motor Vehicle Use Map (MVUM) designations + local Valhalla turn-by-turn maneuvers (`POST /api/route`). |
+| ![Talus Daylight 4-tab explorer showing terrain hillshade opacity controls, BLM/MVUM overlays, and Leadville basemap](docs/assets/explorer-daylight-tabs.png) | ![Talus Night Cabin low-glare theme showing expired and active field advisories, saved waypoints, and GPX tracks](docs/assets/explorer-night-cabin-notes.png) |
+| **Collapsible 4-tab cabin layout (`Layers`, `Navigate`, `Field Notes`, `Rig`)** with raster/overlay opacity sliders, full-bleed map drawer toggle, source vintages, and legal-access badges. | **Low-glare Night Cabin theme & persistent `user.sqlite` store** surfacing saved waypoints, GPX tracks, offline PDF/Markdown manuals, and cached advisories with automatic `EXPIRED` badges. |
 
-<p align="center">
-  <img src="docs/assets/android-offline-leadville.png" width="360" alt="Talus Android Jetpack Compose client in Airplane Mode rendering Leadville PMTiles and searching local SQLite FTS5 + R-Tree">
-  <br>
-  <em><strong>Native offline playback off the rig (<code>apps/android</code>):</strong> Airplane Mode enabled and server stopped — rendering local <code>map.pmtiles</code> via MapLibre Native and querying <code>search.sqlite</code> (FTS5 + R-Tree) directly from device storage.</em>
-</p>
+| Orthoimagery, USFS MVUM & Local Valhalla Routing | Native Offline Playback Off the Rig (`apps/android`) |
+| --- | --- |
+| ![Talus web explorer showing USGS aerial orthoimagery, USFS MVUM roads, turn-by-turn Valhalla routing, and MVUM legality notice](docs/assets/explorer-imagery-route.png) | <p align="center"><img src="docs/assets/android-offline-leadville.png" width="280" alt="Talus Android Jetpack Compose client in Airplane Mode rendering Leadville PMTiles and searching local SQLite FTS5 + R-Tree"></p> |
+| **Offline routing with explicit field disclaimers** combining USDA/USGS orthoimagery + USFS Motor Vehicle Use Map (MVUM) designations + local Valhalla turn-by-turn maneuvers (`POST /api/route`). | **Airplane Mode enabled and server stopped** — rendering local `map.pmtiles` via MapLibre Native and querying `search.sqlite` (FTS5 + R-Tree) directly from device storage. |
 
 ---
 
@@ -36,9 +35,10 @@ Talus is a self-hosted geographic library and portable trip-pack appliance for o
 | Capability | What Talus Ships | Verification & Safety Contract |
 | --- | --- | --- |
 | **Immutable Archive Library** | Content-addressed `library/<sha256>/{archive.*,manifest.json}` supporting vector/raster **PMTiles v3** (`mvt`, `png`, `jpeg`, `webp`, `avif`) and WGS84 **GeoJSON** overlays over HTTP `206 Partial Content` + strong `ETag`s. | Atomic publish by `rename(2)`; `talus verify` validates complete SHA-256 digests, PMTiles v3 section bounds, and RFC 7946 coordinates. |
-| **Zero-CDN Field Explorer** | Embedded `ui/` bundled into the static `CGO_ENABLED=0` Go binary (`~21 MiB` amd64 / `~20 MiB` arm64, `~12–17 MiB` RSS) with basemap, hillshade, aerial imagery, BLM/MVUM inspector, GPX 1.1, geolocation, search, and routing. | Verified in headless Chromium with external WAN DNS/HTTP blocked (`scripts/explorer.test.mjs`). Absent optional engines degrade independently via `GET /api/capabilities`. |
-| **Portable Trip Packs** | Self-contained `trip-pack/` directory (`manifest.json`, `map.pmtiles`, read-only `search.sqlite` with FTS5 prefix + R-Tree spatial index) built with `talus pack build` and transferred via `talus pack fetch`. | Resumable `.partial` HTTP `Range` + `If-Match` downloads; corrupt or truncated payloads are rejected before atomic activation. |
-| **Staged Collections & Rollback** | Versioned `collection.json` releases managed via `talus collection list\|inspect\|build\|stage\|sync\|activate\|rollback` using `rsync` or resumable verified copy across `versions/`, `staging/`, and `active`/`previous` symlinks. | Interrupted or corrupted updates leave the active collection serving across restarts; `rollback` restores the prior verified release immediately. |
+| **Zero-CDN Field Explorer** | Embedded `ui/` bundled into the static `CGO_ENABLED=0` Go binary (`~21 MiB` amd64 / `~20 MiB` arm64, `~12–17 MiB` RSS) with collapsible 4-tab drawer, Daylight / Night Cabin theme, opacity sliders, BLM/MVUM inspector, GPX 1.1, geolocation, search, and routing. | Verified in headless Chromium with external WAN DNS/HTTP blocked (`scripts/explorer.test.mjs`). Absent optional engines degrade independently via `GET /api/capabilities`. |
+| **Field Notes & Signed Releases** | Dedicated WAL `user.sqlite` store (`/api/user/*`) for mutable waypoints, GPX tracks, `nosniff` PDF/Markdown manuals, and expiring advisories, plus offline **Ed25519** manifest signing (`talus keygen`, `pack sign`, `collection sign`, `-pubkey`). | `user.sqlite` stays isolated in state storage across collection activations/rollbacks and snapshots online via `VACUUM INTO` (`docs/preparation.md`). |
+| **Portable Trip Packs** | Self-contained `trip-pack/` directory (`manifest.json`, optional `manifest.json.sig`, `map.pmtiles`, read-only `search.sqlite` with FTS5 prefix + R-Tree spatial index) built with `talus pack build` and transferred via `talus pack fetch`. | Resumable `.partial` HTTP `Range` + `If-Match` downloads; corrupt, truncated, or untrusted-signature payloads are rejected before atomic activation. |
+| **Staged Collections & Rollback** | Versioned `collection.json` (+ optional `collection.json.sig`) releases managed via `talus collection list\|inspect\|build\|sign\|stage\|sync\|activate\|rollback` using `rsync` or resumable verified copy across `versions/`, `staging/`, and `active`/`previous` symlinks. | Interrupted or corrupted updates leave the active collection serving across restarts (`bun run test:field-sim`); `rollback` restores the prior verified release immediately. |
 | **Narrow Operator Boundary & mDNS** | Optional operator routes (`/api/operator/*`) gated by constant-time `TALUS_OPERATOR_TOKEN`, `flock`-locked `jobs.json` ledger, and opt-in RFC 6762/6763 `talus.local` mDNS (`-mdns` / `TALUS_MDNS=true`) + `/api/discovery` LAN fallback. | Operator mutations return `503` when `TALUS_OPERATOR_TOKEN` is unset. **Zero host Docker socket access** from the web server (`SECURITY.md`). |
 | **Native Mobile Clients** | **Android** (`apps/android`: Kotlin 2.4.21, Jetpack Compose BOM 2026.11.01, MapLibre Native) and **iOS** (`apps/ios`: Swift 6.4 strict concurrency, SwiftUI, `NWBrowser` Bonjour + OpenAPI 3.1 parity). | Android verified end-to-end in Airplane Mode on headless KVM emulator; iOS contract-verified against `talus openapi` on Linux with macOS Xcode 27.2 build runbook. |
 | **Honest Access Semantics** | Preserves agency attributes and surfaces source vintages, licenses, and coverage edges where users encounter them. | Explicitly warns that OpenStreetMap routing does **not** enforce USFS MVUM seasonal dates, vehicle classes, or emergency closures. |
@@ -104,6 +104,8 @@ Run the full local verification suite (repo hygiene, `go vet`, `go test -race`, 
 
 ```sh
 bun run check
+bun run drill:faults
+bun run test:field-sim
 ```
 
 ### 3. Deploy with hardened Docker Compose
@@ -165,7 +167,7 @@ Track verified commits, open hardware/field gates, and backlog items (`FL-01`..`
 ## Documentation & Community
 
 - **Project & Governance**: [ROADMAP.md](ROADMAP.md) · [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [NOTICE](NOTICE)
-- **Product & Architecture**: [Product brief](docs/product.md) · [Appliance stack](docs/stack.md) · [Architecture](docs/architecture.md) · [Prioritized backlog](docs/backlog.md) · [Benchmarks (`FL-04`)](docs/benchmarks.md) · [Session handoff](docs/handoff.md)
+- **Product & Architecture**: [Product brief](docs/product.md) · [Appliance stack](docs/stack.md) · [Architecture](docs/architecture.md) · [Prioritized backlog](docs/backlog.md) · [Benchmarks (`FL-04`)](docs/benchmarks.md) · [Preparation, signing & backup (`FL-02` / `FL-11`)](docs/preparation.md) · [Two-node field simulation](docs/field-acceptance-sim.md) · [Session handoff](docs/handoff.md)
 - **Field Guides & Recipes**: [Leadville pilot](docs/leadville-pilot.md) · [Terrain & orthoimagery](docs/terrain.md) · [Portable trip packs](docs/trip-pack.md) · [Field deployment & vehicles](docs/field-deployment.md) · [Dataset sizing](docs/datasets.md) · [Upstream comparison](docs/upstream.md)
 - **Native Clients**: [Talus for Android](apps/android/README.md) · [Talus for iOS](apps/ios/README.md)
 

@@ -13,8 +13,10 @@
     "compile": "CGO_ENABLED=0 go build -trimpath -o talus .",
     "dev": "turbo run serve:dev",
     "drill:faults": "bash scripts/fault-drill.sh",
+    "profile:prep": "bash scripts/profile-prep.sh",
     "serve:dev": "PORTLESS_UNPRIVILEGED=1 PORTLESS_PORT=${PORTLESS_PORT:-1355} portless run sh scripts/dev.sh",
-    "test:dev": "bun test scripts/dev.test.mjs"
+    "test:dev": "bun test scripts/dev.test.mjs",
+    "test:field-sim": "bash scripts/field-acceptance.sh"
   },
   "devDependencies": {
     "portless": "0.18.1",

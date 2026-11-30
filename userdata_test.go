@@ -1,0 +1,377 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/textproto"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestUserDataWaypointsTracksDocumentsAndAdvisoriesLifecycle(t *testing.T) {
+	fieldRoot, _, _ := createTestFlatLibrary(t, "User Notes Lib", -1061_000_000)
+	stateDir := filepath.Join(t.TempDir(), "state")
+
+	var clockMu sync.Mutex
+	currentTime := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return currentTime
+	}
+
+	srv := handlerWithOptions(fieldRoot, "", nil, serveOptions{
+		ListenAddr: "127.0.0.1:8090",
+		StateDir:   stateDir,
+		Now:        nowFn,
+	})
+
+	doJSON := func(method, path string, payload any) *httptest.ResponseRecorder {
+		t.Helper()
+		var body io.Reader
+		if payload != nil {
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = bytes.NewReader(raw)
+		}
+		req := httptest.NewRequest(method, path, body)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Waypoints: empty list -> create -> reject invalid -> delete.
+	if rec := doJSON(http.MethodGet, "/api/user/waypoints", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"waypoints":[]`) {
+		t.Fatalf("empty waypoints = %d %s", rec.Code, rec.Body.String())
+	}
+
+	wptRec := doJSON(http.MethodPost, "/api/user/waypoints", map[string]any{
+		"name":  "Halfmoon Trailhead",
+		"lat":   39.1932,
+		"lon":   -106.3865,
+		"notes": "Dispersed camp staging before Mount Elbert",
+	})
+	if wptRec.Code != http.StatusCreated {
+		t.Fatalf("create waypoint = %d %s", wptRec.Code, wptRec.Body.String())
+	}
+	var createdWpt UserWaypoint
+	if err := json.Unmarshal(wptRec.Body.Bytes(), &createdWpt); err != nil {
+		t.Fatal(err)
+	}
+	if createdWpt.ID == "" || createdWpt.Name != "Halfmoon Trailhead" || createdWpt.Lat != 39.1932 {
+		t.Fatalf("unexpected created waypoint: %+v", createdWpt)
+	}
+
+	// Zero coordinates (0, 0) are valid, while out-of-range or missing coordinates must fail with 422.
+	if zeroRec := doJSON(http.MethodPost, "/api/user/waypoints", map[string]any{"name": "Origin", "lat": 0, "lon": 0}); zeroRec.Code != http.StatusCreated {
+		t.Fatalf("expected (0,0) waypoint to succeed, got %d %s", zeroRec.Code, zeroRec.Body.String())
+	}
+	for _, bad := range []map[string]any{
+		{"name": "", "lat": 39.2, "lon": -106.3},
+		{"name": "NoLon", "lat": 39.2},
+		{"name": "BadLat", "lat": 91.5, "lon": -106.3},
+		{"name": "BadLon", "lat": 39.2, "lon": -185.0},
+	} {
+		if rec := doJSON(http.MethodPost, "/api/user/waypoints", bad); rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("expected 422 for %+v, got %d %s", bad, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Verify SQLite WAL mode is enabled on user.sqlite.
+	dbURI := url.URL{Scheme: "file", Path: filepath.Join(stateDir, userDBFilename), RawQuery: "mode=ro"}
+	rawDB, err := sql.Open("sqlite", dbURI.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var journalMode string
+	if err := rawDB.QueryRow(`PRAGMA journal_mode;`).Scan(&journalMode); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	rawDB.Close()
+	if !strings.EqualFold(journalMode, "wal") {
+		t.Fatalf("expected user.sqlite journal_mode=wal, got %q", journalMode)
+	}
+
+	// 2. GPX Tracks: validate XML, compute bounds & point count, reject malformed GPX.
+	gpxDoc := `<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1">
+		<trk><name>Hagerman Pass</name><trkseg>
+			<trkpt lat="39.2508" lon="-106.2925"/>
+			<trkpt lat="39.2615" lon="-106.4820"/>
+		</trkseg></trk>
+		<wpt lat="39.2400" lon="-106.3500"/>
+	</gpx>`
+	trkRec := doJSON(http.MethodPost, "/api/user/tracks", map[string]any{"gpx": gpxDoc})
+	if trkRec.Code != http.StatusCreated {
+		t.Fatalf("create track = %d %s", trkRec.Code, trkRec.Body.String())
+	}
+	var createdTrk UserTrack
+	if err := json.Unmarshal(trkRec.Body.Bytes(), &createdTrk); err != nil {
+		t.Fatal(err)
+	}
+	if createdTrk.Name != "Hagerman Pass" || createdTrk.Points != 3 ||
+		createdTrk.Bounds != ([4]float64{-106.482, 39.24, -106.2925, 39.2615}) {
+		t.Fatalf("unexpected parsed GPX track: %+v", createdTrk)
+	}
+
+	for _, badGPX := range []string{
+		`<gpx></gpx>`,
+		`<gpx><trk></gpx>`,
+		`<gpx><wpt lat="95.0" lon="-106.3"/></gpx>`,
+		`<notgpx><wpt lat="39.2" lon="-106.3"/></notgpx>`,
+	} {
+		if rec := doJSON(http.MethodPost, "/api/user/tracks", map[string]any{"name": "Bad", "gpx": badGPX}); rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("expected 422 for invalid GPX %q, got %d", badGPX, rec.Code)
+		}
+	}
+
+	// 3. Offline Documents: JSON base64 PDF + multipart/form-data Markdown + safe nosniff download + reject XSS HTML.
+	pdfPayload := []byte("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n")
+	docRec := doJSON(http.MethodPost, "/api/user/documents", map[string]any{
+		"title":       "San Isabel MVUM Legend",
+		"filename":    "../../san-isabel\"\r\n.pdf",
+		"contentType": "application/pdf",
+		"data":        "data:application/pdf;base64," + base64.StdEncoding.EncodeToString(pdfPayload),
+	})
+	if docRec.Code != http.StatusCreated {
+		t.Fatalf("upload PDF JSON = %d %s", docRec.Code, docRec.Body.String())
+	}
+	var createdPDF UserDocument
+	if err := json.Unmarshal(docRec.Body.Bytes(), &createdPDF); err != nil {
+		t.Fatal(err)
+	}
+	if createdPDF.Filename != "san-isabel.pdf" || createdPDF.Bytes != int64(len(pdfPayload)) {
+		t.Fatalf("unexpected sanitized PDF metadata: %+v", createdPDF)
+	}
+
+	// Multipart upload of Markdown field checklist.
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	_ = mw.WriteField("title", "Winter Recovery Checklist")
+	partHdr := make(textproto.MIMEHeader)
+	partHdr.Set("Content-Disposition", `form-data; name="file"; filename="recovery.md"`)
+	partHdr.Set("Content-Type", "text/markdown")
+	part, err := mw.CreatePart(partHdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mdBytes := []byte("# Recovery Gear\n- Traction boards\n- Tire deflator\n")
+	_, _ = part.Write(mdBytes)
+	_ = mw.Close()
+
+	mpReq := httptest.NewRequest(http.MethodPost, "/api/user/documents", &mpBuf)
+	mpReq.Header.Set("Content-Type", mw.FormDataContentType())
+	mpRec := httptest.NewRecorder()
+	srv.ServeHTTP(mpRec, mpReq)
+	if mpRec.Code != http.StatusCreated {
+		t.Fatalf("multipart upload = %d %s", mpRec.Code, mpRec.Body.String())
+	}
+
+	// Reject HTML/SVG script payloads disguised as documents.
+	if htmlRec := doJSON(http.MethodPost, "/api/user/documents", map[string]any{
+		"filename":    "trap.html",
+		"contentType": "text/html",
+		"data":        base64.StdEncoding.EncodeToString([]byte("<script>alert(1)</script>")),
+	}); htmlRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("accepted HTML upload = %d, want 422", htmlRec.Code)
+	}
+
+	// Verify download headers and exact bytes.
+	dlRec := httptest.NewRecorder()
+	srv.ServeHTTP(dlRec, httptest.NewRequest(http.MethodGet, "/api/user/documents/"+createdPDF.ID+"/download", nil))
+	if dlRec.Code != http.StatusOK ||
+		dlRec.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		!strings.Contains(dlRec.Header().Get("Content-Disposition"), `attachment; filename="san-isabel.pdf"`) ||
+		!bytes.Equal(dlRec.Body.Bytes(), pdfPayload) {
+		t.Fatalf("unexpected download response: %d %v %q", dlRec.Code, dlRec.Header(), dlRec.Body.Bytes())
+	}
+
+	// 4. Field Advisories: dynamic UTC expiration evaluation!
+	advRec := doJSON(http.MethodPost, "/api/user/advisories", map[string]any{
+		"title":     "Independence Pass Seasonal Closure Watch",
+		"source":    "CDOT Region 3",
+		"body":      "High-elevation snow squalls forecast above 11,000 ft.",
+		"issuedAt":  "2026-11-30T08:00:00Z",
+		"expiresAt": "2026-11-30T18:00:00Z",
+	})
+	if advRec.Code != http.StatusCreated {
+		t.Fatalf("create advisory = %d %s", advRec.Code, advRec.Body.String())
+	}
+	var initialAdv UserAdvisory
+	if err := json.Unmarshal(advRec.Body.Bytes(), &initialAdv); err != nil {
+		t.Fatal(err)
+	}
+	if initialAdv.Expired {
+		t.Fatalf("advisory at 12:00Z expiring 18:00Z was marked expired: %+v", initialAdv)
+	}
+
+	// Advance clock past 18:00Z and verify GET /api/user/advisories dynamically marks expired=true.
+	clockMu.Lock()
+	currentTime = time.Date(2026, 11, 30, 18, 30, 0, 0, time.UTC)
+	clockMu.Unlock()
+
+	listAdvRec := doJSON(http.MethodGet, "/api/user/advisories", nil)
+	if listAdvRec.Code != http.StatusOK {
+		t.Fatalf("list advisories = %d %s", listAdvRec.Code, listAdvRec.Body.String())
+	}
+	var advEnvelope struct {
+		Advisories []UserAdvisory `json:"advisories"`
+	}
+	if err := json.Unmarshal(listAdvRec.Body.Bytes(), &advEnvelope); err != nil {
+		t.Fatal(err)
+	}
+	if len(advEnvelope.Advisories) != 1 || !advEnvelope.Advisories[0].Expired {
+		t.Fatalf("expected advisory to dynamically become expired=true after 18:00Z, got %+v", advEnvelope.Advisories)
+	}
+
+	// 5. Delete endpoints return 204, and subsequent delete returns 404.
+	for _, target := range []string{
+		"/api/user/waypoints/" + createdWpt.ID,
+		"/api/user/tracks/" + createdTrk.ID,
+		"/api/user/documents/" + createdPDF.ID,
+		"/api/user/advisories/" + initialAdv.ID,
+	} {
+		if del := doJSON(http.MethodDelete, target, nil); del.Code != http.StatusNoContent {
+			t.Fatalf("DELETE %s = %d, want 204", target, del.Code)
+		}
+		if delAgain := doJSON(http.MethodDelete, target, nil); delAgain.Code != http.StatusNotFound {
+			t.Fatalf("repeat DELETE %s = %d, want 404", target, delAgain.Code)
+		}
+	}
+}
+
+func TestUserDataIsolatedAcrossCollectionRollbackAndBackupRestore(t *testing.T) {
+	ctx := context.Background()
+	srcV1, basemapV1, _ := createTestFlatLibrary(t, "Backup v1", -1061_000_000)
+	srcV2, basemapV2, _ := createTestFlatLibrary(t, "Backup v2", -1060_000_000)
+
+	bundleV1 := filepath.Join(t.TempDir(), "v1")
+	bundleV2 := filepath.Join(t.TempDir(), "v2")
+	for _, spec := range []struct{ src, ver, out string }{{srcV1, "1.0.0", bundleV1}, {srcV2, "2.0.0", bundleV2}} {
+		if _, err := buildCollectionFromLibrary(buildCollectionInput{
+			FromLibrary: spec.src,
+			OutDir:      spec.out,
+			ID:          "leadville",
+			Version:     spec.ver,
+			Title:       "Backup " + spec.ver,
+			Vintage:     "2026-11-30",
+			Source:      "https://example.org/backup",
+			License:     "ODbL-1.0",
+			Attribution: "OSM",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fieldRoot := t.TempDir()
+	stateDir := filepath.Join(fieldRoot, "state")
+	if _, err := stageCollection(fieldRoot, stateDir, bundleV1, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := activateCollection(fieldRoot, stateDir, "leadville@1.0.0", "cli"); err != nil {
+		t.Fatal(err)
+	}
+
+	store := newUserStore(stateDir)
+	t.Cleanup(func() { _ = store.Close() })
+	lat, lon := 39.2508, -106.2925
+	wpt, err := store.createWaypoint(ctx, "Leadville Courthouse", &lat, &lon, "Resupply stop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trk, err := store.createTrack(ctx, "Turquoise Lake Loop", `<gpx version="1.1"><trk><trkseg><trkpt lat="39.26" lon="-106.37"/><trkpt lat="39.28" lon="-106.39"/></trkseg></trk></gpx>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := store.createDocument(ctx, "USFS Fire Order", "fire-order.pdf", "application/pdf", []byte("%PDF-1.4\nstage-1-restrictions\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	adv, err := store.createAdvisory(ctx, "Stage 1 Fire Restrictions", "USFS Leadville RD", "Campfires in developed rings only.", "", "2026-12-15T00:00:00Z", time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Stage & activate v2, then roll back to v1 -> user.sqlite must stay completely untouched!
+	if _, err := stageCollection(fieldRoot, stateDir, bundleV2, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := activateCollection(fieldRoot, stateDir, "leadville@2.0.0", "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if inv, err := scan(fieldRoot); err != nil || !strings.Contains(inv.Entries[0].ID+inv.Entries[1].ID, basemapV2.ID) {
+		t.Fatalf("expected v2 active, got %+v %v", inv, err)
+	}
+	if _, err := rollbackCollection(fieldRoot, stateDir, "cli"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Snapshot backup of user.sqlite + active collection into a clean restore directory, then boot a fresh server!
+	backupDir := t.TempDir()
+	snapshotDB := filepath.Join(backupDir, "user.sqlite")
+	if err := store.snapshotUserDatabase(ctx, snapshotDB); err != nil {
+		t.Fatalf("snapshotUserDatabase: %v", err)
+	}
+	activeSrc, err := resolveActiveLibrary(fieldRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := copyTreeForTest(activeSrc, filepath.Join(backupDir, "collection")); err != nil {
+		t.Fatal(err)
+	}
+
+	restoredRoot := t.TempDir()
+	restoredState := filepath.Join(t.TempDir(), "restored-state")
+	if err := os.MkdirAll(restoredState, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := copyAndSyncFile(snapshotDB, filepath.Join(restoredState, userDBFilename)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stageCollection(restoredRoot, restoredState, filepath.Join(backupDir, "collection"), "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := activateCollection(restoredRoot, restoredState, "leadville@1.0.0", "cli"); err != nil {
+		t.Fatal(err)
+	}
+
+	restoredSrv := handlerWithOptions(restoredRoot, "", nil, serveOptions{
+		ListenAddr: "127.0.0.1:8090",
+		StateDir:   restoredState,
+		Now:        func() time.Time { return time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC) },
+	})
+	for _, check := range []struct {
+		path   string
+		needle string
+	}{
+		{"/api/library", basemapV1.ID},
+		{"/api/user/waypoints", wpt.ID},
+		{"/api/user/tracks", trk.ID},
+		{"/api/user/documents", doc.ID},
+		{"/api/user/documents/" + doc.ID + "/download", "stage-1-restrictions"},
+		{"/api/user/advisories", adv.ID},
+	} {
+		rec := httptest.NewRecorder()
+		restoredSrv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, check.path, nil))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), check.needle) {
+			t.Fatalf("restored GET %s = %d %s, want %q", check.path, rec.Code, rec.Body.String(), check.needle)
+		}
+	}
+}
