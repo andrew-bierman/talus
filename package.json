@@ -1,11 +1,12 @@
 {
-  "dependencies": {
-    "maplibre-gl": "6.20.0",
-    "pmtiles": "4.5.0"
-  },
   "name": "fieldlibrary",
+  "private": true,
+  "packageManager": "npm@10.9.9",
+  "workspaces": ["packages/*", "apps/*"],
   "scripts": {
-    "assets": "node scripts/assets.mjs"
+    "assets": "turbo run assets",
+    "build": "turbo run compile",
+    "compile": "CGO_ENABLED=0 go build -trimpath -o fieldlibrary ."
   },
-  "private": true
+  "devDependencies": { "turbo": "2.11.13" }
 }

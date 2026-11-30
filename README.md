@@ -4,15 +4,14 @@ A self-hosted reference for owning and serving a regional map library. Import PM
 
 ## Try the reference deployment
 
-Install Go 1.23+, Node.js 22+, and curl on Linux. From the repository root:
+Install Go 1.27+, Node.js 22+, and curl on Linux. From the repository root:
 
     npm ci --ignore-scripts
-    npm run assets
-    go build -o fieldlibrary .
+    npm run build
     scripts/demo.sh
     ./fieldlibrary serve
 
-Visit http://127.0.0.1:8090 in a browser with WebGL 2. The demo downloads a 6.6 MB Florence sample and checks its recorded SHA-256. Pass a downloaded archive to the script to skip the download. Once provisioned, the binary, UI directory, and library directory suffice for offline operation.
+Visit http://127.0.0.1:8090 in a browser with WebGL 2. The demo downloads a 6.6 MB Florence sample and checks its recorded SHA-256. Pass a downloaded archive to the script to skip the download. The build embeds the web UI and its assets in the Go binary. Once provisioned, the binary and library suffice for offline operation.
 
 Run **docker compose up --build** after importing the sample to serve the same library in Compose. Compose mounts the library read-only and listens on loopback. Container UID 65532 needs read access to the archives and traverse access to their directories. For a trusted LAN, set FIELDLIBRARY_BIND to the server's LAN IP before starting Compose, or pass **-listen LAN_IP:8090** to the native runner. Clients visit that IP on port 8090. This reference has no user accounts. Keep it on a trusted network or behind an authenticated TLS proxy.
 
@@ -35,6 +34,10 @@ Set FIELDLIBRARY_KIWIX_URL, FIELDLIBRARY_MARTIN_URL, FIELDLIBRARY_ROUTING_URL, F
 The explorer previews individual vector or raster basemaps with independently toggleable GeoJSON overlays. Import a small WGS84 FeatureCollection using the same import command with a .geojson file. Integrated routing/search controls, browser import, acquisition jobs, and automated fleet deployment are backlog items.
 
 [Run the Leadville pilot](docs/leadville-pilot.md) for an actual Colorado map, agency overlays, Martin XYZ tiles, Kiwix, and optional Valhalla routing.
+
+## Developer API
+
+The running server exposes **/health**, **/docs**, and **/openapi.json**. Export the same OpenAPI contract without a running server with **./fieldlibrary openapi**. See the [stack blueprint](docs/stack.md) for workspace conventions and the native client integration sequence.
 
 ## Research and development
 

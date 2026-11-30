@@ -164,3 +164,20 @@ func TestOverlayImportAndDelivery(t *testing.T) {
 		}
 	}
 }
+
+func TestOfflineAPIContract(t *testing.T) {
+	router := handler(t.TempDir(), "", map[string]string{"KIWIX": "http://rig.local:8091"})
+	for _, check := range []struct{ path, expected string }{
+		{"/health", `"status":"ready"`},
+		{"/api/library", `"KIWIX":"http://rig.local:8091"`},
+		{"/openapi.json", `"operationId":"getLibrary"`},
+		{"/docs", "Developer API"},
+		{"/", "Map library"},
+	} {
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, check.path, nil))
+		if response.Code != 200 || !strings.Contains(response.Body.String(), check.expected) {
+			t.Errorf("%s: status %d or expected text missing", check.path, response.Code)
+		}
+	}
+}

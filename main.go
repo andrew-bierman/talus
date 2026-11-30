@@ -2,12 +2,14 @@ package main
 
 import (
 	"crypto/sha256"
+	"embed"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"net/url"
@@ -16,6 +18,9 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 )
 
 type entry struct {
@@ -30,6 +35,9 @@ type entry struct {
 	Bounds      [4]float64 `json:"bounds"`
 }
 
+//go:embed ui
+var bundledUI embed.FS
+
 var digest = regexp.MustCompile("^[0-9a-f]{64}$")
 
 func main() {
@@ -40,7 +48,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: fieldlibrary import|verify|serve [options]")
+		return errors.New("usage: fieldlibrary import|verify|serve|openapi [options]")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	root := flags.String("library", "./library", "library directory")
@@ -70,9 +78,14 @@ func run(args []string) error {
 			return errors.New("verify takes no positional arguments")
 		}
 		return verify(*root)
+	case "openapi":
+		if len(args) != 1 {
+			return errors.New("openapi takes no arguments")
+		}
+		return printOpenAPI()
 	case "serve":
 		addr := flags.String("listen", "127.0.0.1:8090", "listen address")
-		web := flags.String("web", "./ui", "local UI directory")
+		web := flags.String("web", "", "override the bundled UI with a local directory")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -330,19 +343,10 @@ func verify(root string) error {
 
 func handler(root, web string, services map[string]string) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/library", func(w http.ResponseWriter, r *http.Request) {
-		data, err := scan(root)
-		if err != nil {
-			http.Error(w, "Library unavailable", 503)
-			return
-		}
-		data.Services = services
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		if err := json.NewEncoder(w).Encode(data); err != nil {
-			log.Print(err)
-		}
-	})
+	var assets fs.FS = os.DirFS(web)
+	if web == "" {
+		assets, _ = fs.Sub(bundledUI, "ui")
+	}
 	mux.HandleFunc("GET /archives/{id}", func(w http.ResponseWriter, r *http.Request) {
 		item, err := readEntry(root, r.PathValue("id"))
 		if err != nil {
@@ -371,15 +375,22 @@ func handler(root, web string, services map[string]string) http.Handler {
 	})
 	for _, path := range []string{"index.html", "app.js", "style.css", "vendor/maplibre-gl.mjs", "vendor/maplibre-gl-worker.mjs", "vendor/maplibre-gl.css", "vendor/pmtiles.js"} {
 		mux.HandleFunc("GET /"+path, func(w http.ResponseWriter, r *http.Request) {
-			http.ServeFile(w, r, filepath.Join(web, path))
+			http.ServeFileFS(w, r, assets, path)
 		})
 	}
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, filepath.Join(web, "index.html"))
+		http.ServeFileFS(w, r, assets, "index.html")
 	})
+	mux.HandleFunc("GET /docs", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, assets, "api-docs.html")
+	})
+	router := chi.NewRouter()
+	router.Use(middleware.GetHead)
+	registerAPI(router, root, services)
+	router.NotFound(mux.ServeHTTP)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'")
-		mux.ServeHTTP(w, r)
+		router.ServeHTTP(w, r)
 	})
 }
