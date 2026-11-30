@@ -1,6 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
-  <rect width="40" height="40" rx="9" fill="#173529"/>
-  <path fill="#f5f3e9" d="M20 8 8 25h24L20 8Z"/>
-  <path fill="#9fc29d" d="M8 28h24l2 3H6l2-3Z"/>
-  <path fill="#d7a779" d="M6 34h28l1 2H5l1-2Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" role="img" aria-label="Talus">
+  <rect x="1" y="1" width="38" height="38" rx="8.5" fill="#173529" stroke="#356852" stroke-width="1.25"/>
+  <path fill="#9fc29d" d="M6.5 25.5 13.5 14l5 6.2L14 25.5H6.5Z"/>
+  <path fill="#f5f3e9" d="M13.5 25.5 23.5 8.5 33.5 25.5H23l-3.8-6.4-5.7 6.4Z"/>
+  <path fill="#cbd9c4" d="M23.5 8.5 20.8 19.1 23 25.5h10.5L23.5 8.5Z"/>
+  <path fill="none" stroke="#d7a779" stroke-width="2" stroke-linecap="round" d="M9 28.5c5.2-1.8 11.4-1.8 22 0"/>
+  <path fill="none" stroke="#9fc29d" stroke-width="1.75" stroke-linecap="round" d="M7.5 32c6.8-1.5 14.5-1.5 25 0"/>
+  <path fill="none" stroke="#d7a779" stroke-width="1.5" stroke-linecap="round" opacity=".85" d="M11.5 35.2c5.4-.9 11.6-.9 17 0"/>
 </svg>
