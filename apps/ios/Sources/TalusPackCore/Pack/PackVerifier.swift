@@ -1,0 +1,84 @@
+import Foundation
+
+/// Summary of an on-disk trip pack integrity check.
+public struct PackIntegrityReport: Sendable, Equatable {
+    public let manifest: TripPackManifest
+    public let pmtilesHeader: PMTilesHeader?
+    public let sqliteQuickCheckOK: Bool
+    public let verifiedByteCount: Int64
+
+    public init(
+        manifest: TripPackManifest,
+        pmtilesHeader: PMTilesHeader?,
+        sqliteQuickCheckOK: Bool,
+        verifiedByteCount: Int64
+    ) {
+        self.manifest = manifest
+        self.pmtilesHeader = pmtilesHeader
+        self.sqliteQuickCheckOK = sqliteQuickCheckOK
+        self.verifiedByteCount = verifiedByteCount
+    }
+}
+
+/// Verifies local trip pack directories matching `verifyPack` and `verifyPackFiles` in Talus `pack.go`.
+public enum PackVerifier {
+    public static func readManifest(in directoryURL: URL) throws -> TripPackManifest {
+        let manifestURL = directoryURL.appendingPathComponent(TripPackConstants.manifestFileName, isDirectory: false)
+        let values = try manifestURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isSymbolicLink != true, values.isRegularFile == true else {
+            throw PackError.nonRegularFile(TripPackConstants.manifestFileName)
+        }
+        if let size = values.fileSize, size > TripPackConstants.maxManifestBytes {
+            throw PackError.manifestTooLarge
+        }
+        let handle = try FileHandle(forReadingFrom: manifestURL)
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: TripPackConstants.maxManifestBytes + 1) ?? Data()
+        return try TripPackManifest.decode(from: data)
+    }
+
+    @discardableResult
+    public static func verify(directoryURL: URL) throws -> TripPackManifest {
+        let manifest = try readManifest(in: directoryURL)
+        try verifyFiles(in: directoryURL, manifest: manifest)
+        return manifest
+    }
+
+    public static func verifyFiles(in directoryURL: URL, manifest: TripPackManifest) throws {
+        for expected in manifest.files {
+            let fileURL = directoryURL.appendingPathComponent(expected.name, isDirectory: false)
+            let observed = try SHA256Digest.describeRegularFile(at: fileURL)
+            if observed.bytes != expected.bytes || observed.sha256 != expected.sha256 {
+                throw PackError.checksumMismatch(
+                    fileName: expected.name,
+                    expectedBytes: expected.bytes,
+                    actualBytes: observed.bytes,
+                    expectedSHA256: expected.sha256,
+                    actualSHA256: observed.sha256
+                )
+            }
+        }
+    }
+
+    /// Runs full SHA-256 verification plus PMTiles v3 header bounds check and SQLite `PRAGMA quick_check`.
+    public static func verifyDeep(directoryURL: URL) throws -> PackIntegrityReport {
+        let manifest = try verify(directoryURL: directoryURL)
+        let mapURL = directoryURL.appendingPathComponent(TripPackConstants.mapFileName, isDirectory: false)
+        let header = try PMTilesHeader.read(from: mapURL)
+        if let expectedBounds = manifest.map.bounds, header.bounds != expectedBounds {
+            throw PackError.invalidPMTilesArchive("PMTiles header coverage differs from manifest bounds")
+        }
+        let searchURL = directoryURL.appendingPathComponent(TripPackConstants.searchFileName, isDirectory: false)
+        let index = try PlaceSearchIndex(databaseURL: searchURL)
+        let quickCheckOK = try index.runQuickCheck()
+        guard quickCheckOK else {
+            throw PackError.invalidManifest("search.sqlite failed PRAGMA quick_check")
+        }
+        return PackIntegrityReport(
+            manifest: manifest,
+            pmtilesHeader: header,
+            sqliteQuickCheckOK: quickCheckOK,
+            verifiedByteCount: manifest.totalBytes
+        )
+    }
+}

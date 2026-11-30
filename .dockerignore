@@ -3,6 +3,10 @@ node_modules
 ui/vendor
 library
 reference-data
-fieldlibrary
+talus
 
 .local-tmp
+
+.turbo
+.beads
+.dolt

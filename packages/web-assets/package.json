@@ -1,0 +1,9 @@
+{
+  "name": "@talus/web-assets",
+  "private": true,
+  "scripts": { "assets": "bun assets.mjs" },
+  "dependencies": {
+    "maplibre-gl": "6.20.0",
+    "pmtiles": "4.5.0"
+  }
+}

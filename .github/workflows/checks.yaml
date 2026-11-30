@@ -1,0 +1,35 @@
+name: Checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - uses: docker/setup-compose-action@v2.4.0
+        with:
+          version: v5.8.1
+      - run: go test -race ./...
+      - run: go vet ./...
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun audit --audit-level high
+      - run: bun run build
+      - run: bun run test:dev
+      - run: bun build ui/app.js --target browser --external '/vendor/*' > /dev/null
+      - run: sh -n scripts/demo.sh && sh -n scripts/leadville.sh && sh -n scripts/dev.sh
+      - run: docker compose -f compose.yaml -f compose.pilot.yaml config --quiet
+      - run: docker compose -f compose.yaml -f compose.pilot.yaml -f compose.pack.yaml config --quiet
+      - run: docker build -t talus-check .

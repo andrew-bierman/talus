@@ -1,0 +1,170 @@
+package dev.talus.mobile
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URI
+
+private const val MAX_API_RESPONSE_BYTES = 256 * 1024
+private const val DEFAULT_PACK_PATH = "/trip-pack/manifest.json"
+
+internal data class HealthStatus(val status: String) {
+    val isReady: Boolean get() = status == "ready"
+}
+
+internal data class LibraryEntry(
+    val id: String,
+    val title: String,
+    val format: String,
+    val bytes: Long,
+    val sha256: String,
+    val license: String,
+    val attribution: String,
+    val bounds: GeoBounds,
+)
+
+internal data class LibraryInventory(
+    val entries: List<LibraryEntry>,
+    val unavailable: List<String>,
+    val services: Map<String, String>,
+)
+
+internal data class RemotePackPreview(
+    val manifestUri: URI,
+    val manifest: TripManifest,
+    val rigReady: Boolean? = null,
+)
+
+/**
+ * Typed client matching Talus's OpenAPI 3.1 contract (`/health`, `/api/library`)
+ * plus trip-pack manifest resolution (`/trip-pack/manifest.json`).
+ */
+internal class TalusApiClient(
+    private val connectTimeoutMs: Int = 10_000,
+    private val readTimeoutMs: Int = 15_000,
+) {
+    suspend fun getHealth(rigRoot: URI): HealthStatus = withContext(Dispatchers.IO) {
+        val base = validateHttpUri(rigRoot)
+        val uri = base.resolve("/health")
+        httpGet(uri) { response ->
+            require(response.responseCode == 200) { "Rig health check failed (HTTP ${response.responseCode})." }
+            val body = JSONObject(response.inputStream.use { it.readLimited(MAX_API_RESPONSE_BYTES) }.decodeToString())
+            HealthStatus(body.getString("status"))
+        }
+    }
+
+    suspend fun getLibrary(rigRoot: URI): LibraryInventory = withContext(Dispatchers.IO) {
+        val base = validateHttpUri(rigRoot)
+        val uri = base.resolve("/api/library")
+        httpGet(uri) { response ->
+            require(response.responseCode == 200) { "Library inventory failed (HTTP ${response.responseCode})." }
+            decodeInventory(response.inputStream.use { it.readLimited(MAX_API_RESPONSE_BYTES) })
+        }
+    }
+
+    suspend fun resolveManifestUri(address: String): URI = withContext(Dispatchers.IO) {
+        val raw = parseUserAddress(address)
+        val path = raw.path.orEmpty()
+        if (path.endsWith(".json")) return@withContext raw
+        if (path.isEmpty() || path == "/") {
+            val packHref = runCatching { getLibrary(raw).services["PACK"] }.getOrNull()
+                ?.takeIf { it.isNotBlank() } ?: DEFAULT_PACK_PATH
+            return@withContext raw.resolve(packHref)
+        }
+        raw
+    }
+
+    suspend fun inspectPack(address: String): RemotePackPreview = withContext(Dispatchers.IO) {
+        val manifestUri = resolveManifestUri(address)
+        val manifestBytes = httpGet(manifestUri) { response ->
+            require(response.responseCode == 200) { "Manifest request failed (HTTP ${response.responseCode})." }
+            response.inputStream.use { it.readLimited(MAX_MANIFEST_BYTES) }
+        }
+        val manifest = TripManifest.decode(manifestBytes)
+        val rigOrigin = URI(manifestUri.scheme, null, manifestUri.host, manifestUri.port, "/", null, null)
+        val ready = runCatching { getHealth(rigOrigin).isReady }.getOrNull()
+        RemotePackPreview(manifestUri = manifestUri, manifest = manifest, rigReady = ready)
+    }
+
+    private fun <T> httpGet(uri: URI, block: (HttpURLConnection) -> T): T {
+        val connection = uri.toURL().openConnection() as HttpURLConnection
+        try {
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = connectTimeoutMs
+            connection.readTimeout = readTimeoutMs
+            connection.setRequestProperty("Accept", "application/json")
+            return block(connection)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    companion object {
+        fun parseUserAddress(address: String): URI {
+            val trimmed = address.trim()
+            require(trimmed.isNotEmpty()) { "Enter an HTTP or HTTPS Talus rig or manifest URL." }
+            val uri = try {
+                URI(trimmed)
+            } catch (error: Exception) {
+                throw IllegalArgumentException("Enter a valid HTTP or HTTPS URL.", error)
+            }
+            return validateHttpUri(uri)
+        }
+
+        fun validateHttpUri(uri: URI): URI {
+            require(
+                uri.scheme in listOf("http", "https") &&
+                    !uri.host.isNullOrBlank() &&
+                    uri.userInfo == null &&
+                    uri.fragment == null,
+            ) { "Enter an HTTP or HTTPS URL without credentials or fragments." }
+            return uri
+        }
+
+        fun decodeInventory(bytes: ByteArray): LibraryInventory {
+            val root = JSONObject(bytes.decodeToString())
+            val entriesJson = root.optJSONArray("entries") ?: JSONArray()
+            val entries = List(entriesJson.length()) { i ->
+                val item = entriesJson.getJSONObject(i)
+                val coords = item.getJSONArray("bounds")
+                LibraryEntry(
+                    id = item.getString("id"),
+                    title = item.getString("title"),
+                    format = item.optString("format", ""),
+                    bytes = item.getLong("bytes"),
+                    sha256 = item.getString("sha256"),
+                    license = item.optString("license", ""),
+                    attribution = item.optString("attribution", ""),
+                    bounds = GeoBounds.fromJson(coords),
+                )
+            }
+            val unavailableJson = root.optJSONArray("unavailable") ?: JSONArray()
+            val unavailable = List(unavailableJson.length()) { unavailableJson.getString(it) }
+            val servicesJson = root.optJSONObject("services")
+            val services = buildMap {
+                if (servicesJson != null) {
+                    for (key in servicesJson.keys()) {
+                        put(key, servicesJson.getString(key))
+                    }
+                }
+            }
+            return LibraryInventory(entries = entries, unavailable = unavailable, services = services)
+        }
+    }
+}
+
+internal fun InputStream.readLimited(maxBytes: Int): ByteArray {
+    val output = ByteArrayOutputStream()
+    val buffer = ByteArray(8 * 1024)
+    while (output.size() <= maxBytes) {
+        val count = read(buffer, 0, minOf(buffer.size, maxBytes + 1 - output.size()))
+        if (count < 0) break
+        output.write(buffer, 0, count)
+    }
+    require(output.size() <= maxBytes) { "Response exceeds ${maxBytes / 1024} KiB limit." }
+    return output.toByteArray()
+}

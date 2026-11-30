@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "talus",
+  "project_id": "361fa85c-8386-48ba-b79c-f436472193ed"
+}

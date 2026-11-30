@@ -1,6 +1,11 @@
-/node_modules/
+node_modules/
 /ui/vendor/
 /library/
 /reference-data/
-/fieldlibrary
+/talus
 /.local-tmp/
+.turbo/
+.dolt/
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*

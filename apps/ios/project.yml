@@ -1,0 +1,35 @@
+name: TalusIOS
+options:
+  bundleIdPrefix: dev.talus
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  TalusIOSPackage:
+    path: .
+targets:
+  TalusIOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: AppHost
+    dependencies:
+      - package: TalusIOSPackage
+        product: TalusApp
+      - package: TalusIOSPackage
+        product: TalusPackCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.talus.mobile.ios
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        GENERATE_INFOPLIST_FILE: YES
+    info:
+      path: AppHost/Info.plist
+      properties:
+        CFBundleDisplayName: Talus
+        UILaunchScreen: {}
+        NSLocalNetworkUsageDescription: Talus discovers and downloads verified offline trip packs from your local Talus appliance on Wi-Fi.
+        NSBonjourServices:
+          - _http._tcp
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
