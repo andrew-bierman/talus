@@ -3,27 +3,45 @@
 **Offline overlanding maps, grounded on your own hardware.**  
 *Built for Where the Pavement Ends — heavy maps, light footprint.*
 
-Talus is a self-hosted geographic library and portable trip-pack appliance for overlanders who prepare at home and explore well past cell coverage. Keep regional PMTiles basemaps, terrain, aerial imagery, public-land boundaries, motorized access designations, local place search, and offline references on storage you control — browse over cabin or vehicle Wi-Fi, and carry a checksum-verified pack on your phone or tablet when you leave the rig.
+[![Go 1.27.4](https://img.shields.io/badge/Go-1.27.4-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Bun 1.4.5](https://img.shields.io/badge/Bun-1.4.5-fbf0df?logo=bun&logoColor=14151a)](package.json)
+[![Docker Compose v5.8.1](https://img.shields.io/badge/Compose-v5.8.1-2496ED?logo=docker&logoColor=white)](compose.yaml)
+[![Swift 6.4](https://img.shields.io/badge/Swift-6.4-F05138?logo=swift&logoColor=white)](apps/ios/Package.swift)
+[![Kotlin 2.4.21](https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?logo=kotlin&logoColor=white)](apps/android/gradle/libs.versions.toml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-173529)](LICENSE)
 
-- **Single-binary core, zero CDN dependencies**: `CGO_ENABLED=0` Go 1.27.4 server with Huma v2 (OpenAPI 3.1) and an embedded MapLibre GL / PMTiles web explorer bundled locally via Bun and Turborepo.
-- **Standard, immutable geographic artifacts**: Content-addressed `library/<sha256>/` archives served over HTTP byte ranges (`206 Partial Content`), portable `trip-pack` directories (`map.pmtiles` + SQLite FTS5/R-Tree `search.sqlite`), and optional Martin, Valhalla, and Kiwix integration.
-- **Honest field safety**: Atomic staging and SHA-256 verification before activation, independent capability degradation when optional services are absent, and explicit distinctions between OSM geometry, BLM land context, and USFS MVUM legal designations.
+Talus is a self-hosted geographic library and portable trip-pack appliance for overlanders who plan at home and explore well past cell coverage. Keep regional PMTiles basemaps, USGS 3DEP terrain, aerial orthoimagery, public-land boundaries, motorized access designations, local SQLite place search, Valhalla routing, and Kiwix references on storage you control — explore over cabin or vehicle Wi-Fi, and carry a SHA-256 verified pack on your phone or tablet when you leave the rig.
 
-👉 **Track live implementation and hardware gates in [ROADMAP.md](ROADMAP.md)** (mirrored in [GitHub Issues](https://github.com/andrew-bierman/fieldlibrary/issues) and in-repo `.beads/`).
+[Quickstart](#quickstart) · [Showcase](#field-showcase) · [Architecture](#architecture) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ---
 
-## Status at a glance
+## Field Showcase
 
-| Surface | Status on `pilot/leadville` | Notes |
+| Web Explorer · Terrain, BLM Context & Local Search | Web Explorer · Orthoimagery, MVUM & Valhalla Routing |
+| --- | --- |
+| ![Talus web explorer showing 3DEP hillshade, BLM surface management context, GPX track, and offline Leadville FTS5 place search](docs/assets/explorer-terrain-search.png) | ![Talus web explorer showing USGS aerial orthoimagery, USFS MVUM roads, turn-by-turn Valhalla routing, and MVUM legality notice](docs/assets/explorer-imagery-route.png) |
+| **Zero-CDN embedded MapLibre GL explorer** compositing vector basemap + USGS 3DEP shaded relief + BLM surface-management boundaries + GPX 1.1 tracks + local 133-place SQLite FTS5 search (`GET /api/search`). | **Offline routing with explicit field disclaimers** combining USDA/USGS orthoimagery + USFS Motor Vehicle Use Map (MVUM) designations + local Valhalla turn-by-turn maneuvers (`POST /api/route`). |
+
+<p align="center">
+  <img src="docs/assets/android-offline-leadville.png" width="360" alt="Talus Android Jetpack Compose client in Airplane Mode rendering Leadville PMTiles and searching local SQLite FTS5 + R-Tree">
+  <br>
+  <em><strong>Native offline playback off the rig (<code>apps/android</code>):</strong> Airplane Mode enabled and server stopped — rendering local <code>map.pmtiles</code> via MapLibre Native and querying <code>search.sqlite</code> (FTS5 + R-Tree) directly from device storage.</em>
+</p>
+
+---
+
+## Capabilities & Design Principles
+
+| Capability | What Talus Ships | Verification & Safety Contract |
 | --- | --- | --- |
-| **Go + Huma core & HTTP byte-range library** | Verified locally | Immutable PMTiles v3 & WGS84 GeoJSON import, SHA-256 verify, OpenAPI 3.1 (`/openapi.json`, `./talus openapi`), `/api/capabilities`, `/api/search`, `/api/route`. |
-| **Embedded MapLibre field explorer** | Verified locally | Zero-CDN basemap, 3DEP hillshade, aerial orthoimagery, BLM/MVUM overlays + legality notices, GPX 1.1, geolocation, local place search, and Valhalla routing verified in WAN-blocked headless Chrome ([ROADMAP.md](ROADMAP.md#4-offline-field-explorer-web-ui-fl-07)). |
-| **Leadville, CO reference pilot** | Verified on single host | Protomaps OSM, BLM, USFS MVUM, reproducible USGS 3DEP hillshade & aerial rasters ([docs/terrain.md](docs/terrain.md)), Martin, Kiwix, and Valhalla ([docs/leadville-pilot.md](docs/leadville-pilot.md)). |
-| **Portable trip packs & resumable transfer** | Verified locally | `talus pack build\|verify\|find\|fetch` with `.partial` HTTP Range resume and corruption rejection ([docs/trip-pack.md](docs/trip-pack.md)). |
-| **Staged collections & operator boundary** | Verified locally | Versioned `collection.json`, `talus collection` (`rsync`/copy stage, activate, rollback), constant-time `TALUS_OPERATOR_TOKEN` API, persistent `jobs.json`, zero-Docker-socket HTTP health probes, and opt-in `talus.local` mDNS ([docs/benchmarks.md](docs/benchmarks.md)). |
-| **Native Android & iOS clients** | Android verified on KVM; iOS gated on macOS | Android Jetpack Compose (`apps/android`) verified offline in airplane mode on KVM emulator; Swift 6.4 / SwiftUI (`apps/ios`) contract-verified on Linux, awaiting macOS Xcode 27.2 build/simulator gate ([#5](https://github.com/andrew-bierman/fieldlibrary/issues/5)). |
-| **Hosted CI & physical field hardware** | Open gates | Local Go race/vet, Bun/Portless, Compose config, Android KVM, and WAN-off headless browser suites pass on `pilot/leadville` while GitHub Actions runner billing and two-device / Pi / N100 / 4Runner trials remain open ([ROADMAP.md](ROADMAP.md#8-benchmarks-release--physical-field-gates-fl-04-fl-10-fl-11)). |
+| **Immutable Archive Library** | Content-addressed `library/<sha256>/{archive.*,manifest.json}` supporting vector/raster **PMTiles v3** (`mvt`, `png`, `jpeg`, `webp`, `avif`) and WGS84 **GeoJSON** overlays over HTTP `206 Partial Content` + strong `ETag`s. | Atomic publish by `rename(2)`; `talus verify` validates complete SHA-256 digests, PMTiles v3 section bounds, and RFC 7946 coordinates. |
+| **Zero-CDN Field Explorer** | Embedded `ui/` bundled into the static `CGO_ENABLED=0` Go binary (`~21 MiB` amd64 / `~20 MiB` arm64, `~12–17 MiB` RSS) with basemap, hillshade, aerial imagery, BLM/MVUM inspector, GPX 1.1, geolocation, search, and routing. | Verified in headless Chromium with external WAN DNS/HTTP blocked (`scripts/explorer.test.mjs`). Absent optional engines degrade independently via `GET /api/capabilities`. |
+| **Portable Trip Packs** | Self-contained `trip-pack/` directory (`manifest.json`, `map.pmtiles`, read-only `search.sqlite` with FTS5 prefix + R-Tree spatial index) built with `talus pack build` and transferred via `talus pack fetch`. | Resumable `.partial` HTTP `Range` + `If-Match` downloads; corrupt or truncated payloads are rejected before atomic activation. |
+| **Staged Collections & Rollback** | Versioned `collection.json` releases managed via `talus collection list\|inspect\|build\|stage\|sync\|activate\|rollback` using `rsync` or resumable verified copy across `versions/`, `staging/`, and `active`/`previous` symlinks. | Interrupted or corrupted updates leave the active collection serving across restarts; `rollback` restores the prior verified release immediately. |
+| **Narrow Operator Boundary & mDNS** | Optional operator routes (`/api/operator/*`) gated by constant-time `TALUS_OPERATOR_TOKEN`, `flock`-locked `jobs.json` ledger, and opt-in RFC 6762/6763 `talus.local` mDNS (`-mdns` / `TALUS_MDNS=true`) + `/api/discovery` LAN fallback. | Operator mutations return `503` when `TALUS_OPERATOR_TOKEN` is unset. **Zero host Docker socket access** from the web server (`SECURITY.md`). |
+| **Native Mobile Clients** | **Android** (`apps/android`: Kotlin 2.4.21, Jetpack Compose BOM 2026.11.01, MapLibre Native) and **iOS** (`apps/ios`: Swift 6.4 strict concurrency, SwiftUI, `NWBrowser` Bonjour + OpenAPI 3.1 parity). | Android verified end-to-end in Airplane Mode on headless KVM emulator; iOS contract-verified against `talus openapi` on Linux with macOS Xcode 27.2 build runbook. |
+| **Honest Access Semantics** | Preserves agency attributes and surfaces source vintages, licenses, and coverage edges where users encounter them. | Explicitly warns that OpenStreetMap routing does **not** enforce USFS MVUM seasonal dates, vehicle classes, or emergency closures. |
 
 ---
 
@@ -36,9 +54,9 @@ flowchart LR
     Recipes["Dataset Recipes\nProtomaps · GDAL 3DEP/NAIP\nBLM · USFS MVUM · Osmium"]
   end
 
-  subgraph Rig["Talus Appliance (Go 1.27.4 + Chi + Huma v2)"]
-    Core["talus binary\nEmbedded Web UI + OpenAPI 3.1"]
-    Store[("Immutable Storage\nlibrary/<sha256>/\ntrip-pack/ (PMTiles + FTS5/R-Tree)")]
+  subgraph Rig["Talus Appliance (Go 1.27.4 + Chi + Huma v2 · OpenAPI 3.1)"]
+    Core["talus binary\n/api/library · /api/capabilities\n/api/search · /api/route\n/api/collections · /api/discovery\n/api/operator/* (token-gated)"]
+    Store[("Immutable Storage\nlibrary/<sha256>/\nversions/ · staging/ · active\ntrip-pack/ (PMTiles + FTS5/R-Tree)")]
     Engines["Optional Companion Services\nMartin (XYZ) · Valhalla (Route) · Kiwix (ZIM)"]
   end
 
@@ -49,17 +67,19 @@ flowchart LR
   end
 
   Workspace -->|"embeds ui/vendor"| Core
-  Recipes -->|"talus import / pack build"| Store
+  Recipes -->|"talus import / collection / pack"| Store
   Store <-->|"SHA-256 + HTTP 206 Range"| Core
-  Core <-->|"independent HTTP contracts"| Engines
-  Core -->|"local Wi-Fi (zero WAN)"| Web
-  Core -->|"resumable pack fetch"| Android
-  Core -->|"resumable pack fetch"| IOS
+  Core <-->|"HTTP health & route proxy"| Engines
+  Core -->|"local Wi-Fi / talus.local"| Web
+  Core -->|"resumable Range pack fetch"| Android
+  Core -->|"resumable Range pack fetch"| IOS
 ```
 
 ---
 
-## Quickstart (Florence 6.6 MB demo)
+## Quickstart
+
+### 1. Run the 6.6 MB Florence demo locally
 
 Install [Go 1.27.4](https://go.dev/doc/devel/release#go1.27.4), [Bun 1.4.5](https://github.com/oven-sh/bun/releases/tag/bun-v1.4.5), and `curl` on Linux. From the repository root:
 
@@ -70,97 +90,85 @@ scripts/demo.sh
 ./talus serve
 ```
 
-Visit `http://127.0.0.1:8090` in a browser with WebGL 2. `scripts/demo.sh` downloads a 6.6 MB Florence OpenStreetMap sample and verifies its recorded SHA-256 (pass a local archive path to skip downloading). `bun run build` prepares the local MapLibre/PMTiles browser assets via Turborepo and embeds them directly into the `./talus` binary. Once provisioned, the binary and `library/` directory operate completely offline.
+Open `http://127.0.0.1:8090` in a WebGL 2 browser. `scripts/demo.sh` downloads a 6.6 MB Florence OpenStreetMap sample and verifies its SHA-256 (pass a local `.pmtiles` path to skip downloading). `bun run build` prepares MapLibre GL JS and PMTiles assets locally and embeds them into `./talus`. Once provisioned, `./talus` and `library/` run with zero internet connectivity.
 
-### Run with Docker Compose
+### 2. Local development & canonical check suite
 
-With the [Docker Compose v5.8.1 plugin](https://github.com/docker/compose/releases/tag/v5.8.1), run `docker compose up --build` after importing the sample to serve the same library in hardened read-only containers:
-
-- Compose mounts the library read-only and binds to loopback (`127.0.0.1:8090`) by default.
-- Container UID `65532` requires read access to archive files and traverse (`+x`) access to parent directories.
-- For a trusted LAN, set `TALUS_BIND` to the server's LAN IP before starting Compose, or pass `-listen LAN_IP:8090` to `./talus serve`.
-- The public library viewer has no user accounts; run Talus on a trusted local network, cabin/vehicle Wi-Fi, VPN, or behind an authenticated TLS proxy.
-
----
-
-## Import, verify, and package trip packs
-
-```sh
-./talus import -title 'My region' \
-  -source https://publisher.example/dataset \
-  -license ODbL-1.0 -attribution '© OpenStreetMap contributors' \
-  path/to/region.pmtiles
-
-./talus verify
-```
-
-- Create an empty `library` directory before serving if starting without an import (a missing directory reports HTTP `503` unavailable).
-- Pass `-library /path/to/library` on CLI commands or set `TALUS_DATA` for `scripts/demo.sh` and Compose to target dedicated storage (such as an external SSD).
-- Supply `-sha256` when a trusted publisher digest is known. `talus import` validates PMTiles v3 headers, section bounds, and declared WGS84 coverage (or GeoJSON `FeatureCollection` geometry), records provenance, and publishes atomically to `library/<sha256>/{archive.pmtiles,manifest.json}`.
-- Repeat imports of identical bytes retain the first published metadata. `talus verify` reads complete files and checks SHA-256 digests and header bounds without decoding every tile.
-- Keep published archives immutable. Transfer whole directories or stage incoming sets in a separate directory before promotion. Remove stale `.import-*` directories only after confirming no writer is running.
-- Existing libraries and trip packs work as-is. If migrating an earlier checkout, rename any `FIELDLIBRARY_` environment variables to `TALUS_` and stop the older Compose project first.
-
-### Portable trip packs & rig-to-device transfer
-
-Package a regional PMTiles archive with an offline SQLite FTS5 + R-Tree place index (`search.sqlite`) and serve or resume it across devices:
-
-```sh
-# Serve an existing library and verified trip pack
-./talus serve -library reference-data/pilot/library \
-  -pack reference-data/pilot/leadville-trip
-
-# On another machine or container, fetch with automatic HTTP Range resume and SHA-256 verification
-./talus pack fetch -out leadville-trip http://RIG_IP:8090/trip-pack/manifest.json
-./talus pack verify leadville-trip
-./talus pack find leadville-trip 'Leadville'
-```
-
-See [Leadville trip pack and local search](docs/trip-pack.md) for the full Osmium POI extraction and `compose.pack.yaml` workflow.
-
----
-
-## Companion services & Leadville field pilot
-
-Set `TALUS_KIWIX_URL`, `TALUS_MARTIN_URL`, `TALUS_ROUTING_URL`, `TALUS_SEARCH_URL`, or `TALUS_ATLAS_URL` to browser-reachable HTTP(S) URLs to connect companion engines (such as [kiwix-serve](https://github.com/kiwix/kiwix-tools) for ZIM archives, [Martin](https://maplibre.org/martin/) for XYZ/TileJSON clients, or [Valhalla](https://github.com/valhalla/valhalla) for offline routing).
-
-- `/api/library` publishes installed archives and configured service links.
-- `/archives/{id}` serves raw PMTiles and GeoJSON with HTTP byte-range and conditional (`ETag`) support.
-- Import WGS84 `.geojson` `FeatureCollection` overlays with the same `./talus import` command for independent toggling over any vector or raster basemap.
-
-Follow the **[Leadville field pilot](docs/leadville-pilot.md)** and **[Leadville terrain & aerial recipe](docs/terrain.md)** to stand up a bounded Colorado corridor with Protomaps OSM, BLM ownership, USFS MVUM roads, USGS 3DEP hillshade, aerial orthoimagery, Martin, Kiwix, and Valhalla routing.
-
----
-
-## Local development & OpenAPI contract
-
-After installing workspace dependencies and importing a library, start the local developer loop:
+Start the local developer loop behind [Portless](https://www.npmjs.com/package/portless) at `http://talus.localhost:1355` (loopback-only, no root or `/etc/hosts` changes):
 
 ```sh
 bun run dev
 ```
 
-Turborepo builds the embedded map assets and Go binary before serving Talus behind Portless at `http://talus.localhost:1355` (loopback-only, no root/hosts-file changes; Portless prints worktree-scoped URLs automatically). Run `bun run test:dev` to execute the end-to-end Portless proxy and bundled asset smoke test.
-
-The server exposes `/health`, `/docs`, and `/openapi.json`. Export the identical OpenAPI 3.1 contract without starting a server:
+Run the full local verification suite (repo hygiene, `go vet`, `go test -race`, Bun/Turborepo/Portless build & proxy test, headless WAN-blocked browser check, Docker Compose config validation, iOS OpenAPI/pack contract verifier, and Android unit tests when SDK is configured):
 
 ```sh
-./talus openapi
+bun run check
 ```
+
+### 3. Deploy with hardened Docker Compose
+
+With the [Docker Compose v5.8.1 plugin](https://github.com/docker/compose/releases/tag/v5.8.1):
+
+```sh
+# Core read-only server (loopback :8090 by default)
+docker compose up -d --build
+
+# Leadville pilot stack (+ Kiwix :8091, Martin :8092, optional Valhalla :8093, and trip-pack route)
+TALUS_PACK_USER="$(id -u):$(id -g)" \
+  docker compose -f compose.yaml -f compose.pilot.yaml -f compose.pack.yaml --profile routing up -d --build
+```
+
+- Containers run read-only with `cap_drop: [ALL]` and `no-new-privileges:true`. Container UID `65532` requires read access to archives and traverse (`+x`) access to parent directories.
+- Set `TALUS_BIND` to a trusted LAN IP (or pass `-listen LAN_IP:8090` to `./talus serve`) and optionally pass `-mdns` / `TALUS_MDNS=true` to advertise `talus.local`.
+- Public library routes have no user accounts; keep Talus on a trusted cabin/vehicle LAN, Tailscale/WireGuard VPN, or behind an authenticated TLS proxy. See [SECURITY.md](SECURITY.md).
+
+### 4. Import archives, build trip packs, and stage collections
+
+```sh
+# Import and verify a PMTiles v3 or WGS84 GeoJSON archive
+./talus import -title 'Leadville basemap' \
+  -source https://protomaps.com \
+  -license ODbL-1.0 -attribution '© OpenStreetMap contributors' \
+  path/to/leadville.pmtiles
+./talus verify
+
+# Fetch and verify a portable trip pack (PMTiles + SQLite FTS5/R-Tree) on another device
+./talus pack fetch -out leadville-trip http://RIG_IP:8090/trip-pack/manifest.json
+./talus pack verify leadville-trip
+./talus pack find leadville-trip 'Leadville'
+
+# Stage, verify, activate, or roll back versioned collections
+./talus collection stage -library /srv/talus /mnt/inbox/leadville-2026-11
+./talus collection activate -library /srv/talus leadville@2026.11.29
+./talus collection rollback -library /srv/talus
+```
+
+Follow the **[Leadville field pilot](docs/leadville-pilot.md)**, **[terrain & aerial raster recipe](docs/terrain.md)**, and **[trip-pack guide](docs/trip-pack.md)** for full dataset preparation steps.
+
+### 5. Native Android & iOS clients
+
+- **Android (`apps/android/`)**: Build and run unit tests with `./gradlew :app:testDebugUnitTest :app:assembleDebug` (JDK 21+, Android SDK 37.1). See [`apps/android/README.md`](apps/android/README.md) for the reproducible headless KVM emulator Airplane-Mode runbook.
+- **iOS (`apps/ios/`)**: Verify OpenAPI 3.1 and pack contract parity on Linux or macOS with `bun apps/ios/scripts/verify-contracts.mjs`, and run `swift test` + XcodeGen Simulator/device builds on macOS Xcode 27.2 per [`apps/ios/README.md`](apps/ios/README.md).
+- **OpenAPI 3.1 contract**: Browse `/docs` and `/openapi.json` on any running instance, or export offline with `./talus openapi`.
 
 ---
 
-## Documentation & tracking
+## Project Status & Roadmap
 
-- **[Roadmap & live checklist](ROADMAP.md)** — canonical status across `FL-01`..`FL-11`, native apps, and hardware gates
-- **[Session handoff](docs/handoff.md)** — latest verified commits, test receipts, and local data paths
-- **[Product brief & offline trip acceptance test](docs/product.md)** — user workflow and Leadville field acceptance criteria
-- **[Appliance stack & monorepo blueprint](docs/stack.md)** — Go, Bun/Turbo/Portless, Swift 6.4, and Kotlin 2.4 baselines
-- **[Leadville pilot runbook](docs/leadville-pilot.md)** · **[Terrain & aerial rasters](docs/terrain.md)** · **[Trip packs & SQLite search](docs/trip-pack.md)**
-- **[Architecture](docs/architecture.md)** · **[Prioritized backlog](docs/backlog.md)** · **[Field hardware & vehicle guide](docs/field-deployment.md)**
-- **[Dataset catalog & sizing](docs/datasets.md)** · **[Upstream comparison](docs/upstream.md)**
-- **Implementation plans**: [001 Offline reference](docs/plans/001-offline-reference.md) · [002 Resumable trip transfer](docs/plans/002-resumable-trip-transfer.md) · [003 Complete Leadville field workflow](docs/plans/003-complete-leadville-field-workflow.md)
+Track verified commits, open hardware/field gates, and backlog items (`FL-01`..`FL-11`) in **[ROADMAP.md](ROADMAP.md)** (mirrored in [GitHub Issues](https://github.com/andrew-bierman/fieldlibrary/issues) and in-repo [`.beads/`](.beads/README.md) via `bd bootstrap --yes && bd list --all`).
+
+> **CI & Hardware Verification Note:** Every merged slice passes `bun run check` locally (`go test -race`, headless WAN-blocked Chromium, Compose v5.8.1 validation, iOS contract parity, and Android unit/emulator proofs). Hosted GitHub Actions (`.github/workflows/checks.yaml`) activates automatically when the repository is published; macOS Xcode 27.2 compilation and two-device / in-vehicle field trials are tracked openly in [ROADMAP.md](ROADMAP.md#8-benchmarks-release-and-field-gates).
+
+---
+
+## Documentation & Community
+
+- **Project & Governance**: [ROADMAP.md](ROADMAP.md) · [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [NOTICE](NOTICE)
+- **Product & Architecture**: [Product brief](docs/product.md) · [Appliance stack](docs/stack.md) · [Architecture](docs/architecture.md) · [Prioritized backlog](docs/backlog.md) · [Benchmarks (`FL-04`)](docs/benchmarks.md) · [Session handoff](docs/handoff.md)
+- **Field Guides & Recipes**: [Leadville pilot](docs/leadville-pilot.md) · [Terrain & orthoimagery](docs/terrain.md) · [Portable trip packs](docs/trip-pack.md) · [Field deployment & vehicles](docs/field-deployment.md) · [Dataset sizing](docs/datasets.md) · [Upstream comparison](docs/upstream.md)
+- **Native Clients**: [Talus for Android](apps/android/README.md) · [Talus for iOS](apps/ios/README.md)
 
 ## License
 
-Talus is licensed under [Apache-2.0](LICENSE). Bundled browser libraries retain their upstream licenses (see `licenses/`). Dataset rights and attributions travel with each archive (`manifest.json`); the Florence demo contains OpenStreetMap data under ODbL-1.0 from Protomaps, and agency overlays/rasters carry their respective USGS, USDA, BLM, and USFS terms.
+Talus is licensed under the [Apache License, Version 2.0](LICENSE). Bundled third-party notices are recorded in [NOTICE](NOTICE) and [`licenses/`](licenses/) (`MapLibre GL JS` and `PMTiles` under BSD-3-Clause). Geographic datasets are never committed to Git and retain their publisher licenses and attributions (`ODbL-1.0` for OpenStreetMap, public domain for USGS 3DEP, and respective USDA/USGS, BLM, and USFS terms) inside each archive's `manifest.json`.
