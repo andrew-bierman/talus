@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"talus/internal/places"
 )
 
 func createTestFlatLibrary(t *testing.T, title string, eastDeg int32) (string, entry, entry) {
@@ -393,6 +395,56 @@ func TestCollectionRejectsTraversalAndEscapingSymlink(t *testing.T) {
 	}
 }
 
+func TestCollectionStagingWriteFailureLeavesActiveIntact(t *testing.T) {
+	srcV1, basemapV1, _ := createTestFlatLibrary(t, "Disk Gate v1", -1061_000_000)
+	srcV2, _, _ := createTestFlatLibrary(t, "Disk Gate v2", -1060_000_000)
+
+	bundleV1 := filepath.Join(t.TempDir(), "v1")
+	bundleV2 := filepath.Join(t.TempDir(), "v2")
+	for _, item := range []struct{ src, ver, out string }{{srcV1, "1.0.0", bundleV1}, {srcV2, "2.0.0", bundleV2}} {
+		if _, err := buildCollectionFromLibrary(buildCollectionInput{
+			FromLibrary: item.src,
+			OutDir:      item.out,
+			ID:          "leadville",
+			Version:     item.ver,
+			Title:       "Disk Gate " + item.ver,
+			Vintage:     "2026-11-29",
+			Source:      "https://example.org/disk",
+			License:     "ODbL-1.0",
+			Attribution: "OSM",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fieldRoot := t.TempDir()
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if _, err := stageCollection(fieldRoot, stateDir, bundleV1, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := activateCollection(fieldRoot, stateDir, "leadville@1.0.0", "cli"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Make staging directory read-only to simulate write exhaustion / read-only remount mid-deployment.
+	stagingDir := filepath.Join(fieldRoot, "staging")
+	if err := os.Chmod(stagingDir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(stagingDir, 0755) })
+
+	if _, err := stageCollection(fieldRoot, stateDir, bundleV2, "cli"); err == nil {
+		t.Fatal("staging succeeded into read-only staging directory")
+	}
+
+	// Active collection must continue serving v1 across restart.
+	rec := httptest.NewRecorder()
+	handler(fieldRoot, "", nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/library", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), basemapV1.ID) {
+		t.Fatalf("active collection degraded after staging write failure: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func copyTreeForTest(src, dst string) error {
 	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -422,3 +474,33 @@ func copyTreeForTest(src, dst string) error {
 		return out.Close()
 	})
 }
+
+func BenchmarkLeadvillePackSearch(b *testing.B) {
+	ctx := context.Background()
+	dbPath := os.Getenv("TALUS_BENCH_SEARCH_DB")
+	query := os.Getenv("TALUS_BENCH_SEARCH_QUERY")
+	if query == "" {
+		query = "Leadville"
+	}
+	bbox := [4]float64{-106.55, 39.13, -106.14, 39.40}
+	if dbPath == "" {
+		tmp := b.TempDir()
+		pts := filepath.Join(tmp, "points.geojson")
+		payload := `{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[-106.2925,39.2508]},"properties":{"name":"Leadville","place":"town"}},{"type":"Feature","geometry":{"type":"Point","coordinates":[-106.3812,39.0825]},"properties":{"name":"Twin Lakes","natural":"water"}}]}`
+		if err := os.WriteFile(pts, []byte(payload), 0600); err != nil {
+			b.Fatal(err)
+		}
+		dbPath = filepath.Join(tmp, "search.sqlite")
+		if _, err := places.Build(ctx, pts, dbPath, [4]float64{-107, 39, -106, 40}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res, err := places.Find(ctx, dbPath, query, &bbox)
+		if err != nil || len(res) == 0 {
+			b.Fatalf("places.Find(%q) = %v, %v", query, res, err)
+		}
+	}
+}
+
