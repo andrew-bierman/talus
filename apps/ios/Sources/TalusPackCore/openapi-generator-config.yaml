@@ -1,0 +1,7 @@
+# Configuration for Apple's swift-openapi-generator plugin (TALUS_USE_SWIFT_OPENAPI_GENERATOR=1).
+# Regenerate Sources/TalusPackCore/openapi.json from the Go Huma contract via ./scripts/sync-openapi.sh.
+generate:
+  - types
+  - client
+accessModifier: package
+namingStrategy: idiomatic

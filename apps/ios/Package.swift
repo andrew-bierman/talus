@@ -1,0 +1,103 @@
+// swift-tools-version: 6.0
+import Foundation
+import PackageDescription
+
+let environment = ProcessInfo.processInfo.environment
+let enableMapLibre = environment["TALUS_IOS_MAPLIBRE"] == "1"
+let enableOpenAPIPlugin = environment["TALUS_USE_SWIFT_OPENAPI_GENERATOR"] == "1"
+
+var packageDependencies: [Package.Dependency] = []
+var coreDependencies: [Target.Dependency] = []
+var corePlugins: [Target.PluginUsage] = []
+var appDependencies: [Target.Dependency] = ["TalusPackCore"]
+var testDependencies: [Target.Dependency] = ["TalusPackCore"]
+
+#if os(Linux)
+let systemTargets: [Target] = [
+    .systemLibrary(
+        name: "CSQLite",
+        path: "Sources/CSQLite",
+        pkgConfig: "sqlite3",
+        providers: [
+            .apt(["libsqlite3-dev"]),
+        ]
+    ),
+]
+coreDependencies.append("CSQLite")
+testDependencies.append("CSQLite")
+#else
+let systemTargets: [Target] = []
+#endif
+
+if enableMapLibre {
+    packageDependencies.append(
+        .package(
+            url: "https://github.com/maplibre/maplibre-gl-native-distribution.git",
+            from: "6.8.0"
+        )
+    )
+    appDependencies.append(
+        .product(
+            name: "MapLibre",
+            package: "maplibre-gl-native-distribution",
+            condition: .when(platforms: [.iOS])
+        )
+    )
+}
+
+if enableOpenAPIPlugin {
+    packageDependencies.append(
+        .package(url: "https://github.com/apple/swift-openapi-generator.git", from: "1.6.0")
+    )
+    packageDependencies.append(
+        .package(url: "https://github.com/apple/swift-openapi-runtime.git", from: "1.7.0")
+    )
+    coreDependencies.append(
+        .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime")
+    )
+    corePlugins.append(
+        .plugin(name: "OpenAPIGenerator", package: "swift-openapi-generator")
+    )
+}
+
+let coreExcludes: [String] = enableOpenAPIPlugin
+    ? []
+    : ["openapi.json", "openapi-generator-config.yaml"]
+
+let package = Package(
+    name: "TalusIOS",
+    platforms: [
+        .iOS(.v18),
+        .macOS(.v15),
+    ],
+    products: [
+        .library(name: "TalusPackCore", targets: ["TalusPackCore"]),
+        .library(name: "TalusApp", targets: ["TalusApp"]),
+    ],
+    dependencies: packageDependencies,
+    targets: systemTargets + [
+        .target(
+            name: "TalusPackCore",
+            dependencies: coreDependencies,
+            exclude: coreExcludes,
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ],
+            plugins: corePlugins
+        ),
+        .target(
+            name: "TalusApp",
+            dependencies: appDependencies,
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+        .testTarget(
+            name: "TalusPackCoreTests",
+            dependencies: testDependencies,
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+    ]
+)

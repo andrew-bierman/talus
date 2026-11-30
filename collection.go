@@ -1,0 +1,1812 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	collectionManifestName = "collection.json"
+	maxCollectionManifest  = 256 << 10
+	stagingDirName         = "staging"
+	versionsDirName        = "versions"
+	activeLinkName         = "active"
+	previousLinkName       = "previous"
+	defaultStateDirName    = "state"
+	maxJobRecords          = 500
+)
+
+var (
+	collectionIDPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	collectionVerPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+	validArtifactRoles   = map[string]bool{
+		"basemap":   true,
+		"terrain":   true,
+		"imagery":   true,
+		"overlay":   true,
+		"manifest":  true,
+		"pack":      true,
+		"search":    true,
+		"routing":   true,
+		"reference": true,
+	}
+	validServiceNames = map[string]bool{
+		"KIWIX":   true,
+		"MARTIN":  true,
+		"ROUTING": true,
+		"SEARCH":  true,
+		"ATLAS":   true,
+	}
+)
+
+type CollectionArtifact struct {
+	ID       string `json:"id"`
+	Role     string `json:"role"`
+	Path     string `json:"path"`
+	Bytes    int64  `json:"bytes"`
+	SHA256   string `json:"sha256"`
+	Optional bool   `json:"optional,omitempty"`
+}
+
+type CollectionDependency struct {
+	Name         string `json:"name"`
+	Kind         string `json:"kind" enum:"artifact,service"`
+	Role         string `json:"role,omitempty"`
+	ArtifactPath string `json:"artifactPath,omitempty"`
+	SHA256       string `json:"sha256,omitempty"`
+	Service      string `json:"service,omitempty"`
+	Description  string `json:"description,omitempty"`
+}
+
+type CollectionManifest struct {
+	SchemaVersion int                    `json:"schemaVersion"`
+	ID            string                 `json:"id"`
+	Version       string                 `json:"version"`
+	Title         string                 `json:"title"`
+	Description   string                 `json:"description,omitempty"`
+	Bounds        [4]float64             `json:"bounds"`
+	Vintage       string                 `json:"vintage"`
+	Vintages      map[string]string      `json:"vintages,omitempty"`
+	Source        string                 `json:"source"`
+	License       string                 `json:"license"`
+	Attribution   string                 `json:"attribution"`
+	TotalBytes    int64                  `json:"totalBytes"`
+	Artifacts     []CollectionArtifact   `json:"artifacts"`
+	Dependencies  []CollectionDependency `json:"dependencies,omitempty"`
+}
+
+type MissingDependency struct {
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`
+	Role   string `json:"role,omitempty"`
+	Reason string `json:"reason"`
+	Impact string `json:"impact"`
+}
+
+type CollectionSummary struct {
+	Key                 string              `json:"key"`
+	ID                  string              `json:"id"`
+	Version             string              `json:"version"`
+	Title               string              `json:"title"`
+	State               string              `json:"state"`
+	Vintage             string              `json:"vintage"`
+	Bounds              [4]float64          `json:"bounds"`
+	TotalBytes          int64               `json:"totalBytes"`
+	InstalledBytes      int64               `json:"installedBytes"`
+	ArtifactCount       int                 `json:"artifactCount"`
+	UsableLayers        []string            `json:"usableLayers"`
+	MissingDependencies []MissingDependency `json:"missingDependencies"`
+}
+
+type CollectionInspection struct {
+	Key                 string              `json:"key"`
+	State               string              `json:"state"`
+	Verified            bool                `json:"verified"`
+	InstalledBytes      int64               `json:"installedBytes"`
+	UsableLayers        []string            `json:"usableLayers"`
+	MissingDependencies []MissingDependency `json:"missingDependencies"`
+	Manifest            CollectionManifest  `json:"manifest"`
+}
+
+type JobRecord struct {
+	ID             string `json:"id"`
+	Action         string `json:"action"`
+	Target         string `json:"target"`
+	Trigger        string `json:"trigger"`
+	Status         string `json:"status"`
+	StartedAt      string `json:"startedAt"`
+	FinishedAt     string `json:"finishedAt,omitempty"`
+	DurationMs     int64  `json:"durationMs"`
+	BytesProcessed int64  `json:"bytesProcessed,omitempty"`
+	Detail         string `json:"detail,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+func collectionKey(id, version string) string {
+	return id + "@" + version
+}
+
+func defaultLibraryRoot() string {
+	if v := strings.TrimSpace(os.Getenv("TALUS_DATA")); v != "" {
+		return v
+	}
+	return "./library"
+}
+
+func resolveStateDir(root, explicit string) string {
+	if v := strings.TrimSpace(explicit); v != "" {
+		return filepath.Clean(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("TALUS_STATE_DIR")); v != "" {
+		return filepath.Clean(v)
+	}
+	if strings.TrimSpace(root) == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(root), defaultStateDirName)
+}
+
+// resolveActiveLibrary returns the active collection directory if `active` is
+// present on root, or root itself when operating as a flat archive directory.
+func resolveActiveLibrary(root string) (string, error) {
+	cleanRoot := filepath.Clean(root)
+	linkPath := filepath.Join(cleanRoot, activeLinkName)
+	info, err := os.Lstat(linkPath)
+	if os.IsNotExist(err) {
+		return cleanRoot, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(linkPath)
+		if err != nil {
+			return "", err
+		}
+		if filepath.IsAbs(target) {
+			return "", errors.New("active collection symlink must be relative to library root")
+		}
+		resolved := filepath.Clean(filepath.Join(cleanRoot, target))
+		rel, err := filepath.Rel(cleanRoot, resolved)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", errors.New("active collection symlink escapes library root")
+		}
+		stat, err := os.Stat(resolved)
+		if err != nil || !stat.IsDir() {
+			return "", errors.New("active collection target is unavailable")
+		}
+		return resolved, nil
+	}
+	if info.IsDir() {
+		return linkPath, nil
+	}
+	return "", errors.New("active collection pointer must be a symlink or directory")
+}
+
+func configuredServicesFromEnv() map[string]string {
+	services := map[string]string{}
+	for name := range validServiceNames {
+		if value := strings.TrimSpace(os.Getenv("TALUS_" + name + "_URL")); value != "" && webURL(value) {
+			services[name] = value
+		}
+	}
+	return services
+}
+
+func runCollection(ctx context.Context, inheritedRoot string, args []string) error {
+	defaultRoot := inheritedRoot
+	if defaultRoot == "" || defaultRoot == "./library" {
+		defaultRoot = defaultLibraryRoot()
+	}
+	// Support optional -library/-state before the subcommand as well as after.
+	preRoot := defaultRoot
+	preState := ""
+	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
+		if args[0] == "-library" && len(args) >= 2 {
+			preRoot = args[1]
+			args = args[2:]
+			continue
+		}
+		if v, ok := strings.CutPrefix(args[0], "-library="); ok {
+			preRoot = v
+			args = args[1:]
+			continue
+		}
+		if args[0] == "-state" && len(args) >= 2 {
+			preState = args[1]
+			args = args[2:]
+			continue
+		}
+		if v, ok := strings.CutPrefix(args[0], "-state="); ok {
+			preState = v
+			args = args[1:]
+			continue
+		}
+		break
+	}
+	if len(args) == 0 {
+		return errors.New("usage: talus collection list|inspect|build|stage|sync|activate|rollback [options]")
+	}
+
+	sub := args[0]
+	flags := flag.NewFlagSet("collection "+sub, flag.ContinueOnError)
+	root := flags.String("library", preRoot, "library directory")
+	state := flags.String("state", preState, "operator state directory")
+
+	switch sub {
+	case "list":
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New("collection list takes no positional arguments")
+		}
+		items, err := listCollections(*root, configuredServicesFromEnv())
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(items)
+
+	case "inspect":
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() > 1 {
+			return errors.New("supply at most one collection ID, key, or directory")
+		}
+		target := "active"
+		if flags.NArg() == 1 {
+			target = flags.Arg(0)
+		}
+		report, err := inspectCollection(*root, target, configuredServicesFromEnv())
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(report)
+
+	case "build":
+		fromLib := flags.String("from-library", "", "source flat library directory")
+		packDir := flags.String("pack", "", "optional verified trip pack directory")
+		id := flags.String("id", "", "collection identifier")
+		version := flags.String("version", "", "collection version")
+		title := flags.String("title", "", "display title")
+		description := flags.String("description", "", "optional summary")
+		vintage := flags.String("vintage", "", "vintage identifier (e.g. 2026-11-29)")
+		source := flags.String("source", "", "HTTP(S) provenance URL")
+		license := flags.String("license", "", "license summary")
+		attribution := flags.String("attribution", "", "attribution summary")
+		requireServices := flags.String("services", "", "comma-separated service dependencies (e.g. ROUTING,KIWIX)")
+		out := flags.String("out", "", "output collection directory")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 || *fromLib == "" || *out == "" {
+			return errors.New("supply -from-library, -id, -version, -title, -vintage, -source, -license, -attribution, and -out")
+		}
+		var deps []CollectionDependency
+		for _, raw := range strings.Split(*requireServices, ",") {
+			svc := strings.ToUpper(strings.TrimSpace(raw))
+			if svc == "" {
+				continue
+			}
+			deps = append(deps, CollectionDependency{
+				Name:        strings.ToLower(svc),
+				Kind:        "service",
+				Role:        strings.ToLower(svc),
+				Service:     svc,
+				Description: svc + " service endpoint",
+			})
+		}
+		manifest, err := buildCollectionFromLibrary(buildCollectionInput{
+			FromLibrary:  *fromLib,
+			PackDir:      *packDir,
+			OutDir:       *out,
+			ID:           *id,
+			Version:      *version,
+			Title:        *title,
+			Description:  *description,
+			Vintage:      *vintage,
+			Source:       *source,
+			License:      *license,
+			Attribution:  *attribution,
+			Dependencies: deps,
+		})
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(manifest)
+
+	case "stage":
+		src := flags.String("src", "", "source collection directory")
+		activate := flags.Bool("activate", false, "immediately activate after staging passes verification")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		sourceDir := *src
+		if sourceDir == "" && flags.NArg() == 1 {
+			sourceDir = flags.Arg(0)
+		} else if flags.NArg() > 0 {
+			return errors.New("supply one source collection directory")
+		}
+		if sourceDir == "" {
+			return errors.New("supply one source collection directory")
+		}
+		stateDir := resolveStateDir(*root, *state)
+		summary, err := stageCollection(*root, stateDir, sourceDir, "cli")
+		if err != nil {
+			return err
+		}
+		if *activate {
+			summary, err = activateCollection(*root, stateDir, summary.Key, "cli")
+			if err != nil {
+				return err
+			}
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(summary)
+
+	case "sync":
+		method := flags.String("method", "auto", "transfer method: auto, rsync, or copy")
+		activate := flags.Bool("activate", false, "immediately activate after sync passes verification")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 1 {
+			return errors.New("supply one source collection directory")
+		}
+		stateDir := resolveStateDir(*root, *state)
+		summary, err := syncCollection(ctx, *root, stateDir, flags.Arg(0), *method, "cli")
+		if err != nil {
+			return err
+		}
+		if *activate {
+			summary, err = activateCollection(*root, stateDir, summary.Key, "cli")
+			if err != nil {
+				return err
+			}
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(summary)
+
+	case "activate":
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 1 {
+			return errors.New("supply collection ID or ID@version to activate")
+		}
+		stateDir := resolveStateDir(*root, *state)
+		summary, err := activateCollection(*root, stateDir, flags.Arg(0), "cli")
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(summary)
+
+	case "rollback":
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New("rollback takes no positional arguments")
+		}
+		stateDir := resolveStateDir(*root, *state)
+		summary, err := rollbackCollection(*root, stateDir, "cli")
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(summary)
+
+	default:
+		return fmt.Errorf("unknown collection command %q", sub)
+	}
+}
+
+func cleanRelPath(raw string) (string, error) {
+	if raw == "" || strings.Contains(raw, "\\") || strings.HasPrefix(raw, "/") {
+		return "", fmt.Errorf("invalid artifact path %q", raw)
+	}
+	cleaned := filepath.Clean(raw)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) || cleaned != raw {
+		return "", fmt.Errorf("invalid artifact path %q", raw)
+	}
+	if cleaned == collectionManifestName {
+		return "", errors.New("collection.json must not be listed as an artifact")
+	}
+	return cleaned, nil
+}
+
+func decodeCollectionManifest(r io.Reader) (CollectionManifest, error) {
+	var m CollectionManifest
+	data, err := io.ReadAll(io.LimitReader(r, maxCollectionManifest+1))
+	if err != nil {
+		return m, err
+	}
+	if len(data) > maxCollectionManifest {
+		return m, errors.New("collection manifest exceeds 256 KiB")
+	}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return m, fmt.Errorf("parse collection manifest: %w", err)
+	}
+	if err := validateCollectionManifest(m); err != nil {
+		return m, err
+	}
+	return m, nil
+}
+
+func validateCollectionManifest(m CollectionManifest) error {
+	if m.SchemaVersion != 1 {
+		return errors.New("collection schemaVersion must be 1")
+	}
+	if !collectionIDPattern.MatchString(m.ID) {
+		return fmt.Errorf("invalid collection id %q", m.ID)
+	}
+	if !collectionVerPattern.MatchString(m.Version) {
+		return fmt.Errorf("invalid collection version %q", m.Version)
+	}
+	if strings.TrimSpace(m.Title) == "" || strings.TrimSpace(m.Vintage) == "" ||
+		!webURL(m.Source) || strings.TrimSpace(m.License) == "" || strings.TrimSpace(m.Attribution) == "" {
+		return errors.New("collection title, vintage, HTTP(S) source, license, and attribution are required")
+	}
+	if m.Bounds[0] < -180 || m.Bounds[2] > 180 || m.Bounds[1] < -90 || m.Bounds[3] > 90 ||
+		m.Bounds[0] >= m.Bounds[2] || m.Bounds[1] >= m.Bounds[3] {
+		return errors.New("invalid collection WGS84 bounds")
+	}
+	if len(m.Artifacts) == 0 {
+		return errors.New("collection must declare at least one artifact")
+	}
+	seenPaths := make(map[string]bool, len(m.Artifacts))
+	var sumBytes int64
+	requiredCount := 0
+	for _, a := range m.Artifacts {
+		if strings.TrimSpace(a.ID) == "" {
+			return errors.New("artifact id is required")
+		}
+		if !validArtifactRoles[a.Role] {
+			return fmt.Errorf("unsupported artifact role %q", a.Role)
+		}
+		clean, err := cleanRelPath(a.Path)
+		if err != nil {
+			return err
+		}
+		if seenPaths[clean] {
+			return fmt.Errorf("duplicate artifact path %q", clean)
+		}
+		seenPaths[clean] = true
+		if a.Bytes <= 0 || !digest.MatchString(a.SHA256) {
+			return fmt.Errorf("invalid size or SHA-256 on artifact %q", a.Path)
+		}
+		sumBytes += a.Bytes
+		if !a.Optional {
+			requiredCount++
+		}
+	}
+	if requiredCount == 0 {
+		return errors.New("collection must include at least one required artifact")
+	}
+	if m.TotalBytes != sumBytes {
+		return fmt.Errorf("collection totalBytes (%d) does not match artifact sum (%d)", m.TotalBytes, sumBytes)
+	}
+	for _, dep := range m.Dependencies {
+		if strings.TrimSpace(dep.Name) == "" {
+			return errors.New("dependency name is required")
+		}
+		switch dep.Kind {
+		case "artifact":
+			if _, err := cleanRelPath(dep.ArtifactPath); err != nil {
+				return fmt.Errorf("dependency %q: %w", dep.Name, err)
+			}
+			if dep.SHA256 != "" && !digest.MatchString(dep.SHA256) {
+				return fmt.Errorf("dependency %q has invalid SHA-256", dep.Name)
+			}
+		case "service":
+			if !validServiceNames[dep.Service] {
+				return fmt.Errorf("dependency %q references unknown service %q", dep.Name, dep.Service)
+			}
+		default:
+			return fmt.Errorf("dependency %q has unsupported kind %q", dep.Name, dep.Kind)
+		}
+	}
+	return nil
+}
+
+func readCollectionManifest(dir string) (CollectionManifest, error) {
+	file, err := os.Open(filepath.Join(dir, collectionManifestName))
+	if err != nil {
+		return CollectionManifest{}, err
+	}
+	defer file.Close()
+	return decodeCollectionManifest(file)
+}
+
+func hashRegularFile(path string) (int64, string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return 0, "", err
+	}
+	if !info.Mode().IsRegular() {
+		return 0, "", fmt.Errorf("%s is not a regular file", path)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, "", err
+	}
+	defer file.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, file)
+	if err != nil {
+		return 0, "", err
+	}
+	return n, fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+// verifyCollectionDir validates collection.json, verifies every required (and
+// any present optional) artifact's exact size and SHA-256, and verifies all
+// archive directories exposed inside the collection.
+func verifyCollectionDir(dir string) (CollectionManifest, int64, error) {
+	manifest, err := readCollectionManifest(dir)
+	if err != nil {
+		return CollectionManifest{}, 0, err
+	}
+	var installedBytes int64
+	for _, art := range manifest.Artifacts {
+		full := filepath.Join(dir, art.Path)
+		info, statErr := os.Lstat(full)
+		if os.IsNotExist(statErr) {
+			if art.Optional {
+				continue
+			}
+			return manifest, 0, fmt.Errorf("required artifact missing: %s", art.Path)
+		}
+		if statErr != nil {
+			return manifest, 0, statErr
+		}
+		if !info.Mode().IsRegular() {
+			return manifest, 0, fmt.Errorf("artifact %s must be a regular file", art.Path)
+		}
+		size, sum, err := hashRegularFile(full)
+		if err != nil {
+			return manifest, 0, err
+		}
+		if size != art.Bytes || sum != art.SHA256 {
+			return manifest, 0, fmt.Errorf("checksum or size mismatch for %s", art.Path)
+		}
+		installedBytes += size
+	}
+
+	// Verify all standard <sha256>/ archive entries inside the collection so
+	// scan() and /archives/{id} never encounter an invalid archive manifest.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return manifest, 0, err
+	}
+	for _, entryDir := range entries {
+		if !entryDir.IsDir() || !digest.MatchString(entryDir.Name()) {
+			continue
+		}
+		item, err := readFlatEntry(dir, entryDir.Name())
+		if err != nil {
+			return manifest, 0, fmt.Errorf("archive %s: %w", entryDir.Name(), err)
+		}
+		if err := verifyFlatArchive(dir, item); err != nil {
+			return manifest, 0, fmt.Errorf("archive %s: %w", entryDir.Name(), err)
+		}
+	}
+	return manifest, installedBytes, nil
+}
+
+func readFlatEntry(dir, id string) (entry, error) {
+	var item entry
+	if !digest.MatchString(id) {
+		return item, errors.New("invalid archive ID")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, id, "manifest.json"))
+	if err != nil {
+		return item, err
+	}
+	if err := json.Unmarshal(data, &item); err != nil {
+		return item, err
+	}
+	if item.ID != id || item.SHA256 != id || (item.Format != "" && item.Format != "geojson") || item.Bytes <= 0 || !webURL(item.Source) ||
+		strings.TrimSpace(item.Title) == "" || strings.TrimSpace(item.Attribution) == "" || strings.TrimSpace(item.License) == "" {
+		return item, errors.New("invalid archive manifest")
+	}
+	return item, nil
+}
+
+func verifyFlatArchive(dir string, item entry) error {
+	file, err := os.Open(filepath.Join(dir, item.ID, item.filename()))
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	size, err := io.Copy(hash, file)
+	if err != nil {
+		return err
+	}
+	if fmt.Sprintf("%x", hash.Sum(nil)) != item.SHA256 || size != item.Bytes {
+		return errors.New("size or SHA-256 mismatch")
+	}
+	bounds, err := item.coverage(file)
+	if err != nil {
+		return err
+	}
+	if bounds != item.Bounds {
+		return errors.New("coverage differs from archive contents")
+	}
+	return nil
+}
+
+func evaluateCollectionStatus(dir, state string, manifest CollectionManifest, installedBytes int64, verified bool, services map[string]string) CollectionInspection {
+	missing := []MissingDependency{}
+	seenMissing := map[string]bool{}
+	addMissing := func(dep MissingDependency) {
+		key := dep.Kind + ":" + dep.Name + ":" + dep.Reason
+		if seenMissing[key] {
+			return
+		}
+		seenMissing[key] = true
+		missing = append(missing, dep)
+	}
+
+	for _, art := range manifest.Artifacts {
+		full := filepath.Join(dir, art.Path)
+		if _, err := os.Stat(full); os.IsNotExist(err) {
+			role := art.Role
+			addMissing(MissingDependency{
+				Name:   art.ID,
+				Kind:   "artifact",
+				Role:   role,
+				Reason: fmt.Sprintf("artifact %s is absent", art.Path),
+				Impact: fmt.Sprintf("%s capability is unavailable; installed map layers remain usable", role),
+			})
+		}
+	}
+
+	for _, dep := range manifest.Dependencies {
+		switch dep.Kind {
+		case "artifact":
+			full := filepath.Join(dir, dep.ArtifactPath)
+			info, err := os.Lstat(full)
+			if os.IsNotExist(err) {
+				role := dep.Role
+				if role == "" {
+					role = dep.Name
+				}
+				addMissing(MissingDependency{
+					Name:   dep.Name,
+					Kind:   "artifact",
+					Role:   dep.Role,
+					Reason: fmt.Sprintf("declared artifact %s is absent", dep.ArtifactPath),
+					Impact: fmt.Sprintf("%s capability is unavailable; installed map layers remain usable", role),
+				})
+				continue
+			}
+			if err != nil || !info.Mode().IsRegular() {
+				addMissing(MissingDependency{
+					Name:   dep.Name,
+					Kind:   "artifact",
+					Role:   dep.Role,
+					Reason: fmt.Sprintf("declared artifact %s is unreadable", dep.ArtifactPath),
+					Impact: "capability degraded; installed map layers remain usable",
+				})
+				continue
+			}
+			if dep.SHA256 != "" {
+				_, sum, hashErr := hashRegularFile(full)
+				if hashErr != nil || sum != dep.SHA256 {
+					addMissing(MissingDependency{
+						Name:   dep.Name,
+						Kind:   "artifact",
+						Role:   dep.Role,
+						Reason: fmt.Sprintf("declared artifact %s failed SHA-256 verification", dep.ArtifactPath),
+						Impact: "corrupt optional artifact ignored; installed map layers remain usable",
+					})
+				}
+			}
+		case "service":
+			if services == nil || strings.TrimSpace(services[dep.Service]) == "" {
+				role := dep.Role
+				if role == "" {
+					role = strings.ToLower(dep.Service)
+				}
+				addMissing(MissingDependency{
+					Name:   dep.Name,
+					Kind:   "service",
+					Role:   role,
+					Reason: fmt.Sprintf("service %s is not configured", dep.Service),
+					Impact: fmt.Sprintf("%s engine is unavailable; installed map layers remain usable", role),
+				})
+			}
+		}
+	}
+
+	usable := []string{}
+	if dirs, err := os.ReadDir(dir); err == nil {
+		for _, d := range dirs {
+			if !d.IsDir() || !digest.MatchString(d.Name()) {
+				continue
+			}
+			if item, err := readFlatEntry(dir, d.Name()); err == nil {
+				if info, statErr := os.Stat(filepath.Join(dir, item.ID, item.filename())); statErr == nil && info.Mode().IsRegular() && info.Size() == item.Bytes {
+					usable = append(usable, item.Title)
+				}
+			}
+		}
+	}
+	sort.Strings(usable)
+
+	return CollectionInspection{
+		Key:                 collectionKey(manifest.ID, manifest.Version),
+		State:               state,
+		Verified:            verified,
+		InstalledBytes:      installedBytes,
+		UsableLayers:        usable,
+		MissingDependencies: missing,
+		Manifest:            manifest,
+	}
+}
+
+func (ins CollectionInspection) summary() CollectionSummary {
+	return CollectionSummary{
+		Key:                 ins.Key,
+		ID:                  ins.Manifest.ID,
+		Version:             ins.Manifest.Version,
+		Title:               ins.Manifest.Title,
+		State:               ins.State,
+		Vintage:             ins.Manifest.Vintage,
+		Bounds:              ins.Manifest.Bounds,
+		TotalBytes:          ins.Manifest.TotalBytes,
+		InstalledBytes:      ins.InstalledBytes,
+		ArtifactCount:       len(ins.Manifest.Artifacts),
+		UsableLayers:        ins.UsableLayers,
+		MissingDependencies: ins.MissingDependencies,
+	}
+}
+
+type buildCollectionInput struct {
+	FromLibrary  string
+	PackDir      string
+	OutDir       string
+	ID           string
+	Version      string
+	Title        string
+	Description  string
+	Vintage      string
+	Source       string
+	License      string
+	Attribution  string
+	Vintages     map[string]string
+	Dependencies []CollectionDependency
+}
+
+func buildCollectionFromLibrary(in buildCollectionInput) (CollectionManifest, error) {
+	outDir := filepath.Clean(in.OutDir)
+	if _, err := os.Lstat(outDir); !os.IsNotExist(err) {
+		if err != nil {
+			return CollectionManifest{}, err
+		}
+		return CollectionManifest{}, errors.New("collection output directory already exists")
+	}
+	inv, err := scan(in.FromLibrary)
+	if err != nil {
+		return CollectionManifest{}, err
+	}
+	if len(inv.Unavailable) > 0 {
+		return CollectionManifest{}, fmt.Errorf("source library has unavailable archives: %v", inv.Unavailable)
+	}
+	if len(inv.Entries) == 0 {
+		return CollectionManifest{}, errors.New("source library has no verified archives")
+	}
+	srcRoot, err := resolveActiveLibrary(in.FromLibrary)
+	if err != nil {
+		return CollectionManifest{}, err
+	}
+
+	parent := filepath.Dir(outDir)
+	if err := os.MkdirAll(parent, 0755); err != nil {
+		return CollectionManifest{}, err
+	}
+	stage, err := os.MkdirTemp(parent, ".collection-build-")
+	if err != nil {
+		return CollectionManifest{}, err
+	}
+	defer os.RemoveAll(stage)
+
+	bounds := [4]float64{180, 90, -180, -90}
+	var artifacts []CollectionArtifact
+	var totalBytes int64
+	vintages := map[string]string{}
+	for k, v := range in.Vintages {
+		vintages[k] = v
+	}
+
+	for _, item := range inv.Entries {
+		if err := verifyFlatArchive(srcRoot, item); err != nil {
+			return CollectionManifest{}, fmt.Errorf("verify %s: %w", item.ID, err)
+		}
+		bounds[0] = min(bounds[0], item.Bounds[0])
+		bounds[1] = min(bounds[1], item.Bounds[1])
+		bounds[2] = max(bounds[2], item.Bounds[2])
+		bounds[3] = max(bounds[3], item.Bounds[3])
+
+		destEntryDir := filepath.Join(stage, item.ID)
+		if err := os.MkdirAll(destEntryDir, 0755); err != nil {
+			return CollectionManifest{}, err
+		}
+		role := "basemap"
+		if item.Format == "geojson" {
+			role = "overlay"
+		}
+		vintages[item.ID] = in.Vintage
+
+		for _, fileSpec := range []struct {
+			name string
+			role string
+			id   string
+		}{
+			{item.filename(), role, item.ID},
+			{"manifest.json", "manifest", item.ID + "-manifest"},
+		} {
+			relPath := filepath.ToSlash(filepath.Join(item.ID, fileSpec.name))
+			srcFile := filepath.Join(srcRoot, item.ID, fileSpec.name)
+			dstFile := filepath.Join(stage, relPath)
+			size, sum, err := copyAndSyncFile(srcFile, dstFile)
+			if err != nil {
+				return CollectionManifest{}, err
+			}
+			artifacts = append(artifacts, CollectionArtifact{
+				ID:     fileSpec.id,
+				Role:   fileSpec.role,
+				Path:   relPath,
+				Bytes:  size,
+				SHA256: sum,
+			})
+			totalBytes += size
+		}
+		if err := syncDirectory(destEntryDir); err != nil {
+			return CollectionManifest{}, err
+		}
+	}
+
+	if strings.TrimSpace(in.PackDir) != "" {
+		if err := verifyPack(in.PackDir); err != nil {
+			return CollectionManifest{}, fmt.Errorf("verify trip pack: %w", err)
+		}
+		packDest := filepath.Join(stage, "pack")
+		if err := os.MkdirAll(packDest, 0755); err != nil {
+			return CollectionManifest{}, err
+		}
+		for _, spec := range []struct {
+			name string
+			role string
+		}{
+			{packManifestName, "manifest"},
+			{packMap, "pack"},
+			{packSearch, "search"},
+		} {
+			relPath := filepath.ToSlash(filepath.Join("pack", spec.name))
+			size, sum, err := copyAndSyncFile(filepath.Join(in.PackDir, spec.name), filepath.Join(stage, relPath))
+			if err != nil {
+				return CollectionManifest{}, err
+			}
+			artifacts = append(artifacts, CollectionArtifact{
+				ID:     "pack-" + spec.name,
+				Role:   spec.role,
+				Path:   relPath,
+				Bytes:  size,
+				SHA256: sum,
+			})
+			totalBytes += size
+		}
+		if err := syncDirectory(packDest); err != nil {
+			return CollectionManifest{}, err
+		}
+	}
+
+	manifest := CollectionManifest{
+		SchemaVersion: 1,
+		ID:            in.ID,
+		Version:       in.Version,
+		Title:         in.Title,
+		Description:   in.Description,
+		Bounds:        bounds,
+		Vintage:       in.Vintage,
+		Vintages:      vintages,
+		Source:        in.Source,
+		License:       in.License,
+		Attribution:   in.Attribution,
+		TotalBytes:    totalBytes,
+		Artifacts:     artifacts,
+		Dependencies:  in.Dependencies,
+	}
+	if err := validateCollectionManifest(manifest); err != nil {
+		return CollectionManifest{}, err
+	}
+	if err := writeCollectionManifestFile(stage, manifest); err != nil {
+		return CollectionManifest{}, err
+	}
+	if err := os.Chmod(stage, 0755); err != nil {
+		return CollectionManifest{}, err
+	}
+	if err := syncDirectory(stage); err != nil {
+		return CollectionManifest{}, err
+	}
+	if err := os.Rename(stage, outDir); err != nil {
+		return CollectionManifest{}, err
+	}
+	return manifest, syncDirectory(parent)
+}
+
+func copyAndSyncFile(src, dst string) (int64, string, error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return 0, "", err
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return 0, "", err
+	}
+	if !info.Mode().IsRegular() {
+		return 0, "", fmt.Errorf("%s must be a regular file", src)
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+		return 0, "", err
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	if err != nil {
+		return 0, "", err
+	}
+	defer out.Close()
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(out, h), in)
+	if err != nil {
+		return 0, "", err
+	}
+	if err := out.Sync(); err != nil {
+		return 0, "", err
+	}
+	if err := out.Close(); err != nil {
+		return 0, "", err
+	}
+	return n, fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+func writeCollectionManifestFile(dir string, manifest CollectionManifest) error {
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	pending := filepath.Join(dir, ".collection.json.pending")
+	f, err := os.OpenFile(pending, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|unix.O_NOFOLLOW, 0644)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(pending)
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(pending, filepath.Join(dir, collectionManifestName)); err != nil {
+		return err
+	}
+	return syncDirectory(dir)
+}
+
+func stageCollection(root, stateDir, sourceDir, trigger string) (CollectionSummary, error) {
+	var summary CollectionSummary
+	manifestHint, _ := readCollectionManifest(sourceDir)
+	target := sourceDir
+	if manifestHint.ID != "" && manifestHint.Version != "" {
+		target = collectionKey(manifestHint.ID, manifestHint.Version)
+	}
+
+	err := runRecordedJob(stateDir, "stage", target, trigger, func() (int64, string, error) {
+		manifest, err := readCollectionManifest(sourceDir)
+		if err != nil {
+			return 0, "", err
+		}
+		key := collectionKey(manifest.ID, manifest.Version)
+		stagingRoot := filepath.Join(filepath.Clean(root), stagingDirName)
+		if err := os.MkdirAll(stagingRoot, 0755); err != nil {
+			return 0, "", err
+		}
+		workDir, err := os.MkdirTemp(stagingRoot, ".stage-"+key+"-")
+		if err != nil {
+			return 0, "", err
+		}
+		defer os.RemoveAll(workDir)
+
+		var copiedBytes int64
+		for _, art := range manifest.Artifacts {
+			srcPath := filepath.Join(sourceDir, art.Path)
+			_, statErr := os.Lstat(srcPath)
+			if os.IsNotExist(statErr) && art.Optional {
+				continue
+			}
+			if statErr != nil {
+				return 0, "", fmt.Errorf("artifact %s: %w", art.Path, statErr)
+			}
+			dstPath := filepath.Join(workDir, art.Path)
+			n, sum, err := copyAndSyncFile(srcPath, dstPath)
+			if err != nil {
+				return 0, "", fmt.Errorf("copy %s: %w", art.Path, err)
+			}
+			if n != art.Bytes || sum != art.SHA256 {
+				return 0, "", fmt.Errorf("checksum or size mismatch while staging %s", art.Path)
+			}
+			copiedBytes += n
+		}
+		// Copy any declared optional dependency artifacts that exist in sourceDir.
+		for _, dep := range manifest.Dependencies {
+			if dep.Kind != "artifact" || dep.ArtifactPath == "" {
+				continue
+			}
+			dstPath := filepath.Join(workDir, dep.ArtifactPath)
+			if _, err := os.Lstat(dstPath); err == nil {
+				continue
+			}
+			srcPath := filepath.Join(sourceDir, dep.ArtifactPath)
+			if _, err := os.Lstat(srcPath); os.IsNotExist(err) {
+				continue
+			}
+			n, sum, err := copyAndSyncFile(srcPath, dstPath)
+			if err != nil {
+				return 0, "", fmt.Errorf("copy dependency %s: %w", dep.ArtifactPath, err)
+			}
+			if dep.SHA256 != "" && sum != dep.SHA256 {
+				return 0, "", fmt.Errorf("dependency %s failed checksum", dep.ArtifactPath)
+			}
+			copiedBytes += n
+		}
+
+		if err := writeCollectionManifestFile(workDir, manifest); err != nil {
+			return 0, "", err
+		}
+		if _, installedBytes, err := verifyCollectionDir(workDir); err != nil {
+			return 0, "", err
+		} else {
+			if err := os.Chmod(workDir, 0755); err != nil {
+				return 0, "", err
+			}
+			dest := filepath.Join(stagingRoot, key)
+			_ = os.RemoveAll(dest)
+			if err := os.Rename(workDir, dest); err != nil {
+				return 0, "", err
+			}
+			if err := syncDirectory(stagingRoot); err != nil {
+				return 0, "", err
+			}
+			ins := evaluateCollectionStatus(dest, "staged", manifest, installedBytes, true, configuredServicesFromEnv())
+			summary = ins.summary()
+			return copiedBytes, fmt.Sprintf("staged %s (%d bytes verified)", key, installedBytes), nil
+		}
+	})
+	return summary, err
+}
+
+func syncCollection(ctx context.Context, root, stateDir, sourceDir, method, trigger string) (CollectionSummary, error) {
+	var summary CollectionSummary
+	manifestHint, _ := readCollectionManifest(sourceDir)
+	target := sourceDir
+	if manifestHint.ID != "" && manifestHint.Version != "" {
+		target = collectionKey(manifestHint.ID, manifestHint.Version)
+	}
+
+	err := runRecordedJob(stateDir, "sync", target, trigger, func() (int64, string, error) {
+		method = strings.ToLower(strings.TrimSpace(method))
+		if method == "" {
+			method = "auto"
+		}
+		if method != "auto" && method != "rsync" && method != "copy" {
+			return 0, "", fmt.Errorf("unsupported sync method %q (want auto, rsync, or copy)", method)
+		}
+		manifest, err := readCollectionManifest(sourceDir)
+		if err != nil {
+			return 0, "", err
+		}
+		key := collectionKey(manifest.ID, manifest.Version)
+		stagingRoot := filepath.Join(filepath.Clean(root), stagingDirName)
+		if err := os.MkdirAll(stagingRoot, 0755); err != nil {
+			return 0, "", err
+		}
+		partialDir := filepath.Join(stagingRoot, key+".partial")
+		if err := os.MkdirAll(partialDir, 0700); err != nil {
+			return 0, "", err
+		}
+		lockFile, err := os.OpenFile(partialDir, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+		if err != nil {
+			return 0, "", err
+		}
+		defer lockFile.Close()
+		if err := unix.Flock(int(lockFile.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			return 0, "", fmt.Errorf("lock partial collection %s: %w", key, err)
+		}
+
+		// Ensure partial workspace isn't mixing two incompatible manifests.
+		manifestBytes, err := json.Marshal(manifest)
+		if err != nil {
+			return 0, "", err
+		}
+		lockManifestPath := filepath.Join(partialDir, ".manifest.lock")
+		if existing, err := os.ReadFile(lockManifestPath); err == nil && !bytes.Equal(existing, manifestBytes) {
+			return 0, "", errors.New("partial sync workspace has a different collection manifest")
+		} else if os.IsNotExist(err) {
+			if err := os.WriteFile(lockManifestPath, manifestBytes, 0600); err != nil {
+				return 0, "", err
+			}
+		} else if err != nil {
+			return 0, "", err
+		}
+
+		usedMethod := method
+		if usedMethod == "auto" {
+			if _, lookErr := exec.LookPath("rsync"); lookErr == nil {
+				usedMethod = "rsync"
+			} else {
+				usedMethod = "copy"
+			}
+		}
+
+		var bytesCopied int64
+		if usedMethod == "rsync" {
+			rsyncPath, err := exec.LookPath("rsync")
+			if err != nil {
+				return 0, "", errors.New("rsync is not installed on PATH")
+			}
+			srcClean := filepath.Clean(sourceDir) + string(filepath.Separator)
+			dstClean := filepath.Clean(partialDir) + string(filepath.Separator)
+			cmd := exec.CommandContext(ctx, rsyncPath, "-a", "--partial", "--inplace", "--no-links", "--exclude=.manifest.lock", srcClean, dstClean)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				return 0, "", fmt.Errorf("rsync failed: %w (%s)", err, strings.TrimSpace(string(out)))
+			}
+			bytesCopied = manifest.TotalBytes
+		} else {
+			bytesCopied, err = resumableCopyCollection(ctx, sourceDir, partialDir, manifest)
+			if err != nil {
+				return 0, "", err
+			}
+		}
+
+		if err := writeCollectionManifestFile(partialDir, manifest); err != nil {
+			return 0, "", err
+		}
+		_, installedBytes, err := verifyCollectionDir(partialDir)
+		if err != nil {
+			return 0, "", err
+		}
+		_ = os.Remove(lockManifestPath)
+		if err := os.Chmod(partialDir, 0755); err != nil {
+			return 0, "", err
+		}
+		if err := syncDirectory(partialDir); err != nil {
+			return 0, "", err
+		}
+		dest := filepath.Join(stagingRoot, key)
+		_ = os.RemoveAll(dest)
+		if err := os.Rename(partialDir, dest); err != nil {
+			return 0, "", err
+		}
+		if err := syncDirectory(stagingRoot); err != nil {
+			return 0, "", err
+		}
+		ins := evaluateCollectionStatus(dest, "staged", manifest, installedBytes, true, configuredServicesFromEnv())
+		summary = ins.summary()
+		return bytesCopied, fmt.Sprintf("synced %s via %s (%d bytes verified)", key, usedMethod, installedBytes), nil
+	})
+	return summary, err
+}
+
+func resumableCopyCollection(ctx context.Context, sourceDir, partialDir string, manifest CollectionManifest) (int64, error) {
+	var transferred int64
+	for _, art := range manifest.Artifacts {
+		if err := ctx.Err(); err != nil {
+			return transferred, err
+		}
+		srcPath := filepath.Join(sourceDir, art.Path)
+		if _, err := os.Lstat(srcPath); os.IsNotExist(err) && art.Optional {
+			continue
+		}
+		dstPath := filepath.Join(partialDir, art.Path)
+		n, err := resumableCopyFile(srcPath, dstPath, art.Bytes, art.SHA256)
+		if err != nil {
+			return transferred, fmt.Errorf("%s: %w", art.Path, err)
+		}
+		transferred += n
+	}
+	for _, dep := range manifest.Dependencies {
+		if dep.Kind != "artifact" || dep.ArtifactPath == "" {
+			continue
+		}
+		srcPath := filepath.Join(sourceDir, dep.ArtifactPath)
+		info, err := os.Lstat(srcPath)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return transferred, err
+		}
+		dstPath := filepath.Join(partialDir, dep.ArtifactPath)
+		n, err := resumableCopyFile(srcPath, dstPath, info.Size(), dep.SHA256)
+		if err != nil {
+			return transferred, fmt.Errorf("%s: %w", dep.ArtifactPath, err)
+		}
+		transferred += n
+	}
+	return transferred, nil
+}
+
+func resumableCopyFile(srcPath, dstPath string, expectedBytes int64, expectedSHA256 string) (int64, error) {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return 0, err
+	}
+	defer src.Close()
+	srcInfo, err := src.Stat()
+	if err != nil {
+		return 0, err
+	}
+	if !srcInfo.Mode().IsRegular() {
+		return 0, errors.New("source must be a regular file")
+	}
+	if expectedBytes > 0 && srcInfo.Size() != expectedBytes {
+		return 0, fmt.Errorf("source size %d does not match expected %d", srcInfo.Size(), expectedBytes)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
+		return 0, err
+	}
+	dst, err := os.OpenFile(dstPath, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW, 0644)
+	if err != nil {
+		return 0, err
+	}
+	defer dst.Close()
+	dstInfo, err := dst.Stat()
+	if err != nil {
+		return 0, err
+	}
+	if !dstInfo.Mode().IsRegular() {
+		return 0, errors.New("partial destination must be a regular file")
+	}
+
+	offset := dstInfo.Size()
+	if offset == srcInfo.Size() && expectedSHA256 != "" {
+		if _, sum, err := hashRegularFile(dstPath); err == nil && sum == expectedSHA256 {
+			return 0, dst.Sync()
+		}
+		offset = 0
+	} else if offset > 0 && offset < srcInfo.Size() {
+		// Verify existing prefix matches source prefix before resuming from offset.
+		srcHash := sha256.New()
+		dstHash := sha256.New()
+		_, err1 := io.CopyN(srcHash, src, offset)
+		_, err2 := io.CopyN(dstHash, dst, offset)
+		if err1 != nil || err2 != nil || !bytes.Equal(srcHash.Sum(nil), dstHash.Sum(nil)) {
+			offset = 0
+		}
+	} else if offset > srcInfo.Size() {
+		offset = 0
+	}
+
+	if offset == 0 {
+		if err := dst.Truncate(0); err != nil {
+			return 0, err
+		}
+	}
+	if _, err := src.Seek(offset, io.SeekStart); err != nil {
+		return 0, err
+	}
+	if _, err := dst.Seek(offset, io.SeekStart); err != nil {
+		return 0, err
+	}
+	written, err := io.Copy(dst, src)
+	if err != nil {
+		return written, err
+	}
+	if err := dst.Sync(); err != nil {
+		return written, err
+	}
+	if err := syncDirectory(filepath.Dir(dstPath)); err != nil {
+		return written, err
+	}
+	return written, nil
+}
+
+func activateCollection(root, stateDir, selector, trigger string) (CollectionSummary, error) {
+	var summary CollectionSummary
+	selector = strings.TrimSpace(selector)
+	if selector == "" {
+		return summary, errors.New("collection identifier is required")
+	}
+
+	err := runRecordedJob(stateDir, "activate", selector, trigger, func() (int64, string, error) {
+		cleanRoot := filepath.Clean(root)
+		key, candidateDir, inStaging, err := resolveActivationCandidate(cleanRoot, selector)
+		if err != nil {
+			return 0, "", err
+		}
+
+		// Verify target collection completely before touching active or previous pointers.
+		manifest, installedBytes, err := verifyCollectionDir(candidateDir)
+		if err != nil {
+			return 0, "", fmt.Errorf("verify candidate %s: %w", key, err)
+		}
+
+		versionsRoot := filepath.Join(cleanRoot, versionsDirName)
+		if err := os.MkdirAll(versionsRoot, 0755); err != nil {
+			return 0, "", err
+		}
+		versionDir := filepath.Join(versionsRoot, key)
+		if inStaging {
+			if _, err := os.Lstat(versionDir); err == nil {
+				if err := os.RemoveAll(versionDir); err != nil {
+					return 0, "", err
+				}
+			}
+			if err := os.Rename(candidateDir, versionDir); err != nil {
+				return 0, "", err
+			}
+			if err := syncDirectory(versionsRoot); err != nil {
+				return 0, "", err
+			}
+			_ = syncDirectory(filepath.Join(cleanRoot, stagingDirName))
+		}
+
+		prevTarget, _ := readRelativeLinkTarget(cleanRoot, activeLinkName)
+		newRelTarget := filepath.Join(versionsDirName, key)
+		if prevTarget != "" && prevTarget != newRelTarget {
+			if err := atomicSymlink(cleanRoot, previousLinkName, prevTarget); err != nil {
+				return 0, "", fmt.Errorf("update previous pointer: %w", err)
+			}
+		}
+		if err := atomicSymlink(cleanRoot, activeLinkName, newRelTarget); err != nil {
+			return 0, "", fmt.Errorf("update active pointer: %w", err)
+		}
+
+		ins := evaluateCollectionStatus(versionDir, "active", manifest, installedBytes, true, configuredServicesFromEnv())
+		summary = ins.summary()
+		detail := fmt.Sprintf("activated %s", key)
+		if prevTarget != "" && prevTarget != newRelTarget {
+			detail += fmt.Sprintf(" (previous=%s)", filepath.Base(prevTarget))
+		}
+		return installedBytes, detail, nil
+	})
+	return summary, err
+}
+
+func rollbackCollection(root, stateDir, trigger string) (CollectionSummary, error) {
+	var summary CollectionSummary
+	err := runRecordedJob(stateDir, "rollback", "previous", trigger, func() (int64, string, error) {
+		cleanRoot := filepath.Clean(root)
+		prevTarget, err := readRelativeLinkTarget(cleanRoot, previousLinkName)
+		if err != nil || prevTarget == "" {
+			return 0, "", errors.New("no previous verified collection available for rollback")
+		}
+		prevAbs := filepath.Join(cleanRoot, prevTarget)
+		manifest, installedBytes, err := verifyCollectionDir(prevAbs)
+		if err != nil {
+			return 0, "", fmt.Errorf("previous collection failed verification: %w", err)
+		}
+
+		oldActiveTarget, _ := readRelativeLinkTarget(cleanRoot, activeLinkName)
+		if err := atomicSymlink(cleanRoot, activeLinkName, prevTarget); err != nil {
+			return 0, "", fmt.Errorf("restore active pointer: %w", err)
+		}
+		if oldActiveTarget != "" && oldActiveTarget != prevTarget {
+			oldAbs := filepath.Join(cleanRoot, oldActiveTarget)
+			if _, _, verifyErr := verifyCollectionDir(oldAbs); verifyErr == nil {
+				_ = atomicSymlink(cleanRoot, previousLinkName, oldActiveTarget)
+			}
+		}
+
+		key := collectionKey(manifest.ID, manifest.Version)
+		ins := evaluateCollectionStatus(prevAbs, "active", manifest, installedBytes, true, configuredServicesFromEnv())
+		summary = ins.summary()
+		return installedBytes, fmt.Sprintf("rolled back active collection to %s", key), nil
+	})
+	return summary, err
+}
+
+func resolveActivationCandidate(cleanRoot, selector string) (string, string, bool, error) {
+	if strings.Contains(selector, "/") || strings.Contains(selector, "\\") || selector == "." || selector == ".." {
+		return "", "", false, fmt.Errorf("invalid collection selector %q", selector)
+	}
+	stagingRoot := filepath.Join(cleanRoot, stagingDirName)
+	versionsRoot := filepath.Join(cleanRoot, versionsDirName)
+
+	// Exact key match (id@version) in staging first, then versions.
+	if strings.Contains(selector, "@") {
+		staged := filepath.Join(stagingRoot, selector)
+		if info, err := os.Stat(staged); err == nil && info.IsDir() {
+			return selector, staged, true, nil
+		}
+		installed := filepath.Join(versionsRoot, selector)
+		if info, err := os.Stat(installed); err == nil && info.IsDir() {
+			return selector, installed, false, nil
+		}
+		return "", "", false, fmt.Errorf("collection %q not found in staging or versions", selector)
+	}
+
+	// Prefix match by collection ID: prefer newest staged candidate, then installed version.
+	prefix := selector + "@"
+	if matches := matchCollectionDirs(stagingRoot, prefix); len(matches) > 0 {
+		chosen := matches[len(matches)-1]
+		return chosen, filepath.Join(stagingRoot, chosen), true, nil
+	}
+	if matches := matchCollectionDirs(versionsRoot, prefix); len(matches) > 0 {
+		chosen := matches[len(matches)-1]
+		return chosen, filepath.Join(versionsRoot, chosen), false, nil
+	}
+	return "", "", false, fmt.Errorf("collection %q not found in staging or versions", selector)
+}
+
+func matchCollectionDirs(parent, prefix string) []string {
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		name := e.Name()
+		if !e.IsDir() || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".partial") {
+			continue
+		}
+		if strings.HasPrefix(name, prefix) {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func readRelativeLinkTarget(cleanRoot, linkName string) (string, error) {
+	linkPath := filepath.Join(cleanRoot, linkName)
+	info, err := os.Lstat(linkPath)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return "", fmt.Errorf("%s is not a symlink", linkName)
+	}
+	target, err := os.Readlink(linkPath)
+	if err != nil {
+		return "", err
+	}
+	if filepath.IsAbs(target) {
+		return "", fmt.Errorf("%s symlink must be relative", linkName)
+	}
+	cleaned := filepath.Clean(target)
+	if cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("%s symlink escapes library root", linkName)
+	}
+	return cleaned, nil
+}
+
+func atomicSymlink(dir, name, target string) error {
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	var suffix [6]byte
+	_, _ = rand.Read(suffix[:])
+	tmp := filepath.Join(dir, fmt.Sprintf(".%s.tmp.%x", name, suffix))
+	if err := os.Symlink(target, tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return syncDirectory(dir)
+}
+
+func listCollections(root string, services map[string]string) ([]CollectionSummary, error) {
+	cleanRoot := filepath.Clean(root)
+	if _, err := os.Stat(cleanRoot); err != nil {
+		return nil, fmt.Errorf("read library: %w", err)
+	}
+	activeKey := ""
+	if target, err := readRelativeLinkTarget(cleanRoot, activeLinkName); err == nil {
+		activeKey = filepath.Base(target)
+	}
+	prevKey := ""
+	if target, err := readRelativeLinkTarget(cleanRoot, previousLinkName); err == nil {
+		prevKey = filepath.Base(target)
+	}
+
+	seen := map[string]CollectionSummary{}
+	collectFrom := func(parent, defaultState string) {
+		entries, err := os.ReadDir(parent)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if !e.IsDir() || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".partial") {
+				continue
+			}
+			dir := filepath.Join(parent, name)
+			manifest, err := readCollectionManifest(dir)
+			if err != nil {
+				continue
+			}
+			_, installedBytes, verifyErr := verifyCollectionDir(dir)
+			state := defaultState
+			if defaultState == "installed" {
+				if name == activeKey {
+					state = "active"
+				} else if name == prevKey {
+					state = "previous"
+				}
+			}
+			ins := evaluateCollectionStatus(dir, state, manifest, installedBytes, verifyErr == nil, services)
+			seen[ins.Key+":"+defaultState] = ins.summary()
+		}
+	}
+
+	collectFrom(filepath.Join(cleanRoot, versionsDirName), "installed")
+	collectFrom(filepath.Join(cleanRoot, stagingDirName), "staged")
+
+	result := make([]CollectionSummary, 0, len(seen))
+	for _, s := range seen {
+		result = append(result, s)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].Key != result[j].Key {
+			return result[i].Key < result[j].Key
+		}
+		return result[i].State < result[j].State
+	})
+	return result, nil
+}
+
+func inspectCollection(root, selector string, services map[string]string) (CollectionInspection, error) {
+	cleanRoot := filepath.Clean(root)
+	selector = strings.TrimSpace(selector)
+	if selector == "" || selector == "active" {
+		activeDir, err := resolveActiveLibrary(cleanRoot)
+		if err != nil {
+			return CollectionInspection{}, err
+		}
+		manifest, installedBytes, verifyErr := verifyCollectionDir(activeDir)
+		if verifyErr != nil {
+			if m, readErr := readCollectionManifest(activeDir); readErr == nil {
+				return evaluateCollectionStatus(activeDir, "active", m, 0, false, services), nil
+			}
+			return CollectionInspection{}, errors.New("no active collection is configured")
+		}
+		return evaluateCollectionStatus(activeDir, "active", manifest, installedBytes, true, services), nil
+	}
+
+	// Allow inspecting an explicit directory path on disk.
+	if info, err := os.Stat(selector); err == nil && info.IsDir() {
+		if _, statErr := os.Stat(filepath.Join(selector, collectionManifestName)); statErr == nil {
+			manifest, installedBytes, verifyErr := verifyCollectionDir(selector)
+			if verifyErr != nil {
+				m, readErr := readCollectionManifest(selector)
+				if readErr != nil {
+					return CollectionInspection{}, readErr
+				}
+				return evaluateCollectionStatus(selector, "external", m, 0, false, services), nil
+			}
+			return evaluateCollectionStatus(selector, "external", manifest, installedBytes, true, services), nil
+		}
+	}
+
+	activeTarget, _ := readRelativeLinkTarget(cleanRoot, activeLinkName)
+	prevTarget, _ := readRelativeLinkTarget(cleanRoot, previousLinkName)
+	key, dir, inStaging, err := resolveActivationCandidate(cleanRoot, selector)
+	if err != nil {
+		return CollectionInspection{}, err
+	}
+	state := "installed"
+	if inStaging {
+		state = "staged"
+	} else if filepath.Base(activeTarget) == key {
+		state = "active"
+	} else if filepath.Base(prevTarget) == key {
+		state = "previous"
+	}
+	manifest, installedBytes, verifyErr := verifyCollectionDir(dir)
+	if verifyErr != nil {
+		m, readErr := readCollectionManifest(dir)
+		if readErr != nil {
+			return CollectionInspection{}, readErr
+		}
+		return evaluateCollectionStatus(dir, state, m, 0, false, services), nil
+	}
+	return evaluateCollectionStatus(dir, state, manifest, installedBytes, true, services), nil
+}
+
+func verifyActiveCollectionIfPresent(root string) error {
+	cleanRoot := filepath.Clean(root)
+	if _, err := os.Lstat(filepath.Join(cleanRoot, activeLinkName)); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	activeDir, err := resolveActiveLibrary(cleanRoot)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(activeDir, collectionManifestName)); os.IsNotExist(err) {
+		return nil
+	}
+	_, _, err = verifyCollectionDir(activeDir)
+	return err
+}
+
+func newJobID(now time.Time) string {
+	var rnd [4]byte
+	_, _ = rand.Read(rnd[:])
+	return fmt.Sprintf("job-%s-%s", now.UTC().Format("20060102T150405.000Z"), hex.EncodeToString(rnd[:]))
+}
+
+func runRecordedJob(stateDir, action, target, trigger string, fn func() (int64, string, error)) error {
+	start := time.Now().UTC()
+	job := JobRecord{
+		ID:        newJobID(start),
+		Action:    action,
+		Target:    target,
+		Trigger:   trigger,
+		Status:    "running",
+		StartedAt: start.Format(time.RFC3339Nano),
+	}
+	if stateDir != "" {
+		if err := upsertJobRecord(stateDir, job); err != nil {
+			return fmt.Errorf("record job start: %w", err)
+		}
+	}
+	bytesProcessed, detail, runErr := fn()
+	finish := time.Now().UTC()
+	job.FinishedAt = finish.Format(time.RFC3339Nano)
+	job.DurationMs = max(int64(0), finish.Sub(start).Milliseconds())
+	job.BytesProcessed = bytesProcessed
+	job.Detail = detail
+	if runErr != nil {
+		job.Status = "failed"
+		job.Error = runErr.Error()
+	} else {
+		job.Status = "succeeded"
+	}
+	if stateDir != "" {
+		if ledgerErr := upsertJobRecord(stateDir, job); ledgerErr != nil && runErr == nil {
+			return fmt.Errorf("record job completion: %w", ledgerErr)
+		}
+	}
+	return runErr
+}
+
+func upsertJobRecord(stateDir string, record JobRecord) error {
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		return err
+	}
+	lockPath := filepath.Join(stateDir, "jobs.lock")
+	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
+		return err
+	}
+	defer unix.Flock(int(lock.Fd()), unix.LOCK_UN)
+
+	jobsPath := filepath.Join(stateDir, "jobs.json")
+	var records []JobRecord
+	if data, err := os.ReadFile(jobsPath); err == nil && len(bytes.TrimSpace(data)) > 0 {
+		if err := json.Unmarshal(data, &records); err != nil {
+			return fmt.Errorf("corrupt job ledger: %w", err)
+		}
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+
+	replaced := false
+	for i := range records {
+		if records[i].ID == record.ID {
+			records[i] = record
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		records = append(records, record)
+	}
+	if len(records) > maxJobRecords {
+		records = records[len(records)-maxJobRecords:]
+	}
+
+	payload, err := json.MarshalIndent(records, "", "  ")
+	if err != nil {
+		return err
+	}
+	payload = append(payload, '\n')
+	var suffix [4]byte
+	_, _ = rand.Read(suffix[:])
+	pending := filepath.Join(stateDir, fmt.Sprintf(".jobs.json.%x.tmp", suffix))
+	f, err := os.OpenFile(pending, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(pending)
+	if _, err := f.Write(payload); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(pending, jobsPath); err != nil {
+		return err
+	}
+	return syncDirectory(stateDir)
+}
+
+func readJobRecords(stateDir string) ([]JobRecord, error) {
+	if strings.TrimSpace(stateDir) == "" {
+		return []JobRecord{}, nil
+	}
+	jobsPath := filepath.Join(filepath.Clean(stateDir), "jobs.json")
+	data, err := os.ReadFile(jobsPath)
+	if os.IsNotExist(err) {
+		return []JobRecord{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return []JobRecord{}, nil
+	}
+	var records []JobRecord
+	if err := json.Unmarshal(data, &records); err != nil {
+		return nil, err
+	}
+	// Return newest first so operators see recent failures/activations immediately.
+	for i, j := 0, len(records)-1; i < j; i, j = i+1, j-1 {
+		records[i], records[j] = records[j], records[i]
+	}
+	return records, nil
+}

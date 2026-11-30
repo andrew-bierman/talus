@@ -26,6 +26,12 @@ import (
 
 type entry struct {
 	Format      string     `json:"format,omitempty"`
+	TileType    string     `json:"tileType,omitempty"`
+	Role        string     `json:"role,omitempty"`
+	Vintage     string     `json:"vintage,omitempty"`
+	AccessNote  string     `json:"accessNote,omitempty"`
+	MinZoom     int        `json:"minZoom,omitempty"`
+	MaxZoom     int        `json:"maxZoom,omitempty"`
 	ID          string     `json:"id"`
 	Title       string     `json:"title"`
 	Source      string     `json:"source"`
@@ -49,7 +55,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: talus import|verify|serve|openapi|pack [options]")
+		return errors.New("usage: talus import|verify|serve|openapi|pack|collection [options]")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	root := flags.String("library", "./library", "library directory")
@@ -59,6 +65,8 @@ func run(args []string) error {
 		source := flags.String("source", "", "origin URL")
 		attribution := flags.String("attribution", "", "data credit")
 		license := flags.String("license", "", "data license")
+		vintage := flags.String("vintage", "", "optional source date or vintage")
+		role := flags.String("role", "", "optional layer role (basemap, terrain, imagery, land-management, mvum, overlay)")
 		expected := flags.String("sha256", "", "optional expected SHA-256")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
@@ -66,7 +74,14 @@ func run(args []string) error {
 		if flags.NArg() != 1 {
 			return errors.New("supply one local PMTiles archive or .geojson overlay")
 		}
-		item, err := importArchive(*root, flags.Arg(0), entry{Title: *title, Source: *source, Attribution: *attribution, License: *license}, *expected)
+		item, err := importArchive(*root, flags.Arg(0), entry{
+			Title:       *title,
+			Source:      *source,
+			Attribution: *attribution,
+			License:     *license,
+			Vintage:     strings.TrimSpace(*vintage),
+			Role:        strings.TrimSpace(*role),
+		}, *expected)
 		if err == nil {
 			fmt.Printf("%s  %s (%d bytes)\n", item.ID, item.Title, item.Bytes)
 		}
@@ -81,6 +96,8 @@ func run(args []string) error {
 		return verify(*root)
 	case "pack":
 		return runPack(context.Background(), args[1:])
+	case "collection":
+		return runCollection(context.Background(), *root, args[1:])
 	case "openapi":
 		if len(args) != 1 {
 			return errors.New("openapi takes no arguments")
@@ -90,6 +107,8 @@ func run(args []string) error {
 		addr := flags.String("listen", "127.0.0.1:8090", "listen address")
 		web := flags.String("web", "", "override the bundled UI with a local directory")
 		pack := flags.String("pack", os.Getenv("TALUS_PACK"), "verified trip pack directory to share")
+		state := flags.String("state", os.Getenv("TALUS_STATE_DIR"), "state directory for operator job ledger")
+		mdns := flags.Bool("mdns", envMDNSEnabled(), "advertise talus.local over local mDNS")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -113,8 +132,19 @@ func run(args []string) error {
 				return fmt.Errorf("share trip pack: %w", err)
 			}
 			services["PACK"] = "/trip-pack/manifest.json"
+			if _, exists := services["SEARCH"]; !exists {
+				services["SEARCH"] = "/api/search"
+			}
 		}
-		webHandler := handler(*root, *web, services)
+		opts := defaultServeOptions(*root)
+		opts.ListenAddr = *addr
+		opts.StateDir = resolveStateDir(*root, *state)
+		opts.MDNSEnabled = *mdns
+		if *mdns {
+			opts.MDNSResponder = startMDNSAdvertiser(context.Background(), *addr, share != nil)
+			defer opts.MDNSResponder.Close()
+		}
+		webHandler := handlerWithOptions(*root, *web, services, opts, withPackShare(share))
 		if share != nil {
 			webHandler = share.wrap(webHandler)
 		}
@@ -134,6 +164,9 @@ func webURL(value string) bool {
 func importArchive(root, source string, item entry, expected string) (entry, error) {
 	if strings.TrimSpace(item.Title) == "" || !webURL(item.Source) || strings.TrimSpace(item.Attribution) == "" || strings.TrimSpace(item.License) == "" {
 		return item, errors.New("title, HTTP(S) source, attribution and license are required")
+	}
+	if !validRoles[item.Role] {
+		return item, errors.New("unsupported archive role")
 	}
 	if expected != "" && !digest.MatchString(expected) {
 		return item, errors.New("expected SHA-256 must be 64 lowercase hexadecimal digits")
@@ -187,6 +220,7 @@ func importArchive(root, source string, item entry, expected string) (entry, err
 	if err != nil {
 		return item, err
 	}
+	enrichEntryFromReader(output, item.Bytes, &item)
 	if err = output.Sync(); err != nil {
 		return item, err
 	}
@@ -269,14 +303,19 @@ func readEntry(root, id string) (entry, error) {
 	if !digest.MatchString(id) {
 		return item, errors.New("invalid archive ID")
 	}
-	data, err := os.ReadFile(filepath.Join(root, id, "manifest.json"))
+	activeRoot, err := resolveActiveLibrary(root)
+	if err != nil {
+		return item, err
+	}
+	data, err := os.ReadFile(filepath.Join(activeRoot, id, "manifest.json"))
 	if err != nil {
 		return item, err
 	}
 	if err = json.Unmarshal(data, &item); err != nil {
 		return item, err
 	}
-	if item.ID != id || item.SHA256 != id || (item.Format != "" && item.Format != "geojson") || item.Bytes <= 0 || !webURL(item.Source) ||
+	if item.ID != id || item.SHA256 != id || (item.Format != "" && item.Format != "geojson") ||
+		!validTileTypes[item.TileType] || !validRoles[item.Role] || item.Bytes <= 0 || !webURL(item.Source) ||
 		strings.TrimSpace(item.Title) == "" || strings.TrimSpace(item.Attribution) == "" || strings.TrimSpace(item.License) == "" {
 		return item, errors.New("invalid archive manifest")
 	}
@@ -291,7 +330,11 @@ type inventory struct {
 
 func scan(root string) (inventory, error) {
 	result := inventory{Entries: []entry{}, Unavailable: []string{}}
-	dirs, err := os.ReadDir(root)
+	activeRoot, err := resolveActiveLibrary(root)
+	if err != nil {
+		return result, fmt.Errorf("read library: %w", err)
+	}
+	dirs, err := os.ReadDir(activeRoot)
 	if err != nil {
 		return result, fmt.Errorf("read library: %w", err)
 	}
@@ -299,10 +342,12 @@ func scan(root string) (inventory, error) {
 		if !dir.IsDir() || !digest.MatchString(dir.Name()) {
 			continue
 		}
-		item, err := readEntry(root, dir.Name())
+		item, err := readEntry(activeRoot, dir.Name())
 		if err == nil {
-			info, statErr := os.Stat(filepath.Join(root, item.ID, item.filename()))
+			archivePath := filepath.Join(activeRoot, item.ID, item.filename())
+			info, statErr := os.Stat(archivePath)
 			if statErr == nil && info.Mode().IsRegular() && info.Size() == item.Bytes {
+				enrichEntryFile(archivePath, &item)
 				result.Entries = append(result.Entries, item)
 				continue
 			}
@@ -313,7 +358,11 @@ func scan(root string) (inventory, error) {
 }
 
 func verifyArchive(root string, item entry) error {
-	file, err := os.Open(filepath.Join(root, item.ID, item.filename()))
+	activeRoot, err := resolveActiveLibrary(root)
+	if err != nil {
+		return err
+	}
+	file, err := os.Open(filepath.Join(activeRoot, item.ID, item.filename()))
 	if err != nil {
 		return err
 	}
@@ -342,6 +391,9 @@ func verify(root string) error {
 		return err
 	}
 	var failed error
+	if err := verifyActiveCollectionIfPresent(root); err != nil {
+		failed = errors.Join(failed, fmt.Errorf("active collection: %w", err))
+	}
 	for _, id := range data.Unavailable {
 		failed = errors.Join(failed, fmt.Errorf("%s unavailable", id))
 	}
@@ -358,19 +410,28 @@ func verify(root string) error {
 	return failed
 }
 
-func handler(root, web string, services map[string]string) http.Handler {
+func handler(root, web string, services map[string]string, srvOpts ...serverOption) http.Handler {
+	return handlerWithOptions(root, web, services, defaultServeOptions(root), srvOpts...)
+}
+
+func handlerWithOptions(root, web string, services map[string]string, opts serveOptions, srvOpts ...serverOption) http.Handler {
 	mux := http.NewServeMux()
 	var assets fs.FS = os.DirFS(web)
 	if web == "" {
 		assets, _ = fs.Sub(bundledUI, "ui")
 	}
 	mux.HandleFunc("GET /archives/{id}", func(w http.ResponseWriter, r *http.Request) {
-		item, err := readEntry(root, r.PathValue("id"))
+		activeRoot, err := resolveActiveLibrary(root)
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
-		file, err := os.Open(filepath.Join(root, item.ID, item.filename()))
+		item, err := readEntry(activeRoot, r.PathValue("id"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		file, err := os.Open(filepath.Join(activeRoot, item.ID, item.filename()))
 		if err != nil {
 			http.NotFound(w, r)
 			return
@@ -403,7 +464,7 @@ func handler(root, web string, services map[string]string) http.Handler {
 	})
 	router := chi.NewRouter()
 	router.Use(middleware.GetHead)
-	registerAPI(router, root, services)
+	registerAPIWithOptions(router, root, services, opts, srvOpts...)
 	router.NotFound(mux.ServeHTTP)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
