@@ -3,6 +3,21 @@
 All notable changes to **Talus** are documented in this file.  
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- **Collapsible 4-tab field explorer & Night Cabin theme (`ui/`)**:
+  - Reorganized cabin and desktop explorer around four WAI-ARIA tabs (`Layers`, `Navigate`, `Field Notes`, `Rig`) with a collapsible full-bleed map drawer, responsive narrow-screen (`390x844`) layout, Daylight / Night Cabin low-glare theme toggle (`localStorage` persisted), and continuous opacity sliders for hillshade, orthoimagery, and GeoJSON overlays.
+- **Persistent WAL `user.sqlite` Field Notes store (`FL-11`)**:
+  - Added `userdata.go` (`modernc.org/sqlite` in WAL mode inside `-state` / `TALUS_STATE_DIR` / `TALUS_STATE`) and typed Huma v2 endpoints `GET/POST/DELETE /api/user/waypoints`, `/api/user/tracks` (strict GPX XML bounds/points validation up to 8 MiB), `/api/user/documents` + `/api/user/documents/{id}/download` (JSON base64 & `multipart/form-data` up to 16 MiB, `nosniff` + sanitized `Content-Disposition`, rejecting HTML/SVG/JS), and `/api/user/advisories` (dynamic UTC `expired` evaluation), isolated across collection stage/activate/rollback.
+- **Ed25519 manifest signing & verification (`FL-11`)**:
+  - Added `talus keygen -out <prefix>`, `talus pack sign -key` / `talus pack verify -pubkey`, and `talus collection sign -key` with `-pubkey` enforcement across `collection stage`, `sync`, and `inspect`.
+- **Preparation resource profiler, Planetiler evaluation & online backup drill (`FL-02` / `FL-11`)**:
+  - Added `bun run profile:prep` (`scripts/profile-prep.sh`) and [`docs/preparation.md`](docs/preparation.md) measuring per-stage `wait4` peak child RSS, scratch high-water footprint, bounded `-Xmx2g` corridor vs `-Xmx6g` state Planetiler recipes, and online `VACUUM INTO` + `restic`/`tar.gz` cold-restore proofs.
+- **Automated two-node WAN-blocked field acceptance simulation**:
+  - Added `bun run test:field-sim` (`scripts/field-acceptance.sh` + [`docs/field-acceptance-sim.md`](docs/field-acceptance-sim.md)) orchestrating Home Rig -> Field Rig `rsync` collection transfer, WAN-blocked headless Chromium 5-layer + FTS5 search + Valhalla routing + Kiwix ZIM delivery, mid-stream interrupted `Range` trip-pack resume, and corrupted + `SIGKILL` `v2` staging + cold restart recovery.
+
 ## [0.1.0] - 2026-11-29 — Leadville Offline Field Appliance Milestone
 
 ### Added

@@ -15,7 +15,7 @@ Talus is the appliance name (`./talus` CLI, `TALUS_` environment variables, `tal
 
 ## Web explorer architecture
 
-Bun (`bun.lock` only) manages workspace scripts and local asset bundling. The embedded zero-CDN MapLibre GL explorer (`ui/`) supports vector basemaps, 3DEP hillshade, aerial orthoimagery, BLM/MVUM GeoJSON overlays with vintages and legal-access notices, GPX 1.1 tracks/waypoints, geolocation, local trip-pack place search (`GET /api/search`), and local Valhalla routing (`POST /api/route`) (`2793816`). React and TypeScript remain an option if multi-screen corridor planning later warrants a richer client; see the [stack decision](stack.md#web-framework-decision).
+Bun (`bun.lock` only) manages workspace scripts and local asset bundling. The embedded zero-CDN MapLibre GL explorer (`ui/`) features a collapsible 4-tab cabin layout (`Layers`, `Navigate`, `Field Notes`, `Rig`), Daylight and low-glare Night Cabin themes, opacity sliders, vector basemaps, 3DEP hillshade, aerial orthoimagery, BLM/MVUM GeoJSON overlays with vintages and legal-access notices, GPX 1.1 tracks/waypoints, geolocation, persistent `user.sqlite` field notes/manuals/expiring advisories (`/api/user/*`), local trip-pack place search (`GET /api/search`), and local Valhalla routing (`POST /api/route`) (`2793816`, `3350954`, `743ba19`). React and TypeScript remain an option if multi-screen corridor planning later warrants a richer client; see the [stack decision](stack.md#web-framework-decision).
 
 ## Local development
 
@@ -41,6 +41,12 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
 5. **Native iOS Swift 6 Client & Contract Parity (`fa51664`, `bc0295b`, `aac6e9f`, synced in `6dbd946`, merged in `f8b53b1`)**:
    - Swift 6 strict-concurrency `TalusPackCore`, `#if canImport(SwiftUI)` `TalusApp` (`NWBrowser` `talus.local` Bonjour + manual URL fallback, MapLibre Native `UIViewRepresentable`), and `TalusPackCoreTests` in [`apps/ios/`](../apps/ios/README.md).
    - Verified on Linux via `apps/ios/scripts/sync-openapi.sh` and `bun apps/ios/scripts/verify-contracts.mjs` against live `talus openapi` and the Leadville fixture. Native Swift compilation (`swift test`) and iOS Simulator/device playback require a macOS workstation with **Xcode 27.2 (Swift 6.4.2)** per `apps/ios/README.md`.
+6. **`FL-02` Prep Profiler, `FL-11` Extensions, 4-Tab Cabin Explorer & Two-Node Field Simulation (`743ba19`, `9582bd8`, `cbd439a`, `3350954`, `cd497f3`, `e8a179e`, `5d10edd`)**:
+   - **WAL `user.sqlite` & `/api/user/*` (`743ba19`)**: Dedicated `modernc.org/sqlite` WAL store in state storage for waypoints, GPX tracks (up to 8 MiB), `nosniff` PDF/Markdown manuals (up to 16 MiB), and dynamically expiring UTC field advisories, isolated across collection stage/activate/rollback and snapshotted online via `VACUUM INTO`.
+   - **Ed25519 signed manifests (`9582bd8`)**: `talus keygen -out <prefix>`, `talus pack sign|verify -pubkey`, and `talus collection sign` + `-pubkey` verification across `stage`, `sync`, and `inspect`.
+   - **`FL-02` preparation profiler & Planetiler evaluation (`cbd439a`, [`docs/preparation.md`](preparation.md))**: `bun run profile:prep` (`scripts/profile-prep.sh`) capturing per-stage `wait4` peak child RSS (`57.3 MiB` / `517 ms` 5-layer + 133-place FTS5/R-Tree pack build; `58.8 MiB` / `2.16 s` signed collection stage; `13.22 MiB` online backup & `1.68 s` cold restore) alongside bounded `-Xmx2g` corridor vs `-Xmx6g` state Planetiler recipes.
+   - **Collapsible 4-tab explorer & Night Cabin theme (`3350954`, `cd497f3`)**: `Layers`, `Navigate`, `Field Notes`, and `Rig` tabs, Daylight / Night Cabin low-glare theme ([`docs/assets/explorer-daylight-tabs.png`](assets/explorer-daylight-tabs.png), [`docs/assets/explorer-night-cabin-notes.png`](assets/explorer-night-cabin-notes.png)), raster/overlay opacity sliders, and WAN-blocked headless Chrome coverage (`3 pass, 0 fail`).
+   - **Automated two-node WAN-blocked field acceptance simulation (`e8a179e`, `5d10edd`, [`docs/field-acceptance-sim.md`](field-acceptance-sim.md))**: `bun run test:field-sim` (`scripts/field-acceptance.sh`) verifying Home Rig -> Field Rig `rsync` transfer, WAN-blocked browser 5-layer + FTS5 search + Valhalla routing + Kiwix ZIM delivery (`0` WAN requests), mid-stream interrupted `Range` pack resume, and corrupted + `SIGKILL` `v2` staging + cold restart preserving `v1`.
 
 ## Remaining verification & field gates
 
@@ -49,5 +55,4 @@ Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field
 1. **Optional physical mini-PC / SBC power & thermal profiling (`FL-04`, `talus-04`)**: Wall-plug DC/AC watts and passive enclosure thermals when target 12V mini-PC or ARM64 SBC hardware is available (`scripts/fault-drill.sh` already covers local cgroup memory/CPU limits and crash/disconnect/exhaustion fault injection).
 2. **GitHub-hosted Actions CI (`talus-00`)**: Activates automatically when the repository is published (`bun run check` runs all local gates in the interim).
 3. **macOS Xcode 27.2 / iOS Simulator & device gate (`FL-10`, `talus-10b`, Issue #5)**: Native `swift test` and iOS airplane-mode trip-pack playback.
-4. **Preparation RAM/scratch & Planetiler evaluation (`FL-02`, `talus-02`, Issue #2)**: Peak resource capture during full vector tile generation.
-5. **Two-device WAN-disconnected Leadville field acceptance (`talus-12`, Issues #2 & #3)** and **parked vehicle Wi-Fi / CarPlay / Android Auto trials (`talus-10c`, Issue #5)**.
+4. **Physical two-host WAN-disconnected Leadville field acceptance (`talus-12`, Issues #2 & #3)** (single-host multi-process simulation verified via `bun run test:field-sim`) and **parked vehicle Wi-Fi / CarPlay / Android Auto trials (`talus-10c`, Issue #5)**.
