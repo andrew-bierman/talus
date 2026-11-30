@@ -31,3 +31,12 @@ a { color: #245d48; }
 .swatch { width: .75rem; height: .75rem; flex: 0 0 .75rem; border-radius: 50%; }
 .brand { display: inline-flex; align-items: center; gap: .5rem; }
 .brand img { flex-shrink: 0; }
+.field-tools { display: grid; gap: .65rem; }
+.field-tools p { margin: 0; font-size: .88rem; overflow-wrap: anywhere; }
+.field-tools p[data-error="true"] { color: #8c3827; }
+.field-tools input { max-width: 100%; }
+.field-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.field-actions:empty, .field-actions:not(:has(button:not([hidden]))) { display: none; }
+.field-actions button { min-height: 2.5rem; padding: .45rem .65rem; border: 1px solid #8caa96; border-radius: .4rem; color: #173529; background: #fffdf5; font: inherit; font-size: .85rem; cursor: pointer; }
+.field-actions button:hover { background: #e5eddf; }
+.field-actions button:disabled { opacity: .65; cursor: wait; }

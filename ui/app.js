@@ -8,6 +8,199 @@ let selected;
 let selectionVersion = 0;
 const overlays = [];
 const overlayColors = ["#26704e", "#b44931", "#6252a8", "#27638d"];
+const gpxFile = document.querySelector("#gpx-file");
+const gpxStatus = document.querySelector("#gpx-status");
+const gpxFocus = document.querySelector("#gpx-focus");
+const gpxClear = document.querySelector("#gpx-clear");
+const locate = document.querySelector("#locate");
+const locationStatus = document.querySelector("#location-status");
+const locationClear = document.querySelector("#location-clear");
+const fieldCoverage = document.querySelector("#field-coverage");
+let gpx;
+let position;
+let archiveBounds;
+let fileVersion = 0;
+let locationVersion = 0;
+
+function showFieldStatus(element, value, error = false) {
+  element.textContent = value;
+  element.hidden = !value;
+  element.dataset.error = error;
+}
+
+function featureCollection(features = []) {
+  return { type: "FeatureCollection", features };
+}
+
+function feature(type, coordinates) {
+  return { type: "Feature", geometry: { type, coordinates }, properties: {} };
+}
+
+function parseGPX(xml) {
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
+  const root = doc.documentElement;
+  const parserError = ["http://www.mozilla.org/newlayout/xml/parsererror.xml", "http://www.w3.org/1999/xhtml"]
+    .some(namespace => doc.getElementsByTagNameNS(namespace, "parsererror").length > 0);
+  if (doc.doctype || parserError || root?.localName !== "gpx" || ![
+    null, "http://www.topografix.com/GPX/1/0", "http://www.topografix.com/GPX/1/1",
+  ].includes(root.namespaceURI)) {
+    throw new Error("Choose a valid GPX document.");
+  }
+
+  const features = [];
+  const bounds = new maplibregl.LngLatBounds();
+  const children = (element, name) => Array.from(element.children).filter(
+    child => child.localName === name && child.namespaceURI === root.namespaceURI,
+  );
+  const coordinate = (element, name, limit) => {
+    const value = element.getAttribute(name)?.trim();
+    if (!value || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value) || Math.abs(Number(value)) > limit) {
+      throw new Error("The GPX contains an invalid coordinate.");
+    }
+    return Number(value);
+  };
+  const point = element => {
+    const coordinates = [coordinate(element, "lon", 180), coordinate(element, "lat", 90)];
+    bounds.extend(coordinates);
+    return coordinates;
+  };
+  const addPath = points => {
+    if (points.length === 0) return;
+    features.push(points.length === 1 ? feature("Point", points[0]) : feature("LineString", points));
+  };
+
+  for (const track of children(root, "trk")) {
+    for (const segment of children(track, "trkseg")) addPath(children(segment, "trkpt").map(point));
+  }
+  for (const route of children(root, "rte")) addPath(children(route, "rtept").map(point));
+  for (const waypoint of children(root, "wpt")) features.push(feature("Point", point(waypoint)));
+  if (!features.length) throw new Error("This GPX has no track, route or waypoint coordinates.");
+  return { data: featureCollection(features), bounds };
+}
+
+const fieldSources = {
+  "field-gpx": { type: "geojson", data: featureCollection() },
+  "field-location": { type: "geojson", data: featureCollection() },
+};
+const fieldLayers = [
+  { id: "gpx-outline", source: "field-gpx", type: "line", paint: { "line-width": 7, "line-color": "#fffdf5" } },
+  { id: "gpx-line", source: "field-gpx", type: "line", paint: { "line-width": 4, "line-color": "#792a70" } },
+  { id: "gpx-point", source: "field-gpx", type: "circle", paint: {
+    "circle-radius": 6, "circle-color": "#792a70", "circle-stroke-width": 2, "circle-stroke-color": "#fffdf5",
+  } },
+  { id: "location-point", source: "field-location", type: "circle", paint: {
+    "circle-radius": 8, "circle-color": "#135ea8", "circle-stroke-width": 3, "circle-stroke-color": "#fffdf5",
+  } },
+];
+
+function syncFieldSources() {
+  map?.getSource("field-gpx")?.setData(gpx?.data ?? featureCollection());
+  map?.getSource("field-location")?.setData(position ? featureCollection([feature("Point", position)]) : featureCollection());
+  const notices = [];
+  if (gpx && archiveBounds && (!archiveBounds.contains(gpx.bounds.getSouthWest()) ||
+    !archiveBounds.contains(gpx.bounds.getNorthEast()))) {
+    notices.push("Some GPX coordinates are outside the selected map’s bounds.");
+  }
+  if (position && archiveBounds && !archiveBounds.contains(position)) {
+    notices.push("Your location is outside the selected map’s bounds.");
+  }
+  showFieldStatus(fieldCoverage, notices.join(" "));
+}
+
+function fieldMap(action) {
+  if (!map) openEmptyMap();
+  const view = map;
+  if (!view) return;
+  const reveal = () => {
+    if (view !== map) return;
+    action(view);
+    view.getContainer().scrollIntoView({ block: "nearest" });
+  };
+  if (view.getSource("field-gpx")) reveal();
+  else view.once("style.load", reveal);
+}
+
+function focusGPX() {
+  if (gpx) fieldMap(view => {
+    if (gpx) view.fitBounds(gpx.bounds, { padding: 36, maxZoom: 15, duration: 0 });
+  });
+}
+
+gpxFile.addEventListener("change", async () => {
+  const file = gpxFile.files[0];
+  if (!file) return;
+  const version = ++fileVersion;
+  gpxFile.value = "";
+  showFieldStatus(gpxStatus, "Reading GPX…");
+  try {
+    if (file.size > 20 * 1024 * 1024) throw new Error("Choose a GPX file up to 20 MiB.");
+    const xml = await file.text();
+    if (version !== fileVersion) return;
+    gpx = parseGPX(xml);
+    gpxFocus.hidden = false;
+    gpxClear.hidden = false;
+    showFieldStatus(gpxStatus, file.name);
+    syncFieldSources();
+    focusGPX();
+  } catch (error) {
+    if (version === fileVersion) {
+      const retained = gpx ? " The previous GPX is still displayed." : "";
+      showFieldStatus(gpxStatus, error.message + retained, true);
+    }
+  }
+});
+
+gpxFocus.addEventListener("click", focusGPX);
+gpxClear.addEventListener("click", () => {
+  fileVersion++;
+  gpx = undefined;
+  gpxFocus.hidden = true;
+  gpxClear.hidden = true;
+  showFieldStatus(gpxStatus, "");
+  syncFieldSources();
+});
+
+locate.addEventListener("click", () => {
+  if (!window.isSecureContext || !navigator.geolocation) {
+    showFieldStatus(locationStatus, "Location requires browser support and a secure address (HTTPS or localhost).", true);
+    return;
+  }
+  const version = ++locationVersion;
+  locate.disabled = true;
+  locationClear.hidden = false;
+  locationClear.textContent = position ? "Clear location" : "Cancel";
+  showFieldStatus(locationStatus, "Finding your location…");
+  navigator.geolocation.getCurrentPosition(({ coords }) => {
+    if (version !== locationVersion) return;
+    locate.disabled = false;
+    position = [coords.longitude, coords.latitude];
+    locationClear.textContent = "Clear location";
+    showFieldStatus(locationStatus, `Estimated accuracy ±${Math.ceil(coords.accuracy)} m`);
+    syncFieldSources();
+    fieldMap(view => {
+      if (position) view.jumpTo({ center: position, zoom: Math.max(view.getZoom(), 13) });
+    });
+  }, error => {
+    if (version !== locationVersion) return;
+    locate.disabled = false;
+    locationClear.hidden = !position;
+    const details = {
+      1: "Location permission was denied.",
+      2: "The device could not determine its location.",
+      3: "Finding your location timed out. Try again.",
+    };
+    showFieldStatus(locationStatus, details[error.code] ?? "Could not find your location.", true);
+  }, { enableHighAccuracy: true, timeout: 10000 });
+});
+
+locationClear.addEventListener("click", () => {
+  locationVersion++;
+  locate.disabled = false;
+  position = undefined;
+  locationClear.hidden = true;
+  showFieldStatus(locationStatus, "");
+  syncFieldSources();
+});
 
 function showMessage(value) {
   message.textContent = value;
@@ -96,6 +289,46 @@ function addOverlay(item) {
   });
 }
 
+function mountMap(sources, layers, options = {}) {
+  const overlay = overlayStyle();
+  map?.remove();
+  map = undefined;
+  const view = new maplibregl.Map({
+    container: "map",
+    attributionControl: false,
+    ...options,
+    style: {
+      version: 8,
+      sources: { ...sources, ...overlay.sources, ...fieldSources },
+      layers: [
+        { id: "ground", type: "background", paint: { "background-color": "#ebe8d5" } },
+        ...layers, ...overlay.layers, ...fieldLayers,
+      ],
+    },
+  });
+  map = view;
+  view.addControl(new maplibregl.NavigationControl());
+  view.once("style.load", () => {
+    if (view !== map) return;
+    for (const { checkbox } of overlays) checkbox.dispatchEvent(new Event("change"));
+    syncFieldSources();
+  });
+  view.on("error", event => {
+    if (view === map) showMessage(event.error?.message ?? "Could not render the map.");
+  });
+  return view;
+}
+
+function openEmptyMap() {
+  try {
+    archiveBounds = undefined;
+    mountMap({}, []);
+    if (!selected) showMessage("");
+  } catch (error) {
+    showMessage(error.message);
+  }
+}
+
 async function openMap(item, button) {
   const version = ++selectionVersion;
   if (selected) selected.setAttribute("aria-pressed", "false");
@@ -117,31 +350,20 @@ async function openMap(item, button) {
     if (layers.length === 0) throw new Error("This vector archive has no layer metadata.");
     if (selectionVersion !== version) return;
 
-    const overlay = overlayStyle();
-    const view = new maplibregl.Map({
-      container: "map",
+    archiveBounds = new maplibregl.LngLatBounds(item.bounds);
+    const view = mountMap({
+      archive: { type: vector ? "vector" : "raster", url: "pmtiles://" + archiveURL },
+    }, layers, {
       bounds: item.bounds,
       fitBoundsOptions: { padding: 28, maxZoom: header.maxZoom },
-      attributionControl: false,
-      style: {
-        version: 8,
-        sources: { archive: { type: vector ? "vector" : "raster", url: "pmtiles://" + archiveURL }, ...overlay.sources },
-        layers: [{ id: "ground", type: "background", paint: { "background-color": "#ebe8d5" } }, ...layers, ...overlay.layers],
-      },
     });
-    map = view;
-    map.addControl(new maplibregl.NavigationControl());
-    map.once("load", () => {
+    view.once("load", () => {
       if (map !== view) return;
       if (!view.getSource("archive")) return;
-      for (const { checkbox } of overlays) checkbox.dispatchEvent(new Event("change"));
       showMessage("");
       credit.textContent = item.attribution;
       credit.href = item.source;
       credit.hidden = false;
-    });
-    map.on("error", event => {
-      if (map === view) showMessage(event.error?.message ?? "Could not render the map.");
     });
   } catch (error) {
     if (selectionVersion === version) showMessage(error.message);

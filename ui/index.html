@@ -18,6 +18,24 @@
       <p id="empty" hidden>Import a PMTiles archive to start exploring.</p>
       <ul id="archives"></ul>
       <p id="unavailable" hidden></p>
+      <section aria-labelledby="field-heading">
+        <h2 id="field-heading">Track and location</h2>
+        <div class="field-tools">
+          <label for="gpx-file">Open a GPX file</label>
+          <input id="gpx-file" type="file" accept=".gpx,application/gpx+xml">
+          <p id="gpx-status" role="status" hidden></p>
+          <div class="field-actions">
+            <button id="gpx-focus" type="button" hidden>Show GPX</button>
+            <button id="gpx-clear" type="button" hidden>Clear GPX</button>
+          </div>
+          <div class="field-actions">
+            <button id="locate" type="button">Find my location</button>
+            <button id="location-clear" type="button" hidden>Clear location</button>
+          </div>
+          <p id="location-status" role="status" hidden></p>
+          <p id="field-coverage" role="status" hidden></p>
+        </div>
+      </section>
       <section id="overlays" hidden>
         <h2>Map overlays</h2>
         <ul id="overlay-list"></ul>
