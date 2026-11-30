@@ -156,7 +156,7 @@ Follow the **[Leadville field pilot](docs/leadville-pilot.md)**, **[terrain & ae
 
 ## Project Status & Roadmap
 
-Track verified commits, open hardware/field gates, and backlog items (`FL-01`..`FL-11`) in **[ROADMAP.md](ROADMAP.md)** (mirrored in [GitHub Issues](https://github.com/andrew-bierman/fieldlibrary/issues) and in-repo [`.beads/`](.beads/README.md) via `bd bootstrap --yes && bd list --all`).
+Track verified commits, open hardware/field gates, and backlog items (`FL-01`..`FL-11`) in **[ROADMAP.md](ROADMAP.md)** (mirrored in [GitHub Issues](https://github.com/andrew-bierman/talus/issues) and in-repo [`.beads/`](.beads/README.md) via `bd bootstrap --yes && bd list --all`).
 
 > **CI & Hardware Verification Note:** Every merged slice passes `bun run check` locally (`go test -race`, headless WAN-blocked Chromium, Compose v5.8.1 validation, iOS contract parity, and Android unit/emulator proofs). Hosted GitHub Actions (`.github/workflows/checks.yaml`) activates automatically when the repository is published; macOS Xcode 27.2 compilation and two-device / in-vehicle field trials are tracked openly in [ROADMAP.md](ROADMAP.md#8-benchmarks-release-and-field-gates).
 

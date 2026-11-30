@@ -1,6 +1,6 @@
 # Talus Beads Tracker (`.beads/`)
 
-Talus tracks agent-friendly dependency state in `.beads/` alongside the checkbox source of truth in [`../ROADMAP.md`](../ROADMAP.md) and GitHub Issues (`andrew-bierman/fieldlibrary` [#1](https://github.com/andrew-bierman/fieldlibrary/issues/1), [#2](https://github.com/andrew-bierman/fieldlibrary/issues/2), [#3](https://github.com/andrew-bierman/fieldlibrary/issues/3), [#5](https://github.com/andrew-bierman/fieldlibrary/issues/5)).
+Talus tracks agent-friendly dependency state in `.beads/` alongside the checkbox source of truth in [`../ROADMAP.md`](../ROADMAP.md) and GitHub Issues (`andrew-bierman/talus` [#1](https://github.com/andrew-bierman/talus/issues/1), [#2](https://github.com/andrew-bierman/talus/issues/2), [#3](https://github.com/andrew-bierman/talus/issues/3), [#5](https://github.com/andrew-bierman/talus/issues/5)).
 
 Binary Dolt storage (`embeddeddolt/`) is gitignored so binary artifacts never enter Git. The exported issue graph lives in `.beads/issues.jsonl` and hydrates cleanly on any fresh clone or worktree.
 

@@ -4,7 +4,7 @@ Keep this file current as slices land. The [product brief](product.md), [stack b
 
 ## Working conventions
 
-- **Default branch**: `main` (Leadville full-workflow milestone merged in `da72a1e` via [PR #4](https://github.com/andrew-bierman/fieldlibrary/pull/4)).
+- **Default branch**: `main` (Leadville full-workflow milestone merged in `da72a1e` via [PR #4](https://github.com/andrew-bierman/talus/pull/4)).
 - **Commits & tests**: Use small, imperative gitmoji commit subjects and add focused behavior-level regression tests (with scratch-copy mutation proofs for critical invariants) per [`AGENTS.md`](../AGENTS.md) and [`CONTRIBUTING.md`](../CONTRIBUTING.md).
 - **Local CI runner**: Run `bun run check` to execute Go race/vet, Bun/Turborepo/Portless, headless WAN-blocked Chromium, Docker Compose config, iOS OpenAPI/pack contract parity, Android unit tests, and repository hygiene checks locally. Hosted GitHub Actions (`.github/workflows/checks.yaml`) activates automatically when the repository is published.
 - **Headless isolation & clean tree**: Keep browser and emulator test harnesses headless (`-no-window`, `DISPLAY`/`WAYLAND_DISPLAY` unset) with external network requests blocked. Never commit acquired datasets, container volumes, compiled binaries, APKs, or `.local-tmp/` artifacts.
@@ -23,7 +23,7 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
 
 ## Verified Leadville milestone (`main` `da72a1e`)
 
-[`ROADMAP.md`](../ROADMAP.md) tracks live status across `FL-01`..`FL-11`, paired with in-repo Beads state in [`.beads/`](../.beads/README.md) (`bd bootstrap --yes && bd list --all`) and GitHub Issues ([#1](https://github.com/andrew-bierman/fieldlibrary/issues/1), [#2](https://github.com/andrew-bierman/fieldlibrary/issues/2), [#3](https://github.com/andrew-bierman/fieldlibrary/issues/3), [#5](https://github.com/andrew-bierman/fieldlibrary/issues/5)).
+[`ROADMAP.md`](../ROADMAP.md) tracks live status across `FL-01`..`FL-11`, paired with in-repo Beads state in [`.beads/`](../.beads/README.md) (`bd bootstrap --yes && bd list --all`) and GitHub Issues ([#1](https://github.com/andrew-bierman/talus/issues/1), [#2](https://github.com/andrew-bierman/talus/issues/2), [#3](https://github.com/andrew-bierman/talus/issues/3), [#5](https://github.com/andrew-bierman/talus/issues/5)).
 
 1. **Branding, `ROADMAP.md` & Beads (`eed09b6`, `be8aebb`, `a94715b`)**: Minimalist alpine contour icon (`ui/talus.svg`), architecture documentation, `ROADMAP.md`, and git-tracked `.beads/issues.jsonl`.
 2. **Capabilities, Search, Routing & Field Explorer UI (`3e33af1`, `2793816`, merged in `d340965`)**:
