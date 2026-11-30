@@ -1,6 +1,6 @@
 # Complete the Leadville field workflow
 
-Use the product brief and backlog as acceptance criteria. Work on the existing PR branch while the pilot's hosted check is unavailable. Verify locally, publish independently useful changes, and merge reviewed PRs when checks allow.
+Use the product brief and backlog as acceptance criteria. Verify every slice locally (`bun run check`), publish independently useful changes, and merge reviewed PRs when checks pass.
 
 ## Work and acceptance evidence
 

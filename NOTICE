@@ -1,0 +1,63 @@
+Talus
+Copyright 2026 Talus Contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+================================================================================
+Bundled Browser & Go Runtime Components
+================================================================================
+
+When built with `bun run build`, the `talus` binary embeds browser assets
+prepared from `packages/web-assets`:
+
+- MapLibre GL JS (BSD-3-Clause) — Copyright (c) 2023 MapLibre contributors,
+  with portions from Mapbox GL JS v1.13 (BSD-3-Clause), glfx.js (MIT), and
+  d3-color (BSD-3-Clause). Full text: licenses/MapLibre-GL-JS.txt
+- PMTiles JavaScript library (BSD-3-Clause) — Copyright 2021 Protomaps LLC.
+  The PMTiles v3 specification is public domain / CC0. Full text: licenses/PMTiles.txt
+
+Direct Go module dependencies (declared in go.mod):
+- github.com/danielgtaylor/huma/v2 (MIT)
+- github.com/go-chi/chi/v5 (MIT)
+- modernc.org/sqlite (BSD-3-Clause)
+
+Native client dependencies (`apps/android` and `apps/ios`, fetched at build time):
+- MapLibre Native for Android and iOS (BSD-2-Clause)
+- AndroidX Jetpack Compose & Bundled SQLite (Apache-2.0)
+- Apple Swift OpenAPI Generator & Runtime (Apache-2.0)
+
+================================================================================
+Optional Companion Services (Unmodified External Containers)
+================================================================================
+
+`compose.pilot.yaml` references unmodified upstream container images that
+communicate with Talus strictly over standard HTTP endpoints:
+
+- Martin tile server — https://github.com/maplibre/martin (MIT / Apache-2.0)
+- Valhalla routing engine — https://github.com/valhalla/valhalla (MIT)
+- Kiwix Serve (`kiwix-tools`) — https://github.com/kiwix/kiwix-tools (GPL-3.0-or-later;
+  executed only as an independent container or external HTTP service, never linked)
+
+================================================================================
+Geographic Dataset Provenance & Rights
+================================================================================
+
+No geographic datasets are committed to this repository. Imported archives and
+portable trip packs carry their source URL, license, and attribution inside
+each `manifest.json` and `collection.json`:
+
+- OpenStreetMap vector basemaps & POIs (Florence demo and Leadville pilot):
+  © OpenStreetMap contributors, licensed under ODbL-1.0
+  (https://www.openstreetmap.org/copyright), distributed via Protomaps / Geofabrik.
+- USGS 3D Elevation Program (3DEP) DEM & derived hillshade:
+  U.S. Geological Survey, public domain
+  (https://www.usgs.gov/3d-elevation-program/about-3dep-products-services).
+- USDA / USGS The National Map Orthoimagery (NAIP):
+  USDA and U.S. Geological Survey; consult publisher metadata before redistributing
+  regional imagery packs.
+- BLM Surface Management Agency (SMA) polygons:
+  U.S. Bureau of Land Management; land-context reference only — consult local
+  field offices and travel maps for legal access.
+- USFS Motor Vehicle Use Map (MVUM) roads & trails:
+  U.S. Forest Service; OpenStreetMap routing does not enforce seasonal open dates,
+  vehicle width/clearance classes, or emergency closure orders.

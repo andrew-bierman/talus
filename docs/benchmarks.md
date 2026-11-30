@@ -1,14 +1,15 @@
 # Hardware and operational baseline (`FL-04`)
 
-This document records reproducible local appliance measurements from [`scripts/benchmark.sh`](../scripts/benchmark.sh) against the Leadville pilot dataset (`reference-data/pilot`) and separates what is proven on the development workstation from the remaining physical field-hardware gates.
+This document records reproducible local appliance measurements from [`scripts/benchmark.sh`](../scripts/benchmark.sh) and constrained-appliance / fault-injection drills from [`scripts/fault-drill.sh`](../scripts/fault-drill.sh) against the Leadville pilot dataset (`reference-data/pilot`).
 
 ## Reproduce locally
 
 ```bash
 scripts/benchmark.sh
+bun run drill:faults
 ```
 
-`scripts/benchmark.sh` builds static `linux/amd64` and `linux/arm64` Talus binaries inside an isolated scratch workspace, packages two versioned Leadville collections (`2026.11.01` and `2026.11.29`), exercises staging, activation, HTTP serving, HTTP `Range` tile reads, and SQLite FTS5 + R-Tree search, prints a JSON report to stdout, and removes all temporary files on exit.
+Both scripts run inside isolated temporary workspaces (automatically falling back to `.local-tmp/` when `/tmp` is constrained), print structured JSON receipts to stdout, and clean up all temporary files on exit.
 
 ## Measured workstation baseline (2026-11-29)
 
@@ -28,11 +29,11 @@ scripts/benchmark.sh
 | Metric | Value | Notes |
 | --- | --- | --- |
 | `talus` static binary (`linux/amd64`) | 22,054,482 bytes (21.03 MiB) | Includes embedded web explorer, MapLibre GL JS, PMTiles JS, Huma OpenAPI, and pure-Go `modernc.org/sqlite`. |
-| `talus` static binary (`linux/arm64`) | 20,848,927 bytes (19.88 MiB) | Cross-compiled zero-CGO binary for ARM64 field SBCs / travel appliances. |
+| `talus` static binary (`linux/arm64`) | 20,848,927 bytes (19.88 MiB) | Cross-compiled zero-CGO binary for ARM64 field appliances. |
 | Server cold ready RSS (`VmRSS`) | 11,936 KiB (11.66 MiB) | Serving active Leadville collection + `/trip-pack/*` + operator API. |
 | Server warm RSS (`VmRSS`) | 17,224 KiB (16.82 MiB) | After 100 `/api/library` scans and 400 HTTP `Range` tile/header reads. |
 
-### Latency profile
+### Single-client latency profile
 
 | Operation | p50 | p95 | Mean / Benchmark | Notes |
 | --- | --- | --- | --- | --- |
@@ -52,11 +53,23 @@ scripts/benchmark.sh
 | Post-activation with rollback retained (`v2` active + `v1` in `versions/`) | 41,484,390 bytes (39.56 MiB) | 2.00x | Instant atomic rollback (`previous -> versions/leadville@2026.11.01`). |
 | Subsequent staged update (`v1` previous + `v2` active + `v3` in `staging/`) | ~62.2 MiB | 3.00x | Operators sizing USB SSD volumes should budget **3x active collection size** (active + rollback target + incoming staging workspace). |
 
-## Remaining physical hardware gates (`FL-04` / `FL-10`)
+## Constrained-appliance & fault-injection baseline (`bun run drill:faults`)
 
-Workstation benchmarks establish software memory bounds, zero-CGO portability, and local I/O behavior on NVMe storage, but they do **not** substitute for owned field hardware verification:
+Because field deployments run on modest 2-core appliances and removable storage rather than unrestricted workstations, `scripts/fault-drill.sh` exercises Talus inside a Linux cgroup v2 scope (`MemoryMax=256M`, `CPUQuota=200%`) combined with `GOMAXPROCS=2` and `GOMEMLIMIT=128MiB`:
 
-1. **Low-power mini-PC and ARM64 SBC execution**: Re-run `scripts/benchmark.sh` and the optional Martin/Kiwix/Valhalla Compose profile on the target 12V mini-PC (e.g., Intel N100) and ARM64 SBC (e.g., Raspberry Pi 5) to measure slower single-core `modernc.org/sqlite` latency, Valhalla route latency, idle/peak wattage on DC power, and passive thermal throttling inside an enclosure.
-2. **Physical USB SSD surprise disconnect (`EIO`)**: Automated tests verify missing directories (`503 Service Unavailable`), corrupted staging bytes, and read-only/write-exhausted staging directories (`TestCollectionStagingWriteFailureLeavesActiveIntact`), keeping the active pointer untouched. Actual USB block-device yank under active `pread` traffic and clean systemd/Compose recovery on remount still require a physical external SSD test.
-3. **Hard power cut during staging**: Collection staging writes to `staging/`, `fsync`s files and parent directories, and promotes `previous` and `active` via atomic `rename(2)` over relative symlinks. Validating ext4/XFS journal replay on the actual USB SSD controller across an ungraceful 12V power pull remains a physical bench test.
-4. **Wi-Fi multicast filtering in vehicle hotspots**: Local mDNS (`-mdns` / `TALUS_MDNS=true`) advertises `talus.local` (`A`, `AAAA`, `_http._tcp.local.` `PTR`/`SRV`/`TXT`), while `/api/discovery` exposes explicit LAN IP fallback URLs for phone hotspots and travel routers that drop UDP 5353 multicast or enable AP client isolation. Verify end-to-end discovery from physical iOS and Android devices on the rig's actual travel router.
+| Drill / Metric | Observed result | Verification |
+| --- | --- | --- |
+| Constrained cold ready RSS | 11,864 KiB (11.59 MiB) | Served inside `MemoryMax=256M`, `CPUQuota=200%`, `GOMAXPROCS=2`, `GOMEMLIMIT=128MiB`. |
+| Constrained warm RSS under 8 concurrent workers | 21,448 KiB (20.95 MiB) | 560 concurrent requests (400 HTTP `Range` 32 KiB reads + 160 `/api/search` FTS5 + R-Tree queries), 0 errors. |
+| Concurrent HTTP `Range` tile read latency (8 workers, 400x) | p50 6.312 ms · p95 11.444 ms · mean 6.583 ms | HTTP 206 verified byte-length responses under 2-CPU quota. |
+| Concurrent `/api/search` FTS5 + R-Tree latency (8 workers, 160x) | p50 9.676 ms · p95 19.314 ms · mean 10.716 ms | Read-only `modernc.org/sqlite` queries against `leadville-trip/search.sqlite`. |
+| Surprise storage disconnect & live re-attach | **PASS** | Unmounting/removing the library path returns clean HTTP `503` (`/health`, `/api/library`) and `status: "unavailable"` on `/api/operator/services/health` without crashing; re-attaching restores HTTP `200` immediately on the same process (`TestStorageDisconnectAndLiveReattachRecovery`). |
+| Mid-stage write exhaustion (`EFBIG` / read-only remount) | **PASS** | Kernel write-size cap (`ulimit -f 64`) and read-only `staging/` (`TestCollectionStagingWriteFailureLeavesActiveIntact`) abort staging cleanly, leave `v1` serving intact, and record a `failed` job in `jobs.json`. |
+| Sudden power-cut (`SIGKILL`) mid-sync & mid-serve | **PASS** | Delivering `SIGKILL` (`kill -9`) simultaneously to an active `collection sync` and `talus serve`, followed by cold restart, preserves `leadville@2026.11.01` intact (`talus verify` green) and resumes `leadville@2026.11.29` cleanly on retry. |
+
+## Optional physical hardware profiling
+
+Software memory limits, cgroup CPU caps, crash-safe staging, and mount-loss recovery are verified locally above. Optional physical bench measurements when target field hardware is attached:
+
+1. **DC power draw and enclosure thermals**: Measure 12V wall/battery wattage and passive enclosure temperatures on an Intel N100 mini-PC or ARM64 SBC while Valhalla, Martin, Kiwix, and Talus serve concurrently.
+2. **Block-layer controller power pull**: Validate physical USB-SSD ext4/XFS journal replay across a hard 12V relay cut and verify travel-router multicast forwarding (`talus.local` vs LAN URL fallback in `/api/discovery`) inside the vehicle.

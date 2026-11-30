@@ -1,0 +1,53 @@
+name: Bug Report
+description: Report an offline failure, data integrity issue, API bug, or client regression
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue in Talus. Please omit personal machine paths, tokens, or private coordinates.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Surface
+      options:
+        - Appliance Core / CLI (Go + Huma)
+        - Embedded Web Explorer (MapLibre UI)
+        - Trip Packs & SQLite Search
+        - Staged Collections / Operator API / mDNS
+        - Dataset Preparation Scripts / Docker Compose
+        - Android Client (apps/android)
+        - iOS Client (apps/ios)
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the observed behavior vs. what Talus should have done (especially when offline or when an optional engine is absent).
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Run `./talus serve ...`
+        2. Disconnect WAN / stop companion service
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment & Versions
+      description: OS/arch, Go/Bun/Compose version, browser or mobile OS/device version, and git commit SHA.
+      placeholder: "Linux x86_64 · Go 1.27.4 · Bun 1.4.5 · commit da72a1e"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Output or Logs
+      render: shell

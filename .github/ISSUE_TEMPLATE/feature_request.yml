@@ -1,0 +1,37 @@
+name: Feature or Dataset Proposal
+description: Propose an offline capability, hardware workflow, or geographic dataset recipe
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Roadmap Area
+      options:
+        - Field Explorer & Map Layers (FL-01 / FL-07)
+        - Preparation Recipes & Providers (FL-02 / FL-05)
+        - Routing, Search & Companion Services (FL-03 / FL-09)
+        - Staged Collections, Sync & Hardware (FL-04 / FL-06 / FL-08)
+        - Native Mobile & Vehicle Workflows (FL-10)
+        - Post-Pilot Extensions (FL-11)
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Field Scenario & Problem
+      description: Describe the home-preparation or off-grid field workflow this solves.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Approach & Acceptance Evidence
+      description: How should it behave when WAN or optional companion engines are unavailable, and how will we test it locally?
+    validations:
+      required: true
+  - type: textarea
+    id: provenance
+    attributes:
+      label: Dataset / Licensing Considerations (if applicable)
+      description: Source authority, license/redistribution terms, and expected disk/memory footprint.
