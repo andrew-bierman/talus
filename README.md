@@ -17,13 +17,13 @@ Talus is a self-hosted geographic library and portable trip-pack appliance for o
 
 | Surface | Status on `pilot/leadville` | Notes |
 | --- | --- | --- |
-| **Go + Huma core & HTTP byte-range library** | Verified locally | Immutable PMTiles v3 & WGS84 GeoJSON import, SHA-256 verify, OpenAPI 3.1 (`/openapi.json`, `./talus openapi`). |
-| **Embedded MapLibre field explorer** | Verified locally (expanding) | Zero-CDN basemap, BLM/MVUM overlays, GPX 1.1 tracks/waypoints, and geolocation verified with WAN blocked; raster/search/route controls in active integration ([#2](https://github.com/andrew-bierman/fieldlibrary/issues/2)). |
+| **Go + Huma core & HTTP byte-range library** | Verified locally | Immutable PMTiles v3 & WGS84 GeoJSON import, SHA-256 verify, OpenAPI 3.1 (`/openapi.json`, `./talus openapi`), `/api/capabilities`, `/api/search`, `/api/route`. |
+| **Embedded MapLibre field explorer** | Verified locally | Zero-CDN basemap, 3DEP hillshade, aerial orthoimagery, BLM/MVUM overlays + legality notices, GPX 1.1, geolocation, local place search, and Valhalla routing verified in WAN-blocked headless Chrome ([ROADMAP.md](ROADMAP.md#4-offline-field-explorer-web-ui-fl-07)). |
 | **Leadville, CO reference pilot** | Verified on single host | Protomaps OSM, BLM, USFS MVUM, reproducible USGS 3DEP hillshade & aerial rasters ([docs/terrain.md](docs/terrain.md)), Martin, Kiwix, and Valhalla ([docs/leadville-pilot.md](docs/leadville-pilot.md)). |
 | **Portable trip packs & resumable transfer** | Verified locally | `talus pack build\|verify\|find\|fetch` with `.partial` HTTP Range resume and corruption rejection ([docs/trip-pack.md](docs/trip-pack.md)). |
-| **Staged collections & operator boundary** | Active on `pilot/leadville` | Versioned `collection.json`, `rsync`/staged promotion & rollback, token-gated operator routes, and opt-in `talus.local` mDNS ([#1](https://github.com/andrew-bierman/fieldlibrary/issues/1), [#3](https://github.com/andrew-bierman/fieldlibrary/issues/3)). |
-| **Native Android & iOS clients** | Active on `pilot/leadville` | Kotlin 2.4 / Jetpack Compose (`apps/android`) and Swift 6.4 / SwiftUI (`apps/ios`) targeting offline trip-pack playback ([#5](https://github.com/andrew-bierman/fieldlibrary/issues/5)). |
-| **Hosted CI & physical field hardware** | Open gates | Local Go race/vet, Bun/Portless, WAN-off container, and headless browser suites run on every slice while GitHub-hosted Actions billing and two-device / Pi / 4Runner hardware trials remain open ([ROADMAP.md](ROADMAP.md#8-benchmarks-release--physical-field-gates-fl-04-fl-10-fl-11)). |
+| **Staged collections & operator boundary** | Verified locally | Versioned `collection.json`, `talus collection` (`rsync`/copy stage, activate, rollback), constant-time `TALUS_OPERATOR_TOKEN` API, persistent `jobs.json`, zero-Docker-socket HTTP health probes, and opt-in `talus.local` mDNS ([docs/benchmarks.md](docs/benchmarks.md)). |
+| **Native Android & iOS clients** | Android verified on KVM; iOS gated on macOS | Android Jetpack Compose (`apps/android`) verified offline in airplane mode on KVM emulator; Swift 6.4 / SwiftUI (`apps/ios`) contract-verified on Linux, awaiting macOS Xcode 27.2 build/simulator gate ([#5](https://github.com/andrew-bierman/fieldlibrary/issues/5)). |
+| **Hosted CI & physical field hardware** | Open gates | Local Go race/vet, Bun/Portless, Compose config, Android KVM, and WAN-off headless browser suites pass on `pilot/leadville` while GitHub Actions runner billing and two-device / Pi / N100 / 4Runner trials remain open ([ROADMAP.md](ROADMAP.md#8-benchmarks-release--physical-field-gates-fl-04-fl-10-fl-11)). |
 
 ---
 
