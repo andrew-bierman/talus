@@ -49,7 +49,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: talus import|verify|serve|openapi|pack [options]")
+		return errors.New("usage: talus import|verify|serve|openapi|pack|collection [options]")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	root := flags.String("library", "./library", "library directory")
@@ -81,6 +81,8 @@ func run(args []string) error {
 		return verify(*root)
 	case "pack":
 		return runPack(context.Background(), args[1:])
+	case "collection":
+		return runCollection(context.Background(), *root, args[1:])
 	case "openapi":
 		if len(args) != 1 {
 			return errors.New("openapi takes no arguments")
@@ -269,7 +271,11 @@ func readEntry(root, id string) (entry, error) {
 	if !digest.MatchString(id) {
 		return item, errors.New("invalid archive ID")
 	}
-	data, err := os.ReadFile(filepath.Join(root, id, "manifest.json"))
+	activeRoot, err := resolveActiveLibrary(root)
+	if err != nil {
+		return item, err
+	}
+	data, err := os.ReadFile(filepath.Join(activeRoot, id, "manifest.json"))
 	if err != nil {
 		return item, err
 	}
@@ -291,7 +297,11 @@ type inventory struct {
 
 func scan(root string) (inventory, error) {
 	result := inventory{Entries: []entry{}, Unavailable: []string{}}
-	dirs, err := os.ReadDir(root)
+	activeRoot, err := resolveActiveLibrary(root)
+	if err != nil {
+		return result, fmt.Errorf("read library: %w", err)
+	}
+	dirs, err := os.ReadDir(activeRoot)
 	if err != nil {
 		return result, fmt.Errorf("read library: %w", err)
 	}
@@ -299,9 +309,9 @@ func scan(root string) (inventory, error) {
 		if !dir.IsDir() || !digest.MatchString(dir.Name()) {
 			continue
 		}
-		item, err := readEntry(root, dir.Name())
+		item, err := readEntry(activeRoot, dir.Name())
 		if err == nil {
-			info, statErr := os.Stat(filepath.Join(root, item.ID, item.filename()))
+			info, statErr := os.Stat(filepath.Join(activeRoot, item.ID, item.filename()))
 			if statErr == nil && info.Mode().IsRegular() && info.Size() == item.Bytes {
 				result.Entries = append(result.Entries, item)
 				continue
@@ -313,7 +323,11 @@ func scan(root string) (inventory, error) {
 }
 
 func verifyArchive(root string, item entry) error {
-	file, err := os.Open(filepath.Join(root, item.ID, item.filename()))
+	activeRoot, err := resolveActiveLibrary(root)
+	if err != nil {
+		return err
+	}
+	file, err := os.Open(filepath.Join(activeRoot, item.ID, item.filename()))
 	if err != nil {
 		return err
 	}
@@ -342,6 +356,9 @@ func verify(root string) error {
 		return err
 	}
 	var failed error
+	if err := verifyActiveCollectionIfPresent(root); err != nil {
+		failed = errors.Join(failed, fmt.Errorf("active collection: %w", err))
+	}
 	for _, id := range data.Unavailable {
 		failed = errors.Join(failed, fmt.Errorf("%s unavailable", id))
 	}
@@ -365,12 +382,17 @@ func handler(root, web string, services map[string]string) http.Handler {
 		assets, _ = fs.Sub(bundledUI, "ui")
 	}
 	mux.HandleFunc("GET /archives/{id}", func(w http.ResponseWriter, r *http.Request) {
-		item, err := readEntry(root, r.PathValue("id"))
+		activeRoot, err := resolveActiveLibrary(root)
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
-		file, err := os.Open(filepath.Join(root, item.ID, item.filename()))
+		item, err := readEntry(activeRoot, r.PathValue("id"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		file, err := os.Open(filepath.Join(activeRoot, item.ID, item.filename()))
 		if err != nil {
 			http.NotFound(w, r)
 			return

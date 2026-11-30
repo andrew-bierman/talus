@@ -1,0 +1,424 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func createTestFlatLibrary(t *testing.T, title string, eastDeg int32) (string, entry, entry) {
+	t.Helper()
+	lib := t.TempDir()
+	header := make([]byte, 256)
+	copy(header, "PMTiles\x03")
+	west := int32(-1065_000_000) // -106.5
+	south := int32(391_000_000)  // 39.1
+	north := int32(394_000_000)  // 39.4
+	binary.LittleEndian.PutUint32(header[102:], uint32(west))
+	binary.LittleEndian.PutUint32(header[106:], uint32(south))
+	binary.LittleEndian.PutUint32(header[110:], uint32(eastDeg))
+	binary.LittleEndian.PutUint32(header[114:], uint32(north))
+	for i := 127; i < len(header); i++ {
+		header[i] = byte(i) ^ byte(len(title))
+	}
+	pmFile := filepath.Join(t.TempDir(), "basemap.pmtiles")
+	if err := os.WriteFile(pmFile, header, 0644); err != nil {
+		t.Fatal(err)
+	}
+	basemap, err := importArchive(lib, pmFile, entry{
+		Title:       title,
+		Source:      "https://example.org/basemap.pmtiles",
+		Attribution: "OpenStreetMap contributors",
+		License:     "ODbL-1.0",
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	overlayPath := filepath.Join(t.TempDir(), "mvum.geojson")
+	overlayJSON := `{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"route":"FS-105","title":"` + title + `"},"geometry":{"type":"LineString","coordinates":[[-106.45,39.18],[-106.25,39.32]]}}]}`
+	if err := os.WriteFile(overlayPath, []byte(overlayJSON), 0644); err != nil {
+		t.Fatal(err)
+	}
+	overlay, err := importArchive(lib, overlayPath, entry{
+		Title:       title + " MVUM",
+		Source:      "https://example.org/mvum.geojson",
+		Attribution: "USFS",
+		License:     "Public Domain",
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lib, basemap, overlay
+}
+
+func TestStagedCollectionInterruptedUpdateRestartAndRollback(t *testing.T) {
+	srcLibV1, basemapV1, _ := createTestFlatLibrary(t, "Leadville v1", -1061_000_000)
+	srcLibV2, basemapV2, _ := createTestFlatLibrary(t, "Leadville v2", -1060_000_000)
+
+	bundleV1 := filepath.Join(t.TempDir(), "leadville-v1")
+	if err := run([]string{
+		"collection", "build",
+		"-from-library", srcLibV1,
+		"-id", "leadville",
+		"-version", "2026.11.01",
+		"-title", "Leadville Corridor v1",
+		"-vintage", "2026-11-01",
+		"-source", "https://example.org/collections/leadville",
+		"-license", "ODbL-1.0",
+		"-attribution", "OpenStreetMap, USFS",
+		"-out", bundleV1,
+	}); err != nil {
+		t.Fatalf("build v1 collection: %v", err)
+	}
+
+	bundleV2 := filepath.Join(t.TempDir(), "leadville-v2")
+	if err := run([]string{
+		"collection", "build",
+		"-from-library", srcLibV2,
+		"-id", "leadville",
+		"-version", "2026.11.29",
+		"-title", "Leadville Corridor v2",
+		"-vintage", "2026-11-29",
+		"-source", "https://example.org/collections/leadville",
+		"-license", "ODbL-1.0",
+		"-attribution", "OpenStreetMap, USFS",
+		"-out", bundleV2,
+	}); err != nil {
+		t.Fatalf("build v2 collection: %v", err)
+	}
+
+	fieldRoot := t.TempDir()
+	stateDir := filepath.Join(t.TempDir(), "state")
+
+	// Stage and activate v1 via CLI.
+	if err := run([]string{"collection", "stage", "-library", fieldRoot, "-state", stateDir, bundleV1}); err != nil {
+		t.Fatalf("stage v1: %v", err)
+	}
+	if err := run([]string{"collection", "activate", "-library", fieldRoot, "-state", stateDir, "leadville@2026.11.01"}); err != nil {
+		t.Fatalf("activate v1: %v", err)
+	}
+
+	assertServingArchive := func(serverHandler http.Handler, wantID, absentID string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		serverHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/library", nil))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), wantID) {
+			t.Fatalf("/api/library = %d %s, want archive %s", rec.Code, rec.Body.String(), wantID)
+		}
+		if absentID != "" && strings.Contains(rec.Body.String(), absentID) {
+			t.Fatalf("/api/library unexpectedly exposed %s: %s", absentID, rec.Body.String())
+		}
+		arcRec := httptest.NewRecorder()
+		serverHandler.ServeHTTP(arcRec, httptest.NewRequest(http.MethodGet, "/archives/"+wantID, nil))
+		if arcRec.Code != http.StatusOK || arcRec.Body.Len() != int(basemapV1.Bytes) {
+			t.Fatalf("GET /archives/%s = %d (%d bytes)", wantID, arcRec.Code, arcRec.Body.Len())
+		}
+	}
+
+	assertServingArchive(handler(fieldRoot, "", nil), basemapV1.ID, "")
+
+	// Simulate a corrupted update in bundleV2 (same-size byte flip in basemap) AND a leftover interrupted .partial dir.
+	partialResidue := filepath.Join(fieldRoot, "staging", "leadville@2026.11.29.partial")
+	if err := os.MkdirAll(partialResidue, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(partialResidue, "truncated.bin"), []byte("half-written"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	corruptV2 := filepath.Join(t.TempDir(), "corrupt-v2")
+	if err := copyTreeForTest(bundleV2, corruptV2); err != nil {
+		t.Fatal(err)
+	}
+	v2BasemapPath := filepath.Join(corruptV2, basemapV2.ID, "archive.pmtiles")
+	rawV2, err := os.ReadFile(v2BasemapPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawV2[len(rawV2)-1] ^= 0xff // Same byte length, invalid SHA-256.
+	if err := os.WriteFile(v2BasemapPath, rawV2, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := run([]string{"collection", "stage", "-library", fieldRoot, "-state", stateDir, corruptV2}); err == nil {
+		t.Fatal("accepted corrupted v2 collection during staging")
+	}
+	if _, err := os.Stat(filepath.Join(fieldRoot, "staging", "leadville@2026.11.29")); !os.IsNotExist(err) {
+		t.Fatalf("corrupted v2 promoted into verified staging: %v", err)
+	}
+
+	// Simulate full server restart after interrupted/failed update: recreate HTTP handler from disk state.
+	restartedHandler := handler(fieldRoot, "", nil)
+	assertServingArchive(restartedHandler, basemapV1.ID, basemapV2.ID)
+	if err := verify(fieldRoot); err != nil {
+		t.Fatalf("verify after failed update: %v", err)
+	}
+
+	// Confirm the failed stage was recorded in the persistent job ledger.
+	jobs, err := readJobRecords(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) == 0 || jobs[0].Action != "stage" || jobs[0].Status != "failed" || !strings.Contains(jobs[0].Error, "checksum") {
+		t.Fatalf("expected newest job to record failed stage checksum error, got %+v", jobs)
+	}
+
+	// Remove synthetic interrupted residue, cleanly stage and activate valid v2, then verify v2 serves.
+	if err := os.RemoveAll(partialResidue); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"collection", "stage", "-library", fieldRoot, "-state", stateDir, "-activate", bundleV2}); err != nil {
+		t.Fatalf("stage + activate valid v2: %v", err)
+	}
+	assertServingArchive(handler(fieldRoot, "", nil), basemapV2.ID, basemapV1.ID)
+
+	// Roll back to v1 and prove v1 is restored cleanly across server restart.
+	if err := run([]string{"collection", "rollback", "-library", fieldRoot, "-state", stateDir}); err != nil {
+		t.Fatalf("rollback to v1: %v", err)
+	}
+	assertServingArchive(handler(fieldRoot, "", nil), basemapV1.ID, basemapV2.ID)
+	if err := verify(fieldRoot); err != nil {
+		t.Fatalf("verify after rollback: %v", err)
+	}
+}
+
+func TestCollectionSyncResumableCopyAndRsync(t *testing.T) {
+	ctx := context.Background()
+	srcLib, basemap, _ := createTestFlatLibrary(t, "Leadville Sync", -1061_500_000)
+	bundle := filepath.Join(t.TempDir(), "bundle")
+	manifest, err := buildCollectionFromLibrary(buildCollectionInput{
+		FromLibrary: srcLib,
+		OutDir:      bundle,
+		ID:          "leadville",
+		Version:     "1.2.0",
+		Title:       "Leadville Sync",
+		Vintage:     "2026-11-29",
+		Source:      "https://example.org/sync",
+		License:     "ODbL-1.0",
+		Attribution: "OpenStreetMap",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Test resumable copy from valid partial prefix + corrupted partial prefix recovery.
+	copyRoot := t.TempDir()
+	stateDir := filepath.Join(t.TempDir(), "state")
+	key := collectionKey(manifest.ID, manifest.Version)
+	partialDir := filepath.Join(copyRoot, "staging", key+".partial")
+	partialMap := filepath.Join(partialDir, basemap.ID, "archive.pmtiles")
+	if err := os.MkdirAll(filepath.Dir(partialMap), 0700); err != nil {
+		t.Fatal(err)
+	}
+	manifestBytes, _ := json.Marshal(manifest)
+	if err := os.WriteFile(filepath.Join(partialDir, ".manifest.lock"), manifestBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	fullMapBytes, err := os.ReadFile(filepath.Join(bundle, basemap.ID, "archive.pmtiles"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pre-populate first 100 valid bytes to simulate an interrupted prior transfer.
+	if err := os.WriteFile(partialMap, fullMapBytes[:100], 0644); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := syncCollection(ctx, copyRoot, stateDir, bundle, "copy", "cli")
+	if err != nil {
+		t.Fatalf("resumable copy sync: %v", err)
+	}
+	if summary.Key != key || summary.State != "staged" {
+		t.Fatalf("unexpected sync summary: %+v", summary)
+	}
+
+	// Corrupt partial prefix case: ensure sync detects bad prefix, truncates, and recovers cleanly.
+	corruptPrefixRoot := t.TempDir()
+	badPartialDir := filepath.Join(corruptPrefixRoot, "staging", key+".partial")
+	badPartialMap := filepath.Join(badPartialDir, basemap.ID, "archive.pmtiles")
+	if err := os.MkdirAll(filepath.Dir(badPartialMap), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badPartialDir, ".manifest.lock"), manifestBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	badPrefix := bytes.Repeat([]byte{0xaa}, 100)
+	if err := os.WriteFile(badPartialMap, badPrefix, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := syncCollection(ctx, corruptPrefixRoot, stateDir, bundle, "copy", "cli"); err != nil {
+		t.Fatalf("sync with corrupt partial prefix failed to recover: %v", err)
+	}
+
+	// 2. Test rsync mode when rsync is available on the host.
+	if _, lookErr := exec.LookPath("rsync"); lookErr == nil {
+		rsyncRoot := t.TempDir()
+		if err := run([]string{"collection", "sync", "-library", rsyncRoot, "-state", stateDir, "-method", "rsync", "-activate", bundle}); err != nil {
+			t.Fatalf("rsync collection sync + activate: %v", err)
+		}
+		inv, err := scan(rsyncRoot)
+		if err != nil || len(inv.Entries) != 2 {
+			t.Fatalf("scan after rsync activate = %+v, %v", inv, err)
+		}
+	}
+}
+
+func TestCollectionSurfacesMissingDependenciesWhileKeepingLayersUsable(t *testing.T) {
+	srcLib, basemap, overlay := createTestFlatLibrary(t, "Leadville Deps", -1061_200_000)
+	bundle := filepath.Join(t.TempDir(), "deps-bundle")
+	manifest, err := buildCollectionFromLibrary(buildCollectionInput{
+		FromLibrary: srcLib,
+		OutDir:      bundle,
+		ID:          "leadville",
+		Version:     "2.1.0",
+		Title:       "Leadville Partial Capabilities",
+		Vintage:     "2026-11-29",
+		Source:      "https://example.org/deps",
+		License:     "ODbL-1.0",
+		Attribution: "OpenStreetMap",
+		Dependencies: []CollectionDependency{
+			{
+				Name:         "regional-search",
+				Kind:         "artifact",
+				Role:         "search",
+				ArtifactPath: "pack/search.sqlite",
+				Description:  "Offline FTS5 place index",
+			},
+			{
+				Name:        "valhalla-routing",
+				Kind:        "service",
+				Role:        "routing",
+				Service:     "ROUTING",
+				Description: "Local Valhalla routing engine",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Also add an optional routing graph artifact to manifest.Artifacts that is absent on disk.
+	manifest.Artifacts = append(manifest.Artifacts, CollectionArtifact{
+		ID:       "routing-tiles",
+		Role:     "routing",
+		Path:     "routing/valhalla_tiles.tar",
+		Bytes:    1024,
+		SHA256:   strings.Repeat("a", 64),
+		Optional: true,
+	})
+	manifest.TotalBytes += 1024
+	if err := writeCollectionManifestFile(bundle, manifest); err != nil {
+		t.Fatal(err)
+	}
+
+	fieldRoot := t.TempDir()
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if _, err := stageCollection(fieldRoot, stateDir, bundle, "cli"); err != nil {
+		t.Fatalf("stage with absent optional dependencies: %v", err)
+	}
+	if _, err := activateCollection(fieldRoot, stateDir, "leadville", "cli"); err != nil {
+		t.Fatalf("activate with absent optional dependencies: %v", err)
+	}
+
+	ins, err := inspectCollection(fieldRoot, "active", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ins.Verified || len(ins.UsableLayers) != 2 {
+		t.Fatalf("expected 2 usable layers and verified=true, got %+v", ins)
+	}
+	if len(ins.MissingDependencies) != 3 {
+		t.Fatalf("expected 3 missing dependencies (optional artifact + declared search artifact + unconfigured ROUTING), got %+v", ins.MissingDependencies)
+	}
+
+	// Configuring ROUTING removes the service dependency warning while still surfacing missing artifacts.
+	insWithRouting, err := inspectCollection(fieldRoot, "active", map[string]string{"ROUTING": "http://127.0.0.1:8093/status"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(insWithRouting.MissingDependencies) != 2 {
+		t.Fatalf("expected 2 missing dependencies once ROUTING is configured, got %+v", insWithRouting.MissingDependencies)
+	}
+
+	// Verify both map layers remain completely usable over HTTP.
+	srv := handler(fieldRoot, "", nil)
+	for _, id := range []string{basemap.ID, overlay.ID} {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/archives/"+id, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected layer %s to remain usable, got HTTP %d", id, rec.Code)
+		}
+	}
+}
+
+func TestCollectionRejectsTraversalAndEscapingSymlink(t *testing.T) {
+	badManifest := CollectionManifest{
+		SchemaVersion: 1,
+		ID:            "leadville",
+		Version:       "1.0.0",
+		Title:         "Bad",
+		Bounds:        [4]float64{-106.5, 39.1, -106.1, 39.4},
+		Vintage:       "2026-11-29",
+		Source:        "https://example.org/bad",
+		License:       "CC0",
+		Attribution:   "Test",
+		TotalBytes:    10,
+		Artifacts: []CollectionArtifact{{
+			ID:     "escape",
+			Role:   "basemap",
+			Path:   "../outside.pmtiles",
+			Bytes:  10,
+			SHA256: strings.Repeat("b", 64),
+		}},
+	}
+	if err := validateCollectionManifest(badManifest); err == nil {
+		t.Fatal("accepted path traversal in artifact path")
+	}
+
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "active")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scan(root); err == nil {
+		t.Fatal("scan accepted absolute active symlink escaping library root")
+	}
+}
+
+func copyTreeForTest(src, dst string) error {
+	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, info.Mode())
+		}
+		in, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, info.Mode())
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, in); err != nil {
+			out.Close()
+			return err
+		}
+		return out.Close()
+	})
+}
