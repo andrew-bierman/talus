@@ -172,7 +172,7 @@ async function loadLibrary() {
     document.querySelector("#services").hidden = false;
   }
   if (count === 0) return;
-  if (!window.pmtiles) showMessage("Local mapping assets are missing. Run npm run assets.");
+  if (!window.pmtiles) showMessage("Local mapping assets are missing. Run bun run assets.");
   else maplibregl.addProtocol("pmtiles", new pmtiles.Protocol().tile);
   const list = document.querySelector("#archives");
   for (const item of maps) {

@@ -7,11 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { test } from "node:test";
+import { onTestFinished, test } from "bun:test";
 
 const exec = promisify(execFile);
 
-test("the Turborepo dev command serves Talus through the named Portless route", { timeout: 150_000 }, async t => {
+test("the Turborepo dev command serves Talus through the named Portless route", async () => {
   const root = await mkdtemp(join(tmpdir(), "talus-dev-"));
   const socket = createServer();
   socket.listen(0, "127.0.0.1");
@@ -31,16 +31,16 @@ test("the Turborepo dev command serves Talus through the named Portless route", 
     PORTLESS_STATE_DIR: join(root, "proxy"),
     TALUS_DATA: library,
   };
-  const dev = spawn("npm", ["run", "dev"], { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const dev = spawn(process.execPath, ["run", "dev"], { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   for (const stream of [dev.stdout, dev.stderr]) stream.on("data", chunk => { output += chunk; });
-  t.after(async () => {
+  onTestFinished(async () => {
     if (dev.exitCode === null && dev.signalCode === null) {
       const exited = once(dev, "exit");
       process.kill(-dev.pid, "SIGTERM");
       await exited;
     }
-    await exec("node_modules/.bin/portless", ["proxy", "stop"], { env });
+    await exec(process.execPath, ["node_modules/.bin/portless", "proxy", "stop"], { env });
     await rm(root, { recursive: true, force: true });
   });
 
@@ -67,4 +67,4 @@ test("the Turborepo dev command serves Talus through the named Portless route", 
   assert.equal(assets.status, 200);
   assert.match(assets.headers.get("content-type"), /javascript/);
   await assets.body.cancel();
-});
+}, 150_000);

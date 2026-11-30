@@ -1,7 +1,7 @@
 {
   "name": "talus",
   "private": true,
-  "packageManager": "npm@10.9.9",
+  "packageManager": "bun@1.4.4",
   "workspaces": [
     "packages/*",
     "apps/*"
@@ -12,13 +12,10 @@
     "compile": "CGO_ENABLED=0 go build -trimpath -o talus .",
     "dev": "turbo run serve:dev",
     "serve:dev": "PORTLESS_UNPRIVILEGED=1 PORTLESS_PORT=${PORTLESS_PORT:-1355} portless run sh scripts/dev.sh",
-    "test:dev": "node --test scripts/dev.test.mjs"
+    "test:dev": "bun test scripts/dev.test.mjs"
   },
   "devDependencies": {
     "portless": "0.18.1",
     "turbo": "2.11.13"
-  },
-  "engines": {
-    "node": ">=24"
   }
 }

@@ -1,6 +1,6 @@
 # Appliance stack and monorepo
 
-The repository uses npm workspaces and Turborepo for the cross-project build. The Go module is at the root. The web-assets workspace prepares MapLibre and PMTiles for embedding, and the Go build depends on that task. Compose remains the deployment entry point. Portless provides a named loopback URL for the Turborepo developer task. Native clients can join under apps with their own Swift and Gradle toolchains. Turbo should make common tasks discoverable while leaving platform builds to those toolchains.
+The repository uses Bun workspaces and Turborepo for the cross-project build. The Go module is at the root. The web-assets workspace prepares MapLibre and PMTiles for embedding, and the Go build depends on that task. Compose remains the deployment entry point. Portless provides a named loopback URL for the Turborepo developer task. Native clients can join under apps with their own Swift and Gradle toolchains. Turbo should make common tasks discoverable while leaving platform builds to those toolchains.
 
 ## Implemented foundation
 
@@ -10,7 +10,7 @@ The repository uses npm workspaces and Turborepo for the cross-project build. Th
 
 ## Web framework decision
 
-The embedded MapLibre explorer covers the current pilot. Revisit the web stack when corridor editing, pack selection, download progress, and engine status begin sharing state across screens. Bun, React and TypeScript are acceptable for a web workspace if they simplify those workflows. Trial the toolchain and UI together against a real trip-planning flow before changing the build. Bundle the output locally so the Go core can serve it without a separate JavaScript process, and consume the typed OpenAPI contract.
+The embedded MapLibre explorer covers the current pilot. Revisit the web stack when corridor editing, pack selection, download progress, and engine status begin sharing state across screens. Bun runs the existing workspace. Trial React and TypeScript against a real trip-planning flow if they simplify those workflows. Bundle the output locally so the Go core can serve it without a separate JavaScript process, and consume the typed OpenAPI contract.
 
 ## Integration sequence
 

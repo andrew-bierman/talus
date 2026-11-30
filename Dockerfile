@@ -1,11 +1,11 @@
-FROM node:24-alpine AS assets
+FROM oven/bun:1.4.4-alpine AS assets
 WORKDIR /src
-COPY package.json package-lock.json turbo.json ./
+COPY package.json bun.lock bunfig.toml turbo.json ./
 COPY packages/web-assets/package.json packages/web-assets/package.json
-RUN npm ci --ignore-scripts
+RUN bun install --frozen-lockfile --ignore-scripts
 COPY ui ui
 COPY packages/web-assets/assets.mjs packages/web-assets/assets.mjs
-RUN npm run assets
+RUN bun run assets
 
 FROM golang:1.27-alpine AS build
 WORKDIR /src

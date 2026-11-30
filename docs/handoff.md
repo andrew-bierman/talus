@@ -15,11 +15,11 @@ Talus is the appliance name. Build and run the talus CLI with TALUS_ configurati
 
 ## Web UI preference
 
-Bun, React and TypeScript are an option if the trip planner and download workflows justify a richer client. The current explorer still uses the embedded MapLibre UI. See the [stack decision](stack.md#web-framework-decision).
+Bun is the workspace toolchain. React and TypeScript are an option if the trip planner and download workflows justify a richer client. The current explorer still uses the embedded MapLibre UI. See the [stack decision](stack.md#web-framework-decision).
 
 ## Local development and release
 
-Use Node.js 24+, Go 1.27+, and npm ci. Run npm run dev to build through Turborepo and open Talus through Portless at http://talus.localhost:1355. Set TALUS_DATA for a specific library. The developer URL is separate from the Compose deployment and planned talus.local mDNS endpoint. Run npm run test:dev for the real proxy and bundled asset smoke test. The release checkpoint passed that test, the full Go race suite, vet, npm audit, Compose validation, the Docker image build, and pack verification and search in a container with networking disabled. GitHub hosted CI remains unavailable, so this does not represent a hosted CI pass.
+Use Bun 1.4.4, Go 1.27+, and bun install --frozen-lockfile. Run bun run dev to build through Turborepo and open Talus through Portless at http://talus.localhost:1355. Set TALUS_DATA for a specific library. The developer URL is separate from the Compose deployment and planned talus.local mDNS endpoint. Run bun run test:dev for the real proxy and bundled asset smoke test. The release checkpoint passed that test, the full Go race suite, vet, Bun audit, Compose validation, the Docker image build, and pack verification and search in a container with networking disabled. GitHub hosted CI remains unavailable, so this does not represent a hosted CI pass.
 
 ## Current slice
 

@@ -4,10 +4,10 @@ Self-hosted maps and trip packs for offline overlanding. Keep regional map archi
 
 ## Try the reference deployment
 
-Install Go 1.27+, Node.js 24+, and curl on Linux. From the repository root:
+Install Go 1.27+, Bun 1.4.4, and curl on Linux. From the repository root:
 
-    npm ci --ignore-scripts
-    npm run build
+    bun install --frozen-lockfile --ignore-scripts
+    bun run build
     scripts/demo.sh
     ./talus serve
 
@@ -39,7 +39,7 @@ The explorer previews individual vector or raster basemaps with independently to
 
 ## Local development
 
-After installing dependencies and importing the demo library, run **npm run dev**. Turborepo prepares the map assets and builds Talus before starting it behind Portless at http://talus.localhost:1355. Use the URL printed by Portless for linked worktrees. Set TALUS_DATA to use a different library directory. The developer proxy accepts loopback connections only and does not require a system trust or hosts-file change. Appliance installs use the native or Compose commands above.
+After installing dependencies and importing the demo library, run **bun run dev**. Turborepo prepares the map assets and builds Talus before starting it behind Portless at http://talus.localhost:1355. Use the URL printed by Portless for linked worktrees. Set TALUS_DATA to use a different library directory. The developer proxy accepts loopback connections only and does not require a system trust or hosts-file change. Appliance installs use the native or Compose commands above.
 
 ## Developer API
 

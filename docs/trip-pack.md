@@ -13,7 +13,7 @@ Use the regional map and OSM routing extract from the [Leadville pilot](leadvill
 
 From the repository root, build the binary and pack:
 
-    npm run build
+    bun run build
     archive=$(sha256sum reference-data/pilot/leadville.pmtiles | cut -d' ' -f1)
     ./talus pack build -library reference-data/pilot/library \
       -archive "$archive" -places pois.geojson -out reference-data/pilot/leadville-trip \
