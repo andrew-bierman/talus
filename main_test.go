@@ -235,18 +235,6 @@ func TestTripPackStagingAndIntegrity(t *testing.T) {
 	}
 }
 
-func TestTalusServiceURLPrecedence(t *testing.T) {
-	values := map[string]string{"FIELDLIBRARY_KIWIX_URL": "http://legacy.local:8091"}
-	env := func(key string) string { return values[key] }
-	if got := serviceURL("KIWIX", env); got != "http://legacy.local:8091" {
-		t.Fatalf("legacy URL = %q", got)
-	}
-	values["TALUS_KIWIX_URL"] = "http://talus.local:8091"
-	if got := serviceURL("KIWIX", env); got != "http://talus.local:8091" {
-		t.Fatalf("Talus URL = %q", got)
-	}
-}
-
 func TestPackBuildRejectsCorruptArchiveAndAllowsRetry(t *testing.T) {
 	original, source, info := fixture(t)
 	root := t.TempDir()

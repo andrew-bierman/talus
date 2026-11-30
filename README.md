@@ -27,7 +27,7 @@ Create an empty library directory before serving if you are starting without an 
 
 Each library entry is stored as **library/&lt;sha256&gt;/{archive.pmtiles,manifest.json}**. Transfer whole directories to preserve a collection. Verify incoming archives in a separate staging library before promotion. Interrupted writers can leave hidden .import-* directories. Remove them after confirming that the writer has stopped. Move a corrupt directory aside before reimporting from a trusted source. The server assumes a trusted local library, POSIX ownership, and a filesystem with atomic rename. Keep published archives immutable.
 
-Existing libraries and trip packs work with Talus as-is. The former FIELDLIBRARY_ environment variables remain fallbacks for their TALUS_ equivalents.
+Existing libraries and trip packs work with Talus as-is. For an earlier checkout, change any FIELDLIBRARY_ configuration prefix to TALUS_. Stop the earlier Compose project before starting Talus on the same ports.
 
 ## Existing services
 

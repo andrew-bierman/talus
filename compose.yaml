@@ -1,21 +1,23 @@
+name: talus
+
 services:
   library:
     build: .
     ports:
-      - "${TALUS_BIND:-${FIELDLIBRARY_BIND:-127.0.0.1}}:8090:8090"
+      - "${TALUS_BIND:-127.0.0.1}:8090:8090"
     volumes:
       - type: bind
-        source: ${TALUS_DATA:-${FIELDLIBRARY_DATA:-./library}}
+        source: ${TALUS_DATA:-./library}
         target: /library
         read_only: true
         bind:
           create_host_path: false
     environment:
-      TALUS_KIWIX_URL: ${TALUS_KIWIX_URL:-${FIELDLIBRARY_KIWIX_URL:-}}
-      TALUS_MARTIN_URL: ${TALUS_MARTIN_URL:-${FIELDLIBRARY_MARTIN_URL:-}}
-      TALUS_ROUTING_URL: ${TALUS_ROUTING_URL:-${FIELDLIBRARY_ROUTING_URL:-}}
-      TALUS_SEARCH_URL: ${TALUS_SEARCH_URL:-${FIELDLIBRARY_SEARCH_URL:-}}
-      TALUS_ATLAS_URL: ${TALUS_ATLAS_URL:-${FIELDLIBRARY_ATLAS_URL:-}}
+      TALUS_KIWIX_URL: ${TALUS_KIWIX_URL:-}
+      TALUS_MARTIN_URL: ${TALUS_MARTIN_URL:-}
+      TALUS_ROUTING_URL: ${TALUS_ROUTING_URL:-}
+      TALUS_SEARCH_URL: ${TALUS_SEARCH_URL:-}
+      TALUS_ATLAS_URL: ${TALUS_ATLAS_URL:-}
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

@@ -11,7 +11,7 @@ Keep this file current at every completed slice. The product brief and stack doc
 
 ## Branding
 
-Talus is the appliance name. Build and run the talus CLI and prefer TALUS_ environment variables. Legacy FIELDLIBRARY_ variables remain fallback inputs. The repository remote and existing data layouts were retained. The proposed talus.local name requires future opt-in mDNS discovery.
+Talus is the appliance name. Build and run the talus CLI with TALUS_ configuration. Compose uses talus for core and talus-pilot for the optional stack. The repository remote and existing data layouts were retained. The proposed talus.local name requires future opt-in mDNS discovery.
 
 ## Web UI preference
 

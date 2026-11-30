@@ -97,7 +97,7 @@ func run(args []string) error {
 		}
 		services := map[string]string{}
 		for _, name := range []string{"KIWIX", "MARTIN", "ROUTING", "SEARCH", "ATLAS"} {
-			if value := serviceURL(name, os.Getenv); value != "" {
+			if value := os.Getenv("TALUS_" + name + "_URL"); value != "" {
 				if !webURL(value) {
 					return fmt.Errorf("invalid %s service URL", name)
 				}
@@ -110,14 +110,6 @@ func run(args []string) error {
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
-}
-
-func serviceURL(name string, env func(string) string) string {
-	suffix := name + "_URL"
-	if value := env("TALUS_" + suffix); value != "" {
-		return value
-	}
-	return env("FIELDLIBRARY_" + suffix)
 }
 
 func webURL(value string) bool {
