@@ -270,7 +270,7 @@ gate_ios_contracts() {
   fi
   local pack_args=()
   local pilot_pack=""
-  if pilot_pack="$(find_shared_path "reference-data/pilot/leadville-trip")" && [ -f "$pilot_pack/manifest.json" ]; then
+  if [ "${TALUS_CHECK_SYNTHETIC:-0}" != "1" ] && pilot_pack="$(find_shared_path "reference-data/pilot/leadville-trip")" && [ -f "$pilot_pack/manifest.json" ]; then
     pack_args=(--pack "$pilot_pack")
   fi
   bun apps/ios/scripts/verify-contracts.mjs "${pack_args[@]}"
@@ -342,9 +342,9 @@ gate_browser_headless() {
   local talus_bin="$WORK_TMP/talus-browser-bin"
   CGO_ENABLED=0 go build -trimpath -o "$talus_bin" .
 
-  # Prepare Florence single-archive library (use existing verified archive if available, else synthesize fixture).
+  # Prepare Florence single-archive library (use existing verified archive unless TALUS_CHECK_SYNTHETIC=1, else synthesize fixture).
   local florence_lib=""
-  if florence_lib="$(find_shared_path "library")" && [ -n "$(ls -A "$florence_lib" 2>/dev/null || true)" ]; then
+  if [ "${TALUS_CHECK_SYNTHETIC:-0}" != "1" ] && florence_lib="$(find_shared_path "library")" && [ -n "$(ls -A "$florence_lib" 2>/dev/null || true)" ]; then
     :
   else
     florence_lib="$WORK_TMP/florence-lib"
@@ -352,8 +352,8 @@ gate_browser_headless() {
 import gzip, json, os, struct, subprocess, sys
 work, talus, out_lib = sys.argv[1:4]
 meta = gzip.compress(json.dumps({"vector_layers": [{"id": "earth"}]}).encode())
-# Minimal valid empty MVT tile (0 bytes is invalid, use 1 dummy tag byte) + root dir entry for tileID 0
-tile_data = b"\x1a\x00"
+# Spec-valid Mapbox Vector Tile v2 protobuf (Layer version=2, name="earth")
+tile_data = b"\x1a\x09\x78\x02\x0a\x05earth"
 # PMTiles v3 directory: 1 entry (tile_id=0, run_length=1, length=len(tile_data), offset=0)
 raw_dir = bytes([1, 0, len(tile_data), 1, 0])
 root_dir = gzip.compress(raw_dir)
@@ -363,11 +363,12 @@ meta_off = 127 + len(root_dir)
 data_off = meta_off + len(meta)
 struct.pack_into("<QQQQQQQQQQQ", header, 8,
     127, len(root_dir), meta_off, len(meta), 0, 0, data_off, len(tile_data), 1, 1, 1)
-header[72] = 1  # internal gzip
-header[97] = 1  # tile compression none
-header[98] = 1  # MVT
-header[99] = 0  # min zoom
-header[100] = 14 # max zoom
+header[96] = 1   # clustered
+header[97] = 2   # internal_compression = gzip
+header[98] = 1   # tile_compression = none
+header[99] = 1   # tile_type = MVT
+header[100] = 0  # min_zoom
+header[101] = 14 # max_zoom
 struct.pack_into("<iiii", header, 102, 112400000, 437600000, 112600000, 437800000)
 struct.pack_into("<Bii", header, 118, 12, 112500000, 437700000)
 pm = os.path.join(work, "florence.pmtiles")
@@ -381,10 +382,11 @@ subprocess.check_call([
 PY
   fi
 
-  # Prepare 5-layer Leadville field library + trip pack (use real pilot data when available, else synthesize).
+  # Prepare 5-layer Leadville field library + trip pack (use real pilot data unless TALUS_CHECK_SYNTHETIC=1, else synthesize).
   local field_lib=""
   local field_pack=""
-  if field_lib="$(find_shared_path ".local-tmp/pilot/field-library")" && \
+  if [ "${TALUS_CHECK_SYNTHETIC:-0}" != "1" ] && \
+     field_lib="$(find_shared_path ".local-tmp/pilot/field-library")" && \
      field_pack="$(find_shared_path "reference-data/pilot/leadville-trip")" && \
      [ -f "$field_pack/manifest.json" ]; then
     :
@@ -396,6 +398,7 @@ import base64, gzip, json, os, struct, subprocess, sys
 work, talus, out_lib, out_pack = sys.argv[1:5]
 
 png_1x1 = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+mvt_tile = b"\x1a\x09\x78\x02\x0a\x05earth"
 
 def write_pmtiles(path, tile_type, tile_bytes, meta_obj):
     meta = gzip.compress(json.dumps(meta_obj).encode())
@@ -406,21 +409,21 @@ def write_pmtiles(path, tile_type, tile_bytes, meta_obj):
     data_off = meta_off + len(meta)
     struct.pack_into("<QQQQQQQQQQQ", header, 8,
         127, len(root_dir), meta_off, len(meta), 0, 0, data_off, len(tile_bytes), 1, 1, 1)
-    header[97] = 1  # internal compression: none? Wait: header[96]=internal(2=gzip), header[97]=tile(1=none), header[99]=tileType!
-    header[96] = 2  # internal compression = gzip
-    header[97] = 1  # tile compression = none
-    header[98] = tile_type
-    header[99] = 0
-    header[100] = 13
+    header[96] = 1          # clustered
+    header[97] = 2          # internal_compression = gzip
+    header[98] = 1          # tile_compression = none
+    header[99] = tile_type  # 1=MVT, 2=PNG, 3=JPEG
+    header[100] = 0         # min_zoom
+    header[101] = 13        # max_zoom
     struct.pack_into("<iiii", header, 102, -1065500000, 391300000, -1061400000, 394000000)
     struct.pack_into("<Bii", header, 118, 11, -1062925000, 392508000)
     with open(path, "wb") as f:
         f.write(header + root_dir + meta + tile_bytes)
 
 basemap_pm = os.path.join(work, "leadville.pmtiles")
-write_pmtiles(basemap_pm, 1, b"\x1a\x00", {"vector_layers": [{"id": "earth"}]})
+write_pmtiles(basemap_pm, 1, mvt_tile, {"vector_layers": [{"id": "earth"}]})
 terrain_pm = os.path.join(work, "hillshade.pmtiles")
-write_pmtiles(terrain_pm, 2, png_1x1, {"name": "USGS 3DEP Hillshade", "type": "baselayer"})
+write_pmtiles(terrain_pm, 2, png_1x1, {"name": "USGS 3DEP Hillshade", "type": "overlay"})
 imagery_pm = os.path.join(work, "ortho.pmtiles")
 write_pmtiles(imagery_pm, 2, png_1x1, {"name": "USGS NAIP Aerial Orthoimagery", "type": "baselayer"})
 
