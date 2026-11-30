@@ -13,6 +13,10 @@ Keep this file current at every completed slice. The product brief and stack doc
 
 Talus is the appliance name. Build and run the talus CLI and prefer TALUS_ environment variables. Legacy FIELDLIBRARY_ variables remain fallback inputs. The repository remote and existing data layouts were retained. The proposed talus.local name requires future opt-in mDNS discovery.
 
+## Web UI preference
+
+Bun, React and TypeScript are an option if the trip planner and download workflows justify a richer client. The current explorer still uses the embedded MapLibre UI. See the [stack decision](stack.md#web-framework-decision).
+
 ## Current slice
 
 Built a portable regional map and place index. The existing Leadville PMTiles archive already has regional coverage. Package that archive with a read-only SQLite FTS5 and R-Tree database populated from geographically bounded, named OSM points. A staged directory is published only when complete. The first pack does not require a running server for local search.

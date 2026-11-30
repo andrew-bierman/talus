@@ -8,6 +8,10 @@ The repository uses npm workspaces and Turborepo for the cross-project build. Th
 - The binary embeds the web companion and local map assets. An operator can still pass a custom web directory with the serve command. Martin, Valhalla and Kiwix remain separately selectable engines through Compose and external connections.
 - The pilot reads standard geographic files from an operator-controlled directory, which can sit on a USB SSD. The [trip-pack CLI](trip-pack.md) packages a prebuilt regional map and a read-only SQLite FTS5 and R-Tree index. App state, published artifacts, and staging should live in separate directories on that storage volume.
 
+## Web framework decision
+
+The embedded MapLibre explorer covers the current pilot. Revisit the web stack when corridor editing, pack selection, download progress, and engine status begin sharing state across screens. Bun, React and TypeScript are acceptable for a web workspace if they simplify those workflows. Trial the toolchain and UI together against a real trip-planning flow before changing the build. Bundle the output locally so the Go core can serve it without a separate JavaScript process, and consume the typed OpenAPI contract.
+
 ## Integration sequence
 
 1. **Trip packs and search.** The Leadville CLI uses modernc.org/sqlite for FTS5 and R-Tree. Prove the same index and query semantics on ARM64 and measure a representative regional query mix. Revisit sqlc when the query surface expands. Publish an immutable search SQLite artifact per collection. Keep mutable GPX and waypoint state in a separate database, with WAL and SQLite backup APIs if concurrency warrants it. Use upstream PMTiles extraction for a bounding box first. Add GPX-buffered corridors and Orb only when needed. Define a pack manifest with coverage, vintages, required artifacts and checksums. Stage and verify before activation on either server or phone.
