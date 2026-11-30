@@ -42,6 +42,7 @@ The running server exposes **/health**, **/docs**, and **/openapi.json**. Export
 ## Research and development
 
 - [Product brief and offline trip acceptance test](docs/product.md)
+- [Leadville trip pack and local search](docs/trip-pack.md)
 
 - [Upstream comparison](docs/upstream.md)
 - [Dataset catalog and sizing](docs/datasets.md)

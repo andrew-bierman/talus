@@ -1,0 +1,23 @@
+# Field Library handoff
+
+Keep this file current at every completed slice. The product brief and stack document define the target. This file records where to resume.
+
+## Checkout and working conventions
+
+- Branch: pilot/leadville. Existing private GitHub PR: andrew-bierman/fieldlibrary#4.
+- Andrew requested local verification while hosted CI is unavailable and small gitmoji commits. The trip-pack work is local.
+- Keep browser work on the isolated Arch CUA desktop. Use the existing local terminal for builds and tests.
+- Keep acquired datasets, containers' working data, binaries and test artifacts out of Git.
+
+## Current slice
+
+Built a portable regional map and place index. The existing Leadville PMTiles archive already has regional coverage. Package that archive with a read-only SQLite FTS5 and R-Tree database populated from geographically bounded, named OSM points. A staged directory is published only when complete. The first pack does not require a running server for local search.
+
+- Search index: 9df96c3. Pack CLI and Docker packaging: 715e2f9.
+- Local inputs: reference-data/pilot/library and .local-tmp/pilot/places/pois.geojson. The point export came from reference-data/pilot/routing/leadville.osm.pbf using Osmium.
+- Generated pack: reference-data/pilot/leadville-trip. Independent verified copy: .local-tmp/pilot/leadville-trip-independent. The pack contains the original 2,920,747-byte map and a 69,632-byte search database with 133 named places. SQLite quick_check returned ok and a search in the copied pack returned Leadville. Go race tests and vet passed, the local Compose image built, and verification and search worked in a container with networking disabled. Bind the pack read-only and run as its owner for that container test because the pack directory is private by default.
+- Next after this slice: provide a resumable pack download and selection workflow, then prove map rendering and SQLite search on one native client disconnected from the rig.
+
+## Existing proof
+
+The Compose pilot already serves Leadville PMTiles, BLM and MVUM overlays, Martin, Kiwix and Valhalla. The embedded web UI rendered in isolated Chrome with non-loopback requests blocked. Hardware benchmarks, a second-device field test, terrain and imagery, and managed engine lifecycle remain open. See the [pilot runbook](leadville-pilot.md) and [stack](stack.md).
