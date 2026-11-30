@@ -32,7 +32,9 @@ Each library entry is stored as **library/&lt;sha256&gt;/{archive.pmtiles,manife
 
 Set FIELDLIBRARY_KIWIX_URL, FIELDLIBRARY_MARTIN_URL, FIELDLIBRARY_ROUTING_URL, FIELDLIBRARY_SEARCH_URL, or FIELDLIBRARY_ATLAS_URL to browser-reachable HTTP(S) URLs. They appear as links. You can serve a local ZIM with [kiwix-serve](https://github.com/kiwix/kiwix-tools) and link it from the library. The reference does not proxy those APIs or validate their availability. **/api/library** publishes inventory and configured links. **/archives/{id}** accepts byte-range and conditional requests. Standard XYZ clients can use [Martin](https://maplibre.org/martin/) with compatible archives.
 
-The explorer previews individual vector and raster archives. Vector previews use declared layers with local styles. Browser import, simultaneous overlays, integrated routing/search, acquisition jobs, and deployment automation are backlog items.
+The explorer previews individual vector or raster basemaps with independently toggleable GeoJSON overlays. Import a small WGS84 FeatureCollection using the same import command with a .geojson file. Integrated routing/search controls, browser import, acquisition jobs, and automated fleet deployment are backlog items.
+
+[Run the Leadville pilot](docs/leadville-pilot.md) for an actual Colorado map, agency overlays, Martin XYZ tiles, Kiwix, and optional Valhalla routing.
 
 ## Research and development
 

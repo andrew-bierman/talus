@@ -1,6 +1,6 @@
 {
   "dependencies": {
-    "maplibre-gl": "5.13.0",
+    "maplibre-gl": "6.20.0",
     "pmtiles": "4.5.0"
   },
   "name": "fieldlibrary",

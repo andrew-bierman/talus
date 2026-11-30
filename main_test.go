@@ -125,3 +125,42 @@ func TestMissingLibraryIsUnavailable(t *testing.T) {
 		t.Fatalf("HTTP status = %d, want 503", recorder.Code)
 	}
 }
+
+func TestOverlayImportAndDelivery(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(t.TempDir(), "roads.geojson")
+	collection := `{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"seasonal":"yes"},"geometry":{"type":"LineString","coordinates":[[-106.5,39.2],[-106.2,39.4]]}}]}`
+	write := func(payload string) {
+		t.Helper()
+		if err := os.WriteFile(source, []byte(payload), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(collection)
+	info := entry{Title: "Roads", Source: "https://example.org/source", Attribution: "Example", License: "CC0"}
+	item, err := importArchive(root, source, info, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.Format != "geojson" || item.Bounds != ([4]float64{-106.5, 39.2, -106.2, 39.4}) {
+		t.Fatalf("unexpected manifest %+v", item)
+	}
+	if err := verify(root); err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	handler(root, t.TempDir(), nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/archives/"+item.ID, nil))
+	if recorder.Code != 200 || recorder.Header().Get("Content-Type") != "application/geo+json" || recorder.Body.String() != collection {
+		t.Fatalf("unexpected overlay response: %d %v %s", recorder.Code, recorder.Header(), recorder.Body)
+	}
+	for _, invalid := range []string{
+		collection + " {}",
+		strings.Replace(collection, "-106.5", "null", 1),
+		strings.Replace(collection, "-106.5", "-186.5", 1),
+	} {
+		write(invalid)
+		if _, err := importArchive(root, source, info, ""); err == nil {
+			t.Fatalf("accepted invalid overlay: %s", invalid)
+		}
+	}
+}

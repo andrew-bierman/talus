@@ -8,7 +8,7 @@ RUN npm run assets
 
 FROM golang:1.26-alpine AS build
 WORKDIR /src
-COPY go.mod main.go ./
+COPY go.mod main.go overlays.go ./
 RUN CGO_ENABLED=0 go build -trimpath -o /fieldlibrary .
 
 FROM scratch

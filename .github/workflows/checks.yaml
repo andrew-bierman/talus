@@ -1,0 +1,31 @@
+name: Checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: go test -race ./...
+      - run: go vet ./...
+      - run: npm ci --ignore-scripts
+      - run: npm audit --audit-level=high
+      - run: npm run assets
+      - run: node --input-type=module --check < ui/app.js
+      - run: sh -n scripts/demo.sh && sh -n scripts/leadville.sh
+      - run: docker compose -f compose.yaml -f compose.pilot.yaml config --quiet
+      - run: docker build -t fieldlibrary-check .

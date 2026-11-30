@@ -19,6 +19,7 @@ import (
 )
 
 type entry struct {
+	Format      string     `json:"format,omitempty"`
 	ID          string     `json:"id"`
 	Title       string     `json:"title"`
 	Source      string     `json:"source"`
@@ -54,7 +55,7 @@ func run(args []string) error {
 			return err
 		}
 		if flags.NArg() != 1 {
-			return errors.New("supply one local PMTiles archive")
+			return errors.New("supply one local PMTiles archive or .geojson overlay")
 		}
 		item, err := importArchive(*root, flags.Arg(0), entry{Title: *title, Source: *source, Attribution: *attribution, License: *license}, *expected)
 		if err == nil {
@@ -119,6 +120,12 @@ func importArchive(root, source string, item entry, expected string) (entry, err
 	if !info.Mode().IsRegular() {
 		return item, errors.New("archive must be a regular file")
 	}
+	if strings.EqualFold(filepath.Ext(source), ".geojson") {
+		item.Format = "geojson"
+		if info.Size() > overlayLimit {
+			return item, errors.New("GeoJSON overlays are limited to 32 MiB")
+		}
+	}
 	if err = os.MkdirAll(root, 0755); err != nil {
 		return item, err
 	}
@@ -127,13 +134,17 @@ func importArchive(root, source string, item entry, expected string) (entry, err
 		return item, err
 	}
 	defer os.RemoveAll(staging)
-	output, err := os.OpenFile(filepath.Join(staging, "archive.pmtiles"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0644)
+	output, err := os.OpenFile(filepath.Join(staging, item.filename()), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0644)
 	if err != nil {
 		return item, err
 	}
 	defer output.Close()
 	hash := sha256.New()
-	item.Bytes, err = io.Copy(io.MultiWriter(output, hash), input)
+	var payload io.Reader = input
+	if item.Format == "geojson" {
+		payload = io.LimitReader(input, overlayLimit+1)
+	}
+	item.Bytes, err = io.Copy(io.MultiWriter(output, hash), payload)
 	if err != nil {
 		return item, err
 	}
@@ -142,7 +153,7 @@ func importArchive(root, source string, item entry, expected string) (entry, err
 	if expected != "" && expected != item.SHA256 {
 		return item, errors.New("SHA-256 does not match expected digest")
 	}
-	item.Bounds, err = archiveBounds(output, item.Bytes)
+	item.Bounds, err = item.coverage(output)
 	if err != nil {
 		return item, err
 	}
@@ -235,7 +246,7 @@ func readEntry(root, id string) (entry, error) {
 	if err = json.Unmarshal(data, &item); err != nil {
 		return item, err
 	}
-	if item.ID != id || item.SHA256 != id || item.Bytes < 127 || !webURL(item.Source) ||
+	if item.ID != id || item.SHA256 != id || (item.Format != "" && item.Format != "geojson") || item.Bytes <= 0 || !webURL(item.Source) ||
 		strings.TrimSpace(item.Title) == "" || strings.TrimSpace(item.Attribution) == "" || strings.TrimSpace(item.License) == "" {
 		return item, errors.New("invalid archive manifest")
 	}
@@ -260,7 +271,7 @@ func scan(root string) (inventory, error) {
 		}
 		item, err := readEntry(root, dir.Name())
 		if err == nil {
-			info, statErr := os.Stat(filepath.Join(root, item.ID, "archive.pmtiles"))
+			info, statErr := os.Stat(filepath.Join(root, item.ID, item.filename()))
 			if statErr == nil && info.Mode().IsRegular() && info.Size() == item.Bytes {
 				result.Entries = append(result.Entries, item)
 				continue
@@ -272,7 +283,7 @@ func scan(root string) (inventory, error) {
 }
 
 func verifyArchive(root string, item entry) error {
-	file, err := os.Open(filepath.Join(root, item.ID, "archive.pmtiles"))
+	file, err := os.Open(filepath.Join(root, item.ID, item.filename()))
 	if err != nil {
 		return err
 	}
@@ -285,12 +296,12 @@ func verifyArchive(root string, item entry) error {
 	if fmt.Sprintf("%x", hash.Sum(nil)) != item.SHA256 || size != item.Bytes {
 		return errors.New("size or SHA-256 mismatch")
 	}
-	bounds, err := archiveBounds(file, size)
+	bounds, err := item.coverage(file)
 	if err != nil {
 		return err
 	}
 	if bounds != item.Bounds {
-		return errors.New("coverage differs from PMTiles header")
+		return errors.New("coverage differs from archive contents")
 	}
 	return nil
 }
@@ -338,7 +349,7 @@ func handler(root, web string, services map[string]string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		file, err := os.Open(filepath.Join(root, item.ID, "archive.pmtiles"))
+		file, err := os.Open(filepath.Join(root, item.ID, item.filename()))
 		if err != nil {
 			http.NotFound(w, r)
 			return
@@ -349,12 +360,16 @@ func handler(root, web string, services map[string]string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "application/vnd.pmtiles")
+		contentType := "application/vnd.pmtiles"
+		if item.Format == "geojson" {
+			contentType = "application/geo+json"
+		}
+		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("ETag", `"`+item.SHA256+`"`)
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		http.ServeContent(w, r, "map.pmtiles", info.ModTime(), file)
+		http.ServeContent(w, r, item.filename(), info.ModTime(), file)
 	})
-	for _, path := range []string{"index.html", "app.js", "style.css", "vendor/maplibre-gl.js", "vendor/maplibre-gl.css", "vendor/pmtiles.js"} {
+	for _, path := range []string{"index.html", "app.js", "style.css", "vendor/maplibre-gl.mjs", "vendor/maplibre-gl-worker.mjs", "vendor/maplibre-gl.css", "vendor/pmtiles.js"} {
 		mux.HandleFunc("GET /"+path, func(w http.ResponseWriter, r *http.Request) {
 			http.ServeFile(w, r, filepath.Join(web, path))
 		})
@@ -364,7 +379,7 @@ func handler(root, web string, services map[string]string) http.Handler {
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src blob:; frame-ancestors 'none'; base-uri 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'")
 		mux.ServeHTTP(w, r)
 	})
 }

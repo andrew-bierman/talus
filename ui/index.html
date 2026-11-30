@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Field Library</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/vendor/maplibre-gl.css">
   <link rel="stylesheet" href="/style.css">
-  <script defer src="/vendor/maplibre-gl.js"></script>
   <script defer src="/vendor/pmtiles.js"></script>
-  <script defer src="/app.js"></script>
+  <script type="module" src="/app.js"></script>
 </head>
 <body>
   <header><a href="/">Field Library</a><span id="status" role="status">Reading library…</span></header>
@@ -18,6 +18,10 @@
       <p id="empty" hidden>Import a PMTiles archive to start exploring.</p>
       <ul id="archives"></ul>
       <p id="unavailable" hidden></p>
+      <section id="overlays" hidden>
+        <h2>Map overlays</h2>
+        <ul id="overlay-list"></ul>
+      </section>
       <section id="services" hidden>
         <h2>Connected services</h2>
         <ul id="service-list"></ul>

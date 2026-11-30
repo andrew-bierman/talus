@@ -4,14 +4,14 @@ Field Library serves an owner building a collection at home and taking a selecte
 
 ## Build and integrate
 
-Build the inventory, provenance, publishing workflow and client experience as a standalone project. Connect Atlas as an optional external service and follow its provisioning for routing and search. Trial Martin for clients expecting TileJSON and XYZ, and Kiwix for ZIM. Contribute generic fixes upstream as shared engineering needs surface. Maparr overlaps on downloads and library management. The distinct opportunity is serving rights-aware regional collections from standard portable artifacts. TerraSys demonstrates a richer lifecycle and requires software reuse rights to be clarified first. See the [source comparison](upstream.md).
+Build the inventory, provenance, publishing workflow and client experience as a standalone project. Use Atlas as the reference for optional engine management and connect existing Atlas instances through standard endpoints. Field Library should own the full operator experience for managed services: explain a capability, provision it, show its health and storage use, update it, and recover it. Martin supplies TileJSON and XYZ, Kiwix serves ZIM, and Valhalla builds and serves routing graphs. Operators can run these engines through the optional reference deployment or connect their own servers. Contribute generic fixes upstream as shared engineering needs surface. Maparr overlaps on downloads and library management. The distinct opportunity is serving rights-aware regional collections from standard portable artifacts. TerraSys demonstrates a richer lifecycle and requires software reuse rights to be clarified first. See the [source comparison](upstream.md).
 
 | Boundary | Reference | Next proof |
 | --- | --- | --- |
 | Prepare | Local import with optional expected digest | Reviewed dataset recipe and resumable acquisition |
 | Publish | Immutable PMTiles and JSON sidecar | Regional collections with staged rollback |
-| Serve | Go HTTP ranges and locally bundled UI | Martin, Kiwix and Atlas on one disconnected subnet |
-| Explore | MapLibre preview and provenance | Toggleable ownership and legal access layers |
+| Serve | Go HTTP ranges, optional Martin and Kiwix, and a Valhalla routing profile | Managed-versus-external configuration and shared health reporting |
+| Explore | MapLibre basemap with independent agency overlay controls and provenance | Terrain, imagery and source-specific inspection |
 | Replicate | Portable directory structure | Resumable transfer and checksum-gated promotion |
 
 ## Technology choice
@@ -33,4 +33,4 @@ Give users coverage, source authority, currency, rights and disk footprint befor
 3. Remove WAN while retaining local Wi-Fi and open the map from a separate client. Read a local ZIM, route, geocode, and repeat after staging a new release. Measure latency, RSS, throughput, and failure recovery on existing hardware before choosing new equipment.
 4. Validate selective promotion, then prioritize browser administration and native clients based on pilot usage. See the [field protocol](field-deployment.md).
 
-No Groundwork or PackRat checkout was found in the inspected local code directories. Preserve standard service interfaces for future consumers.
+Groundwork packages Swift website crawl and archive primitives for offline reading. It is a potential companion for field references and a source of ideas for archive provenance, with no shared server runtime required. Preserve standard interfaces for PackRat and other clients.

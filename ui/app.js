@@ -1,9 +1,13 @@
+import * as maplibregl from "/vendor/maplibre-gl.mjs";
+
 const libraryStatus = document.querySelector("#status");
 const message = document.querySelector("#map-message");
 const credit = document.querySelector("#credit");
 let map;
 let selected;
 let selectionVersion = 0;
+const overlays = [];
+const overlayColors = ["#26704e", "#b44931", "#6252a8", "#27638d"];
 
 function showMessage(value) {
   message.textContent = value;
@@ -43,6 +47,55 @@ function vectorLayers(metadata) {
   return layers;
 }
 
+
+function overlayStyle() {
+  const sources = {};
+  const layers = [];
+  for (const [index, { item, checkbox }] of overlays.entries()) {
+    const source = "overlay-" + item.id;
+    const color = overlayColors[index % overlayColors.length];
+    sources[source] = { type: "geojson", data: "/archives/" + item.id };
+    const layout = { visibility: checkbox.checked ? "visible" : "none" };
+    for (const [type, geometry, paint] of [
+      ["fill", "Polygon", { "fill-color": color, "fill-opacity": 0.12 }],
+      ["line", "LineString", { "line-color": color, "line-width": 2.5 }],
+      ["circle", "Point", { "circle-color": color, "circle-radius": 4 }],
+    ]) {
+      layers.push({ id: source + "-" + type, source, type, layout, paint,
+        filter: ["==", ["geometry-type"], geometry] });
+    }
+  }
+  return { sources, layers };
+}
+
+function addOverlay(item) {
+  const row = document.createElement("li");
+  row.className = "card overlay";
+  const label = document.createElement("label");
+  const checkbox = document.createElement("input");
+  checkbox.type = "checkbox";
+  checkbox.checked = true;
+  const color = document.createElement("span");
+  color.className = "swatch";
+  color.style.backgroundColor = overlayColors[overlays.length % overlayColors.length];
+  color.setAttribute("aria-hidden", "true");
+  label.append(checkbox, color, item.title);
+  const credit = document.createElement("a");
+  credit.href = item.source;
+  credit.textContent = item.attribution;
+  credit.title = item.license;
+  row.append(label, credit);
+  document.querySelector("#overlay-list").append(row);
+  document.querySelector("#overlays").hidden = false;
+  overlays.push({ item, checkbox });
+  checkbox.addEventListener("change", () => {
+    for (const type of ["fill", "line", "circle"]) {
+      const layer = "overlay-" + item.id + "-" + type;
+      if (map?.getLayer(layer)) map.setLayoutProperty(layer, "visibility", checkbox.checked ? "visible" : "none");
+    }
+  });
+}
+
 async function openMap(item, button) {
   const version = ++selectionVersion;
   if (selected) selected.setAttribute("aria-pressed", "false");
@@ -64,6 +117,7 @@ async function openMap(item, button) {
     if (layers.length === 0) throw new Error("This vector archive has no layer metadata.");
     if (selectionVersion !== version) return;
 
+    const overlay = overlayStyle();
     const view = new maplibregl.Map({
       container: "map",
       bounds: item.bounds,
@@ -71,14 +125,16 @@ async function openMap(item, button) {
       attributionControl: false,
       style: {
         version: 8,
-        sources: { archive: { type: vector ? "vector" : "raster", url: "pmtiles://" + archiveURL } },
-        layers: [{ id: "ground", type: "background", paint: { "background-color": "#ebe8d5" } }, ...layers],
+        sources: { archive: { type: vector ? "vector" : "raster", url: "pmtiles://" + archiveURL }, ...overlay.sources },
+        layers: [{ id: "ground", type: "background", paint: { "background-color": "#ebe8d5" } }, ...layers, ...overlay.layers],
       },
     });
     map = view;
     map.addControl(new maplibregl.NavigationControl());
     map.once("load", () => {
       if (map !== view) return;
+      if (!view.getSource("archive")) return;
+      for (const { checkbox } of overlays) checkbox.dispatchEvent(new Event("change"));
       showMessage("");
       credit.textContent = item.attribution;
       credit.href = item.source;
@@ -96,9 +152,11 @@ async function loadLibrary() {
   const response = await fetch("/api/library");
   if (!response.ok) throw new Error("Library unavailable");
   const data = await response.json();
-  const count = data.entries.length;
+  const maps = data.entries.filter(item => item.format !== "geojson");
+  const count = maps.length;
   libraryStatus.textContent = count === 1 ? "1 map archive" : `${count} map archives`;
-  document.querySelector("#empty").hidden = data.entries.length > 0;
+  document.querySelector("#empty").hidden = count > 0;
+  data.entries.filter(item => item.format === "geojson").forEach(addOverlay);
   const unavailable = document.querySelector("#unavailable");
   if (data.unavailable.length) {
     unavailable.hidden = false;
@@ -113,17 +171,17 @@ async function loadLibrary() {
     document.querySelector("#service-list").append(li);
     document.querySelector("#services").hidden = false;
   }
-  if (data.entries.length === 0) return;
-  if (!window.maplibregl || !window.pmtiles) showMessage("Local mapping assets are missing. Run npm run assets.");
+  if (count === 0) return;
+  if (!window.pmtiles) showMessage("Local mapping assets are missing. Run npm run assets.");
   else maplibregl.addProtocol("pmtiles", new pmtiles.Protocol().tile);
   const list = document.querySelector("#archives");
-  for (const item of data.entries) {
+  for (const item of maps) {
     const li = document.createElement("li");
     li.className = "card";
     const button = document.createElement("button");
     button.textContent = item.title;
     button.setAttribute("aria-pressed", "false");
-    button.disabled = !window.maplibregl || !window.pmtiles;
+    button.disabled = !window.pmtiles;
     button.addEventListener("click", () => openMap(item, button));
     const details = document.createElement("p");
     details.textContent = `${new Intl.NumberFormat(undefined, { style: "unit", unit: "megabyte", maximumFractionDigits: 2 }).format(item.bytes / 1e6)} · ${item.license}`;
