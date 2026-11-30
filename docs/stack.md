@@ -2,6 +2,18 @@
 
 The repository uses Bun workspaces and Turborepo for the cross-project build. The Go module is at the root. The web-assets workspace prepares MapLibre and PMTiles for embedding, and the Go build depends on that task. Compose remains the deployment entry point. Portless provides a named loopback URL for the Turborepo developer task. Native clients can join under apps with their own Swift and Gradle toolchains. Turbo should make common tasks discoverable while leaving platform builds to those toolchains.
 
+## Stable toolchain baseline
+
+| Area | Version | Where it applies |
+| --- | --- | --- |
+| Core | [Go 1.27.4](https://go.dev/doc/devel/release#go1.27.4) | Module minimum, builder image and CI. |
+| Workspace and assets | [Bun 1.4.5](https://github.com/oven-sh/bun/releases/tag/bun-v1.4.5) | Workspace package manager, builder image and CI. |
+| Appliance deployment | [Docker Compose v5.8.1](https://github.com/docker/compose/releases/tag/v5.8.1) | Local verification and CI, using the current Compose Specification. |
+| iOS client | [Xcode 27.2](https://developer.apple.com/xcode/system-requirements), Swift 6.4 language family and SwiftUI | Native-client implementation baseline. Xcode 27.2 includes [Swift 6.4.2](https://forums.swift.org/t/announcing-swift-6-4-2/90337). |
+| Android client | [Kotlin 2.4.21](https://kotlinlang.org/docs/releases.html), [Jetpack Compose BOM 2026.11.01](https://developer.android.com/blog/posts/jetpack-compose-november-2026-release), Android SDK 37.1 and [AGP 9.3.1](https://developer.android.com/studio/releases) | Native-client implementation baseline. Use the Compose compiler plugin aligned with the Kotlin version and commit the Gradle wrapper with the client. |
+
+The native versions are targets for the first device builds. The current repository has no iOS or Android app. Confirm the generated OpenAPI clients, MapLibre, and offline pack storage on the respective devices when adding those projects.
+
 ## Implemented foundation
 
 - Go, Chi and Huma expose the typed inventory and readiness APIs. The running server and CLI publish the same OpenAPI 3.1 contract. The bundled documentation page works without third-party scripts. [Huma configuration](https://huma.rocks/features/openapi-generation/)

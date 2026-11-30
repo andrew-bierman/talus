@@ -1,4 +1,4 @@
-FROM oven/bun:1.4.4-alpine AS assets
+FROM oven/bun:1.4.5-alpine AS assets
 WORKDIR /src
 COPY package.json bun.lock bunfig.toml turbo.json ./
 COPY packages/web-assets/package.json packages/web-assets/package.json
@@ -7,7 +7,7 @@ COPY ui ui
 COPY packages/web-assets/assets.mjs packages/web-assets/assets.mjs
 RUN bun run assets
 
-FROM golang:1.27-alpine AS build
+FROM golang:1.27.4-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

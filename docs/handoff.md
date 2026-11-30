@@ -19,7 +19,9 @@ Bun is the workspace toolchain. React and TypeScript are an option if the trip p
 
 ## Local development and release
 
-Use Bun 1.4.4, Go 1.27+, and bun install --frozen-lockfile. Run bun run dev to build through Turborepo and open Talus through Portless at http://talus.localhost:1355. Set TALUS_DATA for a specific library. The developer URL is separate from the Compose deployment and planned talus.local mDNS endpoint. Run bun run test:dev for the real proxy and bundled asset smoke test. The release checkpoint passed that test, the full Go race suite, vet, Bun audit, Compose validation, the Docker image build, and pack verification and search in a container with networking disabled. GitHub hosted CI remains unavailable, so this does not represent a hosted CI pass.
+Use Bun 1.4.5, Go 1.27.4, and bun install --frozen-lockfile. Run bun run dev to build through Turborepo and open Talus through Portless at http://talus.localhost:1355. Set TALUS_DATA for a specific library. The Compose verification baseline is v5.8.1. The local pilot was rebuilt and restarted with the workspace-local plugin at .local-tmp/toolchains/docker/cli-plugins/docker-compose. The developer URL is separate from the Compose deployment and planned talus.local mDNS endpoint. Run bun run test:dev for the real proxy and bundled asset smoke test. The release checkpoint passed that test, the full Go race suite, vet, Bun audit, Compose validation, the Docker image build, and pack verification and search in a container with networking disabled. GitHub hosted CI remains unavailable, so this does not represent a hosted CI pass.
+
+The [stack baseline](stack.md#stable-toolchain-baseline) records current stable SwiftUI and Jetpack Compose targets for the first native projects.
 
 ## Current slice
 

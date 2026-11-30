@@ -4,7 +4,7 @@ Self-hosted maps and trip packs for offline overlanding. Keep regional map archi
 
 ## Try the reference deployment
 
-Install Go 1.27+, Bun 1.4.4, and curl on Linux. From the repository root:
+Install Go 1.27.4, Bun 1.4.5, and curl on Linux. From the repository root:
 
     bun install --frozen-lockfile --ignore-scripts
     bun run build
@@ -13,7 +13,7 @@ Install Go 1.27+, Bun 1.4.4, and curl on Linux. From the repository root:
 
 Visit http://127.0.0.1:8090 in a browser with WebGL 2. The demo downloads a 6.6 MB Florence sample and checks its recorded SHA-256. Pass a downloaded archive to the script to skip the download. The build embeds the web UI and its assets in the Go binary. Once provisioned, the binary and library suffice for offline operation.
 
-Run **docker compose up --build** after importing the sample to serve the same library in Compose. Compose mounts the library read-only and listens on loopback. Container UID 65532 needs read access to the archives and traverse access to their directories. For a trusted LAN, set TALUS_BIND to the server's LAN IP before starting Compose, or pass **-listen LAN_IP:8090** to the native runner. Clients visit that IP on port 8090. This reference has no user accounts. Keep it on a trusted network or behind an authenticated TLS proxy.
+With the [Docker Compose v5.8.1 plugin](https://github.com/docker/compose/releases/tag/v5.8.1), run **docker compose up --build** after importing the sample to serve the same library in Compose. Compose mounts the library read-only and listens on loopback. Container UID 65532 needs read access to the archives and traverse access to their directories. For a trusted LAN, set TALUS_BIND to the server's LAN IP before starting Compose, or pass **-listen LAN_IP:8090** to the native runner. Clients visit that IP on port 8090. This reference has no user accounts. Keep it on a trusted network or behind an authenticated TLS proxy.
 
 ## Import and verify
 
