@@ -49,7 +49,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: fieldlibrary import|verify|serve|openapi|pack [options]")
+		return errors.New("usage: talus import|verify|serve|openapi|pack [options]")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	root := flags.String("library", "./library", "library directory")
@@ -97,7 +97,7 @@ func run(args []string) error {
 		}
 		services := map[string]string{}
 		for _, name := range []string{"KIWIX", "MARTIN", "ROUTING", "SEARCH", "ATLAS"} {
-			if value := os.Getenv("FIELDLIBRARY_" + name + "_URL"); value != "" {
+			if value := serviceURL(name, os.Getenv); value != "" {
 				if !webURL(value) {
 					return fmt.Errorf("invalid %s service URL", name)
 				}
@@ -110,6 +110,14 @@ func run(args []string) error {
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
+}
+
+func serviceURL(name string, env func(string) string) string {
+	suffix := name + "_URL"
+	if value := env("TALUS_" + suffix); value != "" {
+		return value
+	}
+	return env("FIELDLIBRARY_" + suffix)
 }
 
 func webURL(value string) bool {
@@ -376,7 +384,7 @@ func handler(root, web string, services map[string]string) http.Handler {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		http.ServeContent(w, r, item.filename(), info.ModTime(), file)
 	})
-	for _, path := range []string{"index.html", "app.js", "style.css", "vendor/maplibre-gl.mjs", "vendor/maplibre-gl-worker.mjs", "vendor/maplibre-gl.css", "vendor/pmtiles.js"} {
+	for _, path := range []string{"index.html", "app.js", "style.css", "talus.svg", "vendor/maplibre-gl.mjs", "vendor/maplibre-gl-worker.mjs", "vendor/maplibre-gl.css", "vendor/pmtiles.js"} {
 		mux.HandleFunc("GET /"+path, func(w http.ResponseWriter, r *http.Request) {
 			http.ServeFileFS(w, r, assets, path)
 		})

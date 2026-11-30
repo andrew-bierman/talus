@@ -1,5 +1,5 @@
 {
-  "name": "@fieldlibrary/web-assets",
+  "name": "@talus/web-assets",
   "private": true,
   "scripts": { "assets": "node assets.mjs" },
   "dependencies": {

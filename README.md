@@ -1,6 +1,6 @@
-# Field Library
+# Talus
 
-A self-hosted reference for owning and serving a regional map library. Import PMTiles, keep the archives on ordinary storage, and explore them in a browser over the local network. Compatible clients can read the JSON inventory and HTTP byte-range endpoints.
+Self-hosted maps and trip packs for offline overlanding. Keep regional map archives and search data on your own storage, explore over local Wi-Fi, and take a verified pack when you leave the rig. Compatible clients can read the JSON inventory and HTTP byte-range endpoints.
 
 ## Try the reference deployment
 
@@ -9,27 +9,29 @@ Install Go 1.27+, Node.js 22+, and curl on Linux. From the repository root:
     npm ci --ignore-scripts
     npm run build
     scripts/demo.sh
-    ./fieldlibrary serve
+    ./talus serve
 
 Visit http://127.0.0.1:8090 in a browser with WebGL 2. The demo downloads a 6.6 MB Florence sample and checks its recorded SHA-256. Pass a downloaded archive to the script to skip the download. The build embeds the web UI and its assets in the Go binary. Once provisioned, the binary and library suffice for offline operation.
 
-Run **docker compose up --build** after importing the sample to serve the same library in Compose. Compose mounts the library read-only and listens on loopback. Container UID 65532 needs read access to the archives and traverse access to their directories. For a trusted LAN, set FIELDLIBRARY_BIND to the server's LAN IP before starting Compose, or pass **-listen LAN_IP:8090** to the native runner. Clients visit that IP on port 8090. This reference has no user accounts. Keep it on a trusted network or behind an authenticated TLS proxy.
+Run **docker compose up --build** after importing the sample to serve the same library in Compose. Compose mounts the library read-only and listens on loopback. Container UID 65532 needs read access to the archives and traverse access to their directories. For a trusted LAN, set TALUS_BIND to the server's LAN IP before starting Compose, or pass **-listen LAN_IP:8090** to the native runner. Clients visit that IP on port 8090. This reference has no user accounts. Keep it on a trusted network or behind an authenticated TLS proxy.
 
 ## Import and verify
 
-    ./fieldlibrary import -title 'My region' \
+    ./talus import -title 'My region' \
       -source https://publisher.example/dataset \
       -license ODbL-1.0 -attribution '© OpenStreetMap contributors' \
       path/to/region.pmtiles
-    ./fieldlibrary verify
+    ./talus verify
 
-Create an empty library directory before serving if you are starting without an import. A missing directory is reported as unavailable. Use **-library /path/to/library** on all commands for separate storage. The demo script and Compose accept FIELDLIBRARY_DATA. Supply **-sha256** when a trusted digest is available. Import validates the PMTiles v3 header, section bounds, and declared coverage, records provenance, and publishes the directory by atomic rename. A repeat import of identical bytes retains the first published metadata. Verification reads each complete file and checks its digest and header coverage. It does not decode every tile.
+Create an empty library directory before serving if you are starting without an import. A missing directory is reported as unavailable. Use **-library /path/to/library** on all commands for separate storage. The demo script and Compose accept TALUS_DATA. Supply **-sha256** when a trusted digest is available. Import validates the PMTiles v3 header, section bounds, and declared coverage, records provenance, and publishes the directory by atomic rename. A repeat import of identical bytes retains the first published metadata. Verification reads each complete file and checks its digest and header coverage. It does not decode every tile.
 
 Each library entry is stored as **library/&lt;sha256&gt;/{archive.pmtiles,manifest.json}**. Transfer whole directories to preserve a collection. Verify incoming archives in a separate staging library before promotion. Interrupted writers can leave hidden .import-* directories. Remove them after confirming that the writer has stopped. Move a corrupt directory aside before reimporting from a trusted source. The server assumes a trusted local library, POSIX ownership, and a filesystem with atomic rename. Keep published archives immutable.
 
+Existing libraries and trip packs work with Talus as-is. The former FIELDLIBRARY_ environment variables remain fallbacks for their TALUS_ equivalents.
+
 ## Existing services
 
-Set FIELDLIBRARY_KIWIX_URL, FIELDLIBRARY_MARTIN_URL, FIELDLIBRARY_ROUTING_URL, FIELDLIBRARY_SEARCH_URL, or FIELDLIBRARY_ATLAS_URL to browser-reachable HTTP(S) URLs. They appear as links. You can serve a local ZIM with [kiwix-serve](https://github.com/kiwix/kiwix-tools) and link it from the library. The reference does not proxy those APIs or validate their availability. **/api/library** publishes inventory and configured links. **/archives/{id}** accepts byte-range and conditional requests. Standard XYZ clients can use [Martin](https://maplibre.org/martin/) with compatible archives.
+Set TALUS_KIWIX_URL, TALUS_MARTIN_URL, TALUS_ROUTING_URL, TALUS_SEARCH_URL, or TALUS_ATLAS_URL to browser-reachable HTTP(S) URLs. They appear as links. You can serve a local ZIM with [kiwix-serve](https://github.com/kiwix/kiwix-tools) and link it from the library. The reference does not proxy those APIs or validate their availability. **/api/library** publishes inventory and configured links. **/archives/{id}** accepts byte-range and conditional requests. Standard XYZ clients can use [Martin](https://maplibre.org/martin/) with compatible archives.
 
 The explorer previews individual vector or raster basemaps with independently toggleable GeoJSON overlays. Import a small WGS84 FeatureCollection using the same import command with a .geojson file. Integrated routing/search controls, browser import, acquisition jobs, and automated fleet deployment are backlog items.
 
@@ -37,7 +39,7 @@ The explorer previews individual vector or raster basemaps with independently to
 
 ## Developer API
 
-The running server exposes **/health**, **/docs**, and **/openapi.json**. Export the same OpenAPI contract without a running server with **./fieldlibrary openapi**. See the [stack blueprint](docs/stack.md) for workspace conventions and the native client integration sequence.
+The running server exposes **/health**, **/docs**, and **/openapi.json**. Export the same OpenAPI contract without a running server with **./talus openapi**. See the [stack blueprint](docs/stack.md) for workspace conventions and the native client integration sequence.
 
 ## Research and development
 
@@ -51,4 +53,4 @@ The running server exposes **/health**, **/docs**, and **/openapi.json**. Export
 - [Prioritized backlog](docs/backlog.md)
 - [Implementation plan](docs/plans/001-offline-reference.md)
 
-Field Library uses Apache-2.0. Browser dependencies retain their original licenses. Dataset rights travel with the archive. The Florence demo contains OpenStreetMap data under ODbL and is downloaded from Protomaps.
+Talus uses Apache-2.0. Browser dependencies retain their original licenses. Dataset rights travel with the archive. The Florence demo contains OpenStreetMap data under ODbL and is downloaded from Protomaps.

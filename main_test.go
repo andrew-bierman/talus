@@ -167,10 +167,10 @@ func TestOverlayImportAndDelivery(t *testing.T) {
 }
 
 func TestOfflineAPIContract(t *testing.T) {
-	router := handler(t.TempDir(), "", map[string]string{"KIWIX": "http://rig.local:8091"})
+	router := handler(t.TempDir(), "", map[string]string{"KIWIX": "http://talus.local:8091"})
 	for _, check := range []struct{ path, expected string }{
 		{"/health", `"status":"ready"`},
-		{"/api/library", `"KIWIX":"http://rig.local:8091"`},
+		{"/api/library", `"KIWIX":"http://talus.local:8091"`},
 		{"/openapi.json", `"operationId":"getLibrary"`},
 		{"/docs", "Developer API"},
 		{"/", "Map library"},
@@ -229,5 +229,17 @@ func TestTripPackStagingAndIntegrity(t *testing.T) {
 	}
 	if err := verifyPack(pack); err == nil {
 		t.Fatal("accepted changed search index")
+	}
+}
+
+func TestTalusServiceURLPrecedence(t *testing.T) {
+	values := map[string]string{"FIELDLIBRARY_KIWIX_URL": "http://legacy.local:8091"}
+	env := func(key string) string { return values[key] }
+	if got := serviceURL("KIWIX", env); got != "http://legacy.local:8091" {
+		t.Fatalf("legacy URL = %q", got)
+	}
+	values["TALUS_KIWIX_URL"] = "http://talus.local:8091"
+	if got := serviceURL("KIWIX", env); got != "http://talus.local:8091" {
+		t.Fatalf("Talus URL = %q", got)
 	}
 }

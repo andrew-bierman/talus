@@ -3,21 +3,21 @@ services:
   library:
     volumes:
       - type: bind
-        source: ${FIELDLIBRARY_PILOT_DATA:-./reference-data/pilot}/library
+        source: ${TALUS_PILOT_DATA:-${FIELDLIBRARY_PILOT_DATA:-./reference-data/pilot}}/library
         target: /library
         read_only: true
         bind:
           create_host_path: false
     environment:
-      FIELDLIBRARY_KIWIX_URL: ${FIELDLIBRARY_KIWIX_URL:-http://127.0.0.1:8091}
-      FIELDLIBRARY_MARTIN_URL: ${FIELDLIBRARY_MARTIN_URL:-http://127.0.0.1:8092/catalog}
+      TALUS_KIWIX_URL: ${TALUS_KIWIX_URL:-${FIELDLIBRARY_KIWIX_URL:-http://127.0.0.1:8091}}
+      TALUS_MARTIN_URL: ${TALUS_MARTIN_URL:-${FIELDLIBRARY_MARTIN_URL:-http://127.0.0.1:8092/catalog}}
   knowledge:
     image: ghcr.io/kiwix/kiwix-serve:3.8.2
     ports:
-      - "${FIELDLIBRARY_BIND:-127.0.0.1}:8091:8080"
+      - "${TALUS_BIND:-${FIELDLIBRARY_BIND:-127.0.0.1}}:8091:8080"
     volumes:
       - type: bind
-        source: ${FIELDLIBRARY_PILOT_DATA:-./reference-data/pilot}/zim
+        source: ${TALUS_PILOT_DATA:-${FIELDLIBRARY_PILOT_DATA:-./reference-data/pilot}}/zim
         target: /data
         read_only: true
         bind:
@@ -28,10 +28,10 @@ services:
   tiles:
     image: ghcr.io/maplibre/martin:1.16.1
     ports:
-      - "${FIELDLIBRARY_BIND:-127.0.0.1}:8092:3000"
+      - "${TALUS_BIND:-${FIELDLIBRARY_BIND:-127.0.0.1}}:8092:3000"
     volumes:
       - type: bind
-        source: ${FIELDLIBRARY_PILOT_DATA:-./reference-data/pilot}/leadville.pmtiles
+        source: ${TALUS_PILOT_DATA:-${FIELDLIBRARY_PILOT_DATA:-./reference-data/pilot}}/leadville.pmtiles
         target: /data/leadville.pmtiles
         read_only: true
         bind:
@@ -43,10 +43,10 @@ services:
     profiles: [routing]
     image: ghcr.io/valhalla/valhalla-scripted@sha256:dc1af2bbb61dbc9b8fda66a10cd32eaa85cbf473d19506ff73c542053c479fbc
     ports:
-      - "${FIELDLIBRARY_BIND:-127.0.0.1}:8093:8002"
+      - "${TALUS_BIND:-${FIELDLIBRARY_BIND:-127.0.0.1}}:8093:8002"
     volumes:
       - type: bind
-        source: ${FIELDLIBRARY_PILOT_DATA:-./reference-data/pilot}/routing
+        source: ${TALUS_PILOT_DATA:-${FIELDLIBRARY_PILOT_DATA:-./reference-data/pilot}}/routing
         target: /custom_files
         bind:
           create_host_path: false

@@ -13,8 +13,8 @@ if [ "$#" -eq 0 ]; then
 else
   archive=$1
 fi
-./fieldlibrary import -library "${FIELDLIBRARY_DATA:-./library}" \
+./talus import -library "${TALUS_DATA:-${FIELDLIBRARY_DATA:-./library}}" \
   -title 'Florence, Italy' -source "$url" \
   -attribution '© OpenStreetMap contributors · Protomaps' \
   -license ODbL-1.0 -sha256 "$checksum" "$archive"
-./fieldlibrary verify -library "${FIELDLIBRARY_DATA:-./library}"
+./talus verify -library "${TALUS_DATA:-${FIELDLIBRARY_DATA:-./library}}"

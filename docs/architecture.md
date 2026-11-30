@@ -1,10 +1,10 @@
 # Product and architecture
 
-Field Library serves overlanders who prepare a geographic library at home and take a selected trip collection into the field. The [product brief](product.md) defines the home-to-field workflow and the acceptance test for a usable offline release.
+Talus serves overlanders who prepare a geographic library at home and take a selected trip collection into the field. The [product brief](product.md) defines the home-to-field workflow and the acceptance test for a usable offline release.
 
 ## Build and integrate
 
-Build the inventory, provenance, publishing workflow and client experience as a standalone project. Use Atlas as the reference for optional engine management and connect existing Atlas instances through standard endpoints. Field Library should own the full operator experience for managed services: explain a capability, provision it, show its health and storage use, update it, and recover it. Martin supplies TileJSON and XYZ, Kiwix serves ZIM, and Valhalla builds and serves routing graphs. Operators can run these engines through the optional reference deployment or connect their own servers. Contribute generic fixes upstream as shared engineering needs surface. Maparr overlaps on downloads and library management. The distinct opportunity is serving rights-aware regional collections from standard portable artifacts. TerraSys demonstrates a richer lifecycle and requires software reuse rights to be clarified first. See the [source comparison](upstream.md).
+Build the inventory, provenance, publishing workflow and client experience as a standalone project. Use Atlas as the reference for optional engine management and connect existing Atlas instances through standard endpoints. Talus should own the full operator experience for managed services: explain a capability, provision it, show its health and storage use, update it, and recover it. Martin supplies TileJSON and XYZ, Kiwix serves ZIM, and Valhalla builds and serves routing graphs. Operators can run these engines through the optional reference deployment or connect their own servers. Contribute generic fixes upstream as shared engineering needs surface. Maparr overlaps on downloads and library management. The distinct opportunity is serving rights-aware regional collections from standard portable artifacts. TerraSys demonstrates a richer lifecycle and requires software reuse rights to be clarified first. See the [source comparison](upstream.md).
 
 | Boundary | Reference | Next proof |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ Keep PMTiles for single-file delivery, MBTiles for client and preparation workfl
 
 An operator CLI writes the library. A read-only browser service exposes a fixed set of routes. The container has a read-only root and library mount, without access to host service controls. Protect the library with filesystem ownership and a dedicated mount. Hashes detect drift relative to a trusted manifest. Establish origin with publisher signatures or digests where available. A future web administration surface needs authentication, roles, constrained worker storage, acquisition policy, quotas, and an audit trail.
 
-Give users coverage, source authority, currency, rights and disk footprint before acquisition. Surface ready, incoming, stale and failed resources with a concrete retry or verification action. Keep the explorer centered on the map and distinguish land ownership, legal access and advisories. Use fullscreen browser mode for kiosk scenarios. Field Library is a working title. Field station and map collection are candidates for future naming and mascot work.
+Give users coverage, source authority, currency, rights and disk footprint before acquisition. Surface ready, incoming, stale and failed resources with a concrete retry or verification action. Keep the explorer centered on the map and distinguish land ownership, legal access and advisories. Use fullscreen browser mode for kiosk scenarios.
 
 ## Milestones
 

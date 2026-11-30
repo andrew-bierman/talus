@@ -1,4 +1,4 @@
-# Field Library handoff
+# Talus handoff
 
 Keep this file current at every completed slice. The product brief and stack document define the target. This file records where to resume.
 
@@ -8,6 +8,10 @@ Keep this file current at every completed slice. The product brief and stack doc
 - Andrew requested local verification while hosted CI is unavailable and small gitmoji commits. The trip-pack work is local.
 - Keep browser work on the isolated Arch CUA desktop. Use the existing local terminal for builds and tests.
 - Keep acquired datasets, containers' working data, binaries and test artifacts out of Git.
+
+## Branding
+
+Talus is the appliance name. Build and run the talus CLI and prefer TALUS_ environment variables. Legacy FIELDLIBRARY_ variables remain fallback inputs. The repository remote and existing data layouts were retained. The proposed talus.local name requires future opt-in mDNS discovery.
 
 ## Current slice
 

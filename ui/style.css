@@ -29,3 +29,5 @@ a { color: #245d48; }
 .overlay label { display: flex; align-items: center; gap: .45rem; cursor: pointer; }
 .overlay a { display: inline-block; margin-top: .4rem; font-size: .8rem; }
 .swatch { width: .75rem; height: .75rem; flex: 0 0 .75rem; border-radius: 50%; }
+.brand { display: inline-flex; align-items: center; gap: .5rem; }
+.brand img { flex-shrink: 0; }

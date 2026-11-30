@@ -56,13 +56,13 @@ if [ ! -s "$pilot/zim/$zim" ]; then
   mv "$stage/$zim" "$pilot/zim/$zim"
 fi
 
-./fieldlibrary import -library "$pilot/library" -title 'Leadville, Colorado' \
+./talus import -library "$pilot/library" -title 'Leadville, Colorado' \
   -source "$build_url" -attribution '© OpenStreetMap contributors · Protomaps' \
   -license ODbL-1.0 "$pilot/leadville.pmtiles"
-./fieldlibrary import -library "$pilot/library" -title 'BLM surface management' \
+./talus import -library "$pilot/library" -title 'BLM surface management' \
   -source "$lands" -attribution 'U.S. Bureau of Land Management' \
   -license 'See publisher metadata' "$pilot/land.geojson"
-./fieldlibrary import -library "$pilot/library" -title 'USFS motor vehicle use roads' \
+./talus import -library "$pilot/library" -title 'USFS motor vehicle use roads' \
   -source "$roads" -attribution 'U.S. Forest Service' \
   -license 'See publisher metadata' "$pilot/mvum.geojson"
-./fieldlibrary verify -library "$pilot/library"
+./talus verify -library "$pilot/library"

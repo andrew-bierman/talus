@@ -14,12 +14,12 @@ RUN go mod download
 COPY main.go overlays.go api.go pack.go ./
 COPY internal/places/places.go internal/places/places.go
 COPY --from=assets /src/ui /src/ui
-RUN CGO_ENABLED=0 go build -trimpath -o /fieldlibrary .
+RUN CGO_ENABLED=0 go build -trimpath -o /talus .
 
 FROM scratch
-COPY --from=build /fieldlibrary /fieldlibrary
+COPY --from=build /talus /talus
 COPY --from=assets /src/ui/vendor/MapLibre-LICENSE.txt /licenses/
 COPY LICENSE licenses /licenses/
 USER 65532:65532
 EXPOSE 8090
-ENTRYPOINT ["/fieldlibrary", "serve", "-listen", ":8090", "-library", "/library"]
+ENTRYPOINT ["/talus", "serve", "-listen", ":8090", "-library", "/library"]

@@ -1,6 +1,6 @@
 # Product brief
 
-Field Library is the self-hosted geographic library for overlanders who plan at home and explore beyond cell coverage. The product should put maps, access information, navigation and reference material within reach from the same local interface, whether the server is in a vehicle, at a cabin, or on a laptop.
+Talus is the self-hosted geographic library for overlanders who plan at home and explore beyond cell coverage. The product should put maps, access information, navigation and reference material within reach from the same local interface, whether the server is in a vehicle, at a cabin, or on a laptop.
 
 ## The trip workflow
 
@@ -9,7 +9,7 @@ Field Library is the self-hosted geographic library for overlanders who plan at 
 3. **Explore without internet.** Open the library on a phone, tablet or vehicle browser over local Wi-Fi. See GPS position and saved GPX against terrain and imagery, look up a place, route within installed coverage, inspect the applicable source and open a saved reference in a few taps.
 4. **Stay oriented when data runs out.** Show coverage edges, absent engines, stale source data and expired advisories where the user encounters them. Keep installed capabilities available independently. A missing routing graph must leave map browsing and references usable.
 
-## What Field Library owns
+## What Talus owns
 
 | Product surface | Upstream role |
 | --- | --- |

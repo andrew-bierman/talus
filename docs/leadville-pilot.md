@@ -4,20 +4,20 @@ The pilot covers a rectangle around Leadville, Colorado, from 106.55°W to 106.1
 
 ## Prepare and start
 
-Build Field Library as shown in the [README](../README.md). Install curl, jq, and [go-pmtiles](https://github.com/protomaps/go-pmtiles/releases/tag/v1.31.2) and place the pmtiles CLI on PATH. From the project root:
+Build Talus as shown in the [README](../README.md). Install curl, jq, and [go-pmtiles](https://github.com/protomaps/go-pmtiles/releases/tag/v1.31.2) and place the pmtiles CLI on PATH. From the project root:
 
     scripts/leadville.sh
     docker compose -f compose.yaml -f compose.pilot.yaml up -d --build
 
-The default [Protomaps build](https://build.protomaps.com/20261129.pmtiles) is dated. If it has rotated out, set PROTOMAPS_BUILD_URL to an available dated build. The script records the exact source for the installed archive. Use a fresh pilot directory for a new vintage. Set FIELDLIBRARY_PILOT_DATA to that same directory for Compose. Agency features are selected by intersection and may extend beyond the viewport. The recipe queries feature IDs and checks that every requested record was returned. It preserves agency attributes.
+The default [Protomaps build](https://build.protomaps.com/20261129.pmtiles) is dated. If it has rotated out, set PROTOMAPS_BUILD_URL to an available dated build. The script records the exact source for the installed archive. Use a fresh pilot directory for a new vintage. Set TALUS_PILOT_DATA to that same directory for Compose. Agency features are selected by intersection and may extend beyond the viewport. The recipe queries feature IDs and checks that every requested record was returned. It preserves agency attributes.
 
-Open Field Library at http://127.0.0.1:8090, Kiwix at http://127.0.0.1:8091, and the Martin catalog at http://127.0.0.1:8092/catalog. The default bind is loopback. Set FIELDLIBRARY_BIND to a trusted LAN IP and configure client-reachable FIELDLIBRARY_KIWIX_URL and FIELDLIBRARY_MARTIN_URL for LAN clients.
+Open Talus at http://127.0.0.1:8090, Kiwix at http://127.0.0.1:8091, and the Martin catalog at http://127.0.0.1:8092/catalog. The default bind is loopback. Set TALUS_BIND to a trusted LAN IP and configure client-reachable TALUS_KIWIX_URL and TALUS_MARTIN_URL for LAN clients.
 
 For routing, use [Osmium](https://docs.osmcode.org/osmium/latest/osmium-extract.html) to prepare a slightly wider graph from a [Colorado extract](https://download.geofabrik.de/north-america/us/colorado.html). Keep the source PBF at the preparation workstation.
 
     mkdir -p reference-data/pilot/routing
     osmium extract --bbox=-106.62,39.06,-106.08,39.47 colorado.osm.pbf       -o reference-data/pilot/routing/leadville.osm.pbf
-    FIELDLIBRARY_ROUTING_URL=http://127.0.0.1:8093/status       docker compose -f compose.yaml -f compose.pilot.yaml --profile routing up -d
+    TALUS_ROUTING_URL=http://127.0.0.1:8093/status       docker compose -f compose.yaml -f compose.pilot.yaml --profile routing up -d
 
 The Valhalla container builds the graph in the routing directory. The first boot does preparation work. Retain the generated graph for later offline boots. Its status and routing APIs run at port 8093. The profile leaves time-dependent routing, elevation and external administrative databases disabled for this local proof. Routing uses OpenStreetMap data and does not apply the displayed MVUM designations.
 
@@ -30,7 +30,7 @@ The Valhalla container builds the graph in the routing directory. The first boot
 | USFS MVUM roads | 101 intersecting features, 631,714 bytes as compact GeoJSON. Includes vehicle categories and seasonal fields. |
 | Wikivoyage English text snapshot | 272,495,142 bytes. Kiwix returned the Leadville article. |
 | Colorado PBF | 389,833,711 bytes. The routing crop was approximately 3.4 MB. |
-| Host serving snapshot | Docker reported 8 MiB for Field Library, 38.73 MiB for Martin and 18.56 MiB for Kiwix during an early single-host smoke test. These are point measurements, without a concurrency workload or alternative hardware. |
+| Host serving snapshot | Docker reported 8 MiB for Talus, 38.73 MiB for Martin and 18.56 MiB for Kiwix during an early single-host smoke test. These are point measurements, without a concurrency workload or alternative hardware. |
 
 BLM ownership and management fields describe land context. Consult agency travel maps and closure notices for legal access. MVUM is a dated source for Forest Service motor vehicle route designations. Its road geometry preview does not interpret seasonal legality or current closures. View the publisher links in the map and consult exact source terms before redistribution. The downloads remain outside Git.
 

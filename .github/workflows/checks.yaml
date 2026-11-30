@@ -28,4 +28,4 @@ jobs:
       - run: node --input-type=module --check < ui/app.js
       - run: sh -n scripts/demo.sh && sh -n scripts/leadville.sh
       - run: docker compose -f compose.yaml -f compose.pilot.yaml config --quiet
-      - run: docker build -t fieldlibrary-check .
+      - run: docker build -t talus-check .

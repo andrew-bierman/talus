@@ -1,4 +1,4 @@
-module fieldlibrary
+module talus
 
 go 1.27.0
 

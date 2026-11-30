@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"fieldlibrary/internal/places"
+	"talus/internal/places"
 )
 
 const (
@@ -42,7 +42,7 @@ type packManifest struct {
 
 func runPack(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: fieldlibrary pack build|verify|find")
+		return errors.New("usage: talus pack build|verify|find")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	switch args[0] {

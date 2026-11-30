@@ -1,6 +1,6 @@
 # Leadville trip pack
 
-A trip pack is a portable directory with an existing regional PMTiles basemap, a place index and a manifest. The directory is staged before publication. Copy it as a unit and run verification before using it on the destination. Both the map and search index can be opened independently of Field Library.
+A trip pack is a portable directory with an existing regional PMTiles basemap, a place index and a manifest. The directory is staged before publication. Copy it as a unit and run verification before using it on the destination. Both the map and search index can be opened independently of Talus.
 
 ## Build and use
 
@@ -15,15 +15,15 @@ From the repository root, build the binary and pack:
 
     npm run build
     archive=$(sha256sum reference-data/pilot/leadville.pmtiles | cut -d' ' -f1)
-    ./fieldlibrary pack build -library reference-data/pilot/library \
+    ./talus pack build -library reference-data/pilot/library \
       -archive "$archive" -places pois.geojson -out reference-data/pilot/leadville-trip \
       -source https://download.geofabrik.de/north-america/us/colorado.html \
       -license ODbL-1.0 -attribution '© OpenStreetMap contributors'
 
 Copy the pack to another folder or device. Search uses only the local database.
 
-    ./fieldlibrary pack verify reference-data/pilot/leadville-trip
-    ./fieldlibrary pack find reference-data/pilot/leadville-trip 'Leadville'
+    ./talus pack verify reference-data/pilot/leadville-trip
+    ./talus pack find reference-data/pilot/leadville-trip 'Leadville'
 
 Pass **-bbox west,south,east,north** before the directory to narrow search results. Search matches word prefixes in the place name and category and returns up to 20 matches. The index contains named point features inside the archive bounds. It does not include address interpolation, routing or polygons represented only as OSM ways. Keep the OSM attribution with the indexed data.
 

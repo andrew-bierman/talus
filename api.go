@@ -23,7 +23,7 @@ type healthResponse struct {
 }
 
 func registerAPI(router *chi.Mux, root string, services map[string]string) huma.API {
-	config := huma.DefaultConfig("Field Library API", "0.1.0")
+	config := huma.DefaultConfig("Talus API", "0.1.0")
 	config.DocsPath = ""     // The bundled docs work without an internet connection.
 	config.CreateHooks = nil // Preserve the existing inventory JSON shape.
 	api := humachi.New(router, config)
