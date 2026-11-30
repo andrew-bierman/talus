@@ -18,6 +18,9 @@ services:
       TALUS_ROUTING_URL: ${TALUS_ROUTING_URL:-}
       TALUS_SEARCH_URL: ${TALUS_SEARCH_URL:-}
       TALUS_ATLAS_URL: ${TALUS_ATLAS_URL:-}
+      TALUS_OPERATOR_TOKEN: ${TALUS_OPERATOR_TOKEN:-}
+      TALUS_STATE_DIR: ${TALUS_STATE_DIR:-}
+      TALUS_MDNS: ${TALUS_MDNS:-}
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

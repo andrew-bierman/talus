@@ -92,6 +92,8 @@ func run(args []string) error {
 		addr := flags.String("listen", "127.0.0.1:8090", "listen address")
 		web := flags.String("web", "", "override the bundled UI with a local directory")
 		pack := flags.String("pack", os.Getenv("TALUS_PACK"), "verified trip pack directory to share")
+		state := flags.String("state", os.Getenv("TALUS_STATE_DIR"), "state directory for operator job ledger")
+		mdns := flags.Bool("mdns", envMDNSEnabled(), "advertise talus.local over local mDNS")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -116,7 +118,15 @@ func run(args []string) error {
 			}
 			services["PACK"] = "/trip-pack/manifest.json"
 		}
-		webHandler := handler(*root, *web, services)
+		opts := defaultServeOptions(*root)
+		opts.ListenAddr = *addr
+		opts.StateDir = resolveStateDir(*root, *state)
+		opts.MDNSEnabled = *mdns
+		if *mdns {
+			opts.MDNSResponder = startMDNSAdvertiser(context.Background(), *addr, share != nil)
+			defer opts.MDNSResponder.Close()
+		}
+		webHandler := handlerWithOptions(*root, *web, services, opts)
 		if share != nil {
 			webHandler = share.wrap(webHandler)
 		}
@@ -376,6 +386,10 @@ func verify(root string) error {
 }
 
 func handler(root, web string, services map[string]string) http.Handler {
+	return handlerWithOptions(root, web, services, defaultServeOptions(root))
+}
+
+func handlerWithOptions(root, web string, services map[string]string, opts serveOptions) http.Handler {
 	mux := http.NewServeMux()
 	var assets fs.FS = os.DirFS(web)
 	if web == "" {
@@ -425,7 +439,7 @@ func handler(root, web string, services map[string]string) http.Handler {
 	})
 	router := chi.NewRouter()
 	router.Use(middleware.GetHead)
-	registerAPI(router, root, services)
+	registerAPIWithOptions(router, root, services, opts)
 	router.NotFound(mux.ServeHTTP)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
