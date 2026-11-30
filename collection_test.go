@@ -445,6 +445,156 @@ func TestCollectionStagingWriteFailureLeavesActiveIntact(t *testing.T) {
 	}
 }
 
+func TestStorageDisconnectAndLiveReattachRecovery(t *testing.T) {
+	srcV1, basemapV1, _ := createTestFlatLibrary(t, "Remount v1", -1061_000_000)
+	bundleV1 := filepath.Join(t.TempDir(), "v1")
+	if _, err := buildCollectionFromLibrary(buildCollectionInput{
+		FromLibrary: srcV1,
+		OutDir:      bundleV1,
+		ID:          "leadville",
+		Version:     "1.0.0",
+		Title:       "Remount v1",
+		Vintage:     "2026-11-29",
+		Source:      "https://example.org/remount",
+		License:     "ODbL-1.0",
+		Attribution: "OSM",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	usbVolume := t.TempDir()
+	mountParent := t.TempDir()
+	mountLink := filepath.Join(mountParent, "usb-mount")
+	if err := os.Symlink(usbVolume, mountLink); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := t.TempDir()
+	if _, err := stageCollection(mountLink, stateDir, bundleV1, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := activateCollection(mountLink, stateDir, "leadville@1.0.0", "cli"); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := handlerWithOptions(mountLink, "", nil, serveOptions{
+		ListenAddr:    "127.0.0.1:8090",
+		StateDir:      stateDir,
+		OperatorToken: "remount-token",
+	})
+
+	// Initial healthy read.
+	rec1 := httptest.NewRecorder()
+	srv.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("initial /health = %d, want 200", rec1.Code)
+	}
+
+	// Simulate surprise drive disconnect while server stays up.
+	if err := os.Remove(mountLink); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/health", "/api/library", "/api/collections"} {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("disconnected %s = %d, want 503", path, rec.Code)
+		}
+	}
+
+	// Simulate drive re-attach -> same running server recovers immediately to 200.
+	if err := os.Symlink(usbVolume, mountLink); err != nil {
+		t.Fatal(err)
+	}
+	rec2 := httptest.NewRecorder()
+	srv.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/library", nil))
+	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), basemapV1.ID) {
+		t.Fatalf("reattached /api/library = %d %s", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestCheckLocalRepoHygieneGuard(t *testing.T) {
+	scriptSrc, err := os.ReadFile(filepath.Join("scripts", "check-local.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, "scripts"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	scriptDst := filepath.Join(repo, "scripts", "check-local.sh")
+	if err := os.WriteFile(scriptDst, scriptSrc, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "bun.lock"), []byte("lock\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "compose.yaml"), []byte("services:\n  library:\n    image: talus\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.org",
+			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.org",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, out)
+		}
+	}
+	runHygiene := func() error {
+		cmd := exec.Command("bash", "scripts/check-local.sh", "--only", "repo-hygiene")
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "TMPDIR="+t.TempDir())
+		_, err := cmd.CombinedOutput()
+		return err
+	}
+
+	runGit("init", "-q")
+	runGit("add", ".")
+	runGit("commit", "-qm", "clean baseline")
+
+	if err := runHygiene(); err != nil {
+		t.Fatalf("expected clean repo to pass repo-hygiene, got %v", err)
+	}
+
+	// 1. Simulated home-directory path leak must fail.
+	leakPath := "/" + "home" + "/operator-laptop/private-notes.md"
+	if err := os.WriteFile(filepath.Join(repo, "NOTES.md"), []byte("See "+leakPath+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "NOTES.md")
+	runGit("commit", "-qm", "leak path")
+	if err := runHygiene(); err == nil {
+		t.Fatal("expected repo-hygiene to fail on home-directory path leak")
+	}
+	runGit("rm", "-q", "NOTES.md")
+	runGit("commit", "-qm", "remove leak")
+
+	// 2. Non-Bun lockfile must fail.
+	npmLock := filepath.Join(repo, "package-lock.json")
+	if err := os.WriteFile(npmLock, []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runHygiene(); err == nil {
+		t.Fatal("expected repo-hygiene to fail when package-lock.json exists")
+	}
+	_ = os.Remove(npmLock)
+
+	// 3. Host Docker socket mount in compose.yaml must fail.
+	sockRef := "/var/run/" + "docker.sock"
+	if err := os.WriteFile(filepath.Join(repo, "compose.yaml"), []byte("volumes:\n  - "+sockRef+":"+sockRef+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "compose.yaml")
+	runGit("commit", "-qm", "mount docker sock")
+	if err := runHygiene(); err == nil {
+		t.Fatal("expected repo-hygiene to fail on docker.sock exposure")
+	}
+}
+
 func copyTreeForTest(src, dst string) error {
 	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
