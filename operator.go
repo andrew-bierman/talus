@@ -23,6 +23,7 @@ type serveOptions struct {
 	MDNSEnabled   bool
 	MDNSResponder *mdnsResponder
 	HTTPClient    *http.Client
+	Now           func() time.Time
 }
 
 func defaultServeOptions(root string) serveOptions {

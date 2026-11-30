@@ -157,6 +157,9 @@ func resolveStateDir(root, explicit string) string {
 	if v := strings.TrimSpace(os.Getenv("TALUS_STATE_DIR")); v != "" {
 		return filepath.Clean(v)
 	}
+	if v := strings.TrimSpace(os.Getenv("TALUS_STATE")); v != "" {
+		return filepath.Clean(v)
+	}
 	if strings.TrimSpace(root) == "" {
 		return ""
 	}
