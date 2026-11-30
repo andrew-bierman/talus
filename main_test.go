@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"io"
 	"net/http"
@@ -179,5 +180,54 @@ func TestOfflineAPIContract(t *testing.T) {
 		if response.Code != 200 || !strings.Contains(response.Body.String(), check.expected) {
 			t.Errorf("%s: status %d or expected text missing", check.path, response.Code)
 		}
+	}
+}
+
+func TestTripPackStagingAndIntegrity(t *testing.T) {
+	ctx := context.Background()
+	_, source, info := fixture(t)
+	root := t.TempDir()
+	item, err := importArchive(root, source, info, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	points := filepath.Join(dir, "points.geojson")
+	pack := filepath.Join(dir, "trip")
+	document := `{"type":"FeatureCollection","features":[
+ {"type":"Feature","geometry":{"type":"Point","coordinates":[0.25,0.25]},"properties":{"name":"Camp East","tourism":"camp_site"}}
+ ]}`
+	if err := os.WriteFile(points, []byte(document), 0600); err != nil {
+		t.Fatal(err)
+	}
+	build := func() error {
+		manifest := packManifest{Version: 1}
+		manifest.Places.Source = "https://example.org/data"
+		return buildPack(ctx, root, item.ID, points, pack, &manifest)
+	}
+	if err := build(); err != nil {
+		t.Fatal(err)
+	}
+	if err := build(); err == nil {
+		t.Fatal("pack was overwritten")
+	}
+	if err := verifyPack(pack); err != nil {
+		t.Fatal(err)
+	}
+	if err := runPack(ctx, []string{"find", pack, "Camp"}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := os.OpenFile(filepath.Join(pack, packSearch), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.WriteString("tampered"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyPack(pack); err == nil {
+		t.Fatal("accepted changed search index")
 	}
 }

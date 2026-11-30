@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/binary"
@@ -48,7 +49,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: fieldlibrary import|verify|serve|openapi [options]")
+		return errors.New("usage: fieldlibrary import|verify|serve|openapi|pack [options]")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	root := flags.String("library", "./library", "library directory")
@@ -78,6 +79,8 @@ func run(args []string) error {
 			return errors.New("verify takes no positional arguments")
 		}
 		return verify(*root)
+	case "pack":
+		return runPack(context.Background(), args[1:])
 	case "openapi":
 		if len(args) != 1 {
 			return errors.New("openapi takes no arguments")

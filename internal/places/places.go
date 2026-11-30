@@ -60,7 +60,7 @@ func Build(ctx context.Context, source, output string, bounds [4]float64) (int, 
 			Type     string
 			Geometry struct {
 				Type        string
-				Coordinates []*float64
+				Coordinates json.RawMessage
 			}
 			Properties map[string]any
 		}
@@ -97,8 +97,8 @@ func Build(ctx context.Context, source, output string, bounds [4]float64) (int, 
 		if feature.Type != "Feature" || feature.Geometry.Type != "Point" || name == "" {
 			continue
 		}
-		point := feature.Geometry.Coordinates
-		if len(point) < 2 || point[0] == nil || point[1] == nil {
+		var point []*float64
+		if err := json.Unmarshal(feature.Geometry.Coordinates, &point); err != nil || len(point) < 2 || point[0] == nil || point[1] == nil {
 			return 0, fmt.Errorf("invalid coordinates for %q", name)
 		}
 		lon, lat := *point[0], *point[1]

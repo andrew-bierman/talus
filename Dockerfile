@@ -11,7 +11,8 @@ FROM golang:1.27-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY main.go overlays.go api.go ./
+COPY main.go overlays.go api.go pack.go ./
+COPY internal/places/places.go internal/places/places.go
 COPY --from=assets /src/ui /src/ui
 RUN CGO_ENABLED=0 go build -trimpath -o /fieldlibrary .
 
