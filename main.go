@@ -55,7 +55,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: talus import|verify|serve|openapi|pack|collection [options]")
+		return errors.New("usage: talus import|verify|serve|openapi|pack|collection|keygen [options]")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	root := flags.String("library", "./library", "library directory")
@@ -98,6 +98,8 @@ func run(args []string) error {
 		return runPack(context.Background(), args[1:])
 	case "collection":
 		return runCollection(context.Background(), *root, args[1:])
+	case "keygen":
+		return runKeygen(args[1:])
 	case "openapi":
 		if len(args) != 1 {
 			return errors.New("openapi takes no arguments")
