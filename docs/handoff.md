@@ -19,7 +19,7 @@ Bun, React and TypeScript are an option if the trip planner and download workflo
 
 ## Local development and release
 
-Use Node.js 24+, Go 1.27+, and npm ci. Run npm run dev to build through Turborepo and open Talus through Portless at http://talus.localhost:1355. Set TALUS_DATA for a specific library. The developer URL is separate from the Compose deployment and planned talus.local mDNS endpoint. Run npm run test:dev for the real proxy and bundled asset smoke test.
+Use Node.js 24+, Go 1.27+, and npm ci. Run npm run dev to build through Turborepo and open Talus through Portless at http://talus.localhost:1355. Set TALUS_DATA for a specific library. The developer URL is separate from the Compose deployment and planned talus.local mDNS endpoint. Run npm run test:dev for the real proxy and bundled asset smoke test. The release checkpoint passed that test, the full Go race suite, vet, npm audit, Compose validation, the Docker image build, and pack verification and search in a container with networking disabled. GitHub hosted CI remains unavailable, so this does not represent a hosted CI pass.
 
 ## Current slice
 
