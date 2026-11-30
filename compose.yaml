@@ -1,0 +1,22 @@
+services:
+  library:
+    build: .
+    ports:
+      - "${FIELDLIBRARY_BIND:-127.0.0.1}:8090:8090"
+    volumes:
+      - type: bind
+        source: ${FIELDLIBRARY_DATA:-./library}
+        target: /library
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      FIELDLIBRARY_KIWIX_URL: ${FIELDLIBRARY_KIWIX_URL:-}
+      FIELDLIBRARY_MARTIN_URL: ${FIELDLIBRARY_MARTIN_URL:-}
+      FIELDLIBRARY_ROUTING_URL: ${FIELDLIBRARY_ROUTING_URL:-}
+      FIELDLIBRARY_SEARCH_URL: ${FIELDLIBRARY_SEARCH_URL:-}
+      FIELDLIBRARY_ATLAS_URL: ${FIELDLIBRARY_ATLAS_URL:-}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped

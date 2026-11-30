@@ -1,0 +1,127 @@
+package main
+
+import (
+	"encoding/binary"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func fixture(t *testing.T) ([]byte, string, entry) {
+	t.Helper()
+	header := make([]byte, 127)
+	copy(header, "PMTiles\x03")
+	binary.LittleEndian.PutUint32(header[110:], 10_000_000)
+	binary.LittleEndian.PutUint32(header[114:], 10_000_000)
+	source := filepath.Join(t.TempDir(), "sample.pmtiles")
+	if err := os.WriteFile(source, header, 0644); err != nil {
+		t.Fatal(err)
+	}
+	return header, source, entry{Title: "Demo", Source: "https://example.org/data", Attribution: "Example", License: "CC0"}
+}
+
+func TestConcurrentPublicationAndHTTPRange(t *testing.T) {
+	contents, source, info := fixture(t)
+	root := t.TempDir()
+	var workers sync.WaitGroup
+	for range 4 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			if _, err := importArchive(root, source, info, ""); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	workers.Wait()
+	data, err := scan(root)
+	if err != nil || len(data.Entries) != 1 {
+		t.Fatalf("scan = %+v, %v", data, err)
+	}
+	item := data.Entries[0]
+	req := httptest.NewRequest(http.MethodGet, "/archives/"+item.ID, nil)
+	req.Header.Set("Range", "bytes=0-7")
+	recorder := httptest.NewRecorder()
+	handler(root, t.TempDir(), nil).ServeHTTP(recorder, req)
+	payload, err := io.ReadAll(recorder.Result().Body)
+	if err != nil || recorder.Code != http.StatusPartialContent || string(payload) != string(contents[:8]) ||
+		recorder.Header().Get("Content-Range") != "bytes 0-7/127" || recorder.Header().Get("ETag") != `"`+item.ID+`"` {
+		t.Fatalf("range response = %d, %s, %q, %v", recorder.Code, recorder.Header(), payload, err)
+	}
+}
+
+func TestRejectedImportAndCorruption(t *testing.T) {
+	contents, source, info := fixture(t)
+	root := t.TempDir()
+	if _, err := importArchive(root, source, info, strings.Repeat("0", 64)); err == nil {
+		t.Fatal("accepted a mismatched checksum")
+	}
+	dirs, err := os.ReadDir(root)
+	if err != nil || len(dirs) != 0 {
+		t.Fatalf("unexpected staging residue: %v %v", dirs, err)
+	}
+
+	item, err := importArchive(root, source, info, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents[101]++
+	if err := os.WriteFile(filepath.Join(root, item.ID, "archive.pmtiles"), contents, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verify(root); err == nil {
+		t.Fatal("same-size corruption passed verification")
+	}
+	if _, err := importArchive(root, source, info, ""); err == nil {
+		t.Fatal("reimport reported corrupt destination as healthy")
+	}
+}
+
+func TestUnavailableArchiveAndPrivateFiles(t *testing.T) {
+	_, source, info := fixture(t)
+	root := t.TempDir()
+	item, err := importArchive(root, source, info, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(filepath.Join(root, item.ID, "archive.pmtiles")); err != nil {
+		t.Fatal(err)
+	}
+	web := t.TempDir()
+	if err = os.WriteFile(filepath.Join(web, "private"), []byte("private"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	router := handler(root, web, nil)
+	for _, check := range []struct {
+		path string
+		code int
+	}{
+		{"/api/library", 200}, {"/archives/" + item.ID, 404}, {"/private", 404}, {"/archives/" + item.ID + "/manifest.json", 404},
+	} {
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, check.path, nil))
+		if recorder.Code != check.code {
+			t.Errorf("%s: got status %d", check.path, recorder.Code)
+		}
+		if check.path == "/api/library" && !strings.Contains(recorder.Body.String(), `"unavailable":["`+item.ID+`"]`) {
+			t.Error(recorder.Body.String())
+		}
+	}
+}
+
+func TestMissingLibraryIsUnavailable(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "missing")
+	if err := verify(root); err == nil {
+		t.Fatal("verification succeeded without the library directory")
+	}
+	recorder := httptest.NewRecorder()
+	handler(root, t.TempDir(), nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/library", nil))
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("HTTP status = %d, want 503", recorder.Code)
+	}
+}

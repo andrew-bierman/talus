@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Field Library</title>
+  <link rel="stylesheet" href="/vendor/maplibre-gl.css">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/vendor/maplibre-gl.js"></script>
+  <script defer src="/vendor/pmtiles.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header><a href="/">Field Library</a><span id="status" role="status">Reading library…</span></header>
+  <main>
+    <aside>
+      <h1>Map library</h1>
+      <p id="empty" hidden>Import a PMTiles archive to start exploring.</p>
+      <ul id="archives"></ul>
+      <p id="unavailable" hidden></p>
+      <section id="services" hidden>
+        <h2>Connected services</h2>
+        <ul id="service-list"></ul>
+      </section>
+    </aside>
+    <section class="explorer" aria-label="Map explorer">
+      <div id="map"></div>
+      <p id="map-message" role="status">Select a map to explore its coverage.</p>
+      <a id="credit" hidden></a>
+    </section>
+  </main>
+</body>
+</html>

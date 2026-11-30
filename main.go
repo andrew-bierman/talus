@@ -1,0 +1,370 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+type entry struct {
+	ID          string     `json:"id"`
+	Title       string     `json:"title"`
+	Source      string     `json:"source"`
+	Attribution string     `json:"attribution"`
+	License     string     `json:"license"`
+	Bytes       int64      `json:"bytes"`
+	SHA256      string     `json:"sha256"`
+	Bounds      [4]float64 `json:"bounds"`
+}
+
+var digest = regexp.MustCompile("^[0-9a-f]{64}$")
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: fieldlibrary import|verify|serve [options]")
+	}
+	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	root := flags.String("library", "./library", "library directory")
+	switch args[0] {
+	case "import":
+		title := flags.String("title", "", "display title")
+		source := flags.String("source", "", "origin URL")
+		attribution := flags.String("attribution", "", "data credit")
+		license := flags.String("license", "", "data license")
+		expected := flags.String("sha256", "", "optional expected SHA-256")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 1 {
+			return errors.New("supply one local PMTiles archive")
+		}
+		item, err := importArchive(*root, flags.Arg(0), entry{Title: *title, Source: *source, Attribution: *attribution, License: *license}, *expected)
+		if err == nil {
+			fmt.Printf("%s  %s (%d bytes)\n", item.ID, item.Title, item.Bytes)
+		}
+		return err
+	case "verify":
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New("verify takes no positional arguments")
+		}
+		return verify(*root)
+	case "serve":
+		addr := flags.String("listen", "127.0.0.1:8090", "listen address")
+		web := flags.String("web", "./ui", "local UI directory")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New("serve takes no positional arguments")
+		}
+		services := map[string]string{}
+		for _, name := range []string{"KIWIX", "MARTIN", "ROUTING", "SEARCH", "ATLAS"} {
+			if value := os.Getenv("FIELDLIBRARY_" + name + "_URL"); value != "" {
+				if !webURL(value) {
+					return fmt.Errorf("invalid %s service URL", name)
+				}
+				services[name] = value
+			}
+		}
+		server := &http.Server{Addr: *addr, Handler: handler(*root, *web, services), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
+		log.Printf("Listening on %s", *addr)
+		return server.ListenAndServe()
+	default:
+		return fmt.Errorf("unknown command %q", args[0])
+	}
+}
+
+func webURL(value string) bool {
+	u, err := url.Parse(value)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil
+}
+
+func importArchive(root, source string, item entry, expected string) (entry, error) {
+	if strings.TrimSpace(item.Title) == "" || !webURL(item.Source) || strings.TrimSpace(item.Attribution) == "" || strings.TrimSpace(item.License) == "" {
+		return item, errors.New("title, HTTP(S) source, attribution and license are required")
+	}
+	if expected != "" && !digest.MatchString(expected) {
+		return item, errors.New("expected SHA-256 must be 64 lowercase hexadecimal digits")
+	}
+	input, err := os.Open(source)
+	if err != nil {
+		return item, err
+	}
+	defer input.Close()
+	info, err := input.Stat()
+	if err != nil {
+		return item, err
+	}
+	if !info.Mode().IsRegular() {
+		return item, errors.New("archive must be a regular file")
+	}
+	if err = os.MkdirAll(root, 0755); err != nil {
+		return item, err
+	}
+	staging, err := os.MkdirTemp(root, ".import-")
+	if err != nil {
+		return item, err
+	}
+	defer os.RemoveAll(staging)
+	output, err := os.OpenFile(filepath.Join(staging, "archive.pmtiles"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0644)
+	if err != nil {
+		return item, err
+	}
+	defer output.Close()
+	hash := sha256.New()
+	item.Bytes, err = io.Copy(io.MultiWriter(output, hash), input)
+	if err != nil {
+		return item, err
+	}
+	item.SHA256 = fmt.Sprintf("%x", hash.Sum(nil))
+	item.ID = item.SHA256
+	if expected != "" && expected != item.SHA256 {
+		return item, errors.New("SHA-256 does not match expected digest")
+	}
+	item.Bounds, err = archiveBounds(output, item.Bytes)
+	if err != nil {
+		return item, err
+	}
+	if err = output.Sync(); err != nil {
+		return item, err
+	}
+	if err = output.Close(); err != nil {
+		return item, err
+	}
+
+	manifest, err := os.OpenFile(filepath.Join(staging, "manifest.json"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	if err != nil {
+		return item, err
+	}
+	defer manifest.Close()
+	encoder := json.NewEncoder(manifest)
+	encoder.SetIndent("", "  ")
+	if err = encoder.Encode(item); err != nil {
+		return item, err
+	}
+	if err = manifest.Sync(); err != nil {
+		return item, err
+	}
+	if err = manifest.Close(); err != nil {
+		return item, err
+	}
+	if err = os.Chmod(staging, 0755); err != nil {
+		return item, err
+	}
+	if err = syncDirectory(staging); err != nil {
+		return item, err
+	}
+	target := filepath.Join(root, item.ID)
+	if err = os.Rename(staging, target); err != nil {
+		existing, readErr := readEntry(root, item.ID)
+		if readErr != nil {
+			return item, err
+		}
+		if err = verifyArchive(root, existing); err != nil {
+			return item, err
+		}
+		return existing, syncDirectory(root)
+	}
+	return item, syncDirectory(root)
+}
+
+func syncDirectory(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
+func archiveBounds(file io.ReaderAt, size int64) ([4]float64, error) {
+	var bounds [4]float64
+	var header [127]byte
+	if _, err := file.ReadAt(header[:], 0); err != nil {
+		return bounds, fmt.Errorf("read PMTiles header: %w", err)
+	}
+	if string(header[:7]) != "PMTiles" || header[7] != 3 {
+		return bounds, errors.New("expected a PMTiles v3 archive")
+	}
+	for index := 8; index < 72; index += 16 {
+		offset := binary.LittleEndian.Uint64(header[index:])
+		length := binary.LittleEndian.Uint64(header[index+8:])
+		if offset > uint64(size) || length > uint64(size)-offset || (length > 0 && offset < 127) {
+			return bounds, errors.New("PMTiles section extends outside the archive")
+		}
+	}
+	for index := range bounds {
+		bounds[index] = float64(int32(binary.LittleEndian.Uint32(header[102+index*4:]))) / 1e7
+	}
+	if bounds[0] < -180 || bounds[2] > 180 || bounds[1] < -90 || bounds[3] > 90 || bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
+		return bounds, errors.New("invalid PMTiles coverage bounds")
+	}
+	return bounds, nil
+}
+
+func readEntry(root, id string) (entry, error) {
+	var item entry
+	if !digest.MatchString(id) {
+		return item, errors.New("invalid archive ID")
+	}
+	data, err := os.ReadFile(filepath.Join(root, id, "manifest.json"))
+	if err != nil {
+		return item, err
+	}
+	if err = json.Unmarshal(data, &item); err != nil {
+		return item, err
+	}
+	if item.ID != id || item.SHA256 != id || item.Bytes < 127 || !webURL(item.Source) ||
+		strings.TrimSpace(item.Title) == "" || strings.TrimSpace(item.Attribution) == "" || strings.TrimSpace(item.License) == "" {
+		return item, errors.New("invalid archive manifest")
+	}
+	return item, nil
+}
+
+type inventory struct {
+	Entries     []entry           `json:"entries"`
+	Unavailable []string          `json:"unavailable"`
+	Services    map[string]string `json:"services"`
+}
+
+func scan(root string) (inventory, error) {
+	result := inventory{Entries: []entry{}, Unavailable: []string{}}
+	dirs, err := os.ReadDir(root)
+	if err != nil {
+		return result, fmt.Errorf("read library: %w", err)
+	}
+	for _, dir := range dirs {
+		if !dir.IsDir() || !digest.MatchString(dir.Name()) {
+			continue
+		}
+		item, err := readEntry(root, dir.Name())
+		if err == nil {
+			info, statErr := os.Stat(filepath.Join(root, item.ID, "archive.pmtiles"))
+			if statErr == nil && info.Mode().IsRegular() && info.Size() == item.Bytes {
+				result.Entries = append(result.Entries, item)
+				continue
+			}
+		}
+		result.Unavailable = append(result.Unavailable, dir.Name())
+	}
+	return result, nil
+}
+
+func verifyArchive(root string, item entry) error {
+	file, err := os.Open(filepath.Join(root, item.ID, "archive.pmtiles"))
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	size, err := io.Copy(hash, file)
+	if err != nil {
+		return err
+	}
+	if fmt.Sprintf("%x", hash.Sum(nil)) != item.SHA256 || size != item.Bytes {
+		return errors.New("size or SHA-256 mismatch")
+	}
+	bounds, err := archiveBounds(file, size)
+	if err != nil {
+		return err
+	}
+	if bounds != item.Bounds {
+		return errors.New("coverage differs from PMTiles header")
+	}
+	return nil
+}
+
+func verify(root string) error {
+	data, err := scan(root)
+	if err != nil {
+		return err
+	}
+	var failed error
+	for _, id := range data.Unavailable {
+		failed = errors.Join(failed, fmt.Errorf("%s unavailable", id))
+	}
+	for _, item := range data.Entries {
+		if err := verifyArchive(root, item); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("%s: %w", item.ID, err))
+			continue
+		}
+		fmt.Printf("Verified %s (%d bytes)\n", item.Title, item.Bytes)
+	}
+	if failed == nil && len(data.Entries) == 0 {
+		fmt.Println("Library is empty")
+	}
+	return failed
+}
+
+func handler(root, web string, services map[string]string) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/library", func(w http.ResponseWriter, r *http.Request) {
+		data, err := scan(root)
+		if err != nil {
+			http.Error(w, "Library unavailable", 503)
+			return
+		}
+		data.Services = services
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if err := json.NewEncoder(w).Encode(data); err != nil {
+			log.Print(err)
+		}
+	})
+	mux.HandleFunc("GET /archives/{id}", func(w http.ResponseWriter, r *http.Request) {
+		item, err := readEntry(root, r.PathValue("id"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		file, err := os.Open(filepath.Join(root, item.ID, "archive.pmtiles"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Size() != item.Bytes {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.pmtiles")
+		w.Header().Set("ETag", `"`+item.SHA256+`"`)
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		http.ServeContent(w, r, "map.pmtiles", info.ModTime(), file)
+	})
+	for _, path := range []string{"index.html", "app.js", "style.css", "vendor/maplibre-gl.js", "vendor/maplibre-gl.css", "vendor/pmtiles.js"} {
+		mux.HandleFunc("GET /"+path, func(w http.ResponseWriter, r *http.Request) {
+			http.ServeFile(w, r, filepath.Join(web, path))
+		})
+	}
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, filepath.Join(web, "index.html"))
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src blob:; frame-ancestors 'none'; base-uri 'none'")
+		mux.ServeHTTP(w, r)
+	})
+}

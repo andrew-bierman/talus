@@ -1,0 +1,8 @@
+.git
+node_modules
+ui/vendor
+library
+reference-data
+fieldlibrary
+
+.local-tmp
