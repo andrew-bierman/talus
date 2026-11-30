@@ -23,6 +23,10 @@ type healthResponse struct {
 }
 
 func registerAPI(router *chi.Mux, root string, services map[string]string) huma.API {
+	return registerAPIWithOptions(router, root, services, defaultServeOptions(root))
+}
+
+func registerAPIWithOptions(router *chi.Mux, root string, services map[string]string, opts serveOptions) huma.API {
 	config := huma.DefaultConfig("Talus API", "0.1.0")
 	config.DocsPath = ""     // The bundled docs work without an internet connection.
 	config.CreateHooks = nil // Preserve the existing inventory JSON shape.
@@ -51,6 +55,7 @@ func registerAPI(router *chi.Mux, root string, services map[string]string) huma.
 		operation.Summary = "Check local library readiness"
 		operation.Errors = []int{http.StatusServiceUnavailable}
 	})
+	registerOperatorRoutes(api, root, services, opts)
 	return api
 }
 

@@ -49,7 +49,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: talus import|verify|serve|openapi|pack [options]")
+		return errors.New("usage: talus import|verify|serve|openapi|pack|collection [options]")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	root := flags.String("library", "./library", "library directory")
@@ -81,6 +81,8 @@ func run(args []string) error {
 		return verify(*root)
 	case "pack":
 		return runPack(context.Background(), args[1:])
+	case "collection":
+		return runCollection(context.Background(), *root, args[1:])
 	case "openapi":
 		if len(args) != 1 {
 			return errors.New("openapi takes no arguments")
@@ -90,6 +92,8 @@ func run(args []string) error {
 		addr := flags.String("listen", "127.0.0.1:8090", "listen address")
 		web := flags.String("web", "", "override the bundled UI with a local directory")
 		pack := flags.String("pack", os.Getenv("TALUS_PACK"), "verified trip pack directory to share")
+		state := flags.String("state", os.Getenv("TALUS_STATE_DIR"), "state directory for operator job ledger")
+		mdns := flags.Bool("mdns", envMDNSEnabled(), "advertise talus.local over local mDNS")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -114,7 +118,15 @@ func run(args []string) error {
 			}
 			services["PACK"] = "/trip-pack/manifest.json"
 		}
-		webHandler := handler(*root, *web, services)
+		opts := defaultServeOptions(*root)
+		opts.ListenAddr = *addr
+		opts.StateDir = resolveStateDir(*root, *state)
+		opts.MDNSEnabled = *mdns
+		if *mdns {
+			opts.MDNSResponder = startMDNSAdvertiser(context.Background(), *addr, share != nil)
+			defer opts.MDNSResponder.Close()
+		}
+		webHandler := handlerWithOptions(*root, *web, services, opts)
 		if share != nil {
 			webHandler = share.wrap(webHandler)
 		}
@@ -269,7 +281,11 @@ func readEntry(root, id string) (entry, error) {
 	if !digest.MatchString(id) {
 		return item, errors.New("invalid archive ID")
 	}
-	data, err := os.ReadFile(filepath.Join(root, id, "manifest.json"))
+	activeRoot, err := resolveActiveLibrary(root)
+	if err != nil {
+		return item, err
+	}
+	data, err := os.ReadFile(filepath.Join(activeRoot, id, "manifest.json"))
 	if err != nil {
 		return item, err
 	}
@@ -291,7 +307,11 @@ type inventory struct {
 
 func scan(root string) (inventory, error) {
 	result := inventory{Entries: []entry{}, Unavailable: []string{}}
-	dirs, err := os.ReadDir(root)
+	activeRoot, err := resolveActiveLibrary(root)
+	if err != nil {
+		return result, fmt.Errorf("read library: %w", err)
+	}
+	dirs, err := os.ReadDir(activeRoot)
 	if err != nil {
 		return result, fmt.Errorf("read library: %w", err)
 	}
@@ -299,9 +319,9 @@ func scan(root string) (inventory, error) {
 		if !dir.IsDir() || !digest.MatchString(dir.Name()) {
 			continue
 		}
-		item, err := readEntry(root, dir.Name())
+		item, err := readEntry(activeRoot, dir.Name())
 		if err == nil {
-			info, statErr := os.Stat(filepath.Join(root, item.ID, item.filename()))
+			info, statErr := os.Stat(filepath.Join(activeRoot, item.ID, item.filename()))
 			if statErr == nil && info.Mode().IsRegular() && info.Size() == item.Bytes {
 				result.Entries = append(result.Entries, item)
 				continue
@@ -313,7 +333,11 @@ func scan(root string) (inventory, error) {
 }
 
 func verifyArchive(root string, item entry) error {
-	file, err := os.Open(filepath.Join(root, item.ID, item.filename()))
+	activeRoot, err := resolveActiveLibrary(root)
+	if err != nil {
+		return err
+	}
+	file, err := os.Open(filepath.Join(activeRoot, item.ID, item.filename()))
 	if err != nil {
 		return err
 	}
@@ -342,6 +366,9 @@ func verify(root string) error {
 		return err
 	}
 	var failed error
+	if err := verifyActiveCollectionIfPresent(root); err != nil {
+		failed = errors.Join(failed, fmt.Errorf("active collection: %w", err))
+	}
 	for _, id := range data.Unavailable {
 		failed = errors.Join(failed, fmt.Errorf("%s unavailable", id))
 	}
@@ -359,18 +386,27 @@ func verify(root string) error {
 }
 
 func handler(root, web string, services map[string]string) http.Handler {
+	return handlerWithOptions(root, web, services, defaultServeOptions(root))
+}
+
+func handlerWithOptions(root, web string, services map[string]string, opts serveOptions) http.Handler {
 	mux := http.NewServeMux()
 	var assets fs.FS = os.DirFS(web)
 	if web == "" {
 		assets, _ = fs.Sub(bundledUI, "ui")
 	}
 	mux.HandleFunc("GET /archives/{id}", func(w http.ResponseWriter, r *http.Request) {
-		item, err := readEntry(root, r.PathValue("id"))
+		activeRoot, err := resolveActiveLibrary(root)
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
-		file, err := os.Open(filepath.Join(root, item.ID, item.filename()))
+		item, err := readEntry(activeRoot, r.PathValue("id"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		file, err := os.Open(filepath.Join(activeRoot, item.ID, item.filename()))
 		if err != nil {
 			http.NotFound(w, r)
 			return
@@ -403,7 +439,7 @@ func handler(root, web string, services map[string]string) http.Handler {
 	})
 	router := chi.NewRouter()
 	router.Use(middleware.GetHead)
-	registerAPI(router, root, services)
+	registerAPIWithOptions(router, root, services, opts)
 	router.NotFound(mux.ServeHTTP)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
