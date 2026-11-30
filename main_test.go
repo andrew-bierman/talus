@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -241,5 +244,47 @@ func TestTalusServiceURLPrecedence(t *testing.T) {
 	values["TALUS_KIWIX_URL"] = "http://talus.local:8091"
 	if got := serviceURL("KIWIX", env); got != "http://talus.local:8091" {
 		t.Fatalf("Talus URL = %q", got)
+	}
+}
+
+func TestPackBuildRejectsCorruptArchiveAndAllowsRetry(t *testing.T) {
+	original, source, info := fixture(t)
+	root := t.TempDir()
+	if err := run([]string{"import", "-library", root, "-title", info.Title,
+		"-source", info.Source, "-license", info.License, "-attribution", info.Attribution, source}); err != nil {
+		t.Fatal(err)
+	}
+	archiveID := fmt.Sprintf("%x", sha256.Sum256(original))
+	installed := filepath.Join(root, archiveID, "archive.pmtiles")
+	damaged := bytes.Clone(original)
+	damaged[len(damaged)-1] ^= 1 // Preserve file size and the header fields used for coverage.
+	if err := os.WriteFile(installed, damaged, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	parent := t.TempDir()
+	points := filepath.Join(t.TempDir(), "points.geojson")
+	payload := `{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[0.25,0.25]},"properties":{"name":"Camp East"}}]}`
+	if err := os.WriteFile(points, []byte(payload), 0600); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(parent, "trip")
+	args := []string{"pack", "build", "-library", root, "-archive", archiveID, "-out", destination,
+		"-places", points, "-source", info.Source, "-license", info.License, "-attribution", info.Attribution}
+	if err := run(args); err == nil || !strings.Contains(err.Error(), "source archive failed its checksum") {
+		t.Fatalf("trip pack build with corrupted source = %v", err)
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("failed build left files at the destination: %v, %v", entries, err)
+	}
+	if err := os.WriteFile(installed, original, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(args); err != nil {
+		t.Fatalf("retry after restoring the archive: %v", err)
+	}
+	if err := run([]string{"pack", "verify", destination}); err != nil {
+		t.Fatalf("verification after retry: %v", err)
 	}
 }
