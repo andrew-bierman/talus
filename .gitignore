@@ -5,3 +5,7 @@ node_modules/
 /talus
 /.local-tmp/
 .turbo/
+.dolt/
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*

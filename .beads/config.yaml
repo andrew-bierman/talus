@@ -1,0 +1,11 @@
+# Beads Configuration File for Talus
+issue-prefix: "talus"
+
+export:
+  auto: true
+  path: issues.jsonl
+  interval: 60s
+  git-add: false
+
+import:
+  path: issues.jsonl
