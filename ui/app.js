@@ -2,10 +2,20 @@ import * as maplibregl from "/vendor/maplibre-gl.mjs";
 
 const libraryStatus = document.querySelector("#status");
 const capabilityList = document.querySelector("#capability-list");
+const capabilityMatrix = document.querySelector("#capability-matrix");
 const message = document.querySelector("#map-message");
 const coverageBanner = document.querySelector("#coverage-banner");
 const credit = document.querySelector("#credit");
 const explorerSection = document.querySelector(".explorer");
+
+const drawerToggle = document.querySelector("#drawer-toggle");
+const drawerToggleLabel = document.querySelector("#drawer-toggle-label");
+const drawerReopen = document.querySelector("#drawer-reopen");
+const themeToggle = document.querySelector("#theme-toggle");
+const themeLabel = document.querySelector("#theme-label");
+const tabButtons = Array.from(document.querySelectorAll('[role="tab"]'));
+const tabPanels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
+const notesBadge = document.querySelector("#notes-badge");
 
 const featureCard = document.querySelector("#feature-card");
 const featureTitle = document.querySelector("#feature-title");
@@ -27,6 +37,7 @@ const routeEnd = document.querySelector("#route-end");
 const routePickStart = document.querySelector("#route-pick-start");
 const routePickEnd = document.querySelector("#route-pick-end");
 const routeSubmit = document.querySelector("#route-submit");
+const routeSwap = document.querySelector("#route-swap");
 const routeClear = document.querySelector("#route-clear");
 const routeStatus = document.querySelector("#route-status");
 const routeSummary = document.querySelector("#route-summary");
@@ -36,20 +47,93 @@ const routeCoverageWarning = document.querySelector("#route-coverage-warning");
 const routeManeuvers = document.querySelector("#route-maneuvers");
 const routeDisclaimer = document.querySelector("#route-disclaimer");
 
+const advisoriesStatus = document.querySelector("#advisories-status");
+const advisoriesCount = document.querySelector("#advisories-count");
+const advisoryList = document.querySelector("#advisory-list");
+
+const waypointForm = document.querySelector("#waypoint-form");
+const waypointName = document.querySelector("#waypoint-name");
+const waypointCoords = document.querySelector("#waypoint-coords");
+const waypointNotes = document.querySelector("#waypoint-notes");
+const waypointPickMap = document.querySelector("#waypoint-pick-map");
+const waypointStatus = document.querySelector("#waypoint-status");
+const waypointsCount = document.querySelector("#waypoints-count");
+const waypointList = document.querySelector("#waypoint-list");
+
 const gpxFile = document.querySelector("#gpx-file");
 const gpxStatus = document.querySelector("#gpx-status");
 const gpxFocus = document.querySelector("#gpx-focus");
 const gpxClear = document.querySelector("#gpx-clear");
+const trackSaveBox = document.querySelector("#track-save-box");
+const trackSaveName = document.querySelector("#track-save-name");
+const trackSaveBtn = document.querySelector("#track-save-btn");
+const trackStoreStatus = document.querySelector("#track-store-status");
+const savedTrackList = document.querySelector("#saved-track-list");
+
+const documentsStatus = document.querySelector("#documents-status");
+const documentsCount = document.querySelector("#documents-count");
+const documentList = document.querySelector("#document-list");
+
 const locate = document.querySelector("#locate");
 const locationStatus = document.querySelector("#location-status");
 const locationClear = document.querySelector("#location-clear");
 const fieldCoverage = document.querySelector("#field-coverage");
 
+const discoveryHostname = document.querySelector("#discovery-hostname");
+const discoveryMdnsBadge = document.querySelector("#discovery-mdns-badge");
+const discoveryNote = document.querySelector("#discovery-note");
+const discoveryPrimaryUrl = document.querySelector("#discovery-primary-url");
+const copyRigUrl = document.querySelector("#copy-rig-url");
+const discoveryLanList = document.querySelector("#discovery-lan-list");
+const discoveryFallback = document.querySelector("#discovery-fallback");
+const packDownloadBanner = document.querySelector("#pack-download-banner");
+const packDownloadLink = document.querySelector("#pack-download-link");
+const collectionsStatus = document.querySelector("#collections-status");
+const collectionList = document.querySelector("#collection-list");
+
+const MAP_PALETTES = {
+  day: {
+    ground: "#ebe8d5",
+    earth: "#ebe8d5",
+    landuse: "#dce5c9",
+    landcover: "#d4e2bc",
+    water: "#88b4c7",
+    buildings: "#cfba9d",
+    transportation: "#926343",
+    roads: "#926343",
+    boundaries: "#7a7e70",
+    pois: "#416450",
+    fallbackFill: "#d9dfca",
+    fallbackLine: "#785e4a",
+    fallbackCircle: "#416450",
+  },
+  night: {
+    ground: "#121a17",
+    earth: "#151f1b",
+    landuse: "#192620",
+    landcover: "#1b2922",
+    water: "#183340",
+    buildings: "#25342d",
+    transportation: "#a5804c",
+    roads: "#a5804c",
+    boundaries: "#52685b",
+    pois: "#73af8f",
+    fallbackFill: "#1a2621",
+    fallbackLine: "#8d7149",
+    fallbackCircle: "#73af8f",
+  },
+};
+
+let currentTheme = "day";
+let activeTab = "layers";
+let drawerCollapsed = false;
+
 let map;
 let selected;
 let activeBasemapItem;
-let activeBasemapLayerIDs = [];
+let activeBasemapLayers = [];
 let activeBasemapToggle;
+let activeBasemapOpacity = 1;
 let selectionVersion = 0;
 
 const overlays = [];
@@ -61,10 +145,17 @@ const overlayColors = {
 const fallbackOverlayColors = ["#26704e", "#6252a8", "#27638d", "#8d5b27"];
 
 let gpx;
+let rawGPXXml = "";
 let position;
 let selectedPlace;
 let activeRoute;
 let routeWaypoints = { start: undefined, end: undefined };
+let savedWaypoints = [];
+let savedTracks = [];
+let savedDocuments = [];
+let savedAdvisories = [];
+let sessionWaypointsFallback = false;
+
 let pickMode = "";
 let archiveBounds;
 let archiveRawBounds;
@@ -73,6 +164,119 @@ let locationVersion = 0;
 let searchVersion = 0;
 let routeVersion = 0;
 
+/* Theme & Drawer Controls */
+function readStoredTheme() {
+  try {
+    return localStorage.getItem("talus-theme") === "night" ? "night" : "day";
+  } catch {
+    return "day";
+  }
+}
+
+function writeStoredTheme(mode) {
+  try {
+    localStorage.setItem("talus-theme", mode);
+  } catch {}
+}
+
+function colorForVectorLayer(name, kind, themeMode = currentTheme) {
+  const palette = MAP_PALETTES[themeMode] ?? MAP_PALETTES.day;
+  if (Object.hasOwn(palette, name) && !["ground", "fallbackFill", "fallbackLine", "fallbackCircle"].includes(name)) {
+    return palette[name];
+  }
+  if (kind === "fill") return palette.fallbackFill;
+  if (kind === "line") return palette.fallbackLine;
+  return palette.fallbackCircle;
+}
+
+function applyThemeToMap() {
+  if (!map || !map.getStyle()) return;
+  const palette = MAP_PALETTES[currentTheme] ?? MAP_PALETTES.day;
+  if (map.getLayer("ground")) {
+    map.setPaintProperty("ground", "background-color", palette.ground);
+  }
+  for (const { id, name, kind } of activeBasemapLayers) {
+    if (!map.getLayer(id)) continue;
+    if (kind === "raster") continue;
+    map.setPaintProperty(id, `${kind}-color`, colorForVectorLayer(name, kind, currentTheme));
+  }
+}
+
+function setTheme(mode) {
+  currentTheme = mode === "night" ? "night" : "day";
+  document.documentElement.dataset.theme = currentTheme;
+  const isNight = currentTheme === "night";
+  themeToggle.setAttribute("aria-pressed", String(isNight));
+  themeLabel.textContent = isNight ? "Night cabin" : "Daylight";
+  writeStoredTheme(currentTheme);
+  applyThemeToMap();
+}
+
+setTheme(readStoredTheme());
+
+themeToggle.addEventListener("click", () => {
+  setTheme(currentTheme === "night" ? "day" : "night");
+});
+
+function setDrawerCollapsed(collapsed) {
+  drawerCollapsed = Boolean(collapsed);
+  document.body.dataset.drawerCollapsed = String(drawerCollapsed);
+  drawerToggle.setAttribute("aria-expanded", String(!drawerCollapsed));
+  drawerToggleLabel.textContent = drawerCollapsed ? "Show panel" : "Hide panel";
+  drawerReopen.hidden = !drawerCollapsed;
+  requestAnimationFrame(() => map?.resize());
+}
+
+drawerToggle.addEventListener("click", () => setDrawerCollapsed(!drawerCollapsed));
+drawerReopen.addEventListener("click", () => setDrawerCollapsed(false));
+
+function selectTab(nextTab, { focus = false } = {}) {
+  activeTab = nextTab;
+  for (const btn of tabButtons) {
+    const selectedTab = btn.dataset.tab === nextTab;
+    btn.setAttribute("aria-selected", String(selectedTab));
+    btn.tabIndex = selectedTab ? 0 : -1;
+    if (selectedTab && focus) btn.focus();
+  }
+  for (const panel of tabPanels) {
+    panel.hidden = panel.dataset.tabPanel !== nextTab;
+  }
+  if (drawerCollapsed) setDrawerCollapsed(false);
+  if (nextTab === "notes") {
+    loadUserStore();
+  } else if (nextTab === "rig") {
+    loadRigStatus();
+  }
+}
+
+for (const btn of tabButtons) {
+  btn.addEventListener("click", () => selectTab(btn.dataset.tab));
+  btn.addEventListener("keydown", event => {
+    const idx = tabButtons.indexOf(btn);
+    if (idx < 0) return;
+    let targetIdx = -1;
+    if (event.key === "ArrowRight") targetIdx = (idx + 1) % tabButtons.length;
+    else if (event.key === "ArrowLeft") targetIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
+    else if (event.key === "Home") targetIdx = 0;
+    else if (event.key === "End") targetIdx = tabButtons.length - 1;
+    if (targetIdx >= 0) {
+      event.preventDefault();
+      selectTab(tabButtons[targetIdx].dataset.tab, { focus: true });
+    }
+  });
+}
+
+document.addEventListener("keydown", event => {
+  if (event.key === "[" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    const tag = document.activeElement?.tagName;
+    if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+      event.preventDefault();
+      setDrawerCollapsed(!drawerCollapsed);
+    }
+  }
+});
+
+/* Utility Formatters */
 function showFieldStatus(element, value, error = false) {
   element.textContent = value;
   element.hidden = !value;
@@ -98,9 +302,8 @@ function formatBounds(bounds) {
 }
 
 function formatBytes(bytes) {
-  if (bytes < 100_000) {
-    return `${Math.max(1, Math.round(bytes / 1000))} KB`;
-  }
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
+  if (bytes < 100_000) return `${Math.max(1, Math.round(bytes / 1000))} KB`;
   return new Intl.NumberFormat(undefined, {
     style: "unit",
     unit: "megabyte",
@@ -119,6 +322,7 @@ function roleLabel(role, format) {
   }
 }
 
+/* GPX Parsing */
 function parseGPX(xml) {
   const doc = new DOMParser().parseFromString(xml, "application/xml");
   const root = doc.documentElement;
@@ -161,10 +365,12 @@ function parseGPX(xml) {
   return { data: featureCollection(features), bounds };
 }
 
+/* MapLibre Field Sources & Layers */
 const fieldSources = {
   "field-route": { type: "geojson", data: featureCollection() },
   "field-route-stops": { type: "geojson", data: featureCollection() },
   "field-gpx": { type: "geojson", data: featureCollection() },
+  "field-waypoints": { type: "geojson", data: featureCollection() },
   "field-search": { type: "geojson", data: featureCollection() },
   "field-location": { type: "geojson", data: featureCollection() },
 };
@@ -182,6 +388,9 @@ const fieldLayers = [
   { id: "gpx-line", source: "field-gpx", type: "line", paint: { "line-width": 4, "line-color": "#792a70" } },
   { id: "gpx-point", source: "field-gpx", type: "circle", paint: {
     "circle-radius": 6, "circle-color": "#792a70", "circle-stroke-width": 2, "circle-stroke-color": "#fffdf5",
+  } },
+  { id: "waypoint-point", source: "field-waypoints", type: "circle", paint: {
+    "circle-radius": 7, "circle-color": "#d68d18", "circle-stroke-width": 2.5, "circle-stroke-color": "#fffdf5",
   } },
   { id: "search-pin", source: "field-search", type: "circle", paint: {
     "circle-radius": 8, "circle-color": "#c94a1a", "circle-stroke-width": 3, "circle-stroke-color": "#fffdf5",
@@ -204,6 +413,16 @@ function syncFieldSources() {
   if (routeWaypoints.start) stopFeatures.push(feature("Point", routeWaypoints.start, { stop: "start" }));
   if (routeWaypoints.end) stopFeatures.push(feature("Point", routeWaypoints.end, { stop: "end" }));
   map?.getSource("field-route-stops")?.setData(featureCollection(stopFeatures));
+
+  const wpFeatures = savedWaypoints
+    .filter(wp => Number.isFinite(wp.lon) && Number.isFinite(wp.lat))
+    .map(wp => feature("Point", [wp.lon, wp.lat], {
+      id: wp.id,
+      name: wp.name,
+      notes: wp.notes || "",
+      coords: `${wp.lon.toFixed(4)}, ${wp.lat.toFixed(4)}`,
+    }));
+  map?.getSource("field-waypoints")?.setData(featureCollection(wpFeatures));
 
   const notices = [];
   if (gpx && archiveBounds && (!archiveBounds.contains(gpx.bounds.getSouthWest()) ||
@@ -271,6 +490,18 @@ function focusGPX() {
   });
 }
 
+function applyLoadedGPX(xml, displayName) {
+  gpx = parseGPX(xml);
+  rawGPXXml = xml;
+  gpxFocus.hidden = false;
+  gpxClear.hidden = false;
+  trackSaveBox.hidden = false;
+  trackSaveName.value = displayName.replace(/\.gpx$/i, "");
+  showFieldStatus(gpxStatus, displayName);
+  syncFieldSources();
+  focusGPX();
+}
+
 gpxFile.addEventListener("change", async () => {
   const file = gpxFile.files[0];
   if (!file) return;
@@ -281,12 +512,7 @@ gpxFile.addEventListener("change", async () => {
     if (file.size > 20 * 1024 * 1024) throw new Error("Choose a GPX file up to 20 MiB.");
     const xml = await file.text();
     if (version !== fileVersion) return;
-    gpx = parseGPX(xml);
-    gpxFocus.hidden = false;
-    gpxClear.hidden = false;
-    showFieldStatus(gpxStatus, file.name);
-    syncFieldSources();
-    focusGPX();
+    applyLoadedGPX(xml, file.name);
   } catch (error) {
     if (version === fileVersion) {
       const retained = gpx ? " The previous GPX is still displayed." : "";
@@ -299,8 +525,10 @@ gpxFocus.addEventListener("click", focusGPX);
 gpxClear.addEventListener("click", () => {
   fileVersion++;
   gpx = undefined;
+  rawGPXXml = "";
   gpxFocus.hidden = true;
   gpxClear.hidden = true;
+  trackSaveBox.hidden = true;
   showFieldStatus(gpxStatus, "");
   syncFieldSources();
 });
@@ -352,50 +580,52 @@ function showMessage(value) {
   message.hidden = !value;
 }
 
-function splitVectorLayers(metadata, visible = true) {
+/* Vector, Raster & Overlay Map Styles */
+function splitVectorLayers(metadata, visible = true, opacity = 1) {
   const underlay = [];
   const overlay = [];
+  const metaList = [];
   const names = new Set((metadata.vector_layers ?? []).map(layer => layer.id));
-  const palette = {
-    earth: "#ebe8d5", landuse: "#dce5c9", landcover: "#d4e2bc",
-    water: "#88b4c7", buildings: "#cfba9d", transportation: "#926343",
-    roads: "#926343", boundaries: "#7a7e70", pois: "#416450",
-  };
+  const paletteOrder = ["earth", "landuse", "landcover", "water", "buildings", "transportation", "roads", "boundaries", "pois"];
   const geometry = [
-    ["fill", "Polygon", "#d9dfca"],
-    ["line", "LineString", "#785e4a"],
-    ["circle", "Point", "#416450"],
+    ["fill", "Polygon"],
+    ["line", "LineString"],
+    ["circle", "Point"],
   ];
-  const ordered = [...Object.keys(palette).filter(name => names.has(name)),
-    ...[...names].filter(name => !Object.hasOwn(palette, name))];
+  const ordered = [...paletteOrder.filter(name => names.has(name)),
+    ...[...names].filter(name => !paletteOrder.includes(name))];
   const visibility = visible ? "visible" : "none";
-  for (const [kind, shape, fallback] of geometry) {
+  for (const [kind, shape] of geometry) {
     for (const name of ordered) {
       if (typeof name !== "string") continue;
+      const id = `${name}-${kind}`;
       const layer = {
-        id: `${name}-${kind}`,
+        id,
         type: kind,
         source: "archive",
         "source-layer": name,
         layout: { visibility },
         filter: ["==", ["geometry-type"], shape],
         paint: {
-          [`${kind}-color`]: Object.hasOwn(palette, name) ? palette[name] : fallback,
+          [`${kind}-color`]: colorForVectorLayer(name, kind, currentTheme),
+          [`${kind}-opacity`]: opacity,
           ...(kind === "circle" ? { "circle-radius": 2 } : {}),
         },
       };
+      metaList.push({ id, name, kind });
       if (kind === "fill" && name !== "buildings") underlay.push(layer);
       else overlay.push(layer);
     }
   }
-  return { underlay, overlay };
+  return { underlay, overlay, metaList };
 }
 
 function rasterAttachmentStyle() {
   const sources = {};
   const imageryLayers = [];
   const terrainLayers = [];
-  for (const { item, checkbox } of rasterLayers) {
+  for (const entryObj of rasterLayers) {
+    const { item, checkbox } = entryObj;
     const sourceID = "raster-" + item.id;
     const archiveURL = new URL(`/archives/${item.id}`, location.href).href;
     sources[sourceID] = { type: "raster", url: "pmtiles://" + archiveURL };
@@ -405,7 +635,7 @@ function rasterAttachmentStyle() {
       type: "raster",
       source: sourceID,
       layout: { visibility: checkbox.checked ? "visible" : "none" },
-      paint: { "raster-opacity": isTerrain ? 0.38 : 0.88 },
+      paint: { "raster-opacity": entryObj.opacity },
     };
     if (isTerrain) terrainLayers.push(layer);
     else imageryLayers.push(layer);
@@ -420,20 +650,23 @@ function overlayColorFor(item, fallbackIndex) {
 function overlayStyle() {
   const sources = {};
   const layers = [];
-  for (const [index, { item, checkbox, color }] of overlays.entries()) {
+  for (const [index, entryObj] of overlays.entries()) {
+    const { item, checkbox, color, opacity } = entryObj;
     const source = "overlay-" + item.id;
     const stroke = color ?? overlayColorFor(item, index);
     sources[source] = { type: "geojson", data: "/archives/" + item.id };
     const layout = { visibility: checkbox.checked ? "visible" : "none" };
     const isMVUM = item.role === "mvum";
+    const scale = opacity ?? 1;
     for (const [type, geometry, paint] of [
-      ["fill", "Polygon", { "fill-color": stroke, "fill-opacity": 0.14 }],
+      ["fill", "Polygon", { "fill-color": stroke, "fill-opacity": 0.16 * scale }],
       ["line", "LineString", {
         "line-color": stroke,
+        "line-opacity": scale,
         "line-width": isMVUM ? 3 : 2,
         ...(isMVUM ? { "line-dasharray": [2.2, 1.1] } : {}),
       }],
-      ["circle", "Point", { "circle-color": stroke, "circle-radius": 4 }],
+      ["circle", "Point", { "circle-color": stroke, "circle-opacity": scale, "circle-radius": 4 }],
     ]) {
       layers.push({
         id: source + "-" + type,
@@ -446,6 +679,31 @@ function overlayStyle() {
     }
   }
   return { sources, layers };
+}
+
+function createOpacityControl(initialPercent, roleAttr, onChange) {
+  const row = document.createElement("div");
+  row.className = "opacity-row";
+  const label = document.createElement("span");
+  label.textContent = "Opacity";
+  const slider = document.createElement("input");
+  slider.type = "range";
+  slider.min = "0";
+  slider.max = "100";
+  slider.step = "5";
+  slider.value = String(initialPercent);
+  slider.ariaLabel = "Layer opacity";
+  if (roleAttr) slider.dataset.opacityRole = roleAttr;
+  const readout = document.createElement("span");
+  readout.className = "opacity-value";
+  readout.textContent = `${initialPercent}%`;
+  slider.addEventListener("input", () => {
+    const pct = Number(slider.value);
+    readout.textContent = `${pct}%`;
+    onChange(pct / 100);
+  });
+  row.append(label, slider, readout);
+  return row;
 }
 
 function appendLayerDetails(container, item) {
@@ -505,11 +763,21 @@ function addRasterLayer(item) {
   checkbox.dataset.rasterRole = item.role || "raster";
   label.append(checkbox, item.title);
   row.append(label);
+
+  const defaultPct = item.role === "terrain" ? 42 : 88;
+  const entryObj = { item, checkbox, opacity: defaultPct / 100 };
+  row.append(createOpacityControl(defaultPct, item.role || "raster", nextOpacity => {
+    entryObj.opacity = nextOpacity;
+    const layerID = "raster-" + item.id + "-layer";
+    if (map?.getLayer(layerID)) {
+      map.setPaintProperty(layerID, "raster-opacity", nextOpacity);
+    }
+  }));
   appendLayerDetails(row, item);
 
   document.querySelector("#raster-list").append(row);
   document.querySelector("#raster-section").hidden = false;
-  rasterLayers.push({ item, checkbox });
+  rasterLayers.push(entryObj);
 
   checkbox.addEventListener("change", () => {
     const layerID = "raster-" + item.id + "-layer";
@@ -537,11 +805,22 @@ function addOverlay(item) {
   swatch.setAttribute("aria-hidden", "true");
   label.append(checkbox, swatch, item.title);
   row.append(label);
+
+  const entryObj = { item, checkbox, color: colorValue, opacity: 1 };
+  row.append(createOpacityControl(100, item.role || "overlay", nextOpacity => {
+    entryObj.opacity = nextOpacity;
+    const fillLayer = `overlay-${item.id}-fill`;
+    const lineLayer = `overlay-${item.id}-line`;
+    const circleLayer = `overlay-${item.id}-circle`;
+    if (map?.getLayer(fillLayer)) map.setPaintProperty(fillLayer, "fill-opacity", 0.16 * nextOpacity);
+    if (map?.getLayer(lineLayer)) map.setPaintProperty(lineLayer, "line-opacity", nextOpacity);
+    if (map?.getLayer(circleLayer)) map.setPaintProperty(circleLayer, "circle-opacity", nextOpacity);
+  }));
   appendLayerDetails(row, item);
 
   document.querySelector("#overlay-list").append(row);
   document.querySelector("#overlays").hidden = false;
-  overlays.push({ item, checkbox, color: colorValue });
+  overlays.push(entryObj);
   checkbox.addEventListener("change", () => {
     for (const type of ["fill", "line", "circle"]) {
       const layer = "overlay-" + item.id + "-" + type;
@@ -552,13 +831,18 @@ function addOverlay(item) {
   });
 }
 
+/* Map Picking & Feature Inspection */
 function setPickMode(nextMode) {
   pickMode = pickMode === nextMode ? "" : nextMode;
   explorerSection.dataset.picking = pickMode ? "true" : "false";
   routePickStart.dataset.picking = pickMode === "start" ? "true" : "false";
   routePickEnd.dataset.picking = pickMode === "end" ? "true" : "false";
-  if (pickMode) {
+  waypointPickMap.dataset.picking = pickMode === "waypoint" ? "true" : "false";
+  if (pickMode === "start" || pickMode === "end") {
     showFieldStatus(routeStatus, `Click the map to choose the route ${pickMode === "start" ? "start" : "destination"}…`);
+    if (!map) openEmptyMap();
+  } else if (pickMode === "waypoint") {
+    showFieldStatus(waypointStatus, "Click the map to set waypoint coordinates…");
     if (!map) openEmptyMap();
   }
 }
@@ -567,7 +851,32 @@ featureClose.addEventListener("click", () => {
   featureCard.hidden = true;
 });
 
-function inspectClickedOverlay(view, point) {
+function showFeatureDetails(title, entries) {
+  featureTitle.textContent = title;
+  featureProps.replaceChildren();
+  for (const [term, value] of entries) {
+    if (!value) continue;
+    const dt = document.createElement("dt");
+    dt.textContent = term;
+    const dd = document.createElement("dd");
+    dd.textContent = String(value);
+    featureProps.append(dt, dd);
+  }
+  featureCard.hidden = featureProps.children.length === 0;
+}
+
+function inspectClickedFeature(view, point) {
+  if (view.getLayer("waypoint-point")) {
+    const wpHits = view.queryRenderedFeatures(point, { layers: ["waypoint-point"] });
+    if (wpHits.length) {
+      const p = wpHits[0].properties ?? {};
+      showFeatureDetails(p.name || "Waypoint", [
+        ["Coordinates", p.coords],
+        ["Notes", p.notes || "Saved waypoint"],
+      ]);
+      return;
+    }
+  }
   const queryableLayers = [];
   for (const { item } of overlays) {
     for (const type of ["line", "fill", "circle"]) {
@@ -581,33 +890,22 @@ function inspectClickedOverlay(view, point) {
     featureCard.hidden = true;
     return;
   }
-  const hit = hits[0];
-  const props = hit.properties ?? {};
-  const title = props.name || props.mvum_symbol_name || props.adm_manage || props.adm_code || "Overlay feature";
-  featureTitle.textContent = title;
-  featureProps.replaceChildren();
-  const interesting = [
-    ["Route ID", props.id || props.field_id],
+  const props = hits[0].properties ?? {};
+  const title = props.name || props.mvum_symbol_name || props.ADMIN_UNIT_NAME || props.adm_manage || props.adm_code || "Overlay feature";
+  showFeatureDetails(title, [
+    ["Route ID", props.id || props.ID || props.field_id],
     ["Designation", props.mvum_symbol_name],
-    ["Season", props.highclearancevehicle_datesopen || props.passengervehicle_datesopen || props.seasonal],
+    ["Season", props.highclearancevehicle_datesopen || props.passengervehicle_datesopen || props.seasonal || props.SEASONAL],
     ["Maintenance", props.operationalmaintlevel],
     ["District", props.districtname || props.forestname],
-    ["Manager", props.adm_manage || props.LAND_MNGR || props.adm_code],
-  ];
-  for (const [term, value] of interesting) {
-    if (!value) continue;
-    const dt = document.createElement("dt");
-    dt.textContent = term;
-    const dd = document.createElement("dd");
-    dd.textContent = String(value);
-    featureProps.append(dt, dd);
-  }
-  featureCard.hidden = featureProps.children.length === 0;
+    ["Manager", props.adm_manage || props.ADMIN_UNIT_NAME || props.LAND_MNGR || props.adm_code],
+  ]);
 }
 
 function mountMap(sources, underlayLayers, overlayVectorLayers, options = {}) {
   const overlay = overlayStyle();
   const rasters = window.pmtiles ? rasterAttachmentStyle() : { sources: {}, imageryLayers: [], terrainLayers: [] };
+  const palette = MAP_PALETTES[currentTheme] ?? MAP_PALETTES.day;
   map?.remove();
   map = undefined;
   const view = new maplibregl.Map({
@@ -618,7 +916,7 @@ function mountMap(sources, underlayLayers, overlayVectorLayers, options = {}) {
       version: 8,
       sources: { ...sources, ...rasters.sources, ...overlay.sources, ...fieldSources },
       layers: [
-        { id: "ground", type: "background", paint: { "background-color": "#ebe8d5" } },
+        { id: "ground", type: "background", paint: { "background-color": palette.ground } },
         ...underlayLayers,
         ...rasters.imageryLayers,
         ...rasters.terrainLayers,
@@ -647,16 +945,20 @@ function mountMap(sources, underlayLayers, overlayVectorLayers, options = {}) {
       if (pickMode === "start") {
         routeStart.value = formatted;
         routeWaypoints.start = coords;
-      } else {
+        showFieldStatus(routeStatus, "");
+      } else if (pickMode === "end") {
         routeEnd.value = formatted;
         routeWaypoints.end = coords;
+        showFieldStatus(routeStatus, "");
+      } else if (pickMode === "waypoint") {
+        waypointCoords.value = formatted;
+        showFieldStatus(waypointStatus, "");
       }
       setPickMode("");
-      showFieldStatus(routeStatus, "");
       syncFieldSources();
       return;
     }
-    inspectClickedOverlay(view, event.point);
+    inspectClickedFeature(view, event.point);
   });
   view.on("error", event => {
     if (view === map) showMessage(event.error?.message ?? "Could not render the map.");
@@ -668,7 +970,7 @@ function openEmptyMap() {
   try {
     archiveBounds = undefined;
     archiveRawBounds = undefined;
-    activeBasemapLayerIDs = [];
+    activeBasemapLayers = [];
     mountMap({}, [], []);
     if (!selected) showMessage("");
   } catch (error) {
@@ -699,10 +1001,12 @@ async function openMap(item, button, toggleCheckbox) {
     const visible = toggleCheckbox ? toggleCheckbox.checked : true;
     let underlay = [];
     let vectorTop = [];
+    let metaList = [];
     if (vector) {
-      const split = splitVectorLayers(await archive.getMetadata(), visible);
+      const split = splitVectorLayers(await archive.getMetadata(), visible, activeBasemapOpacity);
       underlay = split.underlay;
       vectorTop = split.overlay;
+      metaList = split.metaList;
       if (underlay.length + vectorTop.length === 0) throw new Error("This vector archive has no layer metadata.");
     } else {
       underlay = [{
@@ -710,11 +1014,13 @@ async function openMap(item, button, toggleCheckbox) {
         type: "raster",
         source: "archive",
         layout: { visibility: visible ? "visible" : "none" },
+        paint: { "raster-opacity": activeBasemapOpacity },
       }];
+      metaList = [{ id: "imagery", name: "imagery", kind: "raster" }];
     }
     if (selectionVersion !== version) return;
 
-    activeBasemapLayerIDs = [...underlay, ...vectorTop].map(layer => layer.id);
+    activeBasemapLayers = metaList;
     archiveRawBounds = item.bounds;
     archiveBounds = new maplibregl.LngLatBounds(item.bounds);
     const view = mountMap({
@@ -735,8 +1041,10 @@ async function openMap(item, button, toggleCheckbox) {
   }
 }
 
+/* Capabilities & Rig Panel */
 function renderCapabilities(caps) {
   capabilityList.replaceChildren();
+  capabilityMatrix.replaceChildren();
   const entries = [
     ["basemap", "Basemap", caps.basemap],
     ["terrain", "Terrain", caps.terrain],
@@ -750,28 +1058,51 @@ function renderCapabilities(caps) {
   ];
   for (const [key, label, info] of entries) {
     if (!info) continue;
-    const li = document.createElement("li");
-    li.className = "cap-pill";
-    li.dataset.capability = key;
-    li.dataset.state = info.state || "unconfigured";
-    if (info.detail) li.title = info.detail;
+    const state = info.state || "unconfigured";
+    const stateSuffix = state === "ready" ? "ready" : (state === "unavailable" ? "offline" : "off");
+
+    // Top instrument bar pill
+    const pill = document.createElement("li");
+    pill.className = "cap-pill";
+    pill.dataset.capability = key;
+    pill.dataset.state = state;
+    if (info.detail) pill.title = info.detail;
 
     const dot = document.createElement("span");
     dot.className = "cap-dot";
     dot.setAttribute("aria-hidden", "true");
-    const stateSuffix = info.state === "ready" ? "ready" : (info.state === "unavailable" ? "offline" : "off");
     const text = `${label}: ${stateSuffix}`;
     if (key === "tripPack" && info.available && info.url) {
       const link = document.createElement("a");
       link.href = info.url;
       link.textContent = text;
-      li.append(dot, link);
+      pill.append(dot, link);
     } else {
       const span = document.createElement("span");
       span.textContent = text;
-      li.append(dot, span);
+      pill.append(dot, span);
+      pill.addEventListener("click", () => selectTab("rig"));
     }
-    capabilityList.append(li);
+    capabilityList.append(pill);
+
+    // Rig tab health matrix cell
+    const cell = document.createElement("li");
+    cell.className = "matrix-cell";
+    cell.dataset.capabilityCell = key;
+    cell.dataset.state = state;
+    const cellTop = document.createElement("div");
+    cellTop.className = "matrix-cell-top";
+    const cellName = document.createElement("span");
+    cellName.textContent = label;
+    const cellBadge = document.createElement("span");
+    cellBadge.className = "role-badge";
+    cellBadge.textContent = stateSuffix;
+    cellTop.append(cellName, cellBadge);
+    const cellDetail = document.createElement("span");
+    cellDetail.className = "matrix-detail";
+    cellDetail.textContent = info.detail || stateSuffix;
+    cell.append(cellTop, cellDetail);
+    capabilityMatrix.append(cell);
   }
 
   if (caps.search) {
@@ -800,6 +1131,471 @@ function renderCapabilities(caps) {
   }
 }
 
+function renderDiscovery(info) {
+  if (!info) return;
+  discoveryHostname.textContent = info.hostname || "talus.local";
+  const statusMap = {
+    advertising: "mDNS active",
+    degraded: "mDNS degraded",
+    disabled: info.loopbackOnly ? "Loopback only" : "mDNS disabled",
+  };
+  discoveryMdnsBadge.textContent = statusMap[info.mdnsStatus] ?? (info.mdnsStatus || "Local");
+  discoveryNote.textContent = info.mdnsNote || `Listening on ${info.listenAddress || location.host}`;
+  const primary = info.manualConnection?.primaryUrl || location.origin;
+  discoveryPrimaryUrl.textContent = primary;
+
+  discoveryLanList.replaceChildren();
+  for (const lanUrl of info.lanUrls ?? []) {
+    if (lanUrl === primary) continue;
+    const li = document.createElement("li");
+    li.textContent = `LAN: ${lanUrl}`;
+    discoveryLanList.append(li);
+  }
+
+  if (info.manualConnection?.hotspotFallbackHint) {
+    discoveryFallback.textContent = info.manualConnection.hotspotFallbackHint;
+    discoveryFallback.hidden = false;
+  } else {
+    discoveryFallback.hidden = true;
+  }
+
+  if (info.manualConnection?.packManifestUrl) {
+    packDownloadLink.href = info.manualConnection.packManifestUrl;
+    packDownloadBanner.hidden = false;
+  } else {
+    packDownloadBanner.hidden = true;
+  }
+}
+
+copyRigUrl.addEventListener("click", async () => {
+  const urlText = discoveryPrimaryUrl.textContent?.trim();
+  if (!urlText || urlText === "—") return;
+  try {
+    await navigator.clipboard?.writeText(urlText);
+    copyRigUrl.textContent = "Copied";
+    setTimeout(() => { copyRigUrl.textContent = "Copy URL"; }, 1600);
+  } catch {
+    copyRigUrl.textContent = "Select URL";
+  }
+});
+
+function renderCollections(payload) {
+  collectionList.replaceChildren();
+  const items = payload?.collections ?? [];
+  if (!items.length) {
+    collectionsStatus.textContent = "Individual library archives active — no staged collection bundles found.";
+    return;
+  }
+  collectionsStatus.textContent = payload.active
+    ? `Active collection: ${payload.active.title} (${payload.active.version})`
+    : `${items.length} staged/installed collection(s)`;
+
+  for (const col of items) {
+    const li = document.createElement("li");
+    li.className = "record-card";
+    li.dataset.collectionState = col.state;
+    const top = document.createElement("div");
+    top.className = "card-top";
+    const title = document.createElement("strong");
+    title.textContent = `${col.title || col.id} · ${col.version}`;
+    const stateBadge = document.createElement("span");
+    stateBadge.className = "role-badge";
+    stateBadge.textContent = col.state;
+    top.append(title, stateBadge);
+
+    const meta = document.createElement("p");
+    meta.className = "meta-line";
+    meta.textContent = [
+      col.vintage ? `Vintage: ${col.vintage}` : "",
+      formatBytes(col.installedBytes || col.totalBytes),
+      col.usableLayers?.length ? `Layers: ${col.usableLayers.join(", ")}` : "",
+    ].filter(Boolean).join(" · ");
+    li.append(top, meta);
+
+    if (col.missingDependencies?.length) {
+      const warn = document.createElement("p");
+      warn.className = "warning-banner";
+      warn.textContent = col.missingDependencies.map(dep => `${dep.name}: ${dep.reason}`).join(" · ");
+      li.append(warn);
+    }
+    collectionList.append(li);
+  }
+}
+
+async function loadRigStatus() {
+  const [capRes, discRes, colRes] = await Promise.all([
+    fetch("/api/capabilities").then(r => r.ok ? r.json() : null).catch(() => null),
+    fetch("/api/discovery").then(r => r.ok ? r.json() : null).catch(() => null),
+    fetch("/api/collections").then(r => r.ok ? r.json() : null).catch(() => null),
+  ]);
+  if (capRes) renderCapabilities(capRes);
+  if (discRes) renderDiscovery(discRes);
+  if (colRes) renderCollections(colRes);
+}
+
+/* Field Notes: Advisories, Waypoints, Saved Tracks & Manuals */
+function updateNotesTabBadge() {
+  const expiredCount = savedAdvisories.filter(isAdvisoryExpired).length;
+  const totalNotes = savedAdvisories.length + savedWaypoints.length + savedTracks.length + savedDocuments.length;
+  if (totalNotes === 0) {
+    notesBadge.hidden = true;
+    notesBadge.dataset.alert = "false";
+    return;
+  }
+  notesBadge.textContent = String(totalNotes);
+  notesBadge.dataset.alert = expiredCount > 0 ? "true" : "false";
+  notesBadge.hidden = false;
+}
+
+function isAdvisoryExpired(adv) {
+  if (adv?.expired === true) return true;
+  if (adv?.expiresAt) {
+    const ts = Date.parse(adv.expiresAt);
+    if (Number.isFinite(ts) && ts < Date.now()) return true;
+  }
+  return false;
+}
+
+function renderAdvisories(items, available = true) {
+  savedAdvisories = Array.isArray(items) ? items : [];
+  advisoryList.replaceChildren();
+  if (!available) {
+    advisoriesCount.hidden = true;
+    advisoriesStatus.textContent = "Appliance advisory store is not enabled on this server.";
+    updateNotesTabBadge();
+    return;
+  }
+  advisoriesCount.textContent = String(savedAdvisories.length);
+  advisoriesCount.hidden = savedAdvisories.length === 0;
+  advisoriesStatus.textContent = savedAdvisories.length
+    ? `${savedAdvisories.length} recorded field advisor${savedAdvisories.length === 1 ? "y" : "ies"}.`
+    : "No field advisories recorded on this rig.";
+
+  for (const adv of savedAdvisories) {
+    const expired = isAdvisoryExpired(adv);
+    const li = document.createElement("li");
+    li.className = "record-card advisory-item";
+    li.dataset.expired = String(expired);
+
+    const top = document.createElement("div");
+    top.className = "card-top";
+    const title = document.createElement("strong");
+    title.textContent = adv.title || "Field advisory";
+    const badge = document.createElement("span");
+    badge.className = "advisory-badge";
+    badge.dataset.expired = String(expired);
+    badge.textContent = expired ? "EXPIRED" : "ACTIVE";
+    top.append(title, badge);
+
+    const body = document.createElement("p");
+    body.className = "advisory-body";
+    body.textContent = adv.body || "";
+
+    const meta = document.createElement("div");
+    meta.className = "record-meta";
+    const metaParts = [adv.source];
+    if (adv.expiresAt) metaParts.push(`${expired ? "Expired" : "Expires"}: ${adv.expiresAt.slice(0, 10)}`);
+    meta.textContent = metaParts.filter(Boolean).join(" · ");
+
+    li.append(top, body, meta);
+    if (expired) {
+      const staleNote = document.createElement("p");
+      staleNote.className = "access-note";
+      staleNote.textContent = "Stale advisory — expiration date has passed. Verify current road and weather conditions in the field.";
+      li.append(staleNote);
+    }
+    advisoryList.append(li);
+  }
+  updateNotesTabBadge();
+}
+
+function renderWaypoints() {
+  waypointList.replaceChildren();
+  waypointsCount.textContent = String(savedWaypoints.length);
+  waypointsCount.hidden = savedWaypoints.length === 0;
+  for (const wp of savedWaypoints) {
+    const li = document.createElement("li");
+    li.className = "record-card waypoint-item";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "record-primary-btn waypoint-fly";
+    btn.textContent = wp.name;
+    btn.addEventListener("click", () => {
+      fieldMap(view => {
+        view.jumpTo({ center: [wp.lon, wp.lat], zoom: Math.max(view.getZoom(), 13.4) });
+      });
+    });
+
+    if (wp.notes) {
+      const note = document.createElement("p");
+      note.className = "meta-line";
+      note.textContent = wp.notes;
+      li.append(btn, note);
+    } else {
+      li.append(btn);
+    }
+
+    const metaRow = document.createElement("div");
+    metaRow.className = "record-meta";
+    const coordSpan = document.createElement("span");
+    coordSpan.textContent = `${wp.lon.toFixed(4)}, ${wp.lat.toFixed(4)}`;
+
+    const actions = document.createElement("div");
+    actions.className = "hit-actions";
+    const routeBtn = document.createElement("button");
+    routeBtn.type = "button";
+    routeBtn.textContent = "Route to";
+    routeBtn.addEventListener("click", () => {
+      routeWaypoints.end = [wp.lon, wp.lat];
+      routeEnd.value = `${wp.lon.toFixed(5)}, ${wp.lat.toFixed(5)}`;
+      syncFieldSources();
+      selectTab("navigate");
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "waypoint-delete";
+    delBtn.textContent = "Delete";
+    delBtn.addEventListener("click", () => deleteWaypoint(wp.id));
+
+    actions.append(routeBtn, delBtn);
+    metaRow.append(coordSpan, actions);
+    li.append(metaRow);
+    waypointList.append(li);
+  }
+  syncFieldSources();
+  updateNotesTabBadge();
+}
+
+function renderSavedTracks() {
+  savedTrackList.replaceChildren();
+  for (const trk of savedTracks) {
+    const li = document.createElement("li");
+    li.className = "record-card track-item";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "record-primary-btn track-load-btn";
+    btn.textContent = trk.name;
+    btn.addEventListener("click", () => {
+      try {
+        applyLoadedGPX(trk.gpx, trk.name);
+      } catch (err) {
+        showFieldStatus(trackStoreStatus, err.message, true);
+      }
+    });
+
+    const metaRow = document.createElement("div");
+    metaRow.className = "record-meta";
+    const info = document.createElement("span");
+    info.textContent = `${trk.points ?? 0} pts${Array.isArray(trk.bounds) ? " · " + formatBounds(trk.bounds) : ""}`;
+
+    const actions = document.createElement("div");
+    actions.className = "hit-actions";
+    const loadBtn = document.createElement("button");
+    loadBtn.type = "button";
+    loadBtn.textContent = "Display";
+    loadBtn.addEventListener("click", () => btn.click());
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "track-delete-btn";
+    delBtn.textContent = "Delete";
+    delBtn.addEventListener("click", () => deleteSavedTrack(trk.id));
+
+    actions.append(loadBtn, delBtn);
+    metaRow.append(info, actions);
+    li.append(btn, metaRow);
+    savedTrackList.append(li);
+  }
+  updateNotesTabBadge();
+}
+
+function renderDocuments(docs, available = true) {
+  savedDocuments = Array.isArray(docs) ? docs : [];
+  documentList.replaceChildren();
+  if (!available) {
+    documentsCount.hidden = true;
+    documentsStatus.textContent = "Appliance document library is not enabled on this server.";
+    updateNotesTabBadge();
+    return;
+  }
+  documentsCount.textContent = String(savedDocuments.length);
+  documentsCount.hidden = savedDocuments.length === 0;
+  documentsStatus.textContent = savedDocuments.length
+    ? `${savedDocuments.length} offline manual${savedDocuments.length === 1 ? "" : "s"} available.`
+    : "No offline manuals or PDFs uploaded yet.";
+
+  for (const doc of savedDocuments) {
+    const li = document.createElement("li");
+    li.className = "record-card document-item";
+    const top = document.createElement("div");
+    top.className = "card-top";
+    const title = document.createElement("strong");
+    title.textContent = doc.title || doc.filename || "Manual";
+    const extBadge = document.createElement("span");
+    extBadge.className = "role-badge";
+    const ext = (doc.filename?.split(".").pop() || doc.contentType?.split("/").pop() || "DOC").toUpperCase();
+    extBadge.textContent = ext.slice(0, 6);
+    top.append(title, extBadge);
+
+    const metaRow = document.createElement("div");
+    metaRow.className = "record-meta";
+    const sizeSpan = document.createElement("span");
+    sizeSpan.textContent = [doc.filename, formatBytes(doc.bytes)].filter(Boolean).join(" · ");
+    const dlLink = document.createElement("a");
+    dlLink.className = "manual-download";
+    dlLink.href = `/api/user/documents/${encodeURIComponent(doc.id)}/download`;
+    dlLink.textContent = "Open / download";
+    metaRow.append(sizeSpan, dlLink);
+
+    li.append(top, metaRow);
+    documentList.append(li);
+  }
+  updateNotesTabBadge();
+}
+
+async function loadUserStore() {
+  const fetchJSONOrStatus = async url => {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return { ok: false, status: res.status };
+      return { ok: true, status: res.status, data: await res.json() };
+    } catch {
+      return { ok: false, status: 0 };
+    }
+  };
+
+  const [wpRes, trkRes, docRes, advRes] = await Promise.all([
+    fetchJSONOrStatus("/api/user/waypoints"),
+    fetchJSONOrStatus("/api/user/tracks"),
+    fetchJSONOrStatus("/api/user/documents"),
+    fetchJSONOrStatus("/api/user/advisories"),
+  ]);
+
+  if (wpRes.ok) {
+    sessionWaypointsFallback = false;
+    savedWaypoints = wpRes.data?.waypoints ?? [];
+    renderWaypoints();
+  } else {
+    sessionWaypointsFallback = true;
+    renderWaypoints();
+  }
+
+  if (trkRes.ok) {
+    savedTracks = trkRes.data?.tracks ?? [];
+    renderSavedTracks();
+  }
+
+  renderDocuments(docRes.data?.documents ?? [], docRes.ok);
+  renderAdvisories(advRes.data?.advisories ?? [], advRes.ok);
+}
+
+window.refreshFieldNotes = loadUserStore;
+
+waypointPickMap.addEventListener("click", () => setPickMode("waypoint"));
+
+async function createWaypointRecord({ name, lon, lat, notes }) {
+  try {
+    const res = await fetch("/api/user/waypoints", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, lat, lon, notes }),
+    });
+    if (res.ok) {
+      showFieldStatus(waypointStatus, `Saved “${name}” to rig.`);
+      await loadUserStore();
+      return true;
+    }
+    if (res.status === 404 || res.status === 503) {
+      sessionWaypointsFallback = true;
+      savedWaypoints.unshift({
+        id: `session-${Date.now()}`,
+        name,
+        lat,
+        lon,
+        notes,
+        createdAt: new Date().toISOString(),
+      });
+      renderWaypoints();
+      showFieldStatus(waypointStatus, `Saved “${name}” in browser session (appliance store offline).`);
+      return true;
+    }
+    const detail = await readProblemDetail(res, "Could not save waypoint.");
+    showFieldStatus(waypointStatus, detail, true);
+    return false;
+  } catch (err) {
+    showFieldStatus(waypointStatus, err.message || "Could not save waypoint.", true);
+    return false;
+  }
+}
+
+async function deleteWaypoint(id) {
+  if (sessionWaypointsFallback || String(id).startsWith("session-")) {
+    savedWaypoints = savedWaypoints.filter(wp => wp.id !== id);
+    renderWaypoints();
+    return;
+  }
+  const res = await fetch(`/api/user/waypoints/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (res.ok) await loadUserStore();
+}
+
+waypointForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const name = waypointName.value.trim();
+  if (!name) {
+    showFieldStatus(waypointStatus, "Enter a waypoint name.", true);
+    return;
+  }
+  let coords;
+  try {
+    coords = parseCoordinatePair(waypointCoords.value, "Waypoint");
+  } catch (error) {
+    showFieldStatus(waypointStatus, error.message, true);
+    return;
+  }
+  const ok = await createWaypointRecord({
+    name,
+    lon: coords[0],
+    lat: coords[1],
+    notes: waypointNotes.value.trim(),
+  });
+  if (ok) {
+    waypointName.value = "";
+    waypointCoords.value = "";
+    waypointNotes.value = "";
+  }
+});
+
+trackSaveBtn.addEventListener("click", async () => {
+  if (!rawGPXXml) return;
+  const name = trackSaveName.value.trim() || "Saved GPX track";
+  trackSaveBtn.disabled = true;
+  try {
+    const res = await fetch("/api/user/tracks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, gpx: rawGPXXml }),
+    });
+    if (res.ok) {
+      showFieldStatus(trackStoreStatus, `Saved “${name}” to rig.`);
+      await loadUserStore();
+    } else {
+      const detail = await readProblemDetail(res, "Appliance track store is unavailable.");
+      showFieldStatus(trackStoreStatus, detail, true);
+    }
+  } catch (err) {
+    showFieldStatus(trackStoreStatus, err.message || "Could not save GPX track.", true);
+  } finally {
+    trackSaveBtn.disabled = false;
+  }
+});
+
+async function deleteSavedTrack(id) {
+  const res = await fetch(`/api/user/tracks/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (res.ok) await loadUserStore();
+}
+
+/* Search & Routing */
 async function readProblemDetail(response, fallback) {
   try {
     const body = await response.json();
@@ -905,7 +1701,18 @@ searchForm.addEventListener("submit", async event => {
         routeEnd.value = `${match.longitude.toFixed(5)}, ${match.latitude.toFixed(5)}`;
         syncFieldSources();
       });
-      actions.append(setStart, setEnd);
+      const pinBtn = document.createElement("button");
+      pinBtn.type = "button";
+      pinBtn.textContent = "+ Pin";
+      pinBtn.addEventListener("click", () => {
+        createWaypointRecord({
+          name: match.name,
+          lon: match.longitude,
+          lat: match.latitude,
+          notes: match.category || "Search pin",
+        });
+      });
+      actions.append(setStart, setEnd, pinBtn);
       metaRow.append(cat, actions);
       li.append(hitButton, metaRow);
       searchResults.append(li);
@@ -931,6 +1738,14 @@ searchClear.addEventListener("click", () => {
 
 routePickStart.addEventListener("click", () => setPickMode("start"));
 routePickEnd.addEventListener("click", () => setPickMode("end"));
+
+routeSwap.addEventListener("click", () => {
+  const prevStart = routeStart.value;
+  routeStart.value = routeEnd.value;
+  routeEnd.value = prevStart;
+  routeWaypoints = { start: routeWaypoints.end, end: routeWaypoints.start };
+  syncFieldSources();
+});
 
 routeForm.addEventListener("submit", async event => {
   event.preventDefault();
@@ -1021,14 +1836,22 @@ routeClear.addEventListener("click", () => {
   syncFieldSources();
 });
 
+/* Initial Appliance Boot */
 async function loadLibrary() {
-  const [libraryResponse, capResult] = await Promise.all([
+  const [libraryResponse, capResult, discResult, colResult] = await Promise.all([
     fetch("/api/library"),
     fetch("/api/capabilities").then(r => r.ok ? r.json() : null).catch(() => null),
+    fetch("/api/discovery").then(r => r.ok ? r.json() : null).catch(() => null),
+    fetch("/api/collections").then(r => r.ok ? r.json() : null).catch(() => null),
   ]);
   if (!libraryResponse.ok) throw new Error("Library unavailable");
   const data = await libraryResponse.json();
   if (capResult) renderCapabilities(capResult);
+  if (discResult) renderDiscovery(discResult);
+  if (colResult) renderCollections(colResult);
+
+  // Load persistent user notes in background without blocking map boot.
+  loadUserStore();
 
   const maps = data.entries.filter(item => item.format !== "geojson");
   const count = maps.length;
@@ -1097,14 +1920,22 @@ async function loadLibrary() {
     visCheckbox.addEventListener("change", () => {
       if (selected !== button || !map) return;
       const vis = visCheckbox.checked ? "visible" : "none";
-      for (const layerID of activeBasemapLayerIDs) {
-        if (map.getLayer(layerID)) map.setLayoutProperty(layerID, "visibility", vis);
+      for (const { id } of activeBasemapLayers) {
+        if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", vis);
       }
       updateAttributionCredit();
     });
 
     top.append(button, visLabel);
     li.append(top);
+    li.append(createOpacityControl(100, "basemap", nextOpacity => {
+      activeBasemapOpacity = nextOpacity;
+      if (selected !== button || !map) return;
+      for (const { id, kind } of activeBasemapLayers) {
+        if (!map.getLayer(id)) continue;
+        map.setPaintProperty(id, `${kind}-opacity`, nextOpacity);
+      }
+    }));
     appendLayerDetails(li, item);
     list.append(li);
   }
