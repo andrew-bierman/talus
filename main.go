@@ -89,6 +89,7 @@ func run(args []string) error {
 	case "serve":
 		addr := flags.String("listen", "127.0.0.1:8090", "listen address")
 		web := flags.String("web", "", "override the bundled UI with a local directory")
+		pack := flags.String("pack", os.Getenv("TALUS_PACK"), "verified trip pack directory to share")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -104,7 +105,20 @@ func run(args []string) error {
 				services[name] = value
 			}
 		}
-		server := &http.Server{Addr: *addr, Handler: handler(*root, *web, services), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
+		var share *packShare
+		if *pack != "" {
+			var err error
+			share, err = openPackShare(*pack)
+			if err != nil {
+				return fmt.Errorf("share trip pack: %w", err)
+			}
+			services["PACK"] = "/trip-pack/manifest.json"
+		}
+		webHandler := handler(*root, *web, services)
+		if share != nil {
+			webHandler = share.wrap(webHandler)
+		}
+		server := &http.Server{Addr: *addr, Handler: webHandler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 		log.Printf("Listening on %s", *addr)
 		return server.ListenAndServe()
 	default:

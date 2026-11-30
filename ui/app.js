@@ -165,7 +165,7 @@ async function loadLibrary() {
   for (const [name, href] of Object.entries(data.services ?? {})) {
     const li = document.createElement("li");
     const link = document.createElement("a");
-    link.textContent = { KIWIX: "Offline knowledge", MARTIN: "Tile service", ROUTING: "Routing", SEARCH: "Geographic search", ATLAS: "Atlas" }[name];
+    link.textContent = { KIWIX: "Offline knowledge", MARTIN: "Tile service", ROUTING: "Routing", SEARCH: "Geographic search", ATLAS: "Atlas", PACK: "Trip pack manifest" }[name];
     link.href = href;
     li.append(link);
     document.querySelector("#service-list").append(li);

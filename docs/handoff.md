@@ -25,12 +25,13 @@ The [stack baseline](stack.md#stable-toolchain-baseline) records current stable 
 
 ## Current slice
 
-Built a portable regional map and place index. The existing Leadville PMTiles archive already has regional coverage. Package that archive with a read-only SQLite FTS5 and R-Tree database populated from geographically bounded, named OSM points. A staged directory is published only when complete. The first pack does not require a running server for local search.
+The Leadville pilot can share a trip pack from an opt-in HTTP route. The receiving Talus CLI resumes partial files, checks the published bytes and exposes the pack only after verification. The existing regional PMTiles and SQLite search formats are unchanged.
 
 - Search index: 9df96c3. Pack CLI and Docker packaging: 715e2f9.
 - Local inputs: reference-data/pilot/library and .local-tmp/pilot/places/pois.geojson. The point export came from reference-data/pilot/routing/leadville.osm.pbf using Osmium.
 - Generated pack: reference-data/pilot/leadville-trip. Independent verified copy: .local-tmp/pilot/leadville-trip-independent. The pack contains the original 2,920,747-byte map and a 69,632-byte search database with 133 named places. SQLite quick_check returned ok and a search in the copied pack returned Leadville. Go race tests and vet passed, the local Compose image built, and verification and search worked in a container with networking disabled. Bind the pack read-only and run as its owner for that container test because the pack directory is private by default. A CLI regression covers same-size source corruption, absence of partial output, and a successful retry. Removing the digest comparison in a scratch copy made that test fail. The full race suite and vet passed locally.
-- Next after this slice: provide a resumable pack download and selection workflow, then prove map rendering and SQLite search on one native client disconnected from the rig.
+- The [transfer runbook](trip-pack.md#transfer-between-devices) covers core and Compose. The local Compose pilot is configured with compose.pack.yaml. The most recent receiving path is recorded in .local-tmp/pilot/received-pack-location. Both files matched the source by cmp and the downloaded pack returned Leadville with networking disabled. The automated test truncates a real HTTP response, requires the byte range on retry, rejects same-size corruption, and checks a destination that appears during transfer.
+- Remaining field milestone: download and use the pack from a physical SwiftUI or Android client off the rig. This host has no Xcode, Android SDK, or attached phone in the current workspace. The current browser and network-disabled Docker proofs exercise the pack format and search, but do not verify native rendering.
 
 ## Existing proof
 

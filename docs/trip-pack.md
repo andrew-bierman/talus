@@ -35,4 +35,25 @@ The Leadville run indexed 133 named places into a 69,632-byte database alongside
 - **map.pmtiles** contains the original regional archive bytes.
 - **search.sqlite** contains the places table and FTS5 and R-Tree indexes. Its SQLite user version is 1.
 
-This slice packages a map that is already regional. The app still needs corridor selection, automatic map slicing, pack download and native-device proof. A later manifest can add style resources, GPX, terrain, imagery and additional field artifacts when the client can consume them.
+This slice packages a map that is already regional. The app still needs corridor selection, automatic map slicing, and native-device proof. A later manifest can add style resources, GPX, terrain, imagery and additional field artifacts when the client can consume them.
+
+
+## Transfer between devices
+
+Run the serving instance with a verified pack:
+
+    ./talus serve -library reference-data/pilot/library \
+      -pack reference-data/pilot/leadville-trip
+
+For the Compose pilot, add the pack overlay. Run the container as the pack owner when its directory is private:
+
+    TALUS_PACK_USER="$(id -u):$(id -g)" \
+      docker compose -f compose.yaml -f compose.pilot.yaml -f compose.pack.yaml up -d --build library
+
+TALUS_PACK_DATA selects the host directory to mount. Keep the configured pack files immutable while the server is running and restart Talus to publish a replacement. The browser shows a **Trip pack manifest** link. On a second system with Talus installed, use that URL and a destination directory that does not already exist:
+
+    talus pack fetch -out leadville-trip http://RIG_IP:8090/trip-pack/manifest.json
+    talus pack verify leadville-trip
+    talus pack find leadville-trip 'Leadville'
+
+Use a client-reachable IP and the server's configured LAN bind when sending to another device. Talus keeps incomplete files in a sibling directory named leadville-trip.partial. Repeat the same command to resume. The CLI allows 30 seconds for each response to start and one hour per request, retaining partial bytes on timeout. The pack becomes visible at the destination only after SHA-256 verification. If the source manifest changes, use a different destination. Keep pack serving on a trusted LAN or VPN. Anyone who can reach the selected pack route can download it.

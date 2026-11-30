@@ -42,7 +42,7 @@ type packManifest struct {
 
 func runPack(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: talus pack build|verify|find")
+		return errors.New("usage: talus pack build|verify|find|fetch")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	switch args[0] {
@@ -66,6 +66,15 @@ func runPack(ctx context.Context, args []string) error {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(manifest)
+	case "fetch":
+		out := flags.String("out", "", "destination pack directory")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 1 || *out == "" {
+			return errors.New("supply -out and the pack manifest URL")
+		}
+		return fetchPack(ctx, flags.Arg(0), *out)
 	case "verify":
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
@@ -230,20 +239,24 @@ func describePackFile(root, name string) (packFile, error) {
 	return result, nil
 }
 
+func readPackManifest(root string) (packManifest, error) {
+	file, err := os.Open(filepath.Join(root, packManifestName))
+	if err != nil {
+		return packManifest{}, err
+	}
+	defer file.Close()
+	return decodePackManifest(file)
+}
+
 func verifyPack(root string) error {
-	data, err := os.ReadFile(filepath.Join(root, packManifestName))
+	manifest, err := readPackManifest(root)
 	if err != nil {
 		return err
 	}
-	var manifest packManifest
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		return err
-	}
-	if manifest.Version != 1 || len(manifest.Files) != 2 || manifest.Files[0].Name != packMap || manifest.Files[1].Name != packSearch ||
-		manifest.Map.Format != "" || manifest.Map.SHA256 != manifest.Files[0].SHA256 || manifest.Map.Bytes != manifest.Files[0].Bytes ||
-		manifest.Places.Count <= 0 || !webURL(manifest.Places.Source) {
-		return errors.New("invalid trip pack manifest")
-	}
+	return verifyPackFiles(root, manifest)
+}
+
+func verifyPackFiles(root string, manifest packManifest) error {
 	for _, expected := range manifest.Files {
 		observed, err := describePackFile(root, expected.Name)
 		if err != nil {

@@ -31,4 +31,5 @@ jobs:
       - run: bun build ui/app.js --target browser --external '/vendor/*' > /dev/null
       - run: sh -n scripts/demo.sh && sh -n scripts/leadville.sh && sh -n scripts/dev.sh
       - run: docker compose -f compose.yaml -f compose.pilot.yaml config --quiet
+      - run: docker compose -f compose.yaml -f compose.pilot.yaml -f compose.pack.yaml config --quiet
       - run: docker build -t talus-check .

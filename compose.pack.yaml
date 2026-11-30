@@ -1,0 +1,12 @@
+services:
+  library:
+    user: ${TALUS_PACK_USER:-65532:65532}
+    environment:
+      TALUS_PACK: /trip-pack
+    volumes:
+      - type: bind
+        source: ${TALUS_PACK_DATA:-./reference-data/pilot/leadville-trip}
+        target: /trip-pack
+        read_only: true
+        bind:
+          create_host_path: false
