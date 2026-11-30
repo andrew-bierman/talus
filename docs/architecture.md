@@ -1,6 +1,6 @@
 # Product and architecture
 
-Field Library serves an owner building a collection at home and taking a selected regional library into the field. The first journey starts with a known archive. Import it, see its source and coverage, explore it without WAN, then take the same library files to another server.
+Field Library serves overlanders who prepare a geographic library at home and take a selected trip collection into the field. The [product brief](product.md) defines the home-to-field workflow and the acceptance test for a usable offline release.
 
 ## Build and integrate
 

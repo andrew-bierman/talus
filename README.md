@@ -38,6 +38,8 @@ The explorer previews individual vector or raster basemaps with independently to
 
 ## Research and development
 
+- [Product brief and offline trip acceptance test](docs/product.md)
+
 - [Upstream comparison](docs/upstream.md)
 - [Dataset catalog and sizing](docs/datasets.md)
 - [Field hardware, synchronization and automotive](docs/field-deployment.md)
