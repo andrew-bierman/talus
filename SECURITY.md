@@ -42,5 +42,5 @@ Talus is designed to run on hardware you own — inside a vehicle, cabin, homela
 
 Please **do not** report undisclosed security vulnerabilities in public GitHub issues.
 
-1. Use **[GitHub Private Vulnerability Reporting](https://github.com/andrew-bierman/fieldlibrary/security/advisories/new)** on this repository to submit a confidential report with reproduction steps, affected component (`talus` server, `ui/`, `compose*.yaml`, `apps/android`, or `apps/ios`), and impact assessment.
+1. Use **[GitHub Private Vulnerability Reporting](https://github.com/andrew-bierman/talus/security/advisories/new)** on this repository to submit a confidential report with reproduction steps, affected component (`talus` server, `ui/`, `compose*.yaml`, `apps/android`, or `apps/ios`), and impact assessment.
 2. Maintainers will acknowledge receipt within **72 hours**, confirm reproduction, and coordinate a fix and regression test before public disclosure.
