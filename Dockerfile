@@ -5,7 +5,7 @@ COPY packages/web-assets/package.json packages/web-assets/package.json
 COPY apps/web/package.json apps/web/package.json
 RUN bun install --frozen-lockfile --ignore-scripts
 COPY ui ui
-COPY packages/web-assets/assets.mjs packages/web-assets/assets.mjs
+COPY packages/web-assets packages/web-assets
 COPY apps/web apps/web
 RUN bun run assets && bun run --cwd apps/web build
 

@@ -22,13 +22,13 @@ jobs:
       - uses: docker/setup-compose-action@v2.4.0
         with:
           version: v5.8.1
-      - run: go test -race ./...
-      - run: go vet ./...
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun audit --audit-level high
       - run: bun run --cwd apps/web typecheck
       - run: bun run --cwd apps/web test
       - run: bun run build
+      - run: go test -race ./...
+      - run: go vet ./...
       - run: bun run test:dev
       - run: bun build ui/app.js --target browser --external '/vendor/*' > /dev/null
       - run: sh -n scripts/demo.sh && sh -n scripts/leadville.sh && sh -n scripts/dev.sh
