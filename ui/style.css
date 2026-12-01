@@ -253,7 +253,7 @@ html[data-theme="night"] .theme-indicator {
 /* Workspace & Collapsible Drawer */
 main {
   display: grid;
-  grid-template-columns: minmax(21rem, 26.5rem) 1fr;
+  grid-template-columns: minmax(21.5rem, 27rem) 1fr;
   min-height: calc(100dvh - 5.8rem);
 }
 
@@ -374,7 +374,7 @@ html[data-theme="night"] .tab-btn[aria-selected="true"] {
 }
 
 h1, .panel-title {
-  font: 600 1.45rem/1.15 Georgia, serif;
+  font: 600 1.42rem/1.15 Georgia, serif;
   margin: 0 0 .28rem;
   color: var(--text-primary);
   text-transform: none;
@@ -389,12 +389,12 @@ h1, .panel-title {
 }
 
 h2 {
-  font-size: .76rem;
+  font-size: .75rem;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: .05em;
   color: var(--text-secondary);
-  margin: 1.2rem 0 .5rem;
+  margin: 1.15rem 0 .48rem;
 }
 
 .section-bar {
@@ -402,7 +402,7 @@ h2 {
   align-items: center;
   justify-content: space-between;
   gap: .5rem;
-  margin: 1.2rem 0 .5rem;
+  margin: 1.15rem 0 .48rem;
 }
 
 .section-bar h2 { margin: 0; }
@@ -419,6 +419,70 @@ h2 {
 
 ul { padding: 0; list-style: none; margin: 0; }
 li { margin-bottom: .55rem; }
+
+/* Cartography Key / Legend */
+.cartography-legend {
+  padding: .62rem .75rem;
+  margin-bottom: .6rem;
+  border-radius: .52rem;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card-alt);
+  display: grid;
+  gap: .45rem;
+}
+
+.legend-group {
+  display: grid;
+  gap: .25rem;
+}
+
+.legend-title {
+  font-size: .69rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  color: var(--text-muted);
+}
+
+.legend-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem .65rem;
+}
+
+.legend-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: .32rem;
+  font-size: .74rem;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.legend-swatch {
+  display: inline-block;
+  width: .72rem;
+  height: .72rem;
+  border-radius: .18rem;
+  border: 1px solid rgba(0, 0, 0, 0.22);
+}
+
+.legend-swatch[data-agency="blm"] { background: rgba(212, 154, 42, 0.58); border-color: #a67316; }
+.legend-swatch[data-agency="usfs"] { background: rgba(45, 125, 76, 0.55); border-color: #1e5936; }
+.legend-swatch[data-agency="nps"] { background: rgba(117, 88, 156, 0.55); border-color: #543b78; }
+.legend-swatch[data-agency="state"] { background: rgba(50, 115, 168, 0.55); border-color: #21517a; }
+.legend-swatch[data-agency="private"] { background: rgba(143, 136, 123, 0.16); border-color: #8f887b; }
+
+.legend-line {
+  display: inline-block;
+  width: 1.25rem;
+  height: 0;
+  border-top: 3px solid #b8331d;
+}
+
+.legend-line[data-mvum="seasonal"] {
+  border-top: 3px dashed #d96b12;
+}
 
 /* Cards & Tool Panels */
 .card,
@@ -473,10 +537,12 @@ li { margin-bottom: .55rem; }
   border: 1px solid var(--border-subtle);
 }
 
-.role-badge[data-role="terrain"] { background: var(--amber-bg); color: var(--amber-fg); border-color: var(--amber-border); }
+.role-badge[data-role="terrain"],
+.role-badge[data-role="contours"] { background: var(--amber-bg); color: var(--amber-fg); border-color: var(--amber-border); }
 .role-badge[data-role="imagery"] { background: rgba(45, 112, 150, 0.14); color: var(--text-primary); }
 .role-badge[data-role="land-management"] { background: var(--amber-bg); color: var(--amber-fg); border-color: var(--amber-border); }
 .role-badge[data-role="mvum"] { background: var(--danger-bg); color: var(--danger-fg); border-color: var(--danger-border); }
+.role-badge[data-installed="true"] { background: var(--active-badge-bg); color: var(--active-badge-fg); border-color: transparent; }
 
 /* Layer Opacity Slider Row */
 .opacity-row {
@@ -496,7 +562,7 @@ li { margin-bottom: .55rem; }
 }
 
 .opacity-value {
-  min-width: 2.4rem;
+  min-width: 2.7rem;
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
@@ -628,15 +694,16 @@ a { color: var(--link-color); }
 .hit-actions button,
 .copy-url-row button,
 .floating-panel-btn,
+.preview-banner button,
 #feature-close {
-  min-height: 2.25rem;
-  padding: .35rem .68rem;
+  min-height: 2.2rem;
+  padding: .32rem .64rem;
   border: 1px solid var(--border-strong);
   border-radius: .4rem;
   color: var(--text-primary);
   background: var(--bg-button);
   font: inherit;
-  font-size: .8rem;
+  font-size: .79rem;
   font-weight: 600;
   cursor: pointer;
 }
@@ -647,8 +714,16 @@ a { color: var(--link-color); }
 .hit-actions button:hover,
 .copy-url-row button:hover,
 .floating-panel-btn:hover,
+.preview-banner button:hover,
 #feature-close:hover {
   background: var(--bg-button-hover);
+}
+
+button[data-picking="true"],
+button[data-recording="true"] {
+  background: var(--expired-bg) !important;
+  color: var(--expired-fg) !important;
+  border-color: var(--expired-bg) !important;
 }
 
 button[data-picking="true"] {
@@ -659,11 +734,58 @@ button[data-picking="true"] {
 
 button:disabled { opacity: .6; cursor: wait; }
 
-/* Search Results & Record Lists */
+/* Elevation Sparkline */
+.elevation-card {
+  padding: .48rem .58rem;
+  border-radius: .42rem;
+  background: var(--bg-card-alt);
+  border: 1px solid var(--border-subtle);
+  display: grid;
+  gap: .3rem;
+}
+
+.elevation-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .4rem;
+  flex-wrap: wrap;
+}
+
+.elevation-stats {
+  font-size: .72rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+#route-elevation-svg {
+  width: 100%;
+  height: 4.4rem;
+  display: block;
+}
+
+.ele-area {
+  fill: rgba(30, 102, 73, 0.22);
+}
+
+html[data-theme="night"] .ele-area {
+  fill: rgba(222, 158, 54, 0.24);
+}
+
+.ele-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+/* Search Results, Catalog & Record Lists */
 #search-results,
 .record-list {
   display: grid;
-  gap: .42rem;
+  gap: .45rem;
   margin-top: .45rem;
 }
 
@@ -673,14 +795,19 @@ button:disabled { opacity: .6; cursor: wait; }
 }
 
 .search-item,
-.record-card {
+.record-card,
+.catalog-card {
   margin: 0;
-  padding: .58rem .68rem;
+  padding: .62rem .72rem;
   border: 1px solid var(--border-subtle);
-  border-radius: .48rem;
+  border-radius: .5rem;
   background: var(--bg-card);
   display: grid;
-  gap: .3rem;
+  gap: .32rem;
+}
+
+.catalog-card[data-installed="true"] {
+  border-color: var(--pill-ready-border);
 }
 
 .record-card[data-expired="true"] {
@@ -696,11 +823,51 @@ button:disabled { opacity: .6; cursor: wait; }
   text-align: left;
   cursor: pointer;
   color: var(--text-primary);
-  font: 600 .87rem/1.25 system-ui, sans-serif;
+  font: 600 .88rem/1.25 system-ui, sans-serif;
 }
 
 .search-hit:hover,
 .record-primary-btn:hover { text-decoration: underline; }
+
+.catalog-subtitle {
+  margin: 0;
+  font-size: .76rem;
+  color: var(--text-muted);
+}
+
+.dataset-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+  margin-top: .15rem;
+}
+
+.dataset-chip {
+  font-size: .68rem;
+  padding: .08rem .38rem;
+  border-radius: .28rem;
+  background: var(--bg-card-alt);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.dataset-chip[data-ready="true"] {
+  border-color: var(--pill-ready-border);
+  background: var(--pill-ready-bg);
+  color: var(--text-primary);
+}
+
+.recipe-code {
+  display: block;
+  padding: .34rem .48rem;
+  border-radius: .34rem;
+  background: var(--bg-card-alt);
+  border: 1px solid var(--border-subtle);
+  font-size: .71rem;
+  color: var(--text-secondary);
+  overflow-x: auto;
+  white-space: nowrap;
+}
 
 .hit-meta,
 .record-meta {
@@ -721,8 +888,8 @@ button:disabled { opacity: .6; cursor: wait; }
 }
 
 .hit-actions button {
-  min-height: 1.6rem;
-  padding: .12rem .45rem;
+  min-height: 1.62rem;
+  padding: .12rem .46rem;
   font-size: .71rem;
 }
 
@@ -760,7 +927,7 @@ button:disabled { opacity: .6; cursor: wait; }
 /* Route Summary */
 .route-summary {
   display: grid;
-  gap: .4rem;
+  gap: .42rem;
   padding-top: .4rem;
   border-top: 1px solid var(--border-subtle);
 }
@@ -798,6 +965,8 @@ button:disabled { opacity: .6; cursor: wait; }
 #route-status,
 #waypoint-status,
 #track-store-status,
+#record-track-status,
+#slice-status,
 #location-status,
 #field-coverage {
   margin: 0;
@@ -928,6 +1097,31 @@ p[data-error="true"] {
 
 body[data-drawer-collapsed="true"] #map-message {
   top: 3.5rem;
+}
+
+.preview-banner {
+  position: absolute;
+  top: .85rem;
+  left: .85rem;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: .6rem;
+  max-width: min(30rem, calc(100% - 5rem));
+  padding: .42rem .65rem;
+  border: 1px solid var(--accent);
+  border-radius: .44rem;
+  background: var(--overlay-glass);
+  color: var(--text-primary);
+  font-size: .77rem;
+  font-weight: 600;
+  box-shadow: var(--shadow-elevated);
+}
+
+.preview-banner button {
+  min-height: 1.65rem;
+  padding: .12rem .48rem;
+  font-size: .72rem;
 }
 
 #coverage-banner {
