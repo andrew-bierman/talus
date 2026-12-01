@@ -63,7 +63,7 @@ async function openCDPTab(debuggerOrigin, timeoutMs = 6000) {
     await fetch(`${debuggerOrigin}/json/close/${tab.id}`);
   }
 
-  return { tab, requests, call, evaluate, until, closeTab };
+  return { tab, socket, requests, call, evaluate, until, closeTab };
 }
 
 test.skipIf(!base || !debuggerURL)("explore an archive with GPX and location", async () => {
@@ -280,7 +280,6 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise collapsible 4-tab drawer, Nigh
     <trk><trkseg><trkpt lat="39.2508" lon="-106.2925"/><trkpt lat="39.1905" lon="-106.3820"/></trkseg></trk>
   </gpx>`;
 
-  // Check whether the live Go server exposes /api/user/* (merged branch) or needs an in-page contract stub.
   const probe = await fetch(`${origin}/api/user/waypoints`).catch(() => ({ status: 0 }));
   const liveUserStore = probe.status === 200;
 
@@ -357,7 +356,6 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise collapsible 4-tab drawer, Nigh
     await until('Boolean(window.testMap?.getLayer("waypoint-point")) && document.querySelector("#credit").hidden === false');
 
     if (!liveUserStore) {
-      // Install in-page /api/user/* contract fixture when testing UI branch standalone before Go merge.
       await evaluate(`(() => {
         const state = {
           waypoints: [
@@ -400,13 +398,11 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise collapsible 4-tab drawer, Nigh
       })()`);
     }
 
-    // 1. Toggle Daylight -> Night Cabin theme and verify CSS & MapLibre ground transition.
     await evaluate('document.querySelector("#theme-toggle").click()');
     assert.equal(await evaluate('document.documentElement.dataset.theme'), "night");
     assert.equal(await evaluate('localStorage.getItem("talus-theme")'), "night");
     assert.equal(await evaluate('window.testMap.getPaintProperty("ground", "background-color")'), "#121a17");
 
-    // 2. Collapse & reopen the field drawer and verify full-bleed map expansion.
     await evaluate('document.querySelector("#drawer-toggle").click()');
     assert.equal(await evaluate('document.body.dataset.drawerCollapsed'), "true");
     assert.equal(await evaluate('document.querySelector("#drawer-reopen").hidden'), false);
@@ -414,7 +410,6 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise collapsible 4-tab drawer, Nigh
     await evaluate('document.querySelector("#drawer-reopen").click()');
     assert.equal(await evaluate('document.body.dataset.drawerCollapsed'), "false");
 
-    // 3. Switch to Field Notes tab and verify advisories (EXPIRED + ACTIVE), waypoints, tracks, and manuals.
     await evaluate('document.querySelector("#tab-notes").click()');
     await until('document.querySelectorAll("#advisory-list .advisory-item").length >= 2');
     const badgeSummary = await evaluate(`Array.from(document.querySelectorAll("#advisory-list .advisory-badge"))
@@ -423,7 +418,6 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise collapsible 4-tab drawer, Nigh
     assert.ok(badgeSummary.some(b => b.text === "ACTIVE" && b.expired === "false"));
     assert.equal(await evaluate('document.querySelector("#notes-badge").dataset.alert'), "true");
 
-    // Create an interactive waypoint through the UI form and verify MapLibre marker + cleanup.
     await evaluate(`(() => {
       document.querySelector("#waypoint-name").value = "Halfmoon Trailhead";
       document.querySelector("#waypoint-coords").value = "-106.4250, 39.1605";
@@ -435,7 +429,6 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise collapsible 4-tab drawer, Nigh
     assert.ok(wpCoords.includes("Halfmoon Trailhead"));
     assert.ok(wpCoords.includes("Turquoise Lake Camp"));
 
-    // Load saved track onto the map from the rig track list.
     await until('document.querySelectorAll("#saved-track-list .track-load-btn").length >= 1');
     await evaluate('document.querySelector("#saved-track-list .track-load-btn").click()');
     const trkFeats = await evaluate('window.testMap.getSource("field-gpx").getData().then(d => d.features.length)');
@@ -446,7 +439,6 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise collapsible 4-tab drawer, Nigh
       assert.equal(dlHref, "/api/user/documents/doc-1/download");
     }
 
-    // Delete the newly created UI waypoint so live stores stay clean.
     await evaluate(`(() => {
       const cards = Array.from(document.querySelectorAll("#waypoint-list .waypoint-item"));
       const card = cards.find(c => c.querySelector(".waypoint-fly")?.textContent === "Halfmoon Trailhead");
@@ -454,29 +446,297 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise collapsible 4-tab drawer, Nigh
     })()`);
     await until('!Array.from(document.querySelectorAll("#waypoint-list .waypoint-fly")).some(b => b.textContent === "Halfmoon Trailhead")');
 
-    // 4. Switch to Rig tab and verify discovery card + capability health matrix.
     await evaluate('document.querySelector("#tab-rig").click()');
     assert.equal(await evaluate('document.querySelector("#panel-rig").hidden'), false);
     assert.equal(await evaluate('document.querySelector("#discovery-hostname").textContent'), "talus.local");
     assert.match(await evaluate('document.querySelector("#discovery-primary-url").textContent'), /^http:\/\//);
     assert.equal(await evaluate('document.querySelectorAll("#capability-matrix .matrix-cell").length'), 9);
 
-    // 5. Verify responsive narrow/cabin touchscreen layout (390x844).
     await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await Bun.sleep(150);
     const mobileExplorerHeight = await evaluate('document.querySelector(".explorer").getBoundingClientRect().height');
     assert.ok(mobileExplorerHeight >= 350, `Expected prominent map height on narrow viewport, got ${mobileExplorerHeight}`);
 
-    // Restore Daylight default in localStorage.
     await evaluate('document.querySelector("#theme-toggle").click()');
     assert.equal(await evaluate('document.documentElement.dataset.theme'), "day");
 
-    // Verify zero non-local HTTP(S) requests occurred.
     assert.ok(Array.from(requests).filter(url => /^https?:/.test(url)).every(url => new URL(url).origin === origin));
   } finally {
     for (const url of createdCleanupURLs) {
       await fetch(url, { method: "DELETE" }).catch(() => {});
     }
+    await closeTab();
+  }
+}, 60000);
+
+test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styling, Pack Slicer, Region Catalog, overland_4x4 sparkline, and GPS track recording", async () => {
+  const origin = new URL(fieldBase).origin;
+  const debuggerOrigin = new URL(debuggerURL).origin;
+  const { socket, requests, call, evaluate, until, closeTab } = await openCDPTab(debuggerOrigin, 6000);
+
+  const catalogProbe = await fetch(`${origin}/api/catalog`).catch(() => ({ status: 0 }));
+  const liveCatalogAndPacks = catalogProbe.status === 200;
+  const glyphProbe = await fetch(`${origin}/vendor/glyphs/Noto%20Sans%20Regular/0-255.pbf`, { method: "HEAD" }).catch(() => ({ ok: false }));
+  const liveGlyphs = Boolean(glyphProbe.ok);
+
+  if (!liveGlyphs) {
+    // Minimal spec-valid MapLibre glyphs protobuf: fontstack(1) { name(1)="Noto Sans Regular", range(2)="0-255" }
+    const emptyStackBytes = Buffer.from([
+      0x0a, 0x18,
+      0x0a, 0x11, ...Buffer.from("Noto Sans Regular", "utf8"),
+      0x12, 0x05, ...Buffer.from("0-255", "utf8"),
+    ]).toString("base64");
+    socket.addEventListener("message", ({ data }) => {
+      const msg = JSON.parse(data);
+      if (msg.method !== "Fetch.requestPaused") return;
+      const reqURL = msg.params.request.url;
+      const unreplacedBraces = reqURL.includes("%7B") || reqURL.includes("{");
+      call("Fetch.fulfillRequest", {
+        requestId: msg.params.requestId,
+        responseCode: unreplacedBraces ? 404 : 200,
+        responseHeaders: [{ name: "Content-Type", value: "application/x-protobuf" }],
+        body: unreplacedBraces ? "" : emptyStackBytes,
+      }).catch(() => {});
+    });
+    await call("Fetch.enable", { patterns: [{ urlPattern: `${origin}/vendor/glyphs/*` }] });
+  }
+
+  try {
+    await call("Emulation.setDeviceMetricsOverride", { width: 1440, height: 920, deviceScaleFactor: 1, mobile: false });
+    await call("Network.enable");
+    await call("Network.setCacheDisabled", { cacheDisabled: true });
+    await call("Page.navigate", { url: fieldBase });
+    await until('document.querySelector("#credit")?.hidden === false');
+
+    await evaluate(`import("/vendor/maplibre-gl.mjs").then(({ Map }) => {
+      const addControl = Map.prototype.addControl;
+      Map.prototype.addControl = function (...args) {
+        window.testMap = this;
+        return addControl.apply(this, args);
+      };
+    })`);
+    await evaluate('document.querySelector("#archives button.archive-select").click()');
+    await until('Boolean(window.testMap?.getLayer("recorded-line")) && document.querySelector("#credit").hidden === false');
+
+    const glyphStyleURL = await evaluate('window.testMap.getStyle().glyphs || ""');
+    assert.ok(glyphStyleURL.includes("{fontstack}") && glyphStyleURL.includes("{range}"), `glyphs URL must preserve literal template braces: ${glyphStyleURL}`);
+    assert.ok(!glyphStyleURL.includes("%7B") && !glyphStyleURL.includes("%7D"), `glyphs URL must not percent-encode template braces: ${glyphStyleURL}`);
+
+    // 1. Verify agency-colored public lands legend + MVUM yearlong/seasonal layer styling.
+    const cartographyState = await evaluate(`(() => {
+      const swatches = Array.from(document.querySelectorAll("#cartography-legend [data-agency]")).map(el => el.dataset.agency);
+      const mvumKeys = Array.from(document.querySelectorAll("#cartography-legend [data-mvum]")).map(el => el.dataset.mvum);
+      const styleLayers = window.testMap.getStyle().layers;
+      const landFill = styleLayers.find(l => l.type === "fill" && l.id.startsWith("overlay-"));
+      const mvumSeasonal = styleLayers.find(l => l.type === "line" && l.id.endsWith("-seasonal"));
+      const mvumCasing = styleLayers.find(l => l.type === "line" && l.id.endsWith("-casing") && l.id.startsWith("overlay-"));
+      return {
+        swatches,
+        mvumKeys,
+        hasAgencyExpression: Array.isArray(landFill?.paint?.["fill-color"]) && landFill.paint["fill-color"][0] === "case",
+        hasSeasonalDash: Array.isArray(mvumSeasonal?.paint?.["line-dasharray"]),
+        hasMVUMCasing: Boolean(mvumCasing),
+      };
+    })()`);
+    assert.deepEqual(cartographyState.swatches, ["blm", "usfs", "nps", "state", "private"]);
+    assert.deepEqual(cartographyState.mvumKeys, ["yearlong", "seasonal"]);
+    assert.equal(cartographyState.hasAgencyExpression, true);
+    assert.equal(cartographyState.hasSeasonalDash, true);
+    assert.equal(cartographyState.hasMVUMCasing, true);
+
+    // Install contract stubs only for backend slices not yet live on this server instance.
+    await evaluate(`(() => {
+      const liveCatalog = ${JSON.stringify(liveCatalogAndPacks)};
+      const sliced = [
+        {
+          id: "leadville-default",
+          name: "Leadville Pilot Pack",
+          bounds: [-106.55, 39.13, -106.14, 39.4],
+          bytes: 2990379,
+          placeCount: 133,
+          manifestUrl: "/trip-pack/manifest.json",
+          createdAt: "2026-11-30T00:00:00Z",
+          signed: false,
+        },
+      ];
+      const regions = [
+        {
+          id: "leadville-central-rockies",
+          name: "Leadville & Central Rockies",
+          subtitle: "Mosquito Pass, Twin Lakes, Mount Elbert & Collegiate Peaks",
+          bounds: [-106.65, 38.8, -105.95, 39.55],
+          estimatedBytes: 185000000,
+          installed: true,
+          installedLayers: ["basemap", "terrain", "imagery", "land-management", "mvum"],
+          datasets: [
+            { role: "basemap", title: "Protomaps OSM", estimatedBytes: 42000000, source: "https://protomaps.com", license: "ODbL-1.0", installed: true },
+            { role: "land-management", title: "BLM SMA", estimatedBytes: 28000000, source: "https://gis.blm.gov", license: "Public domain", installed: true },
+            { role: "mvum", title: "USFS MVUM", estimatedBytes: 12000000, source: "https://apps.fs.usda.gov", license: "Public domain", installed: true },
+          ],
+          recipeCommand: "scripts/prepare-region.sh --region leadville-central-rockies",
+        },
+        {
+          id: "san-juans-alpine-loop",
+          name: "San Juan Mountains & Alpine Loop",
+          subtitle: "Ouray, Silverton, Telluride, Engineer & Cinnamon Pass",
+          bounds: [-107.95, 37.75, -107.25, 38.15],
+          estimatedBytes: 240000000,
+          installed: false,
+          installedLayers: [],
+          datasets: [
+            { role: "basemap", title: "Protomaps OSM", estimatedBytes: 58000000, source: "https://protomaps.com", license: "ODbL-1.0", installed: false },
+            { role: "contours", title: "USGS 3DEP Contours", estimatedBytes: 45000000, source: "https://www.usgs.gov", license: "Public domain", installed: false },
+          ],
+          recipeCommand: "scripts/prepare-region.sh --region san-juans-alpine-loop",
+        },
+        {
+          id: "moab-se-utah",
+          name: "Moab & Canyonlands Rim",
+          subtitle: "White Rim, Lockhart Basin & La Sal Mountains",
+          bounds: [-109.95, 38.3, -109.15, 38.9],
+          estimatedBytes: 310000000,
+          installed: false,
+          installedLayers: [],
+          datasets: [],
+          recipeCommand: "scripts/prepare-region.sh --region moab-se-utah",
+        },
+      ];
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (input, init = {}) => {
+        const url = typeof input === "string" ? input : input.url;
+        const path = new URL(url, location.origin).pathname;
+        const method = (init.method || "GET").toUpperCase();
+        const jsonRes = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json" } });
+
+        if (!liveCatalog) {
+          if (path === "/api/packs" && method === "GET") return jsonRes({ packs: sliced });
+          if (path === "/api/packs/slice" && method === "POST") {
+            const body = JSON.parse(init.body);
+            const created = {
+              id: "slice-" + (sliced.length + 1),
+              name: body.name,
+              bounds: body.bbox || [-106.48, 39.15, -106.25, 39.3],
+              bytes: 1420000,
+              placeCount: 24,
+              manifestUrl: "/packs/slice-2/manifest.json",
+              createdAt: new Date().toISOString(),
+              signed: false,
+            };
+            sliced.unshift(created);
+            return jsonRes(created, 201);
+          }
+          if (path === "/api/catalog" && method === "GET") return jsonRes({ regions });
+        }
+
+        // Mock overland_4x4 route response with elevationProfile when local Valhalla is unconfigured.
+        if (path === "/api/route" && method === "POST") {
+          const reqBody = JSON.parse(init.body);
+          if (reqBody.costing === "overland_4x4") {
+            return jsonRes({
+              costing: "overland_4x4",
+              profileNote: "Valhalla high-clearance 4x4 unpaved preference on OpenStreetMap tracks.",
+              waypoints: reqBody.waypoints,
+              geometry: {
+                type: "LineString",
+                coordinates: [[-106.2925, 39.2508], [-106.245, 39.268], [-106.185, 39.2815]],
+              },
+              bounds: [-106.2925, 39.2508, -106.185, 39.2815],
+              distanceKm: 14.6,
+              distanceMeters: 14600,
+              durationSeconds: 2340,
+              elevationProfile: [
+                { distanceKm: 0, elevationM: 3094 },
+                { distanceKm: 4.8, elevationM: 3390 },
+                { distanceKm: 9.6, elevationM: 3740 },
+                { distanceKm: 14.6, elevationM: 4018 },
+              ],
+              maneuvers: [
+                { instruction: "Head east on East 7th Street toward Mosquito Pass.", distanceKm: 14.6, durationSeconds: 2340 },
+              ],
+              withinMapBounds: true,
+              disclaimer: "OpenStreetMap routing does not enforce USFS MVUM seasonal dates or closures.",
+            });
+          }
+        }
+        return origFetch(input, init);
+      };
+    })()`);
+
+    // 2. Exercise Rig Region Catalog + Pack Slicer + Map BBox Preview.
+    await evaluate('document.querySelector("#tab-rig").click()');
+    await until('document.querySelectorAll("#catalog-list .catalog-card").length >= 3');
+
+    await evaluate('document.querySelector("#catalog-list .catalog-preview-btn").click()');
+    await until('document.querySelector("#preview-banner").hidden === false');
+    const previewPolys = await evaluate('window.testMap.getSource("field-preview").getData().then(d => d.features.length)');
+    assert.equal(previewPolys, 1);
+
+    // Slice current Leadville viewport into a named pack.
+    await evaluate('void window.testMap.jumpTo({ center: [-106.32, 39.24], zoom: 12.5 })');
+    await evaluate(`(() => {
+      document.querySelector("#slice-mode").value = "viewport";
+      document.querySelector("#slice-mode").dispatchEvent(new Event("change"));
+      document.querySelector("#slice-name").value = "Halfmoon Weekend Slice";
+      document.querySelector("#pack-slice-form").requestSubmit();
+    })()`);
+    await until('Array.from(document.querySelectorAll("#sliced-pack-list .pack-item strong")).some(el => el.textContent === "Halfmoon Weekend Slice")');
+
+    // 3. Exercise overland_4x4 routing + inline SVG elevation profile sparkline.
+    await evaluate('document.querySelector("#tab-navigate").click()');
+    await evaluate(`(() => {
+      document.querySelector("#route-costing").value = "overland_4x4";
+      document.querySelector("#route-start").value = "-106.2925, 39.2508";
+      document.querySelector("#route-end").value = "-106.1850, 39.2815";
+      document.querySelector("#route-form").requestSubmit();
+    })()`);
+    await until('document.querySelector("#route-elevation").hidden === false');
+    const sparklineCheck = await evaluate(`({
+      paths: document.querySelectorAll("#route-elevation-svg path").length,
+      stats: document.querySelector("#route-elevation-stats").textContent,
+    })`);
+    assert.equal(sparklineCheck.paths, 2);
+    assert.match(sparklineCheck.stats, /\+924 m/);
+
+    // 4. Exercise Live GPS Breadcrumb Recording -> Save Recorded GPX.
+    await evaluate('document.querySelector("#tab-notes").click()');
+    await evaluate(`(() => {
+      let watchCb;
+      navigator.geolocation.watchPosition = success => {
+        watchCb = success;
+        return 77;
+      };
+      navigator.geolocation.clearWatch = () => {};
+      window.emitTestGPS = (lon, lat, alt) => watchCb?.({
+        coords: { longitude: lon, latitude: lat, altitude: alt, accuracy: 5 },
+        timestamp: Date.now(),
+      });
+    })()`);
+    await evaluate('document.querySelector("#record-track-btn").click()');
+    await evaluate('window.emitTestGPS(-106.2925, 39.2508, 3095)');
+    await evaluate('window.emitTestGPS(-106.3050, 39.2440, 3060)');
+    await evaluate('window.emitTestGPS(-106.3190, 39.2360, 3035)');
+    await until('document.querySelector("#record-track-status").textContent.includes("3 pts")');
+
+    const recordedGeoms = await evaluate('window.testMap.getSource("field-recorded").getData().then(d => d.features.map(f => f.geometry.type))');
+    assert.ok(recordedGeoms.includes("LineString"));
+
+    await evaluate('document.querySelector("#record-track-name").value = "Arkansas Valley Breadcrumb"');
+    await evaluate('document.querySelector("#record-save-btn").click()');
+    await until('document.querySelector("#gpx-status").textContent === "Arkansas Valley Breadcrumb.gpx"');
+
+    // Clean up any persisted track if running against live /api/user/tracks.
+    const trksResp = await fetch(`${origin}/api/user/tracks`).catch(() => null);
+    if (trksResp?.ok) {
+      const trksJson = await trksResp.json();
+      for (const item of trksJson.tracks ?? []) {
+        if (item.name === "Arkansas Valley Breadcrumb") {
+          await fetch(`${origin}/api/user/tracks/${encodeURIComponent(item.id)}`, { method: "DELETE" }).catch(() => {});
+        }
+      }
+    }
+
+    assert.ok(Array.from(requests).filter(url => /^https?:/.test(url)).every(url => new URL(url).origin === origin));
+  } finally {
     await closeTab();
   }
 }, 60000);

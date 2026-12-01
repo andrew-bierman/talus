@@ -60,7 +60,7 @@
       <div id="panel-layers" class="tab-panel" role="tabpanel" aria-labelledby="tab-layers" data-tab-panel="layers">
         <div class="panel-header">
           <h1>Map library</h1>
-          <p class="panel-subtitle">Offline vector basemaps, elevation relief, orthoimagery, and public-land designations.</p>
+          <p class="panel-subtitle">Offline vector basemaps, 3DEP relief &amp; contours, orthoimagery, and public-land designations.</p>
         </div>
         <p id="empty" class="empty-state" hidden>Import a PMTiles archive to start exploring.</p>
         <ul id="archives"></ul>
@@ -72,7 +72,26 @@
         </section>
 
         <section id="overlays" aria-labelledby="overlays-heading" hidden>
-          <h2 id="overlays-heading">Land and access overlays</h2>
+          <h2 id="overlays-heading">Land, contours, and access overlays</h2>
+          <div id="cartography-legend" class="cartography-legend" aria-label="Public land and MVUM map key">
+            <div class="legend-group">
+              <span class="legend-title">Public lands</span>
+              <div class="legend-items">
+                <span class="legend-chip"><i class="legend-swatch" data-agency="blm"></i>BLM</span>
+                <span class="legend-chip"><i class="legend-swatch" data-agency="usfs"></i>USFS</span>
+                <span class="legend-chip"><i class="legend-swatch" data-agency="nps"></i>NPS</span>
+                <span class="legend-chip"><i class="legend-swatch" data-agency="state"></i>State</span>
+                <span class="legend-chip"><i class="legend-swatch" data-agency="private"></i>Private</span>
+              </div>
+            </div>
+            <div class="legend-group">
+              <span class="legend-title">USFS MVUM routes</span>
+              <div class="legend-items">
+                <span class="legend-chip"><i class="legend-line" data-mvum="yearlong"></i>Year-round open</span>
+                <span class="legend-chip"><i class="legend-line" data-mvum="seasonal"></i>Seasonal / 4x4</span>
+              </div>
+            </div>
+          </div>
           <ul id="overlay-list"></ul>
         </section>
       </div>
@@ -80,7 +99,7 @@
       <div id="panel-navigate" class="tab-panel" role="tabpanel" aria-labelledby="tab-navigate" data-tab-panel="navigate" hidden>
         <div class="panel-header">
           <h2 class="panel-title">Navigation &amp; discovery</h2>
-          <p class="panel-subtitle">Query offline trip-pack places, locate GPS position, and plan local Valhalla routes.</p>
+          <p class="panel-subtitle">Query offline trip-pack places, locate GPS position, and plan paved or 4x4 backcountry routes.</p>
         </div>
 
         <section class="gps-strip tool-panel" aria-label="Device location">
@@ -91,6 +110,10 @@
               <button id="location-clear" type="button" hidden>Clear location</button>
             </div>
           </div>
+          <label class="checkbox-inline">
+            <input id="gps-follow-toggle" type="checkbox">
+            Follow live GPS position on map
+          </label>
           <p id="location-status" role="status" hidden></p>
           <p id="field-coverage" role="status" hidden></p>
         </section>
@@ -121,6 +144,7 @@
             <label class="field-label" for="route-costing">Costing profile</label>
             <select id="route-costing" name="costing">
               <option value="auto">Auto (OpenStreetMap roads)</option>
+              <option value="overland_4x4">High-Clearance 4x4 / Dirt (OSM tracks)</option>
               <option value="truck">Truck</option>
               <option value="bicycle">Bicycle</option>
               <option value="pedestrian">Foot / trail</option>
@@ -138,12 +162,20 @@
             <div class="field-actions">
               <button id="route-submit" type="submit">Find route</button>
               <button id="route-swap" type="button">Swap</button>
+              <button id="route-slice-shortcut" type="button">Slice pack…</button>
               <button id="route-clear" type="button" hidden>Clear route</button>
             </div>
             <p id="route-status" role="status" hidden></p>
             <div id="route-summary" class="route-summary" hidden>
               <p id="route-metrics" class="route-metrics"></p>
               <p id="route-profile-note" class="meta-line"></p>
+              <div id="route-elevation" class="elevation-card" hidden>
+                <div class="elevation-header">
+                  <span class="field-label">Elevation profile</span>
+                  <span id="route-elevation-stats" class="elevation-stats"></span>
+                </div>
+                <svg id="route-elevation-svg" viewBox="0 0 320 72" preserveAspectRatio="none" role="img" aria-label="Route elevation profile"></svg>
+              </div>
               <p id="route-coverage-warning" class="warning-banner" hidden></p>
               <ol id="route-maneuvers"></ol>
             </div>
@@ -157,7 +189,7 @@
       <div id="panel-notes" class="tab-panel" role="tabpanel" aria-labelledby="tab-notes" data-tab-panel="notes" hidden>
         <div class="panel-header">
           <h2 class="panel-title">Field notes &amp; records</h2>
-          <p class="panel-subtitle">Advisories, waypoints, GPX tracks, and saved vehicle or trail manuals.</p>
+          <p class="panel-subtitle">Advisories, waypoints, live GPS track recording, GPX files, and offline manuals.</p>
         </div>
 
         <section id="advisories-section" aria-labelledby="advisories-heading">
@@ -187,6 +219,19 @@
             <p id="waypoint-status" role="status" hidden></p>
           </form>
           <ul id="waypoint-list" class="record-list"></ul>
+        </section>
+
+        <section id="recorder-section" aria-labelledby="recorder-heading">
+          <h2 id="recorder-heading">Live GPS breadcrumb recorder</h2>
+          <div class="tool-panel">
+            <div class="field-actions">
+              <button id="record-track-btn" type="button" data-recording="false">Record track</button>
+              <button id="record-save-btn" type="button" hidden>Save recorded GPX</button>
+              <button id="record-clear-btn" type="button" hidden>Discard</button>
+            </div>
+            <input id="record-track-name" type="text" placeholder="Recorded track name (e.g. Mosquito Pass Run)…" maxlength="120" autocomplete="off" hidden>
+            <p id="record-track-status" role="status" hidden></p>
+          </div>
         </section>
 
         <section id="tracks-section" aria-labelledby="field-heading">
@@ -220,9 +265,47 @@
 
       <div id="panel-rig" class="tab-panel" role="tabpanel" aria-labelledby="tab-rig" data-tab-panel="rig" hidden>
         <div class="panel-header">
-          <h2 class="panel-title">Rig appliance status</h2>
-          <p class="panel-subtitle">Local LAN discovery, offline trip pack transfer, capability matrix, and staged collections.</p>
+          <h2 class="panel-title">Rig, pack slicer &amp; region catalog</h2>
+          <p class="panel-subtitle">Slice custom trip packs for mobile apps, browse Western US regions, and inspect rig health.</p>
         </div>
+
+        <section id="pack-slicer-section" aria-labelledby="slicer-heading">
+          <div class="section-bar">
+            <h2 id="slicer-heading">Trip pack slicer</h2>
+            <span id="packs-count" class="count-pill" hidden></span>
+          </div>
+          <form id="pack-slice-form" class="tool-panel" novalidate>
+            <label class="field-label" for="slice-name">Pack name</label>
+            <input id="slice-name" type="text" placeholder="e.g. Alpine Loop Weekend" maxlength="80" autocomplete="off">
+            <label class="field-label" for="slice-mode">Coverage source</label>
+            <select id="slice-mode">
+              <option value="viewport">Current map view (bounding box)</option>
+              <option value="corridor">Active GPX corridor + buffer</option>
+            </select>
+            <div id="slice-buffer-row" class="opacity-row" hidden>
+              <span>Buffer</span>
+              <input id="slice-buffer" type="range" min="2" max="20" step="1" value="5" aria-label="GPX corridor buffer in kilometers">
+              <span id="slice-buffer-value" class="opacity-value">5 km</span>
+            </div>
+            <p id="slice-bounds-readout" class="bounds-line"></p>
+            <div class="field-actions">
+              <button id="slice-preview-btn" type="button">Preview on map</button>
+              <button id="slice-submit-btn" type="submit">Slice trip pack</button>
+              <button id="slice-clear-preview" type="button" hidden>Clear box</button>
+            </div>
+            <p id="slice-status" role="status" hidden></p>
+          </form>
+          <ul id="sliced-pack-list" class="record-list"></ul>
+        </section>
+
+        <section id="catalog-section" aria-labelledby="catalog-heading">
+          <div class="section-bar">
+            <h2 id="catalog-heading">Western US region catalog</h2>
+            <span id="catalog-count" class="count-pill" hidden></span>
+          </div>
+          <p id="catalog-status" class="meta-line">Checking regional overlanding catalog…</p>
+          <ul id="catalog-list" class="record-list"></ul>
+        </section>
 
         <section id="discovery-section" aria-labelledby="discovery-heading">
           <h2 id="discovery-heading">Rig discovery &amp; connection</h2>
@@ -269,6 +352,10 @@
         Open field panel
       </button>
       <p id="map-message" role="status">Select a map to explore its coverage.</p>
+      <div id="preview-banner" class="preview-banner" role="status" hidden>
+        <span id="preview-banner-text"></span>
+        <button id="preview-banner-dismiss" type="button">Clear</button>
+      </div>
       <p id="coverage-banner" role="status" hidden></p>
       <div id="feature-card" class="feature-card" hidden>
         <div class="feature-card-header">

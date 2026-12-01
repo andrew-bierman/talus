@@ -482,3 +482,220 @@ func TestRouteAPIValhallaProxyAndCoverage(t *testing.T) {
 		t.Fatalf("out-of-graph route = %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestOverland4x4RoutingElevationContoursAndOfflineGlyphs(t *testing.T) {
+	root, share, _ := setupPilotStyleLibraryAndPack(t)
+	bounds := [4]float64{-106.55, 39.13, -106.14, 39.40}
+
+	// Import vector MVT contours and vector MVT MVUM without explicit -role to verify auto-classification.
+	contourArchive := buildSyntheticPMTiles(t, "contours.pmtiles", 1, 9, 14, bounds, map[string]any{
+		"name":          "USGS 3DEP 40ft Contours",
+		"description":   "Topographic contour lines",
+		"vector_layers": []map[string]any{{"id": "contours"}},
+	})
+	contourEntry, err := importArchive(root, contourArchive, entry{
+		Title:       "USGS 3DEP 40ft Contours",
+		Source:      "https://www.usgs.gov/3d-elevation-program",
+		Attribution: "USGS",
+		License:     "Public Domain",
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contourEntry.Role != "contours" || contourEntry.TileType != "mvt" {
+		t.Fatalf("expected vector contours role='contours' tileType='mvt', got %+v", contourEntry)
+	}
+
+	mvumVectorArchive := buildSyntheticPMTiles(t, "mvum.pmtiles", 1, 8, 14, bounds, map[string]any{
+		"name":          "San Isabel USFS MVUM",
+		"vector_layers": []map[string]any{{"id": "mvum_roads"}},
+	})
+	mvumVecEntry, err := importArchive(root, mvumVectorArchive, entry{
+		Title:       "San Isabel USFS MVUM Roads",
+		Source:      "https://apps.fs.usda.gov/arcx/rest/services/EDW/EDW_MVUM_02/MapServer/1",
+		Attribution: "USFS",
+		License:     "Public Domain",
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mvumVecEntry.Role != "mvum" || mvumVecEntry.TileType != "mvt" {
+		t.Fatalf("expected vector MVUM role='mvum' tileType='mvt', got %+v", mvumVecEntry)
+	}
+
+	// Mock Valhalla verifying overland_4x4 costing_options AND /height range_height elevation profile.
+	var capturedValhallaReq map[string]any
+	valhalla := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/status":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"version":"3.5.1"}`))
+		case "/route":
+			if err := json.NewDecoder(r.Body).Decode(&capturedValhallaReq); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			coords := [][2]float64{{-106.2925, 39.2508}, {-106.3450, 39.2250}, {-106.4100, 39.2050}}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"trip": map[string]any{
+					"summary": map[string]any{"length": 14.8, "time": 1920.0},
+					"legs": []map[string]any{{
+						"shape": encodePolyline6(coords),
+						"maneuvers": []map[string]any{
+							{"instruction": "Continue onto Mosquito Pass Road.", "length": 14.8, "time": 1920.0, "street_names": []string{"CR 3"}},
+						},
+					}},
+				},
+			})
+		case "/height":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"range_height": [][]float64{{0.0, 3094.2}, {7.4, 3560.8}, {14.8, 4018.5}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer valhalla.Close()
+
+	// Set up a web override directory containing an offline glyph PBF to verify /vendor/glyphs/{fontstack}/{range}.
+	webDir := t.TempDir()
+	glyphDir := filepath.Join(webDir, "vendor", "glyphs", "Noto Sans Regular")
+	if err := os.MkdirAll(glyphDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	glyphPayload := []byte{0x0a, 0x06, 'T', 'a', 'l', 'u', 's', 0x00}
+	if err := os.WriteFile(filepath.Join(glyphDir, "0-255.pbf"), glyphPayload, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := handler(root, webDir, map[string]string{"ROUTING": valhalla.URL + "/status"}, withPackShare(share))
+
+	// 1. Verify overland_4x4 route request & elevationProfile.
+	routeReq := httptest.NewRequest(http.MethodPost, "/api/route", strings.NewReader(
+		`{"costing":"overland_4x4","waypoints":[{"longitude":-106.2925,"latitude":39.2508},{"longitude":-106.4100,"latitude":39.2050}]}`,
+	))
+	routeReq.Header.Set("Content-Type", "application/json")
+	routeRec := httptest.NewRecorder()
+	srv.ServeHTTP(routeRec, routeReq)
+	if routeRec.Code != http.StatusOK {
+		t.Fatalf("overland_4x4 route = %d: %s", routeRec.Code, routeRec.Body.String())
+	}
+	if capturedValhallaReq["costing"] != "auto" {
+		t.Fatalf("expected Valhalla wire costing='auto', got %v", capturedValhallaReq["costing"])
+	}
+	costOpts, _ := capturedValhallaReq["costing_options"].(map[string]any)
+	autoOpts, _ := costOpts["auto"].(map[string]any)
+	if autoOpts["use_tracks"] != 0.9 || autoOpts["use_highways"] != 0.15 || autoOpts["include_unpaved"] != true {
+		t.Fatalf("unexpected overland_4x4 costing_options: %+v", capturedValhallaReq["costing_options"])
+	}
+
+	var routed routeBody
+	if err := json.Unmarshal(routeRec.Body.Bytes(), &routed); err != nil {
+		t.Fatal(err)
+	}
+	if routed.Costing != "overland_4x4" || len(routed.ElevationProfile) != 3 ||
+		routed.ElevationProfile[2].ElevationM != 4018.5 || !strings.Contains(routed.Disclaimer, "High-clearance 4x4") {
+		t.Fatalf("unexpected overland_4x4 routeBody: %+v", routed)
+	}
+
+	// 2. Verify HEAD and GET on /vendor/glyphs/{fontstack}/{range}, comma fallback, and traversal protection.
+	for _, method := range []string{http.MethodHead, http.MethodGet} {
+		gRec := httptest.NewRecorder()
+		srv.ServeHTTP(gRec, httptest.NewRequest(method, "/vendor/glyphs/Noto%20Sans%20Regular/0-255.pbf", nil))
+		if gRec.Code != http.StatusOK || gRec.Header().Get("Content-Type") != "application/x-protobuf" ||
+			!strings.Contains(gRec.Header().Get("Cache-Control"), "immutable") {
+			t.Fatalf("%s glyph = %d %v", method, gRec.Code, gRec.Header())
+		}
+		if method == http.MethodGet && !bytes.Equal(gRec.Body.Bytes(), glyphPayload) {
+			t.Fatalf("glyph body mismatch: %v", gRec.Body.Bytes())
+		}
+	}
+
+	// Comma-separated fontstack falls back cleanly to available Noto Sans Regular.
+	commaRec := httptest.NewRecorder()
+	srv.ServeHTTP(commaRec, httptest.NewRequest(http.MethodGet, "/vendor/glyphs/Noto%20Sans%20Medium,Noto%20Sans%20Regular/0-255", nil))
+	if commaRec.Code != http.StatusOK || !bytes.Equal(commaRec.Body.Bytes(), glyphPayload) {
+		t.Fatalf("comma fontstack fallback = %d", commaRec.Code)
+	}
+
+	// Installed fontstack requesting an unbundled Unicode range (e.g. Cyrillic 1024-1279 or CJK 19968-20223)
+	// returns a valid minimal empty MapLibre glyphs protobuf so MapLibre's glyph loader never stalls on 404.
+	unbundledRec := httptest.NewRecorder()
+	srv.ServeHTTP(unbundledRec, httptest.NewRequest(http.MethodGet, "/vendor/glyphs/Noto%20Sans%20Regular/1024-1279.pbf", nil))
+	if unbundledRec.Code != http.StatusOK || unbundledRec.Header().Get("Content-Type") != "application/x-protobuf" {
+		t.Fatalf("unbundled glyph range = %d %v", unbundledRec.Code, unbundledRec.Header())
+	}
+	gotStack, gotRange, gotGlyphCount, err := decodeTestGlyphsPBF(unbundledRec.Body.Bytes())
+	if err != nil || gotStack != "Noto Sans Regular" || gotRange != "1024-1279" || gotGlyphCount != 0 {
+		t.Fatalf("decoded empty glyphs PBF = (%q, %q, %d, %v), want (Noto Sans Regular, 1024-1279, 0, nil)", gotStack, gotRange, gotGlyphCount, err)
+	}
+
+	commaUnbundledRec := httptest.NewRecorder()
+	srv.ServeHTTP(commaUnbundledRec, httptest.NewRequest(http.MethodGet, "/vendor/glyphs/Unknown%20Stack,Noto%20Sans%20Regular/19968-20223.pbf", nil))
+	if commaUnbundledRec.Code != http.StatusOK {
+		t.Fatalf("comma unbundled glyph range = %d", commaUnbundledRec.Code)
+	}
+	if s, rng, cnt, decErr := decodeTestGlyphsPBF(commaUnbundledRec.Body.Bytes()); decErr != nil || s != "Noto Sans Regular" || rng != "19968-20223" || cnt != 0 {
+		t.Fatalf("decoded comma empty glyphs PBF = (%q, %q, %d, %v)", s, rng, cnt, decErr)
+	}
+
+	// Unknown fontstacks (and fontstack dirs missing 0-255.pbf), path traversal, and invalid range names must 404.
+	brokenStackDir := filepath.Join(webDir, "vendor", "glyphs", "Broken Stack")
+	if err := os.MkdirAll(brokenStackDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, badPath := range []string{
+		"/vendor/glyphs/Nonexistent%20Font/0-255.pbf",
+		"/vendor/glyphs/Nonexistent%20Font/1024-1279.pbf",
+		"/vendor/glyphs/Broken%20Stack/1024-1279.pbf",
+		"/vendor/glyphs/..%2F..%2Fsecret/0-255.pbf",
+		"/vendor/glyphs/Noto%20Sans%20Regular/..%2F..%2Fapp.js",
+		"/vendor/glyphs/Noto%20Sans%20Regular/not-a-range.txt",
+	} {
+		badRec := httptest.NewRecorder()
+		srv.ServeHTTP(badRec, httptest.NewRequest(http.MethodGet, badPath, nil))
+		if badRec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 for %s, got %d", badPath, badRec.Code)
+		}
+	}
+}
+
+func decodeTestGlyphsPBF(raw []byte) (stackName, rangeLabel string, glyphCount int, err error) {
+	if len(raw) == 0 {
+		return "", "", 0, os.ErrInvalid
+	}
+	outerTag, n := binary.Uvarint(raw)
+	if n <= 0 || outerTag != ((1<<3)|2) {
+		return "", "", 0, os.ErrInvalid
+	}
+	raw = raw[n:]
+	outerLen, n := binary.Uvarint(raw)
+	if n <= 0 || uint64(len(raw[n:])) != outerLen {
+		return "", "", 0, os.ErrInvalid
+	}
+	inner := raw[n:]
+	for len(inner) > 0 {
+		tag, tn := binary.Uvarint(inner)
+		if tn <= 0 || (tag&7) != 2 {
+			return "", "", 0, os.ErrInvalid
+		}
+		inner = inner[tn:]
+		l, ln := binary.Uvarint(inner)
+		if ln <= 0 || uint64(len(inner[ln:])) < l {
+			return "", "", 0, os.ErrInvalid
+		}
+		val := inner[ln : ln+int(l)]
+		inner = inner[ln+int(l):]
+		switch tag >> 3 {
+		case 1:
+			stackName = string(val)
+		case 2:
+			rangeLabel = string(val)
+		case 3:
+			glyphCount++
+		}
+	}
+	return stackName, rangeLabel, glyphCount, nil
+}

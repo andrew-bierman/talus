@@ -33,6 +33,7 @@ var validRoles = map[string]bool{
 	"":                true,
 	"basemap":         true,
 	"terrain":         true,
+	"contours":        true,
 	"imagery":         true,
 	"land-management": true,
 	"mvum":            true,
@@ -194,9 +195,15 @@ func enrichEntryFromReader(file io.ReaderAt, size int64, item *entry) {
 	combinedHints := strings.ToLower(strings.Join([]string{hints, details.name, details.description}, " "))
 	if item.Role == "" {
 		switch {
+		case containsAny(combinedHints, "contour", "contours", "isoline", "isolines"):
+			item.Role = "contours"
+		case containsAny(combinedHints, "mvum", "motor vehicle use", "edw_mvum"):
+			item.Role = "mvum"
+		case containsAny(combinedHints, "blm", "surface management", "pad-us", "land management"):
+			item.Role = "land-management"
 		case item.TileType == "mvt" || item.TileType == "":
 			item.Role = "basemap"
-		case containsAny(combinedHints, "hillshade", "terrain", "relief", "elevation", "3dep", "contour", "slope", "dem"):
+		case containsAny(combinedHints, "hillshade", "terrain", "relief", "elevation", "3dep", "slope", "dem"):
 			item.Role = "terrain"
 		case containsAny(combinedHints, "aerial", "imagery", "ortho", "naip", "satellite", "usgsimageryonly"):
 			item.Role = "imagery"
@@ -218,12 +225,22 @@ func enrichEntryFromReader(file io.ReaderAt, size int64, item *entry) {
 			item.Vintage = "2017–2021 USDA NAIP cache (per-tile year unrecorded)"
 		case containsAny(combinedHints, "3d-elevation-program", "3dep", "elevation/1/tiff"):
 			item.Vintage = "USGS 3DEP 1 arc-second DEM"
+		case item.Role == "mvum":
+			item.Vintage = "Published USFS MVUM snapshot"
+		case item.Role == "land-management":
+			item.Vintage = "Published BLM surface-management snapshot"
 		}
 	}
 	if item.AccessNote == "" {
 		switch item.Role {
 		case "terrain":
 			item.AccessNote = "Shaded relief display layer; use retained Float32 elevation rasters for quantitative profiles."
+		case "contours":
+			item.AccessNote = "Topographic contour lines derived from DEM; verify steepness, cliffs, and snowpack in the field."
+		case "mvum":
+			item.AccessNote = "Dated USFS motor-vehicle designations. Road preview does not enforce seasonal open dates, vehicle width/clearance classes, or emergency closures."
+		case "land-management":
+			item.AccessNote = "Surface-management context only. Consult local BLM/USFS field offices, travel maps, and active closure orders for legal access."
 		case "imagery":
 			if strings.Contains(combinedHints, "usgsimageryonly") {
 				item.AccessNote = "Local orthoimagery preview; per-tile capture year and redistribution rights are not provided by the upstream cache."

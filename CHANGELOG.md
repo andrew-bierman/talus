@@ -7,6 +7,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Gaia/CalTopo-grade offline cartography & embedded `Noto Sans` SDF glyphs**:
+  - Deterministic offline `Noto Sans Regular` and `Noto Sans Medium` SDF font glyph generator (`packages/web-assets/glyphs.mjs`, `291,154` B / `284.3 KiB` total under SIL OFL-1.1) served via `/vendor/glyphs/{fontstack}/{range}` with valid empty-stack protobuf fallback for unbundled Unicode blocks.
+  - Distinct agency public-land tints (BLM, USFS, NPS, State, USFW/BOR, Private) and cased year-round vs dashed seasonal/4x4 USFS MVUM styling across both GeoJSON and Tippecanoe vector `.pmtiles` overlays, plus weighted index/minor USGS 3DEP topographic contours (`role: "contours"`).
+- **On-demand BBox / GPX Corridor Pack Slicer (`talus pack slice`, `/api/packs`)**:
+  - CLI and Huma v2 API (`GET /api/packs`, `POST /api/packs/slice`, HTTP 206 `Range` `/packs/{id}/{file}`) slicing custom viewport bboxes or buffered GPX corridors, subsetting `search.sqlite` strictly via R-Tree `place_bounds`, rejecting disjoint bboxes (`422`), and interactive UI preview/download in the `Rig` tab.
+- **Western US Region Catalog & Multi-Region Vector PMTiles Pipeline**:
+  - `GET /api/catalog` + token-gated `POST /api/operator/catalog/{id}/acquire` covering 5 Western US backcountry regions (`leadville-central-rockies`, `san-juans-alpine-loop`, `moab-se-utah`, `colorado-statewide`, `utah-statewide`) with live installed-layer bbox intersection.
+  - Parameterized `scripts/prepare-region.sh` + [`docs/regional-prep.md`](docs/regional-prep.md) compiling BLM, USFS MVUM, and 20 m 3DEP contours into Tippecanoe vector `.pmtiles`, proved on the multi-county **San Juan Mountains & Alpine Loop** corridor (`33.58 MB` 6-layer collection + `501` POIs in `88.4 s`).
+- **Valhalla `overland_4x4` Routing, Elevation Sparkline & Live GPS Breadcrumb Recorder**:
+  - Track-preferring `overland_4x4` routing profile + inline/`/height` `elevationProfile` rendered as an inline SVG elevation sparkline, plus live `Follow GPS` and `watchPosition` breadcrumb track recording with one-click GPX persistence to `/api/user/tracks`.
 - **Collapsible 4-tab field explorer & Night Cabin theme (`ui/`)**:
   - Reorganized cabin and desktop explorer around four WAI-ARIA tabs (`Layers`, `Navigate`, `Field Notes`, `Rig`) with a collapsible full-bleed map drawer, responsive narrow-screen (`390x844`) layout, Daylight / Night Cabin low-glare theme toggle (`localStorage` persisted), and continuous opacity sliders for hillshade, orthoimagery, and GeoJSON overlays.
 - **Persistent WAL `user.sqlite` Field Notes store (`FL-11`)**:

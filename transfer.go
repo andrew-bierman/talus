@@ -34,7 +34,7 @@ func decodePackManifest(input io.Reader) (packManifest, error) {
 	if manifest.Version != 1 || len(manifest.Files) != 2 ||
 		manifest.Files[0].Name != packMap || manifest.Files[1].Name != packSearch ||
 		manifest.Map.Format != "" || manifest.Map.Bytes != manifest.Files[0].Bytes || manifest.Map.SHA256 != manifest.Files[0].SHA256 ||
-		manifest.Places.Count <= 0 || !webURL(manifest.Places.Source) {
+		manifest.Places.Count < 0 || !webURL(manifest.Places.Source) {
 		return manifest, errors.New("invalid trip pack manifest")
 	}
 	for _, file := range manifest.Files {

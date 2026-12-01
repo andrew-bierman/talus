@@ -37,15 +37,18 @@ var (
 	collectionIDPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	collectionVerPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 	validArtifactRoles   = map[string]bool{
-		"basemap":   true,
-		"terrain":   true,
-		"imagery":   true,
-		"overlay":   true,
-		"manifest":  true,
-		"pack":      true,
-		"search":    true,
-		"routing":   true,
-		"reference": true,
+		"basemap":         true,
+		"terrain":         true,
+		"contours":        true,
+		"imagery":         true,
+		"land-management": true,
+		"mvum":            true,
+		"overlay":         true,
+		"manifest":        true,
+		"pack":            true,
+		"search":          true,
+		"routing":         true,
+		"reference":       true,
 	}
 	validServiceNames = map[string]bool{
 		"KIWIX":   true,

@@ -15,6 +15,9 @@ prepared from `packages/web-assets`:
   d3-color (BSD-3-Clause). Full text: licenses/MapLibre-GL-JS.txt
 - PMTiles JavaScript library (BSD-3-Clause) — Copyright 2021 Protomaps LLC.
   The PMTiles v3 specification is public domain / CC0. Full text: licenses/PMTiles.txt
+- Google Noto Sans SDF Font Glyphs (SIL Open Font License 1.1) — Copyright 2022
+  The Noto Project Authors (prepared offline via @fontsource/noto-sans and
+  opentype.js MIT). Full text: licenses/Noto-Sans-OFL-1.1.txt
 
 Direct Go module dependencies (declared in go.mod):
 - github.com/danielgtaylor/huma/v2 (MIT)
