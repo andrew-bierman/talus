@@ -42,7 +42,7 @@ type packManifest struct {
 
 func runPack(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: talus pack build|verify|sign|find|fetch")
+		return errors.New("usage: talus pack build|slice|verify|sign|find|fetch")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	switch args[0] {
@@ -66,6 +66,8 @@ func runPack(ctx context.Context, args []string) error {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(manifest)
+	case "slice":
+		return runPackSlice(ctx, args[1:])
 	case "fetch":
 		out := flags.String("out", "", "destination pack directory")
 		if err := flags.Parse(args[1:]); err != nil {

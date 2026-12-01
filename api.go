@@ -64,6 +64,7 @@ func registerAPIWithOptions(router *chi.Mux, root string, services map[string]st
 	registerRouteAPI(api, root, services, cfg)
 	registerOperatorRoutes(api, root, services, opts)
 	registerUserDataRoutes(api, root, opts)
+	registerPacksAPI(api, root, opts, cfg)
 	return api
 }
 

@@ -465,6 +465,9 @@ func handlerWithOptions(root, web string, services map[string]string, opts serve
 	mux.HandleFunc("GET /vendor/glyphs/{fontstack}/{range}", func(w http.ResponseWriter, r *http.Request) {
 		serveVendorGlyph(w, r, assets)
 	})
+	mux.HandleFunc("GET /packs/{id}/{file}", func(w http.ResponseWriter, r *http.Request) {
+		serveSlicedPackAsset(w, r, resolveStateDir(root, opts.StateDir))
+	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, assets, "index.html")
 	})
