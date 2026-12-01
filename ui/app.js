@@ -4,6 +4,9 @@ const libraryStatus = document.querySelector("#status");
 const capabilityList = document.querySelector("#capability-list");
 const capabilityMatrix = document.querySelector("#capability-matrix");
 const message = document.querySelector("#map-message");
+const previewBanner = document.querySelector("#preview-banner");
+const previewBannerText = document.querySelector("#preview-banner-text");
+const previewBannerDismiss = document.querySelector("#preview-banner-dismiss");
 const coverageBanner = document.querySelector("#coverage-banner");
 const credit = document.querySelector("#credit");
 const explorerSection = document.querySelector(".explorer");
@@ -38,11 +41,15 @@ const routePickStart = document.querySelector("#route-pick-start");
 const routePickEnd = document.querySelector("#route-pick-end");
 const routeSubmit = document.querySelector("#route-submit");
 const routeSwap = document.querySelector("#route-swap");
+const routeSliceShortcut = document.querySelector("#route-slice-shortcut");
 const routeClear = document.querySelector("#route-clear");
 const routeStatus = document.querySelector("#route-status");
 const routeSummary = document.querySelector("#route-summary");
 const routeMetrics = document.querySelector("#route-metrics");
 const routeProfileNote = document.querySelector("#route-profile-note");
+const routeElevation = document.querySelector("#route-elevation");
+const routeElevationStats = document.querySelector("#route-elevation-stats");
+const routeElevationSvg = document.querySelector("#route-elevation-svg");
 const routeCoverageWarning = document.querySelector("#route-coverage-warning");
 const routeManeuvers = document.querySelector("#route-maneuvers");
 const routeDisclaimer = document.querySelector("#route-disclaimer");
@@ -60,6 +67,12 @@ const waypointStatus = document.querySelector("#waypoint-status");
 const waypointsCount = document.querySelector("#waypoints-count");
 const waypointList = document.querySelector("#waypoint-list");
 
+const recordTrackBtn = document.querySelector("#record-track-btn");
+const recordSaveBtn = document.querySelector("#record-save-btn");
+const recordClearBtn = document.querySelector("#record-clear-btn");
+const recordTrackName = document.querySelector("#record-track-name");
+const recordTrackStatus = document.querySelector("#record-track-status");
+
 const gpxFile = document.querySelector("#gpx-file");
 const gpxStatus = document.querySelector("#gpx-status");
 const gpxFocus = document.querySelector("#gpx-focus");
@@ -75,9 +88,28 @@ const documentsCount = document.querySelector("#documents-count");
 const documentList = document.querySelector("#document-list");
 
 const locate = document.querySelector("#locate");
+const gpsFollowToggle = document.querySelector("#gps-follow-toggle");
 const locationStatus = document.querySelector("#location-status");
 const locationClear = document.querySelector("#location-clear");
 const fieldCoverage = document.querySelector("#field-coverage");
+
+const packSliceForm = document.querySelector("#pack-slice-form");
+const sliceName = document.querySelector("#slice-name");
+const sliceMode = document.querySelector("#slice-mode");
+const sliceBufferRow = document.querySelector("#slice-buffer-row");
+const sliceBuffer = document.querySelector("#slice-buffer");
+const sliceBufferValue = document.querySelector("#slice-buffer-value");
+const sliceBoundsReadout = document.querySelector("#slice-bounds-readout");
+const slicePreviewBtn = document.querySelector("#slice-preview-btn");
+const sliceSubmitBtn = document.querySelector("#slice-submit-btn");
+const sliceClearPreview = document.querySelector("#slice-clear-preview");
+const sliceStatus = document.querySelector("#slice-status");
+const packsCount = document.querySelector("#packs-count");
+const slicedPackList = document.querySelector("#sliced-pack-list");
+
+const catalogCount = document.querySelector("#catalog-count");
+const catalogStatus = document.querySelector("#catalog-status");
+const catalogList = document.querySelector("#catalog-list");
 
 const discoveryHostname = document.querySelector("#discovery-hostname");
 const discoveryMdnsBadge = document.querySelector("#discovery-mdns-badge");
@@ -97,12 +129,25 @@ const MAP_PALETTES = {
     earth: "#ebe8d5",
     landuse: "#dce5c9",
     landcover: "#d4e2bc",
-    water: "#88b4c7",
+    water: "#7cb0c7",
     buildings: "#cfba9d",
+    roadCasing: "#f8f4e8",
+    highway: "#c77428",
+    majorRoad: "#a66832",
+    minorRoad: "#8b7256",
+    pathRoad: "#6e5a44",
     transportation: "#926343",
     roads: "#926343",
     boundaries: "#7a7e70",
-    pois: "#416450",
+    pois: "#395e49",
+    labelPrimary: "#182b22",
+    labelRoad: "#4a3826",
+    labelWater: "#235770",
+    labelContour: "#6b502e",
+    labelHalo: "#fffdf6",
+    mvumCasing: "#fffaf0",
+    contourLine: "#826744",
+    contourIndex: "#6b502e",
     fallbackFill: "#d9dfca",
     fallbackLine: "#785e4a",
     fallbackCircle: "#416450",
@@ -112,12 +157,25 @@ const MAP_PALETTES = {
     earth: "#151f1b",
     landuse: "#192620",
     landcover: "#1b2922",
-    water: "#183340",
+    water: "#193847",
     buildings: "#25342d",
+    roadCasing: "#0e1512",
+    highway: "#d48c3b",
+    majorRoad: "#b0783c",
+    minorRoad: "#7d684b",
+    pathRoad: "#6b5a43",
     transportation: "#a5804c",
     roads: "#a5804c",
     boundaries: "#52685b",
     pois: "#73af8f",
+    labelPrimary: "#e8ece3",
+    labelRoad: "#d6be96",
+    labelWater: "#7cb6d1",
+    labelContour: "#b3966b",
+    labelHalo: "#0d1411",
+    mvumCasing: "#0d1411",
+    contourLine: "#8c7350",
+    contourIndex: "#b39568",
     fallbackFill: "#1a2621",
     fallbackLine: "#8d7149",
     fallbackCircle: "#73af8f",
@@ -127,6 +185,11 @@ const MAP_PALETTES = {
 let currentTheme = "day";
 let activeTab = "layers";
 let drawerCollapsed = false;
+let glyphConfig = {
+  available: false,
+  regularFont: "Noto Sans Regular",
+  mediumFont: "Noto Sans Regular",
+};
 
 let map;
 let selected;
@@ -139,8 +202,9 @@ let selectionVersion = 0;
 const overlays = [];
 const rasterLayers = [];
 const overlayColors = {
-  "land-management": "#b57c1e",
-  mvum: "#b44931",
+  "land-management": "#d49a2a",
+  mvum: "#b8331d",
+  contours: "#7a5c38",
 };
 const fallbackOverlayColors = ["#26704e", "#6252a8", "#27638d", "#8d5b27"];
 
@@ -150,10 +214,19 @@ let position;
 let selectedPlace;
 let activeRoute;
 let routeWaypoints = { start: undefined, end: undefined };
+let previewBoxBounds;
+let previewBoxTitle = "";
+
+let gpsWatchID = null;
+let isRecordingTrack = false;
+let recordedBreadcrumbs = [];
+
 let savedWaypoints = [];
 let savedTracks = [];
 let savedDocuments = [];
 let savedAdvisories = [];
+let slicedPacks = [];
+let catalogRegions = [];
 let sessionWaypointsFallback = false;
 
 let pickMode = "";
@@ -163,6 +236,39 @@ let fileVersion = 0;
 let locationVersion = 0;
 let searchVersion = 0;
 let routeVersion = 0;
+
+/* Offline SDF Font Glyph Detection */
+async function detectOfflineGlyphs() {
+  const probeFont = async stack => {
+    try {
+      const res = await fetch(`/vendor/glyphs/${encodeURIComponent(stack)}/0-255.pbf`, { method: "HEAD" });
+      if (!res.ok) return false;
+      const ct = (res.headers.get("content-type") || "").toLowerCase();
+      if (ct.includes("text/html")) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const hasRegular = await probeFont("Noto Sans Regular");
+  if (!hasRegular) {
+    glyphConfig = { available: false, regularFont: "Noto Sans Regular", mediumFont: "Noto Sans Regular" };
+    return glyphConfig;
+  }
+  const hasMedium = await probeFont("Noto Sans Medium");
+  glyphConfig = {
+    available: true,
+    regularFont: "Noto Sans Regular",
+    mediumFont: hasMedium ? "Noto Sans Medium" : "Noto Sans Regular",
+  };
+  return glyphConfig;
+}
+
+function glyphTemplateURL() {
+  return `${location.origin}/vendor/glyphs/{fontstack}/{range}.pbf`;
+}
+
+window.recheckGlyphs = detectOfflineGlyphs;
 
 /* Theme & Drawer Controls */
 function readStoredTheme() {
@@ -181,12 +287,27 @@ function writeStoredTheme(mode) {
 
 function colorForVectorLayer(name, kind, themeMode = currentTheme) {
   const palette = MAP_PALETTES[themeMode] ?? MAP_PALETTES.day;
-  if (Object.hasOwn(palette, name) && !["ground", "fallbackFill", "fallbackLine", "fallbackCircle"].includes(name)) {
+  if (Object.hasOwn(palette, name) && typeof palette[name] === "string") {
     return palette[name];
   }
   if (kind === "fill") return palette.fallbackFill;
   if (kind === "line") return palette.fallbackLine;
   return palette.fallbackCircle;
+}
+
+function roadColorExpression(themeMode = currentTheme) {
+  const p = MAP_PALETTES[themeMode] ?? MAP_PALETTES.day;
+  return [
+    "match",
+    ["to-string", ["coalesce", ["get", "kind"], ""]],
+    "highway", p.highway,
+    "major_road", p.majorRoad,
+    "medium_road", p.minorRoad,
+    "minor_road", p.minorRoad,
+    "path", p.pathRoad,
+    "track", p.pathRoad,
+    p.roads,
+  ];
 }
 
 function applyThemeToMap() {
@@ -195,10 +316,37 @@ function applyThemeToMap() {
   if (map.getLayer("ground")) {
     map.setPaintProperty("ground", "background-color", palette.ground);
   }
-  for (const { id, name, kind } of activeBasemapLayers) {
+  for (const { id, name, kind, role } of activeBasemapLayers) {
     if (!map.getLayer(id)) continue;
     if (kind === "raster") continue;
-    map.setPaintProperty(id, `${kind}-color`, colorForVectorLayer(name, kind, currentTheme));
+    if (role === "road-casing") {
+      map.setPaintProperty(id, "line-color", palette.roadCasing);
+    } else if (role === "road-hierarchy") {
+      map.setPaintProperty(id, "line-color", roadColorExpression(currentTheme));
+    } else if (kind === "symbol") {
+      const textCol = role === "water-label" ? palette.labelWater : (role === "road-label" ? palette.labelRoad : palette.labelPrimary);
+      map.setPaintProperty(id, "text-color", textCol);
+      map.setPaintProperty(id, "text-halo-color", palette.labelHalo);
+    } else {
+      map.setPaintProperty(id, `${kind}-color`, colorForVectorLayer(name, kind, currentTheme));
+    }
+  }
+  for (const { item } of overlays) {
+    const casingID = `overlay-${item.id}-casing`;
+    if (map.getLayer(casingID)) {
+      map.setPaintProperty(casingID, "line-color", palette.mvumCasing);
+    }
+    const contourLineID = `overlay-${item.id}-line`;
+    const contourIndexID = `overlay-${item.id}-index`;
+    const contourLabelID = `overlay-${item.id}-label`;
+    if (item.role === "contours") {
+      if (map.getLayer(contourLineID)) map.setPaintProperty(contourLineID, "line-color", palette.contourLine);
+      if (map.getLayer(contourIndexID)) map.setPaintProperty(contourIndexID, "line-color", palette.contourIndex);
+      if (map.getLayer(contourLabelID)) {
+        map.setPaintProperty(contourLabelID, "text-color", palette.labelContour);
+        map.setPaintProperty(contourLabelID, "text-halo-color", palette.labelHalo);
+      }
+    }
   }
 }
 
@@ -245,6 +393,7 @@ function selectTab(nextTab, { focus = false } = {}) {
   if (nextTab === "notes") {
     loadUserStore();
   } else if (nextTab === "rig") {
+    updateSliceReadout();
     loadRigStatus();
   }
 }
@@ -276,7 +425,7 @@ document.addEventListener("keydown", event => {
   }
 });
 
-/* Utility Formatters */
+/* Utility Formatters & Geometry Math */
 function showFieldStatus(element, value, error = false) {
   element.textContent = value;
   element.hidden = !value;
@@ -303,6 +452,9 @@ function formatBounds(bounds) {
 
 function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
+  if (bytes >= 950_000_000) {
+    return `${(bytes / 1e9).toFixed(2)} GB`;
+  }
   if (bytes < 100_000) return `${Math.max(1, Math.round(bytes / 1000))} KB`;
   return new Intl.NumberFormat(undefined, {
     style: "unit",
@@ -315,14 +467,43 @@ function roleLabel(role, format) {
   switch (role) {
     case "basemap": return "Basemap";
     case "terrain": return "Terrain";
+    case "contours": return "Contours";
     case "imagery": return "Aerial imagery";
-    case "land-management": return "BLM land";
+    case "land-management": return "Public lands";
     case "mvum": return "USFS MVUM";
     default: return format === "geojson" ? "Overlay" : "Map";
   }
 }
 
-/* GPX Parsing */
+function haversineKm(a, b) {
+  const toRad = deg => (deg * Math.PI) / 180;
+  const dLat = toRad(b[1] - a[1]);
+  const dLon = toRad(b[0] - a[0]);
+  const lat1 = toRad(a[1]);
+  const lat2 = toRad(b[1]);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
+function bboxToPolygonFeature(bounds, title = "") {
+  const [w, s, e, n] = bounds;
+  return feature("Polygon", [[[w, s], [e, s], [e, n], [w, n], [w, s]]], { title });
+}
+
+function bufferBoundsKm(rawBounds, km) {
+  const [w, s, e, n] = rawBounds;
+  const midLat = (s + n) / 2;
+  const dLat = km / 111.32;
+  const dLon = km / (111.32 * Math.max(0.2, Math.cos((midLat * Math.PI) / 180)));
+  return [
+    Number(Math.max(-180, w - dLon).toFixed(5)),
+    Number(Math.max(-90, s - dLat).toFixed(5)),
+    Number(Math.min(180, e + dLon).toFixed(5)),
+    Number(Math.min(90, n + dLat).toFixed(5)),
+  ];
+}
+
+/* GPX Parsing & Generation */
 function parseGPX(xml) {
   const doc = new DOMParser().parseFromString(xml, "application/xml");
   const root = doc.documentElement;
@@ -365,17 +546,42 @@ function parseGPX(xml) {
   return { data: featureCollection(features), bounds };
 }
 
+function escapeXML(text) {
+  return String(text)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function buildGPXFromBreadcrumbs(name, pts) {
+  const trkpts = pts.map(pt => {
+    const eleTag = Number.isFinite(pt.ele) ? `<ele>${pt.ele.toFixed(1)}</ele>` : "";
+    const timeTag = pt.time ? `<time>${escapeXML(pt.time)}</time>` : "";
+    return `    <trkpt lat="${pt.lat.toFixed(6)}" lon="${pt.lon.toFixed(6)}">${eleTag}${timeTag}</trkpt>`;
+  }).join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="Talus">\n  <trk>\n    <name>${escapeXML(name)}</name>\n    <trkseg>\n${trkpts}\n    </trkseg>\n  </trk>\n</gpx>`;
+}
+
 /* MapLibre Field Sources & Layers */
 const fieldSources = {
+  "field-preview": { type: "geojson", data: featureCollection() },
   "field-route": { type: "geojson", data: featureCollection() },
   "field-route-stops": { type: "geojson", data: featureCollection() },
   "field-gpx": { type: "geojson", data: featureCollection() },
+  "field-recorded": { type: "geojson", data: featureCollection() },
   "field-waypoints": { type: "geojson", data: featureCollection() },
   "field-search": { type: "geojson", data: featureCollection() },
   "field-location": { type: "geojson", data: featureCollection() },
 };
 
 const fieldLayers = [
+  { id: "preview-box-fill", source: "field-preview", type: "fill", paint: { "fill-color": "#1d8058", "fill-opacity": 0.1 } },
+  { id: "preview-box-outline", source: "field-preview", type: "line", paint: {
+    "line-color": "#1d8058",
+    "line-width": 2.6,
+    "line-dasharray": [3, 1.8],
+  } },
   { id: "route-outline", source: "field-route", type: "line", paint: { "line-width": 8, "line-color": "#fffdf5" } },
   { id: "route-line", source: "field-route", type: "line", paint: { "line-width": 4.5, "line-color": "#0e6b50" } },
   { id: "route-stops", source: "field-route-stops", type: "circle", paint: {
@@ -389,6 +595,11 @@ const fieldLayers = [
   { id: "gpx-point", source: "field-gpx", type: "circle", paint: {
     "circle-radius": 6, "circle-color": "#792a70", "circle-stroke-width": 2, "circle-stroke-color": "#fffdf5",
   } },
+  { id: "recorded-outline", source: "field-recorded", type: "line", paint: { "line-width": 6.5, "line-color": "#fffdf5" } },
+  { id: "recorded-line", source: "field-recorded", type: "line", paint: { "line-width": 3.8, "line-color": "#0a8f8a" } },
+  { id: "recorded-point", source: "field-recorded", type: "circle", paint: {
+    "circle-radius": 4.5, "circle-color": "#0a8f8a", "circle-stroke-width": 1.8, "circle-stroke-color": "#fffdf5",
+  } },
   { id: "waypoint-point", source: "field-waypoints", type: "circle", paint: {
     "circle-radius": 7, "circle-color": "#d68d18", "circle-stroke-width": 2.5, "circle-stroke-color": "#fffdf5",
   } },
@@ -401,6 +612,9 @@ const fieldLayers = [
 ];
 
 function syncFieldSources() {
+  map?.getSource("field-preview")?.setData(
+    previewBoxBounds ? featureCollection([bboxToPolygonFeature(previewBoxBounds, previewBoxTitle)]) : featureCollection(),
+  );
   map?.getSource("field-gpx")?.setData(gpx?.data ?? featureCollection());
   map?.getSource("field-location")?.setData(position ? featureCollection([feature("Point", position)]) : featureCollection());
   map?.getSource("field-search")?.setData(
@@ -413,6 +627,12 @@ function syncFieldSources() {
   if (routeWaypoints.start) stopFeatures.push(feature("Point", routeWaypoints.start, { stop: "start" }));
   if (routeWaypoints.end) stopFeatures.push(feature("Point", routeWaypoints.end, { stop: "end" }));
   map?.getSource("field-route-stops")?.setData(featureCollection(stopFeatures));
+
+  const recordedCoords = recordedBreadcrumbs.map(pt => [pt.lon, pt.lat]);
+  const recordedFeatures = [];
+  if (recordedCoords.length >= 2) recordedFeatures.push(feature("LineString", recordedCoords));
+  for (const coord of recordedCoords) recordedFeatures.push(feature("Point", coord));
+  map?.getSource("field-recorded")?.setData(featureCollection(recordedFeatures));
 
   const wpFeatures = savedWaypoints
     .filter(wp => Number.isFinite(wp.lon) && Number.isFinite(wp.lat))
@@ -434,6 +654,32 @@ function syncFieldSources() {
   }
   showFieldStatus(fieldCoverage, notices.join(" "));
 }
+
+function showPreviewBox(bounds, title, { fit = false } = {}) {
+  if (!Array.isArray(bounds) || bounds.length !== 4) return;
+  previewBoxBounds = bounds;
+  previewBoxTitle = title || "Coverage preview";
+  previewBannerText.textContent = `${previewBoxTitle}: ${formatBounds(bounds)}`;
+  previewBanner.hidden = false;
+  sliceClearPreview.hidden = false;
+  syncFieldSources();
+  if (fit) {
+    fieldMap(view => {
+      view.fitBounds(bounds, { padding: 48, maxZoom: 13.5, duration: 0 });
+    });
+  }
+}
+
+function clearPreviewBox() {
+  previewBoxBounds = undefined;
+  previewBoxTitle = "";
+  previewBanner.hidden = true;
+  sliceClearPreview.hidden = true;
+  syncFieldSources();
+}
+
+previewBannerDismiss.addEventListener("click", clearPreviewBox);
+sliceClearPreview.addEventListener("click", clearPreviewBox);
 
 function updateCoverageBanner() {
   if (!map || !archiveBounds || !archiveRawBounds) {
@@ -499,6 +745,7 @@ function applyLoadedGPX(xml, displayName) {
   trackSaveName.value = displayName.replace(/\.gpx$/i, "");
   showFieldStatus(gpxStatus, displayName);
   syncFieldSources();
+  updateSliceReadout();
   focusGPX();
 }
 
@@ -531,6 +778,172 @@ gpxClear.addEventListener("click", () => {
   trackSaveBox.hidden = true;
   showFieldStatus(gpxStatus, "");
   syncFieldSources();
+  updateSliceReadout();
+});
+
+/* Live Geolocation, Follow Mode & Breadcrumb Recorder */
+function ensureGPSWatcher() {
+  if (gpsWatchID !== null) return true;
+  if (!window.isSecureContext || !navigator.geolocation?.watchPosition) return false;
+  gpsWatchID = navigator.geolocation.watchPosition(({ coords, timestamp }) => {
+    position = [coords.longitude, coords.latitude];
+    locationClear.hidden = false;
+    locationClear.textContent = "Clear location";
+    if (Number.isFinite(coords.accuracy)) {
+      showFieldStatus(locationStatus, `Estimated accuracy ±${Math.ceil(coords.accuracy)} m`);
+    }
+    if (isRecordingTrack) {
+      appendRecordedBreadcrumb({
+        lon: coords.longitude,
+        lat: coords.latitude,
+        ele: Number.isFinite(coords.altitude) ? coords.altitude : undefined,
+        time: new Date(timestamp || Date.now()).toISOString(),
+      });
+    }
+    syncFieldSources();
+    if (gpsFollowToggle.checked) {
+      fieldMap(view => {
+        if (position) view.jumpTo({ center: position, zoom: Math.max(view.getZoom(), 13.5) });
+      });
+    }
+  }, error => {
+    const details = {
+      1: "Location permission was denied.",
+      2: "The device could not determine its location.",
+      3: "Finding your location timed out.",
+    };
+    const msg = details[error?.code] ?? "Could not read live GPS stream.";
+    if (isRecordingTrack) showFieldStatus(recordTrackStatus, msg, true);
+    else showFieldStatus(locationStatus, msg, true);
+  }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 });
+  return true;
+}
+
+function maybeStopGPSWatcher() {
+  if (gpsWatchID !== null && !isRecordingTrack && !gpsFollowToggle.checked) {
+    navigator.geolocation?.clearWatch?.(gpsWatchID);
+    gpsWatchID = null;
+  }
+}
+
+function recordedDistanceKm() {
+  let total = 0;
+  for (let i = 1; i < recordedBreadcrumbs.length; i++) {
+    total += haversineKm(
+      [recordedBreadcrumbs[i - 1].lon, recordedBreadcrumbs[i - 1].lat],
+      [recordedBreadcrumbs[i].lon, recordedBreadcrumbs[i].lat],
+    );
+  }
+  return total;
+}
+
+function updateRecorderUI() {
+  recordTrackBtn.dataset.recording = String(isRecordingTrack);
+  recordTrackBtn.textContent = isRecordingTrack ? "Stop recording" : "Record track";
+  const hasPoints = recordedBreadcrumbs.length > 0;
+  recordSaveBtn.hidden = !hasPoints;
+  recordClearBtn.hidden = !hasPoints && !isRecordingTrack;
+  recordTrackName.hidden = !hasPoints && !isRecordingTrack;
+  if (isRecordingTrack || hasPoints) {
+    const prefix = isRecordingTrack ? "Recording" : "Recorded";
+    showFieldStatus(
+      recordTrackStatus,
+      `${prefix}: ${recordedBreadcrumbs.length} pt${recordedBreadcrumbs.length === 1 ? "" : "s"} · ${recordedDistanceKm().toFixed(2)} km`,
+    );
+  } else {
+    showFieldStatus(recordTrackStatus, "");
+  }
+}
+
+function appendRecordedBreadcrumb(sample) {
+  if (!Number.isFinite(sample?.lon) || !Number.isFinite(sample?.lat)) return;
+  const prev = recordedBreadcrumbs[recordedBreadcrumbs.length - 1];
+  if (prev && Math.abs(prev.lon - sample.lon) < 1e-7 && Math.abs(prev.lat - sample.lat) < 1e-7) {
+    return;
+  }
+  recordedBreadcrumbs.push({
+    lon: sample.lon,
+    lat: sample.lat,
+    ele: sample.ele,
+    time: sample.time || new Date().toISOString(),
+  });
+  updateRecorderUI();
+  syncFieldSources();
+}
+
+gpsFollowToggle.addEventListener("change", () => {
+  if (gpsFollowToggle.checked) {
+    if (!ensureGPSWatcher()) {
+      gpsFollowToggle.checked = false;
+      showFieldStatus(locationStatus, "Live GPS follow requires browser geolocation on HTTPS or localhost.", true);
+    } else if (position) {
+      fieldMap(view => view.jumpTo({ center: position, zoom: Math.max(view.getZoom(), 13.5) }));
+    }
+  } else {
+    maybeStopGPSWatcher();
+  }
+});
+
+recordTrackBtn.addEventListener("click", () => {
+  if (isRecordingTrack) {
+    isRecordingTrack = false;
+    maybeStopGPSWatcher();
+    updateRecorderUI();
+    return;
+  }
+  if (!window.isSecureContext || !navigator.geolocation) {
+    showFieldStatus(recordTrackStatus, "GPS track recording requires browser geolocation on HTTPS or localhost.", true);
+    return;
+  }
+  isRecordingTrack = true;
+  if (!recordTrackName.value.trim()) {
+    recordTrackName.value = `Field Track ${new Date().toISOString().slice(0, 10)}`;
+  }
+  if (position && recordedBreadcrumbs.length === 0) {
+    appendRecordedBreadcrumb({ lon: position[0], lat: position[1], time: new Date().toISOString() });
+  }
+  ensureGPSWatcher();
+  updateRecorderUI();
+});
+
+recordClearBtn.addEventListener("click", () => {
+  isRecordingTrack = false;
+  recordedBreadcrumbs = [];
+  maybeStopGPSWatcher();
+  updateRecorderUI();
+  syncFieldSources();
+});
+
+recordSaveBtn.addEventListener("click", async () => {
+  if (!recordedBreadcrumbs.length) return;
+  isRecordingTrack = false;
+  maybeStopGPSWatcher();
+  const name = recordTrackName.value.trim() || `Field Track ${new Date().toISOString().slice(0, 10)}`;
+  const xml = buildGPXFromBreadcrumbs(name, recordedBreadcrumbs);
+  applyLoadedGPX(xml, `${name}.gpx`);
+
+  recordSaveBtn.disabled = true;
+  try {
+    const res = await fetch("/api/user/tracks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, gpx: xml }),
+    });
+    if (res.ok) {
+      showFieldStatus(recordTrackStatus, `Saved “${name}” (${recordedBreadcrumbs.length} pts) to rig.`);
+      await loadUserStore();
+    } else if (res.status === 404 || res.status === 503) {
+      showFieldStatus(recordTrackStatus, `Loaded “${name}” onto map (appliance track store offline).`);
+    } else {
+      const detail = await readProblemDetail(res, "Could not save recorded GPX to rig.");
+      showFieldStatus(recordTrackStatus, detail, true);
+    }
+  } catch (err) {
+    showFieldStatus(recordTrackStatus, err.message || "Could not save recorded GPX.", true);
+  } finally {
+    recordSaveBtn.disabled = false;
+    updateRecorderUI();
+  }
 });
 
 locate.addEventListener("click", () => {
@@ -549,6 +962,13 @@ locate.addEventListener("click", () => {
     position = [coords.longitude, coords.latitude];
     locationClear.textContent = "Clear location";
     showFieldStatus(locationStatus, `Estimated accuracy ±${Math.ceil(coords.accuracy)} m`);
+    if (isRecordingTrack) {
+      appendRecordedBreadcrumb({
+        lon: coords.longitude,
+        lat: coords.latitude,
+        ele: Number.isFinite(coords.altitude) ? coords.altitude : undefined,
+      });
+    }
     syncFieldSources();
     fieldMap(view => {
       if (position) view.jumpTo({ center: position, zoom: Math.max(view.getZoom(), 13) });
@@ -570,6 +990,8 @@ locationClear.addEventListener("click", () => {
   locationVersion++;
   locate.disabled = false;
   position = undefined;
+  gpsFollowToggle.checked = false;
+  maybeStopGPSWatcher();
   locationClear.hidden = true;
   showFieldStatus(locationStatus, "");
   syncFieldSources();
@@ -580,44 +1002,249 @@ function showMessage(value) {
   message.hidden = !value;
 }
 
-/* Vector, Raster & Overlay Map Styles */
+/* Vector Basemap, Offline SDF Labels, Agency Public Lands, MVUM & Contours */
+function buildSymbolLabelLayers(names, visibility, opacity) {
+  if (!glyphConfig.available) return { layers: [], meta: [] };
+  const p = MAP_PALETTES[currentTheme] ?? MAP_PALETTES.day;
+  const layers = [];
+  const meta = [];
+
+  if (names.has("water")) {
+    layers.push({
+      id: "water-label",
+      type: "symbol",
+      source: "archive",
+      "source-layer": "water",
+      filter: ["has", "name"],
+      layout: {
+        visibility,
+        "text-field": ["coalesce", ["get", "name:en"], ["get", "name"]],
+        "text-font": [glyphConfig.regularFont],
+        "text-size": 11,
+        "text-max-width": 8,
+      },
+      paint: {
+        "text-color": p.labelWater,
+        "text-halo-color": p.labelHalo,
+        "text-halo-width": 1.4,
+        "text-opacity": opacity,
+      },
+    });
+    meta.push({ id: "water-label", name: "water", kind: "symbol", role: "water-label" });
+  }
+
+  const roadLayerName = names.has("roads") ? "roads" : (names.has("transportation") ? "transportation" : "");
+  if (roadLayerName) {
+    layers.push({
+      id: "roads-label",
+      type: "symbol",
+      source: "archive",
+      "source-layer": roadLayerName,
+      minzoom: 11,
+      filter: ["any", ["has", "name"], ["has", "ref"]],
+      layout: {
+        visibility,
+        "symbol-placement": "line",
+        "symbol-spacing": 300,
+        "text-field": ["coalesce", ["get", "name"], ["get", "ref"]],
+        "text-font": [glyphConfig.regularFont],
+        "text-size": ["interpolate", ["linear"], ["zoom"], 11, 10, 14, 12],
+      },
+      paint: {
+        "text-color": p.labelRoad,
+        "text-halo-color": p.labelHalo,
+        "text-halo-width": 1.5,
+        "text-opacity": opacity,
+      },
+    });
+    meta.push({ id: "roads-label", name: roadLayerName, kind: "symbol", role: "road-label" });
+  }
+
+  if (names.has("pois")) {
+    layers.push({
+      id: "pois-label",
+      type: "symbol",
+      source: "archive",
+      "source-layer": "pois",
+      minzoom: 11,
+      filter: ["has", "name"],
+      layout: {
+        visibility,
+        "text-field": [
+          "case",
+          ["has", "elevation"],
+          ["concat", ["to-string", ["get", "name"]], "\n", ["to-string", ["round", ["to-number", ["get", "elevation"]]]], " m"],
+          ["to-string", ["get", "name"]],
+        ],
+        "text-font": [glyphConfig.regularFont],
+        "text-size": 10.5,
+        "text-offset": [0, 0.75],
+        "text-anchor": "top",
+      },
+      paint: {
+        "text-color": p.labelPrimary,
+        "text-halo-color": p.labelHalo,
+        "text-halo-width": 1.4,
+        "text-opacity": opacity,
+      },
+    });
+    meta.push({ id: "pois-label", name: "pois", kind: "symbol", role: "poi-label" });
+  }
+
+  const placeLayerName = names.has("places") ? "places" : (names.has("place") ? "place" : "");
+  if (placeLayerName) {
+    layers.push({
+      id: "places-label",
+      type: "symbol",
+      source: "archive",
+      "source-layer": placeLayerName,
+      filter: ["has", "name"],
+      layout: {
+        visibility,
+        "text-field": ["coalesce", ["get", "name:en"], ["get", "name"]],
+        "text-font": [glyphConfig.mediumFont],
+        "text-size": ["interpolate", ["linear"], ["zoom"], 8, 11.5, 13, 15],
+        "text-max-width": 9,
+      },
+      paint: {
+        "text-color": p.labelPrimary,
+        "text-halo-color": p.labelHalo,
+        "text-halo-width": 1.8,
+        "text-opacity": opacity,
+      },
+    });
+    meta.push({ id: "places-label", name: placeLayerName, kind: "symbol", role: "place-label" });
+  }
+
+  return { layers, meta };
+}
+
 function splitVectorLayers(metadata, visible = true, opacity = 1) {
   const underlay = [];
   const overlay = [];
   const metaList = [];
   const names = new Set((metadata.vector_layers ?? []).map(layer => layer.id));
   const paletteOrder = ["earth", "landuse", "landcover", "water", "buildings", "transportation", "roads", "boundaries", "pois"];
-  const geometry = [
-    ["fill", "Polygon"],
-    ["line", "LineString"],
-    ["circle", "Point"],
-  ];
   const ordered = [...paletteOrder.filter(name => names.has(name)),
     ...[...names].filter(name => !paletteOrder.includes(name))];
   const visibility = visible ? "visible" : "none";
-  for (const [kind, shape] of geometry) {
-    for (const name of ordered) {
-      if (typeof name !== "string") continue;
-      const id = `${name}-${kind}`;
-      const layer = {
+  const p = MAP_PALETTES[currentTheme] ?? MAP_PALETTES.day;
+
+  // 1. Polygon fills
+  for (const name of ordered) {
+    if (typeof name !== "string") continue;
+    const id = `${name}-fill`;
+    const layer = {
+      id,
+      type: "fill",
+      source: "archive",
+      "source-layer": name,
+      layout: { visibility },
+      filter: ["==", ["geometry-type"], "Polygon"],
+      paint: {
+        "fill-color": colorForVectorLayer(name, "fill", currentTheme),
+        "fill-opacity": opacity,
+      },
+    };
+    metaList.push({ id, name, kind: "fill" });
+    if (name !== "buildings") underlay.push(layer);
+    else overlay.push(layer);
+  }
+
+  // 2. Lines with cased road hierarchy for roads / transportation
+  for (const name of ordered) {
+    if (typeof name !== "string") continue;
+    if (name === "roads" || name === "transportation") {
+      const casingID = `${name}-casing`;
+      overlay.push({
+        id: casingID,
+        type: "line",
+        source: "archive",
+        "source-layer": name,
+        minzoom: 10,
+        layout: { visibility },
+        filter: ["==", ["geometry-type"], "LineString"],
+        paint: {
+          "line-color": p.roadCasing,
+          "line-opacity": 0.78 * opacity,
+          "line-width": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            10,
+            ["match", ["to-string", ["coalesce", ["get", "kind"], ""]], "highway", 3.2, "major_road", 2.4, 1.8],
+            14,
+            ["match", ["to-string", ["coalesce", ["get", "kind"], ""]], "highway", 6.2, "major_road", 4.8, 3.4],
+          ],
+        },
+      });
+      metaList.push({ id: casingID, name, kind: "line", role: "road-casing" });
+
+      const id = `${name}-line`;
+      overlay.push({
         id,
-        type: kind,
+        type: "line",
         source: "archive",
         "source-layer": name,
         layout: { visibility },
-        filter: ["==", ["geometry-type"], shape],
+        filter: ["==", ["geometry-type"], "LineString"],
         paint: {
-          [`${kind}-color`]: colorForVectorLayer(name, kind, currentTheme),
-          [`${kind}-opacity`]: opacity,
-          ...(kind === "circle" ? { "circle-radius": 2 } : {}),
+          "line-color": roadColorExpression(currentTheme),
+          "line-opacity": opacity,
+          "line-width": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            9,
+            ["match", ["to-string", ["coalesce", ["get", "kind"], ""]], "highway", 1.7, "major_road", 1.3, "path", 1.0, "track", 1.1, 0.9],
+            14,
+            ["match", ["to-string", ["coalesce", ["get", "kind"], ""]], "highway", 3.8, "major_road", 2.8, "path", 1.3, "track", 1.4, 1.9],
+          ],
         },
-      };
-      metaList.push({ id, name, kind });
-      if (kind === "fill" && name !== "buildings") underlay.push(layer);
-      else overlay.push(layer);
+      });
+      metaList.push({ id, name, kind: "line", role: "road-hierarchy" });
+    } else {
+      const id = `${name}-line`;
+      overlay.push({
+        id,
+        type: "line",
+        source: "archive",
+        "source-layer": name,
+        layout: { visibility },
+        filter: ["==", ["geometry-type"], "LineString"],
+        paint: {
+          "line-color": colorForVectorLayer(name, "line", currentTheme),
+          "line-opacity": opacity,
+          "line-width": name === "boundaries" ? 1.1 : 1.3,
+        },
+      });
+      metaList.push({ id, name, kind: "line" });
     }
   }
-  return { underlay, overlay, metaList };
+
+  // 3. Points
+  for (const name of ordered) {
+    if (typeof name !== "string") continue;
+    const id = `${name}-circle`;
+    overlay.push({
+      id,
+      type: "circle",
+      source: "archive",
+      "source-layer": name,
+      layout: { visibility },
+      filter: ["==", ["geometry-type"], "Point"],
+      paint: {
+        "circle-color": colorForVectorLayer(name, "circle", currentTheme),
+        "circle-opacity": opacity,
+        "circle-radius": 2.4,
+      },
+    });
+    metaList.push({ id, name, kind: "circle" });
+  }
+
+  // 4. Offline SDF text labels (only when /vendor/glyphs probe succeeded)
+  const symbols = buildSymbolLabelLayers(names, visibility, opacity);
+  return { underlay, overlay, symbolLayers: symbols.layers, metaList: [...metaList, ...symbols.meta] };
 }
 
 function rasterAttachmentStyle() {
@@ -647,38 +1274,253 @@ function overlayColorFor(item, fallbackIndex) {
   return overlayColors[item.role] ?? fallbackOverlayColors[fallbackIndex % fallbackOverlayColors.length];
 }
 
+function agencyCodeExpression() {
+  return [
+    "upcase",
+    ["to-string", ["coalesce",
+      ["get", "adm_manage"],
+      ["get", "adm_code"],
+      ["get", "LAND_MNGR"],
+      ["get", "AGENCY"],
+      ["get", "ADMIN_UNIT_NAME"],
+      ["get", "agbur"],
+      "",
+    ]],
+  ];
+}
+
+function publicLandFillColorExpr() {
+  const agency = agencyCodeExpression();
+  return [
+    "case",
+    ["in", "BLM", agency], "#d49a2a",
+    ["any", ["in", "USFS", agency], ["==", agency, "FS"], ["in", "FOREST", agency]], "#2d7d4c",
+    ["any", ["in", "NPS", agency], ["in", "PARK", agency]], "#75589c",
+    ["any", ["==", agency, "STA"], ["in", "STATE", agency], ["==", agency, "SLB"], ["==", agency, "LOCAL"]], "#3273a8",
+    ["any", ["in", "USFW", agency], ["in", "FWS", agency], ["==", agency, "BOR"], ["in", "USBR", agency]], "#2f807d",
+    ["any", ["==", agency, "PRI"], ["==", agency, "PVT"], ["in", "PRIVATE", agency]], "#8f887b",
+    "#d49a2a",
+  ];
+}
+
+function publicLandFillOpacityExpr(scale) {
+  const agency = agencyCodeExpression();
+  return [
+    "case",
+    ["any", ["==", agency, "PRI"], ["==", agency, "PVT"], ["in", "PRIVATE", agency]], 0.04 * scale,
+    0.22 * scale,
+  ];
+}
+
+async function prepareVectorOverlays() {
+  if (!window.pmtiles) return;
+  await Promise.all(overlays.map(async entryObj => {
+    const { item } = entryObj;
+    if (item.format === "geojson" || entryObj.sourceLayer) return;
+    const archiveURL = new URL(`/archives/${item.id}`, location.href).href;
+    entryObj.pmtilesURL = "pmtiles://" + archiveURL;
+    try {
+      const pm = new pmtiles.PMTiles(archiveURL);
+      const meta = await pm.getMetadata();
+      entryObj.sourceLayer = meta?.vector_layers?.[0]?.id || item.role || "default";
+    } catch {
+      entryObj.sourceLayer = item.role || "default";
+    }
+  }));
+}
+
 function overlayStyle() {
   const sources = {};
-  const layers = [];
+  const contourLayers = [];
+  const landAndAccessLayers = [];
+  const p = MAP_PALETTES[currentTheme] ?? MAP_PALETTES.day;
+
   for (const [index, entryObj] of overlays.entries()) {
     const { item, checkbox, color, opacity } = entryObj;
     const source = "overlay-" + item.id;
     const stroke = color ?? overlayColorFor(item, index);
-    sources[source] = { type: "geojson", data: "/archives/" + item.id };
+    const isVectorPMTiles = item.format !== "geojson";
+    if (isVectorPMTiles && !entryObj.pmtilesURL) continue;
+
+    sources[source] = isVectorPMTiles
+      ? { type: "vector", url: entryObj.pmtilesURL }
+      : { type: "geojson", data: "/archives/" + item.id };
+
+    const srcLayerProp = isVectorPMTiles ? { "source-layer": entryObj.sourceLayer || item.role } : {};
     const layout = { visibility: checkbox.checked ? "visible" : "none" };
-    const isMVUM = item.role === "mvum";
     const scale = opacity ?? 1;
-    for (const [type, geometry, paint] of [
-      ["fill", "Polygon", { "fill-color": stroke, "fill-opacity": 0.16 * scale }],
-      ["line", "LineString", {
-        "line-color": stroke,
-        "line-opacity": scale,
-        "line-width": isMVUM ? 3 : 2,
-        ...(isMVUM ? { "line-dasharray": [2.2, 1.1] } : {}),
-      }],
-      ["circle", "Point", { "circle-color": stroke, "circle-opacity": scale, "circle-radius": 4 }],
-    ]) {
-      layers.push({
-        id: source + "-" + type,
-        source,
-        type,
-        layout,
-        paint,
-        filter: ["==", ["geometry-type"], geometry],
-      });
+    const layerIDs = [];
+
+    if (item.role === "land-management") {
+      const fillID = `${source}-fill`;
+      const lineID = `${source}-line`;
+      landAndAccessLayers.push(
+        {
+          id: fillID,
+          source,
+          ...srcLayerProp,
+          type: "fill",
+          layout,
+          filter: ["==", ["geometry-type"], "Polygon"],
+          paint: {
+            "fill-color": publicLandFillColorExpr(),
+            "fill-opacity": publicLandFillOpacityExpr(scale),
+          },
+        },
+        {
+          id: lineID,
+          source,
+          ...srcLayerProp,
+          type: "line",
+          layout,
+          filter: ["in", ["geometry-type"], ["literal", ["Polygon", "LineString"]]],
+          paint: {
+            "line-color": publicLandFillColorExpr(),
+            "line-opacity": 0.75 * scale,
+            "line-width": 1.25,
+          },
+        },
+      );
+      layerIDs.push(fillID, lineID);
+    } else if (item.role === "mvum") {
+      const seasonalText = [
+        "downcase",
+        ["to-string", ["coalesce", ["get", "seasonal"], ["get", "SEASONAL"], ["get", "mvum_symbol_name"], ""]],
+      ];
+      const casingID = `${source}-casing`;
+      const yearlongID = `${source}-line`;
+      const seasonalID = `${source}-seasonal`;
+      landAndAccessLayers.push(
+        {
+          id: casingID,
+          source,
+          ...srcLayerProp,
+          type: "line",
+          layout,
+          filter: ["==", ["geometry-type"], "LineString"],
+          paint: {
+            "line-color": p.mvumCasing,
+            "line-opacity": 0.72 * scale,
+            "line-width": 5,
+          },
+        },
+        {
+          id: yearlongID,
+          source,
+          ...srcLayerProp,
+          type: "line",
+          layout,
+          filter: ["all", ["==", ["geometry-type"], "LineString"], ["!", ["in", "seasonal", seasonalText]]],
+          paint: {
+            "line-color": "#b8331d",
+            "line-opacity": scale,
+            "line-width": 3.1,
+          },
+        },
+        {
+          id: seasonalID,
+          source,
+          ...srcLayerProp,
+          type: "line",
+          layout,
+          filter: ["all", ["==", ["geometry-type"], "LineString"], ["in", "seasonal", seasonalText]],
+          paint: {
+            "line-color": "#d96b12",
+            "line-opacity": scale,
+            "line-width": 3,
+            "line-dasharray": [2.3, 1.2],
+          },
+        },
+      );
+      layerIDs.push(casingID, yearlongID, seasonalID);
+    } else if (item.role === "contours") {
+      const eleNum = ["to-number", ["coalesce", ["get", "ele"], ["get", "elev_m"], ["get", "ELEV"], ["get", "elevation"], ["get", "CONTOUR"], 0]];
+      const isIndex = [
+        "any",
+        ["==", ["get", "index"], 1],
+        ["==", ["get", "index"], true],
+        ["==", ["get", "INDEX"], 1],
+        ["all", [">", eleNum, 0], ["==", ["%", eleNum, 100], 0]],
+      ];
+      const minorID = `${source}-line`;
+      const indexID = `${source}-index`;
+      contourLayers.push(
+        {
+          id: minorID,
+          source,
+          ...srcLayerProp,
+          type: "line",
+          layout,
+          filter: ["all", ["==", ["geometry-type"], "LineString"], ["!", isIndex]],
+          paint: {
+            "line-color": p.contourLine,
+            "line-opacity": 0.45 * scale,
+            "line-width": 0.9,
+          },
+        },
+        {
+          id: indexID,
+          source,
+          ...srcLayerProp,
+          type: "line",
+          layout,
+          filter: ["all", ["==", ["geometry-type"], "LineString"], isIndex],
+          paint: {
+            "line-color": p.contourIndex,
+            "line-opacity": 0.8 * scale,
+            "line-width": 1.65,
+          },
+        },
+      );
+      layerIDs.push(minorID, indexID);
+      if (glyphConfig.available) {
+        const labelID = `${source}-label`;
+        contourLayers.push({
+          id: labelID,
+          source,
+          ...srcLayerProp,
+          type: "symbol",
+          minzoom: 12,
+          layout: {
+            ...layout,
+            "symbol-placement": "line",
+            "symbol-spacing": 340,
+            "text-field": ["coalesce", ["get", "label"], ["concat", ["to-string", ["round", eleNum]], " m"]],
+            "text-font": [glyphConfig.regularFont],
+            "text-size": 9.5,
+          },
+          filter: ["all", ["==", ["geometry-type"], "LineString"], isIndex, [">", eleNum, 0]],
+          paint: {
+            "text-color": p.labelContour,
+            "text-halo-color": p.labelHalo,
+            "text-halo-width": 1.3,
+            "text-opacity": scale,
+          },
+        });
+        layerIDs.push(labelID);
+      }
+    } else {
+      for (const [type, geometry, paint] of [
+        ["fill", "Polygon", { "fill-color": stroke, "fill-opacity": 0.16 * scale }],
+        ["line", "LineString", { "line-color": stroke, "line-opacity": scale, "line-width": 2.2 }],
+        ["circle", "Point", { "circle-color": stroke, "circle-opacity": scale, "circle-radius": 4 }],
+      ]) {
+        const id = `${source}-${type}`;
+        landAndAccessLayers.push({
+          id,
+          source,
+          ...srcLayerProp,
+          type,
+          layout,
+          paint,
+          filter: ["==", ["geometry-type"], geometry],
+        });
+        layerIDs.push(id);
+      }
     }
+    entryObj.layerIDs = layerIDs;
   }
-  return { sources, layers };
+  return { sources, contourLayers, landAndAccessLayers };
 }
 
 function createOpacityControl(initialPercent, roleAttr, onChange) {
@@ -790,6 +1632,28 @@ function addRasterLayer(item) {
   });
 }
 
+function applyOverlayOpacity(entryObj) {
+  if (!map) return;
+  const { item, opacity: scale } = entryObj;
+  const base = `overlay-${item.id}`;
+  if (item.role === "land-management") {
+    if (map.getLayer(`${base}-fill`)) map.setPaintProperty(`${base}-fill`, "fill-opacity", publicLandFillOpacityExpr(scale));
+    if (map.getLayer(`${base}-line`)) map.setPaintProperty(`${base}-line`, "line-opacity", 0.75 * scale);
+  } else if (item.role === "mvum") {
+    if (map.getLayer(`${base}-casing`)) map.setPaintProperty(`${base}-casing`, "line-opacity", 0.72 * scale);
+    if (map.getLayer(`${base}-line`)) map.setPaintProperty(`${base}-line`, "line-opacity", scale);
+    if (map.getLayer(`${base}-seasonal`)) map.setPaintProperty(`${base}-seasonal`, "line-opacity", scale);
+  } else if (item.role === "contours") {
+    if (map.getLayer(`${base}-line`)) map.setPaintProperty(`${base}-line`, "line-opacity", 0.45 * scale);
+    if (map.getLayer(`${base}-index`)) map.setPaintProperty(`${base}-index`, "line-opacity", 0.8 * scale);
+    if (map.getLayer(`${base}-label`)) map.setPaintProperty(`${base}-label`, "text-opacity", scale);
+  } else {
+    if (map.getLayer(`${base}-fill`)) map.setPaintProperty(`${base}-fill`, "fill-opacity", 0.16 * scale);
+    if (map.getLayer(`${base}-line`)) map.setPaintProperty(`${base}-line`, "line-opacity", scale);
+    if (map.getLayer(`${base}-circle`)) map.setPaintProperty(`${base}-circle`, "circle-opacity", scale);
+  }
+}
+
 function addOverlay(item) {
   const row = document.createElement("li");
   row.className = "card overlay";
@@ -806,15 +1670,10 @@ function addOverlay(item) {
   label.append(checkbox, swatch, item.title);
   row.append(label);
 
-  const entryObj = { item, checkbox, color: colorValue, opacity: 1 };
+  const entryObj = { item, checkbox, color: colorValue, opacity: 1, layerIDs: [] };
   row.append(createOpacityControl(100, item.role || "overlay", nextOpacity => {
     entryObj.opacity = nextOpacity;
-    const fillLayer = `overlay-${item.id}-fill`;
-    const lineLayer = `overlay-${item.id}-line`;
-    const circleLayer = `overlay-${item.id}-circle`;
-    if (map?.getLayer(fillLayer)) map.setPaintProperty(fillLayer, "fill-opacity", 0.16 * nextOpacity);
-    if (map?.getLayer(lineLayer)) map.setPaintProperty(lineLayer, "line-opacity", nextOpacity);
-    if (map?.getLayer(circleLayer)) map.setPaintProperty(circleLayer, "circle-opacity", nextOpacity);
+    applyOverlayOpacity(entryObj);
   }));
   appendLayerDetails(row, item);
 
@@ -822,8 +1681,10 @@ function addOverlay(item) {
   document.querySelector("#overlays").hidden = false;
   overlays.push(entryObj);
   checkbox.addEventListener("change", () => {
-    for (const type of ["fill", "line", "circle"]) {
-      const layer = "overlay-" + item.id + "-" + type;
+    const ids = entryObj.layerIDs?.length
+      ? entryObj.layerIDs
+      : [`overlay-${item.id}-fill`, `overlay-${item.id}-line`, `overlay-${item.id}-circle`];
+    for (const layer of ids) {
       if (map?.getLayer(layer)) {
         map.setLayoutProperty(layer, "visibility", checkbox.checked ? "visible" : "none");
       }
@@ -878,9 +1739,8 @@ function inspectClickedFeature(view, point) {
     }
   }
   const queryableLayers = [];
-  for (const { item } of overlays) {
-    for (const type of ["line", "fill", "circle"]) {
-      const id = `overlay-${item.id}-${type}`;
+  for (const entryObj of overlays) {
+    for (const id of entryObj.layerIDs ?? []) {
       if (view.getLayer(id)) queryableLayers.push(id);
     }
   }
@@ -899,32 +1759,39 @@ function inspectClickedFeature(view, point) {
     ["Maintenance", props.operationalmaintlevel],
     ["District", props.districtname || props.forestname],
     ["Manager", props.adm_manage || props.ADMIN_UNIT_NAME || props.LAND_MNGR || props.adm_code],
+    ["Elevation", props.ele ?? props.ELEV ?? props.elevation],
   ]);
 }
 
-function mountMap(sources, underlayLayers, overlayVectorLayers, options = {}) {
+function mountMap(sources, underlayLayers, overlayVectorLayers, symbolLayers = [], options = {}) {
   const overlay = overlayStyle();
   const rasters = window.pmtiles ? rasterAttachmentStyle() : { sources: {}, imageryLayers: [], terrainLayers: [] };
   const palette = MAP_PALETTES[currentTheme] ?? MAP_PALETTES.day;
   map?.remove();
   map = undefined;
+
+  const styleObj = {
+    version: 8,
+    ...(glyphConfig.available ? { glyphs: glyphTemplateURL() } : {}),
+    sources: { ...sources, ...rasters.sources, ...overlay.sources, ...fieldSources },
+    layers: [
+      { id: "ground", type: "background", paint: { "background-color": palette.ground } },
+      ...underlayLayers,
+      ...rasters.imageryLayers,
+      ...rasters.terrainLayers,
+      ...overlay.contourLayers,
+      ...overlay.landAndAccessLayers,
+      ...overlayVectorLayers,
+      ...fieldLayers,
+      ...symbolLayers,
+    ],
+  };
+
   const view = new maplibregl.Map({
     container: "map",
     attributionControl: false,
     ...options,
-    style: {
-      version: 8,
-      sources: { ...sources, ...rasters.sources, ...overlay.sources, ...fieldSources },
-      layers: [
-        { id: "ground", type: "background", paint: { "background-color": palette.ground } },
-        ...underlayLayers,
-        ...rasters.imageryLayers,
-        ...rasters.terrainLayers,
-        ...overlayVectorLayers,
-        ...overlay.layers,
-        ...fieldLayers,
-      ],
-    },
+    style: styleObj,
   });
   map = view;
   view.addControl(new maplibregl.NavigationControl());
@@ -933,9 +1800,14 @@ function mountMap(sources, underlayLayers, overlayVectorLayers, options = {}) {
     for (const { checkbox } of overlays) checkbox.dispatchEvent(new Event("change"));
     syncFieldSources();
     updateCoverageBanner();
+    updateSliceReadout();
   });
   view.on("moveend", () => {
-    if (view === map) updateCoverageBanner();
+    if (view !== map) return;
+    updateCoverageBanner();
+    if (activeTab === "rig" && sliceMode.value === "viewport") {
+      updateSliceReadout();
+    }
   });
   view.on("click", event => {
     if (view !== map) return;
@@ -961,7 +1833,10 @@ function mountMap(sources, underlayLayers, overlayVectorLayers, options = {}) {
     inspectClickedFeature(view, event.point);
   });
   view.on("error", event => {
-    if (view === map) showMessage(event.error?.message ?? "Could not render the map.");
+    if (view !== map) return;
+    const errMsg = String(event.error?.message ?? "");
+    if (errMsg.includes("/vendor/glyphs/")) return;
+    showMessage(errMsg || "Could not render the map.");
   });
   return view;
 }
@@ -971,7 +1846,7 @@ function openEmptyMap() {
     archiveBounds = undefined;
     archiveRawBounds = undefined;
     activeBasemapLayers = [];
-    mountMap({}, [], []);
+    mountMap({}, [], [], []);
     if (!selected) showMessage("");
   } catch (error) {
     showMessage(error.message);
@@ -992,6 +1867,7 @@ async function openMap(item, button, toggleCheckbox) {
   showMessage("Reading map archive…");
   const archiveURL = new URL(`/archives/${item.id}`, location.href).href;
   try {
+    await prepareVectorOverlays();
     const archive = new pmtiles.PMTiles(archiveURL);
     const header = await archive.getHeader();
     const vector = header.tileType === pmtiles.TileType.Mvt;
@@ -1001,11 +1877,13 @@ async function openMap(item, button, toggleCheckbox) {
     const visible = toggleCheckbox ? toggleCheckbox.checked : true;
     let underlay = [];
     let vectorTop = [];
+    let symbolLayers = [];
     let metaList = [];
     if (vector) {
       const split = splitVectorLayers(await archive.getMetadata(), visible, activeBasemapOpacity);
       underlay = split.underlay;
       vectorTop = split.overlay;
+      symbolLayers = split.symbolLayers;
       metaList = split.metaList;
       if (underlay.length + vectorTop.length === 0) throw new Error("This vector archive has no layer metadata.");
     } else {
@@ -1025,7 +1903,7 @@ async function openMap(item, button, toggleCheckbox) {
     archiveBounds = new maplibregl.LngLatBounds(item.bounds);
     const view = mountMap({
       archive: { type: vector ? "vector" : "raster", url: "pmtiles://" + archiveURL },
-    }, underlay, vectorTop, {
+    }, underlay, vectorTop, symbolLayers, {
       bounds: item.bounds,
       fitBoundsOptions: { padding: 28, maxZoom: header.maxZoom },
     });
@@ -1035,10 +1913,337 @@ async function openMap(item, button, toggleCheckbox) {
       showMessage("");
       updateAttributionCredit();
       updateCoverageBanner();
+      updateSliceReadout();
     });
   } catch (error) {
     if (selectionVersion === version) showMessage(error.message);
   }
+}
+
+/* Interactive Pack Slicer & Western US Region Catalog */
+function computeCandidateSliceBounds() {
+  if (sliceMode.value === "corridor") {
+    const km = Number(sliceBuffer.value) || 5;
+    if (gpx?.bounds) {
+      const b = gpx.bounds;
+      return bufferBoundsKm([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], km);
+    }
+    if (Array.isArray(activeRoute?.bounds)) {
+      return bufferBoundsKm(activeRoute.bounds, km);
+    }
+    return null;
+  }
+  if (map) {
+    const b = map.getBounds();
+    return [
+      Number(Math.max(-180, b.getWest()).toFixed(5)),
+      Number(Math.max(-90, b.getSouth()).toFixed(5)),
+      Number(Math.min(180, b.getEast()).toFixed(5)),
+      Number(Math.min(90, b.getNorth()).toFixed(5)),
+    ];
+  }
+  return archiveRawBounds ? [...archiveRawBounds] : null;
+}
+
+function updateSliceReadout() {
+  const isCorridor = sliceMode.value === "corridor";
+  sliceBufferRow.hidden = !isCorridor;
+  sliceBufferValue.textContent = `${sliceBuffer.value} km`;
+  const candidate = computeCandidateSliceBounds();
+  if (!candidate) {
+    sliceBoundsReadout.textContent = isCorridor
+      ? "Open a GPX track or calculate a route first to slice a buffered corridor."
+      : "Open a regional basemap to select a slice area.";
+    return;
+  }
+  sliceBoundsReadout.textContent = `Target box: ${formatBounds(candidate)}`;
+}
+
+sliceMode.addEventListener("change", () => {
+  updateSliceReadout();
+  const candidate = computeCandidateSliceBounds();
+  if (candidate && previewBoxBounds) {
+    showPreviewBox(candidate, sliceName.value.trim() || "Pack slice preview");
+  }
+});
+
+sliceBuffer.addEventListener("input", () => {
+  updateSliceReadout();
+  const candidate = computeCandidateSliceBounds();
+  if (candidate) {
+    showPreviewBox(candidate, `${sliceBuffer.value} km corridor slice`);
+  }
+});
+
+slicePreviewBtn.addEventListener("click", () => {
+  const candidate = computeCandidateSliceBounds();
+  if (!candidate) {
+    showFieldStatus(sliceStatus, "Load a GPX track or open a map viewport before previewing.", true);
+    return;
+  }
+  showFieldStatus(sliceStatus, "");
+  showPreviewBox(candidate, sliceName.value.trim() || "Pack slice preview", { fit: true });
+});
+
+routeSliceShortcut.addEventListener("click", () => {
+  if (gpx || activeRoute) {
+    sliceMode.value = "corridor";
+  } else {
+    sliceMode.value = "viewport";
+  }
+  selectTab("rig");
+  const candidate = computeCandidateSliceBounds();
+  if (candidate) {
+    showPreviewBox(candidate, sliceName.value.trim() || "Pack slice preview");
+  }
+});
+
+function renderSlicedPacks(items, available = true) {
+  slicedPacks = Array.isArray(items) ? items : [];
+  slicedPackList.replaceChildren();
+  if (!available) {
+    packsCount.hidden = true;
+    return;
+  }
+  packsCount.textContent = String(slicedPacks.length);
+  packsCount.hidden = slicedPacks.length === 0;
+
+  for (const pack of slicedPacks) {
+    const li = document.createElement("li");
+    li.className = "record-card pack-item";
+    const top = document.createElement("div");
+    top.className = "card-top";
+    const title = document.createElement("strong");
+    title.textContent = pack.name || pack.id || "Trip pack";
+    const badge = document.createElement("span");
+    badge.className = "role-badge";
+    badge.textContent = pack.signed ? "Signed" : `${pack.placeCount ?? 0} places`;
+    top.append(title, badge);
+
+    const boundsLine = Array.isArray(pack.bounds) ? formatBounds(pack.bounds) : "";
+    const meta = document.createElement("p");
+    meta.className = "meta-line";
+    meta.textContent = [
+      formatBytes(pack.bytes),
+      pack.signed ? `${pack.placeCount ?? 0} places` : "",
+      boundsLine,
+    ].filter(Boolean).join(" · ");
+
+    const actionsRow = document.createElement("div");
+    actionsRow.className = "record-meta";
+    const manifestHref = pack.manifestUrl || `/packs/${encodeURIComponent(pack.id)}/manifest.json`;
+    const manifestLink = document.createElement("a");
+    manifestLink.className = "pack-manifest-link";
+    manifestLink.href = manifestHref;
+    manifestLink.textContent = "Manifest JSON";
+
+    const btns = document.createElement("div");
+    btns.className = "hit-actions";
+    if (Array.isArray(pack.bounds)) {
+      const boxBtn = document.createElement("button");
+      boxBtn.type = "button";
+      boxBtn.textContent = "Show box";
+      boxBtn.addEventListener("click", () => showPreviewBox(pack.bounds, pack.name || pack.id, { fit: true }));
+      btns.append(boxBtn);
+    }
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "copy-pack-url";
+    copyBtn.textContent = "Copy URL";
+    copyBtn.addEventListener("click", async () => {
+      const abs = new URL(manifestHref, location.origin).href;
+      try {
+        await navigator.clipboard?.writeText(abs);
+        copyBtn.textContent = "Copied";
+        setTimeout(() => { copyBtn.textContent = "Copy URL"; }, 1400);
+      } catch {
+        showFieldStatus(sliceStatus, abs);
+      }
+    });
+    btns.append(copyBtn);
+    actionsRow.append(manifestLink, btns);
+    li.append(top, meta, actionsRow);
+    slicedPackList.append(li);
+  }
+}
+
+packSliceForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const name = sliceName.value.trim();
+  if (!name) {
+    showFieldStatus(sliceStatus, "Enter a name for the sliced trip pack.", true);
+    return;
+  }
+  if (!activeBasemapItem?.id) {
+    showFieldStatus(sliceStatus, "Select an installed regional basemap first.", true);
+    return;
+  }
+  const candidate = computeCandidateSliceBounds();
+  if (!candidate) {
+    showFieldStatus(sliceStatus, "Load a GPX corridor or position the map viewport first.", true);
+    return;
+  }
+  showPreviewBox(candidate, name);
+
+  const payload = {
+    name,
+    archiveId: activeBasemapItem.id,
+  };
+  if (sliceMode.value === "corridor" && rawGPXXml) {
+    payload.gpx = rawGPXXml;
+    payload.bufferKm = Number(sliceBuffer.value) || 5;
+  } else {
+    payload.bbox = candidate;
+  }
+
+  sliceSubmitBtn.disabled = true;
+  showFieldStatus(sliceStatus, "Slicing regional map & place index…");
+  try {
+    const res = await fetch("/api/packs/slice", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const detail = await readProblemDetail(res, "Pack slicer endpoint is unavailable on this rig.");
+      showFieldStatus(sliceStatus, detail, true);
+      return;
+    }
+    sliceName.value = "";
+    showFieldStatus(sliceStatus, `Created offline trip pack “${name}”.`);
+    await loadPacksAndCatalog();
+  } catch (err) {
+    showFieldStatus(sliceStatus, err.message || "Could not slice trip pack.", true);
+  } finally {
+    sliceSubmitBtn.disabled = false;
+  }
+});
+
+function renderCatalog(regions, available = true) {
+  catalogRegions = Array.isArray(regions) ? regions : [];
+  catalogList.replaceChildren();
+  if (!available) {
+    catalogCount.hidden = true;
+    catalogStatus.textContent = "Regional catalog service is not enabled on this server.";
+    return;
+  }
+  catalogCount.textContent = `${catalogRegions.length} regions`;
+  catalogCount.hidden = catalogRegions.length === 0;
+  const installedTotal = catalogRegions.filter(r => r.installed).length;
+  catalogStatus.textContent = catalogRegions.length
+    ? `${installedTotal} of ${catalogRegions.length} Western US backcountry regions installed locally.`
+    : "No catalog regions registered.";
+
+  for (const region of catalogRegions) {
+    const li = document.createElement("li");
+    li.className = "catalog-card";
+    li.dataset.regionId = region.id;
+    li.dataset.installed = String(Boolean(region.installed));
+
+    const top = document.createElement("div");
+    top.className = "card-top";
+    const nameEl = document.createElement("strong");
+    nameEl.textContent = region.name;
+    const statusBadge = document.createElement("span");
+    statusBadge.className = "role-badge";
+    statusBadge.dataset.installed = String(Boolean(region.installed));
+    statusBadge.textContent = region.installed ? "Installed" : `~${formatBytes(region.estimatedBytes)}`;
+    top.append(nameEl, statusBadge);
+    li.append(top);
+
+    if (region.subtitle) {
+      const sub = document.createElement("p");
+      sub.className = "catalog-subtitle";
+      sub.textContent = region.subtitle;
+      li.append(sub);
+    }
+
+    const boundsMeta = document.createElement("p");
+    boundsMeta.className = "bounds-line";
+    boundsMeta.textContent = [
+      region.installed ? `Est. ${formatBytes(region.estimatedBytes)}` : "",
+      Array.isArray(region.bounds) ? formatBounds(region.bounds) : "",
+    ].filter(Boolean).join(" · ");
+    li.append(boundsMeta);
+
+    const datasets = Array.isArray(region.datasets) ? region.datasets : [];
+    if (datasets.length) {
+      const chips = document.createElement("div");
+      chips.className = "dataset-chips";
+      for (const ds of datasets) {
+        const chip = document.createElement("span");
+        chip.className = "dataset-chip";
+        const isReady = Boolean(ds.installed) || (region.installedLayers ?? []).includes(ds.role);
+        chip.dataset.ready = String(isReady);
+        chip.textContent = roleLabel(ds.role, "");
+        chip.title = `${ds.title || ds.role} (${formatBytes(ds.estimatedBytes)} · ${ds.license || ""})`;
+        chips.append(chip);
+      }
+      li.append(chips);
+    }
+
+    if (region.recipeCommand) {
+      const code = document.createElement("code");
+      code.className = "recipe-code";
+      code.textContent = region.recipeCommand;
+      li.append(code);
+    }
+
+    const footer = document.createElement("div");
+    footer.className = "record-meta";
+    const layerSummary = document.createElement("span");
+    layerSummary.textContent = region.installedLayers?.length
+      ? `Active: ${region.installedLayers.join(", ")}`
+      : `${datasets.length || 5} curated layers`;
+
+    const actions = document.createElement("div");
+    actions.className = "hit-actions";
+    if (Array.isArray(region.bounds)) {
+      const previewBtn = document.createElement("button");
+      previewBtn.type = "button";
+      previewBtn.className = "catalog-preview-btn";
+      previewBtn.textContent = "Preview coverage";
+      previewBtn.addEventListener("click", () => {
+        showPreviewBox(region.bounds, region.name, { fit: true });
+      });
+      actions.append(previewBtn);
+    }
+    if (region.recipeCommand) {
+      const copyCmd = document.createElement("button");
+      copyCmd.type = "button";
+      copyCmd.className = "catalog-copy-cmd";
+      copyCmd.textContent = "Copy prep cmd";
+      copyCmd.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard?.writeText(region.recipeCommand);
+          copyCmd.textContent = "Copied";
+          setTimeout(() => { copyCmd.textContent = "Copy prep cmd"; }, 1400);
+        } catch {}
+      });
+      actions.append(copyCmd);
+    }
+    footer.append(layerSummary, actions);
+    li.append(footer);
+    catalogList.append(li);
+  }
+}
+
+async function loadPacksAndCatalog() {
+  const fetchSafe = async url => {
+    try {
+      const r = await fetch(url);
+      if (!r.ok) return { ok: false, status: r.status };
+      return { ok: true, data: await r.json() };
+    } catch {
+      return { ok: false, status: 0 };
+    }
+  };
+  const [packsRes, catRes] = await Promise.all([
+    fetchSafe("/api/packs"),
+    fetchSafe("/api/catalog"),
+  ]);
+  renderSlicedPacks(packsRes.data?.packs ?? [], packsRes.ok);
+  renderCatalog(catRes.data?.regions ?? [], catRes.ok);
 }
 
 /* Capabilities & Rig Panel */
@@ -1061,7 +2266,6 @@ function renderCapabilities(caps) {
     const state = info.state || "unconfigured";
     const stateSuffix = state === "ready" ? "ready" : (state === "unavailable" ? "offline" : "off");
 
-    // Top instrument bar pill
     const pill = document.createElement("li");
     pill.className = "cap-pill";
     pill.dataset.capability = key;
@@ -1085,7 +2289,6 @@ function renderCapabilities(caps) {
     }
     capabilityList.append(pill);
 
-    // Rig tab health matrix cell
     const cell = document.createElement("li");
     cell.className = "matrix-cell";
     cell.dataset.capabilityCell = key;
@@ -1227,11 +2430,14 @@ async function loadRigStatus() {
     fetch("/api/capabilities").then(r => r.ok ? r.json() : null).catch(() => null),
     fetch("/api/discovery").then(r => r.ok ? r.json() : null).catch(() => null),
     fetch("/api/collections").then(r => r.ok ? r.json() : null).catch(() => null),
+    loadPacksAndCatalog(),
   ]);
   if (capRes) renderCapabilities(capRes);
   if (discRes) renderDiscovery(discRes);
   if (colRes) renderCollections(colRes);
 }
+
+window.refreshRigCatalog = loadRigStatus;
 
 /* Field Notes: Advisories, Waypoints, Saved Tracks & Manuals */
 function updateNotesTabBadge() {
@@ -1595,7 +2801,7 @@ async function deleteSavedTrack(id) {
   if (res.ok) await loadUserStore();
 }
 
-/* Search & Routing */
+/* Search, 4x4 Routing & Inline SVG Elevation Sparkline */
 async function readProblemDetail(response, fallback) {
   try {
     const body = await response.json();
@@ -1616,6 +2822,61 @@ function parseCoordinatePair(raw, label) {
     throw new Error(`${label} coordinates must be valid WGS84 longitude, latitude.`);
   }
   return [lon, lat];
+}
+
+function renderElevationSparkline(profile) {
+  routeElevationSvg.replaceChildren();
+  const valid = Array.isArray(profile)
+    ? profile.filter(pt => Number.isFinite(pt?.distanceKm) && Number.isFinite(pt?.elevationM))
+    : [];
+  if (valid.length < 2) {
+    routeElevation.hidden = true;
+    routeElevationStats.textContent = "";
+    return;
+  }
+
+  let minEle = Infinity;
+  let maxEle = -Infinity;
+  let gainM = 0;
+  for (let i = 0; i < valid.length; i++) {
+    const e = valid[i].elevationM;
+    if (e < minEle) minEle = e;
+    if (e > maxEle) maxEle = e;
+    if (i > 0 && e > valid[i - 1].elevationM) {
+      gainM += e - valid[i - 1].elevationM;
+    }
+  }
+
+  const width = 320;
+  const height = 72;
+  const padY = 6;
+  const minDist = valid[0].distanceKm;
+  const maxDist = Math.max(minDist + 0.001, valid[valid.length - 1].distanceKm);
+  const eleSpan = Math.max(10, maxEle - minEle);
+
+  const coords = valid.map(pt => {
+    const x = ((pt.distanceKm - minDist) / (maxDist - minDist)) * width;
+    const y = height - padY - ((pt.elevationM - minEle) / eleSpan) * (height - padY * 2);
+    return [Number(x.toFixed(1)), Number(y.toFixed(1))];
+  });
+
+  const lineD = coords.map(([x, y], idx) => `${idx === 0 ? "M" : "L"}${x},${y}`).join(" ");
+  const areaD = `${lineD} L${width},${height} L0,${height} Z`;
+
+  const svgNS = "http://www.w3.org/2000/svg";
+  const areaPath = document.createElementNS(svgNS, "path");
+  areaPath.setAttribute("class", "ele-area");
+  areaPath.setAttribute("d", areaD);
+
+  const strokePath = document.createElementNS(svgNS, "path");
+  strokePath.setAttribute("class", "ele-line");
+  strokePath.setAttribute("d", lineD);
+
+  routeElevationSvg.append(areaPath, strokePath);
+  const minFt = Math.round(minEle * 3.28084);
+  const maxFt = Math.round(maxEle * 3.28084);
+  routeElevationStats.textContent = `${Math.round(minEle)}–${Math.round(maxEle)} m (${minFt.toLocaleString()}–${maxFt.toLocaleString()} ft) · +${Math.round(gainM)} m`;
+  routeElevation.hidden = false;
 }
 
 searchForm.addEventListener("submit", async event => {
@@ -1793,6 +3054,8 @@ routeForm.addEventListener("submit", async event => {
     const mins = Math.max(1, Math.round(body.durationSeconds / 60));
     routeMetrics.textContent = `${body.distanceKm.toFixed(1)} km (${miles.toFixed(1)} mi) · ~${mins} min`;
     routeProfileNote.textContent = body.profileNote || "";
+    renderElevationSparkline(body.elevationProfile);
+
     if (body.coverageWarning) {
       routeCoverageWarning.textContent = body.coverageWarning;
       routeCoverageWarning.hidden = false;
@@ -1810,6 +3073,7 @@ routeForm.addEventListener("submit", async event => {
     }
     routeSummary.hidden = false;
     syncFieldSources();
+    updateSliceReadout();
     fieldMap(view => {
       if (Array.isArray(body.bounds) && body.bounds.length === 4) {
         view.fitBounds(body.bounds, { padding: 44, maxZoom: 14, duration: 0 });
@@ -1832,8 +3096,10 @@ routeClear.addEventListener("click", () => {
   routeEnd.value = "";
   routeClear.hidden = true;
   routeSummary.hidden = true;
+  routeElevation.hidden = true;
   showFieldStatus(routeStatus, "");
   syncFieldSources();
+  updateSliceReadout();
 });
 
 /* Initial Appliance Boot */
@@ -1843,6 +3109,7 @@ async function loadLibrary() {
     fetch("/api/capabilities").then(r => r.ok ? r.json() : null).catch(() => null),
     fetch("/api/discovery").then(r => r.ok ? r.json() : null).catch(() => null),
     fetch("/api/collections").then(r => r.ok ? r.json() : null).catch(() => null),
+    detectOfflineGlyphs(),
   ]);
   if (!libraryResponse.ok) throw new Error("Library unavailable");
   const data = await libraryResponse.json();
@@ -1850,14 +3117,17 @@ async function loadLibrary() {
   if (discResult) renderDiscovery(discResult);
   if (colResult) renderCollections(colResult);
 
-  // Load persistent user notes in background without blocking map boot.
+  // Load persistent user notes & regional catalog/packs in background.
   loadUserStore();
+  loadPacksAndCatalog();
 
-  const maps = data.entries.filter(item => item.format !== "geojson");
+  const isOverlayEntry = item => item.format === "geojson" || ["land-management", "mvum", "contours"].includes(item.role);
+  const overlayEntries = data.entries.filter(isOverlayEntry);
+  const maps = data.entries.filter(item => !isOverlayEntry(item));
   const count = maps.length;
   libraryStatus.textContent = count === 1 ? "1 map archive" : `${count} map archives`;
-  document.querySelector("#empty").hidden = count > 0;
-  data.entries.filter(item => item.format === "geojson").forEach(addOverlay);
+  document.querySelector("#empty").hidden = count > 0 || overlayEntries.length > 0;
+  overlayEntries.forEach(addOverlay);
 
   const unavailable = document.querySelector("#unavailable");
   if (data.unavailable.length) {
@@ -1933,7 +3203,8 @@ async function loadLibrary() {
       if (selected !== button || !map) return;
       for (const { id, kind } of activeBasemapLayers) {
         if (!map.getLayer(id)) continue;
-        map.setPaintProperty(id, `${kind}-opacity`, nextOpacity);
+        const prop = kind === "symbol" ? "text-opacity" : `${kind}-opacity`;
+        map.setPaintProperty(id, prop, nextOpacity);
       }
     }));
     appendLayerDetails(li, item);
