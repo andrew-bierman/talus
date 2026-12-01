@@ -4,9 +4,13 @@
     "assets": {
       "cache": false
     },
+    "build": {
+      "cache": false
+    },
     "//#compile": {
       "dependsOn": [
-        "@talus/web-assets#assets"
+        "@talus/web-assets#assets",
+        "@talus/web#build"
       ],
       "cache": false
     },

@@ -1,0 +1,25 @@
+{
+  "name": "@talus/web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build.ts",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "bun test src"
+  },
+  "dependencies": {
+    "lucide-react": "1.84.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "4.3.5",
+    "@types/bun": "1.4.5",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "maplibre-gl": "6.20.0",
+    "pmtiles": "4.5.0",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.0.2"
+  }
+}

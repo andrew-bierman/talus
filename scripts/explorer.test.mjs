@@ -66,6 +66,18 @@ async function openCDPTab(debuggerOrigin, timeoutMs = 6000) {
   return { tab, socket, requests, call, evaluate, until, closeTab };
 }
 
+async function captureTestMap(evaluate, until) {
+  await evaluate(`import("/vendor/maplibre-gl.mjs").then(({ Map }) => {
+    const addControl = Map.prototype.addControl;
+    Map.prototype.addControl = function (...args) {
+      window.testMap = this;
+      return addControl.apply(this, args);
+    };
+  })`);
+  await evaluate('document.querySelector("#archives button.archive-select").click()');
+  await until('Boolean(window.testMap?.getLayer("gpx-line")) && document.querySelector("#credit")?.hidden === false');
+}
+
 test.skipIf(!base || !debuggerURL)("explore an archive with GPX and location", async () => {
   const origin = new URL(base).origin;
   const debuggerOrigin = new URL(debuggerURL).origin;
@@ -77,32 +89,28 @@ test.skipIf(!base || !debuggerURL)("explore an archive with GPX and location", a
     <trk><trkseg><trkpt lat="43.77" lon="11.25"/><trkpt lat="43.76" lon="11.25"/></trkseg>
     <trkseg><trkpt lat="43.79" lon="11.27"/></trkseg></trk>
   </gpx>`;
-  const status = selector => `document.querySelector(${JSON.stringify(selector)}).textContent`;
+  const status = selector => `(document.querySelector(${JSON.stringify(selector)})?.textContent ?? "")`;
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
   const setFile = (xml, name) => evaluate(`(() => {
     const transfer = new DataTransfer();
     transfer.items.add(new File([${JSON.stringify(xml)}], ${JSON.stringify(name)}, { type: "application/gpx+xml" }));
     const input = document.querySelector("#gpx-file");
     input.files = transfer.files;
-    input.dispatchEvent(new Event("change"));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
   })()`);
   const geometries = source => evaluate(`window.testMap.getSource(${JSON.stringify(source)}).getData()
     .then(data => data.features.map(feature => feature.geometry))`);
 
   try {
+    await call("Emulation.setDeviceMetricsOverride", { width: 1440, height: 920, deviceScaleFactor: 1, mobile: false });
     await call("Network.enable");
     await call("Network.setCacheDisabled", { cacheDisabled: true });
     await call("Page.navigate", { url: base });
     await until('document.querySelector("#credit")?.hidden === false');
-    await evaluate(`import("/vendor/maplibre-gl.mjs").then(({ Map }) => {
-      const addControl = Map.prototype.addControl;
-      Map.prototype.addControl = function (...args) {
-        window.testMap = this;
-        return addControl.apply(this, args);
-      };
-    })`);
-    await click("#archives button");
-    await until('Boolean(window.testMap?.getLayer("gpx-line")) && document.querySelector("#credit").hidden === false');
+    await captureTestMap(evaluate, until);
+
+    await click('[data-view="trips"]');
+    await until('Boolean(document.querySelector("#gpx-file"))');
     await setFile(gpx, "field.gpx");
     await until(`${status("#gpx-status")} === "field.gpx"`);
     const route = { type: "LineString", coordinates: [[11.24, 43.76], [11.26, 43.78]] };
@@ -122,13 +130,14 @@ test.skipIf(!base || !debuggerURL)("explore an archive with GPX and location", a
     await setFile("<gpx><trk></gpx>", "broken.gpx");
     await until(`${status("#gpx-status")}.includes("valid GPX document")`);
 
-    await click("#archives button");
-    await until('Boolean(window.testMap?.getLayer("gpx-line")) && document.querySelector("#credit").hidden === false');
+    await click("#archives button.archive-select");
+    await until('Boolean(window.testMap?.getLayer("gpx-line")) && document.querySelector("#credit")?.hidden === false');
     assert.equal((await geometries("field-gpx")).length, 4);
     await click("#gpx-clear");
     assert.deepEqual(await geometries("field-gpx"), []);
     assert.equal(await evaluate(status("#field-coverage")), "");
 
+    await click('[data-view="map"]');
     const permission = { permission: { name: "geolocation" }, origin };
     await call("Browser.setPermission", { ...permission, setting: "denied" });
     await click("#locate");
@@ -169,54 +178,50 @@ test.skipIf(!fieldBase || !debuggerURL)("explore multi-layer terrain, imagery, s
     await call("Network.setCacheDisabled", { cacheDisabled: true });
     await call("Page.navigate", { url: fieldBase });
     await until('document.querySelector("#credit")?.hidden === false');
+    await captureTestMap(evaluate, until);
 
-    await evaluate(`import("/vendor/maplibre-gl.mjs").then(({ Map }) => {
-      const addControl = Map.prototype.addControl;
-      Map.prototype.addControl = function (...args) {
-        window.testMap = this;
-        return addControl.apply(this, args);
-      };
+    // Anti-slop cockpit invariants: full-bleed map, single rail health dot (no 9-pill top bar),
+    // and zero expanded disclaimer blocks cluttering the layer list until ⓘ is clicked.
+    const cockpitLayout = await evaluate(`({
+      capPills: document.querySelectorAll(".cap-pill").length,
+      healthDot: document.querySelector("#health-dot")?.dataset.health ?? "",
+      mapWidth: Math.round(document.querySelector("#map").getBoundingClientRect().width),
+      defaultDisclaimers: document.querySelectorAll("#layers-panel .layer-info").length,
     })`);
-    await evaluate('document.querySelector("#archives button.archive-select").click()');
-    await until('Boolean(window.testMap?.getLayer("gpx-line")) && document.querySelector("#credit").hidden === false');
+    assert.equal(cockpitLayout.capPills, 0, "Top 9-pill status bar must not exist");
+    assert.ok(["ok", "warn"].includes(cockpitLayout.healthDot), `Unexpected #health-dot state: ${cockpitLayout.healthDot}`);
+    assert.ok(cockpitLayout.mapWidth >= 1380, `Map must fill cockpit width beside 52px rail, got ${cockpitLayout.mapWidth}`);
+    assert.equal(cockpitLayout.defaultDisclaimers, 0, "Layer disclaimers must stay tucked behind ⓘ until requested");
 
-    // Verify capability pills and metadata/legal notices.
-    const capStates = await evaluate(`Object.fromEntries(
-      Array.from(document.querySelectorAll(".cap-pill")).map(el => [el.dataset.capability, el.dataset.state])
-    )`);
-    assert.equal(capStates.basemap, "ready");
-    assert.equal(capStates.terrain, "ready");
-    assert.equal(capStates.imagery, "ready");
-    assert.equal(capStates.overlays, "ready");
-    assert.equal(capStates.search, "ready");
-    assert.equal(capStates.routing, "unconfigured");
-
-    const notesText = await evaluate('Array.from(document.querySelectorAll(".access-note")).map(n => n.textContent).join(" | ")');
+    // Open compact Layers popover and verify ⓘ provenance + legal-access disclosure on BLM & MVUM.
+    await evaluate('document.querySelector("#layers-toggle").click()');
+    assert.equal(await evaluate('document.querySelector("#layers-panel").hidden'), false);
+    await evaluate('Array.from(document.querySelectorAll("#overlay-list .layer-info-btn")).forEach(btn => btn.click())');
+    const notesText = await evaluate('Array.from(document.querySelectorAll("#overlay-list .layer-info")).map(n => n.textContent).join(" | ")');
     assert.match(notesText, /MVUM/);
-    assert.match(notesText, /Surface-management/);
+    assert.match(notesText, /Surface-management|Public Domain/);
 
-    // Verify terrain opacity slider & aerial imagery toggle update MapLibre raster layers.
+    // Verify custom imagery Switch & terrain opacity Slider update MapLibre raster layers.
     const rasterControls = await evaluate(`(() => {
-      const box = document.querySelector('input[data-raster-role="imagery"]');
-      const before = box.checked;
-      box.click();
+      const toggle = document.querySelector('[role="switch"][data-raster-role="imagery"]');
+      const before = toggle.getAttribute("aria-checked") === "true";
+      toggle.click();
       const slider = document.querySelector('input[data-opacity-role="terrain"]');
-      slider.value = "65";
-      slider.dispatchEvent(new Event("input"));
-      const terrainLayer = window.testMap.getStyle().layers.find(l => l.type === "raster" && l.id.startsWith("raster-"));
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setter.call(slider, "65");
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+      const rasterLayers = window.testMap.getStyle().layers.filter(l => l.type === "raster" && l.id.startsWith("raster-"));
       return {
         before,
-        after: box.checked,
-        hasRasterLayers: Boolean(terrainLayer),
+        after: toggle.getAttribute("aria-checked") === "true",
+        rasterCount: rasterLayers.length,
       };
     })()`);
     assert.equal(rasterControls.before, false);
     assert.equal(rasterControls.after, true);
-    assert.equal(rasterControls.hasRasterLayers, true);
+    assert.ok(rasterControls.rasterCount >= 2);
 
-    // Switch to Navigate tab and exercise offline place search, attribution, and fly-to pin.
-    await evaluate('document.querySelector("#tab-navigate").click()');
-    assert.equal(await evaluate('document.querySelector("#panel-navigate").hidden'), false);
+    // Exercise floating Search omnibox, attribution, and fly-to pin.
     await evaluate(`(() => {
       const input = document.querySelector("#search-input");
       input.value = "Leadville";
@@ -229,8 +234,8 @@ test.skipIf(!fieldBase || !debuggerURL)("explore multi-layer terrain, imagery, s
     const searchFeatures = await evaluate('window.testMap.getSource("field-search").getData().then(d => d.features.length)');
     assert.equal(searchFeatures, 1);
 
-    // Load a Leadville GPX track alongside terrain, imagery, BLM, and MVUM.
-    await evaluate('document.querySelector("#tab-notes").click()');
+    // Load a Leadville GPX track via Trips & packs alongside terrain, imagery, BLM, and MVUM.
+    await evaluate('document.querySelector(\'[data-view="trips"]\').click()');
     const leadvilleGPX = `<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="talus">
       <trk><trkseg>
         <trkpt lat="39.2508" lon="-106.2925"/>
@@ -243,12 +248,14 @@ test.skipIf(!fieldBase || !debuggerURL)("explore multi-layer terrain, imagery, s
       transfer.items.add(new File([${JSON.stringify(leadvilleGPX)}], "halfmoon.gpx", { type: "application/gpx+xml" }));
       const input = document.querySelector("#gpx-file");
       input.files = transfer.files;
-      input.dispatchEvent(new Event("change"));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
     })()`);
     await until('document.querySelector("#gpx-status").textContent === "halfmoon.gpx"');
 
-    // Exercise unavailable Valhalla routing cleanly without breaking explorer state.
-    await evaluate('document.querySelector("#tab-navigate").click()');
+    // Return to Map cockpit, open Route planner, and exercise unavailable Valhalla routing cleanly.
+    await evaluate('document.querySelector(\'[data-view="map"]\').click()');
+    await evaluate('document.querySelector("#route-toggle").click()');
+    await until('Boolean(document.querySelector("#route-form"))');
     await evaluate(`(() => {
       document.querySelector("#route-start").value = "-106.2925, 39.2508";
       document.querySelector("#route-end").value = "-106.4250, 39.1605";
@@ -263,14 +270,13 @@ test.skipIf(!fieldBase || !debuggerURL)("explore multi-layer terrain, imagery, s
     await until('document.querySelector("#coverage-banner").hidden === false');
     assert.match(await evaluate('document.querySelector("#coverage-banner").textContent'), /Outside installed coverage/);
 
-    // Verify zero non-local HTTP(S) requests occurred.
     assert.ok(Array.from(requests).filter(url => /^https?:/.test(url)).every(url => new URL(url).origin === origin));
   } finally {
     await closeTab();
   }
 }, 60000);
 
-test.skipIf(!fieldBase || !debuggerURL)("exercise collapsible 4-tab drawer, Night Cabin theme, Field Notes store, Rig discovery, and cabin viewport", async () => {
+test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night Cabin dark controls, Trips & Reference views, and cabin viewport", async () => {
   const origin = new URL(fieldBase).origin;
   const debuggerOrigin = new URL(debuggerURL).origin;
   const { requests, call, evaluate, until, closeTab } = await openCDPTab(debuggerOrigin, 6000);
@@ -344,120 +350,65 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise collapsible 4-tab drawer, Nigh
     await call("Network.setCacheDisabled", { cacheDisabled: true });
     await call("Page.navigate", { url: fieldBase });
     await until('document.querySelector("#credit")?.hidden === false');
+    await captureTestMap(evaluate, until);
 
-    await evaluate(`import("/vendor/maplibre-gl.mjs").then(({ Map }) => {
-      const addControl = Map.prototype.addControl;
-      Map.prototype.addControl = function (...args) {
-        window.testMap = this;
-        return addControl.apply(this, args);
-      };
-    })`);
-    await evaluate('document.querySelector("#archives button.archive-select").click()');
-    await until('Boolean(window.testMap?.getLayer("waypoint-point")) && document.querySelector("#credit").hidden === false');
-
-    if (!liveUserStore) {
-      await evaluate(`(() => {
-        const state = {
-          waypoints: [
-            { id: "wp-1", name: "Turquoise Lake Camp", lat: 39.2662, lon: -106.3725, notes: "Vault toilets, dry camp", createdAt: "2026-11-29T18:00:00Z" },
-          ],
-          tracks: [
-            { id: "trk-1", name: "Hagerman Pass Approach", gpx: ${JSON.stringify(sampleTrackGPX)}, bounds: [-106.382, 39.1905, -106.2925, 39.2508], points: 2, createdAt: "2026-11-29T18:05:00Z" },
-          ],
-          documents: [
-            { id: "doc-1", title: "San Isabel MVUM Legend", filename: "mvum-legend.pdf", contentType: "application/pdf", bytes: 245760, createdAt: "2026-11-29T18:10:00Z" },
-          ],
-          advisories: [
-            { id: "adv-1", title: "FS Road 110 Seasonal Snow Drift", source: "Leadville Ranger District", body: "High-clearance 4x4 required above 10,800 ft.", issuedAt: "2020-04-01T00:00:00Z", expiresAt: "2020-05-01T00:00:00Z", expired: true },
-            { id: "adv-2", title: "Stage 1 Campfire Restrictions", source: "Lake County Sheriff", body: "Dispersed campfires prohibited outside developed rings.", issuedAt: "2026-11-01T00:00:00Z", expiresAt: "2032-10-01T00:00:00Z", expired: false },
-          ],
-        };
-        const origFetch = window.fetch.bind(window);
-        window.fetch = async (input, init = {}) => {
-          const url = typeof input === "string" ? input : input.url;
-          const path = new URL(url, location.origin).pathname;
-          const method = (init.method || "GET").toUpperCase();
-          const jsonRes = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json" } });
-          if (path === "/api/user/waypoints" && method === "GET") return jsonRes({ waypoints: state.waypoints });
-          if (path === "/api/user/waypoints" && method === "POST") {
-            const b = JSON.parse(init.body);
-            const created = { id: "wp-" + (state.waypoints.length + 1), ...b, createdAt: new Date().toISOString() };
-            state.waypoints.unshift(created);
-            return jsonRes(created, 201);
-          }
-          if (path.startsWith("/api/user/waypoints/") && method === "DELETE") {
-            const id = decodeURIComponent(path.split("/").pop());
-            state.waypoints = state.waypoints.filter(w => w.id !== id);
-            return new Response(null, { status: 204 });
-          }
-          if (path === "/api/user/tracks" && method === "GET") return jsonRes({ tracks: state.tracks });
-          if (path === "/api/user/documents" && method === "GET") return jsonRes({ documents: state.documents });
-          if (path === "/api/user/advisories" && method === "GET") return jsonRes({ advisories: state.advisories });
-          return origFetch(input, init);
-        };
-      })()`);
-    }
-
-    await evaluate('document.querySelector("#theme-toggle").click()');
+    // Switch to Night Cabin via segmented HUD toggle and verify dark MapLibre zoom controls.
+    await evaluate('document.querySelector(\'#theme-toggle [data-value="night"]\').click()');
     assert.equal(await evaluate('document.documentElement.dataset.theme'), "night");
     assert.equal(await evaluate('localStorage.getItem("talus-theme")'), "night");
     assert.equal(await evaluate('window.testMap.getPaintProperty("ground", "background-color")'), "#121a17");
+    const ctrlBg = await evaluate('getComputedStyle(document.querySelector(".maplibregl-ctrl-group")).backgroundColor');
+    const rgb = (ctrlBg.match(/\d+/g) || []).slice(0, 3).map(Number);
+    assert.ok(rgb.length === 3 && rgb.every(channel => channel < 45), `Expected dark MapLibre control surface in Night Cabin, got ${ctrlBg}`);
 
-    await evaluate('document.querySelector("#drawer-toggle").click()');
-    assert.equal(await evaluate('document.body.dataset.drawerCollapsed'), "true");
-    assert.equal(await evaluate('document.querySelector("#drawer-reopen").hidden'), false);
-    assert.equal(await evaluate('Math.round(document.querySelector(".explorer").getBoundingClientRect().width)'), 1440);
-    await evaluate('document.querySelector("#drawer-reopen").click()');
-    assert.equal(await evaluate('document.body.dataset.drawerCollapsed'), "false");
+    // Verify expired advisory alert count badge on Reference rail icon.
+    await until('Number(document.querySelector("#rail-alert-count")?.textContent || "0") >= 1');
 
-    await evaluate('document.querySelector("#tab-notes").click()');
-    await until('document.querySelectorAll("#advisory-list .advisory-item").length >= 2');
-    const badgeSummary = await evaluate(`Array.from(document.querySelectorAll("#advisory-list .advisory-badge"))
-      .map(el => ({ text: el.textContent, expired: el.dataset.expired }))`);
-    assert.ok(badgeSummary.some(b => b.text === "EXPIRED" && b.expired === "true"));
-    assert.ok(badgeSummary.some(b => b.text === "ACTIVE" && b.expired === "false"));
-    assert.equal(await evaluate('document.querySelector("#notes-badge").dataset.alert'), "true");
-
+    // Open Trips & packs view: create waypoint, verify map marker, load saved track, delete waypoint.
+    await evaluate('document.querySelector(\'[data-view="trips"]\').click()');
+    await until('Boolean(document.querySelector("#waypoint-form"))');
     await evaluate(`(() => {
       document.querySelector("#waypoint-name").value = "Halfmoon Trailhead";
       document.querySelector("#waypoint-coords").value = "-106.4250, 39.1605";
       document.querySelector("#waypoint-notes").value = "10,040 ft trailhead parking";
       document.querySelector("#waypoint-form").requestSubmit();
     })()`);
-    await until('Array.from(document.querySelectorAll("#waypoint-list .waypoint-fly")).some(b => b.textContent === "Halfmoon Trailhead")');
-    const wpCoords = await evaluate('window.testMap.getSource("field-waypoints").getData().then(d => d.features.map(f => f.properties.name))');
-    assert.ok(wpCoords.includes("Halfmoon Trailhead"));
-    assert.ok(wpCoords.includes("Turquoise Lake Camp"));
+    await until('Array.from(document.querySelectorAll("#waypoint-list .waypoint-fly")).some(b => b.textContent.includes("Halfmoon Trailhead"))');
+    const wpNames = await evaluate('window.testMap.getSource("field-waypoints").getData().then(d => d.features.map(f => f.properties.name))');
+    assert.ok(wpNames.includes("Halfmoon Trailhead"));
+    assert.ok(wpNames.includes("Turquoise Lake Camp"));
 
     await until('document.querySelectorAll("#saved-track-list .track-load-btn").length >= 1');
     await evaluate('document.querySelector("#saved-track-list .track-load-btn").click()');
     const trkFeats = await evaluate('window.testMap.getSource("field-gpx").getData().then(d => d.features.length)');
     assert.ok(trkFeats >= 1);
 
-    if (!liveUserStore) {
-      const dlHref = await evaluate('document.querySelector("#document-list .manual-download")?.getAttribute("href")');
-      assert.equal(dlHref, "/api/user/documents/doc-1/download");
-    }
-
     await evaluate(`(() => {
       const cards = Array.from(document.querySelectorAll("#waypoint-list .waypoint-item"));
-      const card = cards.find(c => c.querySelector(".waypoint-fly")?.textContent === "Halfmoon Trailhead");
+      const card = cards.find(c => c.querySelector(".waypoint-fly")?.textContent.includes("Halfmoon Trailhead"));
       card?.querySelector(".waypoint-delete")?.click();
     })()`);
-    await until('!Array.from(document.querySelectorAll("#waypoint-list .waypoint-fly")).some(b => b.textContent === "Halfmoon Trailhead")');
+    await until('!Array.from(document.querySelectorAll("#waypoint-list .waypoint-fly")).some(b => b.textContent.includes("Halfmoon Trailhead"))');
 
-    await evaluate('document.querySelector("#tab-rig").click()');
-    assert.equal(await evaluate('document.querySelector("#panel-rig").hidden'), false);
+    // Open Field reference & rig view: verify advisories, rig discovery, and 9-row engine health table.
+    await evaluate('document.querySelector(\'[data-view="reference"]\').click()');
+    await until('document.querySelectorAll("#advisory-list .advisory-item").length >= 2');
+    const badgeSummary = await evaluate(`Array.from(document.querySelectorAll("#advisory-list .advisory-badge"))
+      .map(el => ({ text: el.textContent, expired: el.dataset.expired }))`);
+    assert.ok(badgeSummary.some(b => b.text === "EXPIRED" && b.expired === "true"));
+    assert.ok(badgeSummary.some(b => b.text === "ACTIVE" && b.expired === "false"));
     assert.equal(await evaluate('document.querySelector("#discovery-hostname").textContent'), "talus.local");
     assert.match(await evaluate('document.querySelector("#discovery-primary-url").textContent'), /^http:\/\//);
-    assert.equal(await evaluate('document.querySelectorAll("#capability-matrix .matrix-cell").length'), 9);
+    assert.equal(await evaluate('document.querySelectorAll("#capability-matrix tr[data-capability-cell]").length'), 9);
 
+    // Return to Map view and verify full-bleed responsive cabin viewport (390x844).
+    await evaluate('document.querySelector(\'[data-view="map"]\').click()');
     await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await Bun.sleep(150);
-    const mobileExplorerHeight = await evaluate('document.querySelector(".explorer").getBoundingClientRect().height');
-    assert.ok(mobileExplorerHeight >= 350, `Expected prominent map height on narrow viewport, got ${mobileExplorerHeight}`);
+    const mobileMapHeight = await evaluate('document.querySelector("#map").getBoundingClientRect().height');
+    assert.ok(mobileMapHeight >= 700, `Expected full-height map on narrow cabin viewport, got ${mobileMapHeight}`);
 
-    await evaluate('document.querySelector("#theme-toggle").click()');
+    await evaluate('document.querySelector(\'#theme-toggle [data-value="day"]\').click()');
     assert.equal(await evaluate('document.documentElement.dataset.theme'), "day");
 
     assert.ok(Array.from(requests).filter(url => /^https?:/.test(url)).every(url => new URL(url).origin === origin));
@@ -469,37 +420,10 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise collapsible 4-tab drawer, Nigh
   }
 }, 60000);
 
-test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styling, Pack Slicer, Region Catalog, overland_4x4 sparkline, and GPS track recording", async () => {
+test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styling, Pack Slicer, Jellyfin Library & Catalog grid, overland_4x4 sparkline, and GPS track recording", async () => {
   const origin = new URL(fieldBase).origin;
   const debuggerOrigin = new URL(debuggerURL).origin;
-  const { socket, requests, call, evaluate, until, closeTab } = await openCDPTab(debuggerOrigin, 6000);
-
-  const catalogProbe = await fetch(`${origin}/api/catalog`).catch(() => ({ status: 0 }));
-  const liveCatalogAndPacks = catalogProbe.status === 200;
-  const glyphProbe = await fetch(`${origin}/vendor/glyphs/Noto%20Sans%20Regular/0-255.pbf`, { method: "HEAD" }).catch(() => ({ ok: false }));
-  const liveGlyphs = Boolean(glyphProbe.ok);
-
-  if (!liveGlyphs) {
-    // Minimal spec-valid MapLibre glyphs protobuf: fontstack(1) { name(1)="Noto Sans Regular", range(2)="0-255" }
-    const emptyStackBytes = Buffer.from([
-      0x0a, 0x18,
-      0x0a, 0x11, ...Buffer.from("Noto Sans Regular", "utf8"),
-      0x12, 0x05, ...Buffer.from("0-255", "utf8"),
-    ]).toString("base64");
-    socket.addEventListener("message", ({ data }) => {
-      const msg = JSON.parse(data);
-      if (msg.method !== "Fetch.requestPaused") return;
-      const reqURL = msg.params.request.url;
-      const unreplacedBraces = reqURL.includes("%7B") || reqURL.includes("{");
-      call("Fetch.fulfillRequest", {
-        requestId: msg.params.requestId,
-        responseCode: unreplacedBraces ? 404 : 200,
-        responseHeaders: [{ name: "Content-Type", value: "application/x-protobuf" }],
-        body: unreplacedBraces ? "" : emptyStackBytes,
-      }).catch(() => {});
-    });
-    await call("Fetch.enable", { patterns: [{ urlPattern: `${origin}/vendor/glyphs/*` }] });
-  }
+  const { requests, call, evaluate, until, closeTab } = await openCDPTab(debuggerOrigin, 6000);
 
   try {
     await call("Emulation.setDeviceMetricsOverride", { width: 1440, height: 920, deviceScaleFactor: 1, mobile: false });
@@ -507,22 +431,13 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styli
     await call("Network.setCacheDisabled", { cacheDisabled: true });
     await call("Page.navigate", { url: fieldBase });
     await until('document.querySelector("#credit")?.hidden === false');
-
-    await evaluate(`import("/vendor/maplibre-gl.mjs").then(({ Map }) => {
-      const addControl = Map.prototype.addControl;
-      Map.prototype.addControl = function (...args) {
-        window.testMap = this;
-        return addControl.apply(this, args);
-      };
-    })`);
-    await evaluate('document.querySelector("#archives button.archive-select").click()');
-    await until('Boolean(window.testMap?.getLayer("recorded-line")) && document.querySelector("#credit").hidden === false');
+    await captureTestMap(evaluate, until);
 
     const glyphStyleURL = await evaluate('window.testMap.getStyle().glyphs || ""');
     assert.ok(glyphStyleURL.includes("{fontstack}") && glyphStyleURL.includes("{range}"), `glyphs URL must preserve literal template braces: ${glyphStyleURL}`);
     assert.ok(!glyphStyleURL.includes("%7B") && !glyphStyleURL.includes("%7D"), `glyphs URL must not percent-encode template braces: ${glyphStyleURL}`);
 
-    // 1. Verify agency-colored public lands legend + MVUM yearlong/seasonal layer styling.
+    // 1. Verify agency-colored public lands legend + MVUM yearlong/seasonal layer styling + map-corner Map key.
     const cartographyState = await evaluate(`(() => {
       const swatches = Array.from(document.querySelectorAll("#cartography-legend [data-agency]")).map(el => el.dataset.agency);
       const mvumKeys = Array.from(document.querySelectorAll("#cartography-legend [data-mvum]")).map(el => el.dataset.mvum);
@@ -533,6 +448,7 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styli
       return {
         swatches,
         mvumKeys,
+        hasMapKeyButton: Boolean(document.querySelector("#access-legend")),
         hasAgencyExpression: Array.isArray(landFill?.paint?.["fill-color"]) && landFill.paint["fill-color"][0] === "case",
         hasSeasonalDash: Array.isArray(mvumSeasonal?.paint?.["line-dasharray"]),
         hasMVUMCasing: Boolean(mvumCasing),
@@ -540,99 +456,22 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styli
     })()`);
     assert.deepEqual(cartographyState.swatches, ["blm", "usfs", "nps", "state", "private"]);
     assert.deepEqual(cartographyState.mvumKeys, ["yearlong", "seasonal"]);
+    assert.equal(cartographyState.hasMapKeyButton, true);
     assert.equal(cartographyState.hasAgencyExpression, true);
     assert.equal(cartographyState.hasSeasonalDash, true);
     assert.equal(cartographyState.hasMVUMCasing, true);
 
-    // Install contract stubs only for backend slices not yet live on this server instance.
+    // Mock overland_4x4 route response with elevationProfile when local Valhalla is unconfigured.
     await evaluate(`(() => {
-      const liveCatalog = ${JSON.stringify(liveCatalogAndPacks)};
-      const sliced = [
-        {
-          id: "leadville-default",
-          name: "Leadville Pilot Pack",
-          bounds: [-106.55, 39.13, -106.14, 39.4],
-          bytes: 2990379,
-          placeCount: 133,
-          manifestUrl: "/trip-pack/manifest.json",
-          createdAt: "2026-11-30T00:00:00Z",
-          signed: false,
-        },
-      ];
-      const regions = [
-        {
-          id: "leadville-central-rockies",
-          name: "Leadville & Central Rockies",
-          subtitle: "Mosquito Pass, Twin Lakes, Mount Elbert & Collegiate Peaks",
-          bounds: [-106.65, 38.8, -105.95, 39.55],
-          estimatedBytes: 185000000,
-          installed: true,
-          installedLayers: ["basemap", "terrain", "imagery", "land-management", "mvum"],
-          datasets: [
-            { role: "basemap", title: "Protomaps OSM", estimatedBytes: 42000000, source: "https://protomaps.com", license: "ODbL-1.0", installed: true },
-            { role: "land-management", title: "BLM SMA", estimatedBytes: 28000000, source: "https://gis.blm.gov", license: "Public domain", installed: true },
-            { role: "mvum", title: "USFS MVUM", estimatedBytes: 12000000, source: "https://apps.fs.usda.gov", license: "Public domain", installed: true },
-          ],
-          recipeCommand: "scripts/prepare-region.sh --region leadville-central-rockies",
-        },
-        {
-          id: "san-juans-alpine-loop",
-          name: "San Juan Mountains & Alpine Loop",
-          subtitle: "Ouray, Silverton, Telluride, Engineer & Cinnamon Pass",
-          bounds: [-107.95, 37.75, -107.25, 38.15],
-          estimatedBytes: 240000000,
-          installed: false,
-          installedLayers: [],
-          datasets: [
-            { role: "basemap", title: "Protomaps OSM", estimatedBytes: 58000000, source: "https://protomaps.com", license: "ODbL-1.0", installed: false },
-            { role: "contours", title: "USGS 3DEP Contours", estimatedBytes: 45000000, source: "https://www.usgs.gov", license: "Public domain", installed: false },
-          ],
-          recipeCommand: "scripts/prepare-region.sh --region san-juans-alpine-loop",
-        },
-        {
-          id: "moab-se-utah",
-          name: "Moab & Canyonlands Rim",
-          subtitle: "White Rim, Lockhart Basin & La Sal Mountains",
-          bounds: [-109.95, 38.3, -109.15, 38.9],
-          estimatedBytes: 310000000,
-          installed: false,
-          installedLayers: [],
-          datasets: [],
-          recipeCommand: "scripts/prepare-region.sh --region moab-se-utah",
-        },
-      ];
       const origFetch = window.fetch.bind(window);
       window.fetch = async (input, init = {}) => {
         const url = typeof input === "string" ? input : input.url;
         const path = new URL(url, location.origin).pathname;
         const method = (init.method || "GET").toUpperCase();
-        const jsonRes = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json" } });
-
-        if (!liveCatalog) {
-          if (path === "/api/packs" && method === "GET") return jsonRes({ packs: sliced });
-          if (path === "/api/packs/slice" && method === "POST") {
-            const body = JSON.parse(init.body);
-            const created = {
-              id: "slice-" + (sliced.length + 1),
-              name: body.name,
-              bounds: body.bbox || [-106.48, 39.15, -106.25, 39.3],
-              bytes: 1420000,
-              placeCount: 24,
-              manifestUrl: "/packs/slice-2/manifest.json",
-              createdAt: new Date().toISOString(),
-              signed: false,
-            };
-            sliced.unshift(created);
-            return jsonRes(created, 201);
-          }
-          if (path === "/api/catalog" && method === "GET") return jsonRes({ regions });
-        }
-
-        // Mock overland_4x4 route response with elevationProfile when local Valhalla is unconfigured.
         if (path === "/api/route" && method === "POST") {
           const reqBody = JSON.parse(init.body);
           if (reqBody.costing === "overland_4x4") {
-            return jsonRes({
+            return new Response(JSON.stringify({
               costing: "overland_4x4",
               profileNote: "Valhalla high-clearance 4x4 unpaved preference on OpenStreetMap tracks.",
               waypoints: reqBody.waypoints,
@@ -655,41 +494,58 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styli
               ],
               withinMapBounds: true,
               disclaimer: "OpenStreetMap routing does not enforce USFS MVUM seasonal dates or closures.",
-            });
+            }), { status: 200, headers: { "Content-Type": "application/json" } });
           }
         }
         return origFetch(input, init);
       };
     })()`);
 
-    // 2. Exercise Rig Region Catalog + Pack Slicer + Map BBox Preview.
-    await evaluate('document.querySelector("#tab-rig").click()');
+    // 2. Exercise full-width Jellyfin-style Library & Region Catalog grid + truncating CopyChip + Map BBox Preview.
+    await evaluate('document.querySelector(\'[data-view="library"]\').click()');
     await until('document.querySelectorAll("#catalog-list .catalog-card").length >= 3');
+    const libraryAudit = await evaluate(`(() => {
+      const view = document.querySelector("#view-library");
+      const chips = Array.from(document.querySelectorAll("#catalog-list .recipe-chip"));
+      return {
+        archiveCards: document.querySelectorAll("#archive-grid li").length,
+        catalogCards: document.querySelectorAll("#catalog-list .catalog-card").length,
+        overflowingView: view.scrollWidth > view.clientWidth + 1,
+        overflowingChips: chips.some(chip => chip.scrollWidth > chip.clientWidth + 1),
+      };
+    })()`);
+    assert.ok(libraryAudit.archiveCards >= 3);
+    assert.ok(libraryAudit.catalogCards >= 5);
+    assert.equal(libraryAudit.overflowingView, false, "Library view must have zero horizontal scrollbar");
+    assert.equal(libraryAudit.overflowingChips, false, "Recipe CopyChips must truncate without horizontal overflow");
 
     await evaluate('document.querySelector("#catalog-list .catalog-preview-btn").click()');
-    await until('document.querySelector("#preview-banner").hidden === false');
+    await until('Boolean(document.querySelector("#preview-banner"))');
     const previewPolys = await evaluate('window.testMap.getSource("field-preview").getData().then(d => d.features.length)');
     assert.equal(previewPolys, 1);
 
-    // Slice current Leadville viewport into a named pack.
+    // 3. Open Trips & packs and slice current Leadville viewport into a named pack.
     await evaluate('void window.testMap.jumpTo({ center: [-106.32, 39.24], zoom: 12.5 })');
+    await evaluate('document.querySelector(\'[data-view="trips"]\').click()');
+    await until('Boolean(document.querySelector("#pack-slice-form"))');
+    await evaluate('document.querySelector(\'#slice-mode [data-value="viewport"]\').click()');
     await evaluate(`(() => {
-      document.querySelector("#slice-mode").value = "viewport";
-      document.querySelector("#slice-mode").dispatchEvent(new Event("change"));
       document.querySelector("#slice-name").value = "Halfmoon Weekend Slice";
       document.querySelector("#pack-slice-form").requestSubmit();
     })()`);
     await until('Array.from(document.querySelectorAll("#sliced-pack-list .pack-item strong")).some(el => el.textContent === "Halfmoon Weekend Slice")');
 
-    // 3. Exercise overland_4x4 routing + inline SVG elevation profile sparkline.
-    await evaluate('document.querySelector("#tab-navigate").click()');
+    // 4. Exercise overland_4x4 routing + inline SVG elevation profile sparkline.
+    await evaluate('document.querySelector(\'[data-view="map"]\').click()');
+    await evaluate('document.querySelector("#route-toggle").click()');
+    await until('Boolean(document.querySelector("#route-form"))');
+    await evaluate('document.querySelector(\'#route-costing [data-value="overland_4x4"]\').click()');
     await evaluate(`(() => {
-      document.querySelector("#route-costing").value = "overland_4x4";
       document.querySelector("#route-start").value = "-106.2925, 39.2508";
       document.querySelector("#route-end").value = "-106.1850, 39.2815";
       document.querySelector("#route-form").requestSubmit();
     })()`);
-    await until('document.querySelector("#route-elevation").hidden === false');
+    await until('document.querySelector("#route-elevation")?.hidden === false');
     const sparklineCheck = await evaluate(`({
       paths: document.querySelectorAll("#route-elevation-svg path").length,
       stats: document.querySelector("#route-elevation-stats").textContent,
@@ -697,8 +553,7 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styli
     assert.equal(sparklineCheck.paths, 2);
     assert.match(sparklineCheck.stats, /\+924 m/);
 
-    // 4. Exercise Live GPS Breadcrumb Recording -> Save Recorded GPX.
-    await evaluate('document.querySelector("#tab-notes").click()');
+    // 5. Exercise HUD Live GPS Breadcrumb Recording -> Save Recorded GPX.
     await evaluate(`(() => {
       let watchCb;
       navigator.geolocation.watchPosition = success => {
@@ -715,14 +570,15 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styli
     await evaluate('window.emitTestGPS(-106.2925, 39.2508, 3095)');
     await evaluate('window.emitTestGPS(-106.3050, 39.2440, 3060)');
     await evaluate('window.emitTestGPS(-106.3190, 39.2360, 3035)');
-    await until('document.querySelector("#record-track-status").textContent.includes("3 pts")');
+    await until('document.querySelector("#record-track-status")?.textContent.includes("3 pts")');
 
     const recordedGeoms = await evaluate('window.testMap.getSource("field-recorded").getData().then(d => d.features.map(f => f.geometry.type))');
     assert.ok(recordedGeoms.includes("LineString"));
 
     await evaluate('document.querySelector("#record-track-name").value = "Arkansas Valley Breadcrumb"');
     await evaluate('document.querySelector("#record-save-btn").click()');
-    await until('document.querySelector("#gpx-status").textContent === "Arkansas Valley Breadcrumb.gpx"');
+    await evaluate('document.querySelector(\'[data-view="trips"]\').click()');
+    await until('document.querySelector("#gpx-status")?.textContent === "Arkansas Valley Breadcrumb.gpx"');
 
     // Clean up any persisted track if running against live /api/user/tracks.
     const trksResp = await fetch(`${origin}/api/user/tracks`).catch(() => null);

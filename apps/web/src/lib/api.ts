@@ -1,0 +1,266 @@
+// Typed client for the Talus Huma API. Shapes mirror the Go response structs.
+export type Bounds = [number, number, number, number];
+export type LngLat = [number, number];
+
+export type LayerRole = "basemap" | "terrain" | "imagery" | "contours" | "land-management" | "mvum" | "overlay" | "";
+
+export interface LibraryEntry {
+  id: string;
+  format?: "geojson";
+  tileType?: string;
+  role?: LayerRole;
+  vintage?: string;
+  accessNote?: string;
+  minZoom?: number;
+  maxZoom?: number;
+  title: string;
+  source: string;
+  attribution: string;
+  license: string;
+  bytes: number;
+  sha256: string;
+  bounds: Bounds;
+}
+
+export interface Library {
+  entries: LibraryEntry[];
+  unavailable: string[];
+  services: Record<string, string> | null;
+}
+
+export type CapabilityState = "ready" | "degraded" | "unavailable" | "unconfigured";
+
+export interface Capability {
+  state: CapabilityState;
+  configured: boolean;
+  available: boolean;
+  count?: number;
+  detail?: string;
+  url?: string;
+  disclaimer?: string;
+  attribution?: string;
+  license?: string;
+}
+
+export interface Capabilities {
+  basemap: Capability;
+  terrain: Capability;
+  imagery: Capability;
+  overlays: Capability;
+  search: Capability;
+  routing: Capability;
+  martin: Capability;
+  kiwix: Capability;
+  tripPack: Capability;
+}
+
+export interface SearchMatch {
+  name: string;
+  category: string;
+  longitude: number;
+  latitude: number;
+  inBounds: boolean;
+}
+
+export interface SearchResponse {
+  query: string;
+  results: SearchMatch[];
+  count: number;
+  attribution: string;
+  license: string;
+  source: string;
+}
+
+export type Costing = "auto" | "overland_4x4" | "truck" | "bicycle" | "pedestrian";
+
+export interface ElevationPoint {
+  distanceKm: number;
+  elevationM: number;
+}
+
+export interface RouteResponse {
+  costing: Costing;
+  profileNote: string;
+  geometry: { type: "LineString"; coordinates: LngLat[] };
+  bounds: Bounds;
+  distanceKm: number;
+  durationSeconds: number;
+  maneuvers: { instruction: string; distanceKm: number; durationSeconds: number }[] | null;
+  elevationProfile?: ElevationPoint[];
+  withinMapBounds: boolean;
+  coverageWarning?: string;
+  disclaimer: string;
+}
+
+export interface Waypoint {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  notes: string;
+  createdAt: string;
+}
+
+export interface Track {
+  id: string;
+  name: string;
+  gpx: string;
+  bounds: Bounds;
+  points: number;
+  createdAt: string;
+}
+
+export interface UserDocument {
+  id: string;
+  title: string;
+  filename: string;
+  contentType: string;
+  bytes: number;
+  createdAt: string;
+}
+
+export interface Advisory {
+  id: string;
+  title: string;
+  source: string;
+  body: string;
+  issuedAt: string;
+  expiresAt: string;
+  expired: boolean;
+}
+
+export interface Pack {
+  id: string;
+  name: string;
+  bounds: Bounds;
+  bytes: number;
+  placeCount: number;
+  manifestUrl: string;
+  createdAt: string;
+  signed: boolean;
+}
+
+export interface CatalogDataset {
+  role: string;
+  title: string;
+  estimatedBytes: number;
+  source: string;
+  license: string;
+  installed: boolean;
+}
+
+export interface CatalogRegion {
+  id: string;
+  name: string;
+  subtitle: string;
+  bounds: Bounds;
+  estimatedBytes: number;
+  installed: boolean;
+  installedLayers: string[] | null;
+  datasets: CatalogDataset[] | null;
+  recipeCommand: string;
+}
+
+export interface CollectionSummary {
+  key: string;
+  id: string;
+  version: string;
+  title: string;
+  state: string;
+  vintage: string;
+  bounds: Bounds;
+  totalBytes: number;
+  installedBytes: number;
+  usableLayers: string[] | null;
+  missingDependencies: { name: string; reason: string }[] | null;
+}
+
+export interface Discovery {
+  hostname: string;
+  mdnsEnabled: boolean;
+  mdnsStatus: "disabled" | "advertising" | "degraded";
+  mdnsNote?: string;
+  listenAddress: string;
+  loopbackOnly: boolean;
+  lanUrls: string[] | null;
+  manualConnection: {
+    primaryUrl: string;
+    packManifestUrl?: string;
+    openApiUrl: string;
+    hotspotFallbackHint: string;
+  };
+}
+
+export class APIError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+// Huma reports failures as RFC 9457 problem details.
+async function problem(response: Response, fallback: string): Promise<APIError> {
+  try {
+    const body = (await response.json()) as { detail?: string; title?: string };
+    return new APIError(body.detail || body.title || fallback, response.status);
+  } catch {
+    return new APIError(fallback, response.status);
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}, fallback = "Request failed"): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: init.body ? { "Content-Type": "application/json", ...init.headers } : init.headers,
+  });
+  if (!response.ok) throw await problem(response, fallback);
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
+// Optional endpoints degrade to null so absent engines never break the explorer.
+async function optional<T>(path: string): Promise<T | null> {
+  try {
+    return await request<T>(path);
+  } catch {
+    return null;
+  }
+}
+
+const json = (body: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(body) });
+
+export const api = {
+  library: () => request<Library>("/api/library", {}, "Library unavailable"),
+  capabilities: () => optional<Capabilities>("/api/capabilities"),
+  discovery: () => optional<Discovery>("/api/discovery"),
+  collections: () => optional<{ active?: CollectionSummary; collections: CollectionSummary[] | null }>("/api/collections"),
+  catalog: () => optional<{ regions: CatalogRegion[] | null }>("/api/catalog"),
+  packs: () => optional<{ packs: Pack[] | null }>("/api/packs"),
+  documents: () => optional<{ documents: UserDocument[] | null }>("/api/user/documents"),
+  advisories: () => optional<{ advisories: Advisory[] | null }>("/api/user/advisories"),
+  waypoints: () => optional<{ waypoints: Waypoint[] | null }>("/api/user/waypoints"),
+  tracks: () => optional<{ tracks: Track[] | null }>("/api/user/tracks"),
+  search: (params: URLSearchParams) =>
+    request<SearchResponse>(`/api/search?${params}`, {}, "Place search is unavailable."),
+  route: (body: { costing: Costing; waypoints: { longitude: number; latitude: number; name: string }[] }) =>
+    request<RouteResponse>("/api/route", json(body), "Local routing is unavailable."),
+  slicePack: (body: { name: string; archiveId?: string; bbox?: Bounds; gpx?: string; bufferKm?: number }) =>
+    request<Pack>("/api/packs/slice", json(body), "Pack slicer is unavailable on this rig."),
+  createWaypoint: (body: { name: string; lat: number; lon: number; notes: string }) =>
+    request<Waypoint>("/api/user/waypoints", json(body), "Could not save waypoint."),
+  deleteWaypoint: (id: string) =>
+    request<void>(`/api/user/waypoints/${encodeURIComponent(id)}`, { method: "DELETE" }, "Could not delete waypoint."),
+  createTrack: (body: { name: string; gpx: string }) =>
+    request<Track>("/api/user/tracks", json(body), "Rig track store is unavailable."),
+  deleteTrack: (id: string) =>
+    request<void>(`/api/user/tracks/${encodeURIComponent(id)}`, { method: "DELETE" }, "Could not delete track."),
+};
+
+export function documentURL(doc: UserDocument): string {
+  return `/api/user/documents/${encodeURIComponent(doc.id)}/download`;
+}
+
+export function isAdvisoryExpired(advisory: Pick<Advisory, "expired" | "expiresAt">, now = Date.now()): boolean {
+  if (advisory.expired) return true;
+  const expires = Date.parse(advisory.expiresAt);
+  return Number.isFinite(expires) && expires < now;
+}

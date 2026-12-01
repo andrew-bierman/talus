@@ -8,7 +8,8 @@ Bundled Browser & Go Runtime Components
 ================================================================================
 
 When built with `bun run build`, the `talus` binary embeds browser assets
-prepared from `packages/web-assets`:
+prepared from `packages/web-assets` and the compiled `@talus/web` (`apps/web`)
+client:
 
 - MapLibre GL JS (BSD-3-Clause) — Copyright (c) 2023 MapLibre contributors,
   with portions from Mapbox GL JS v1.13 (BSD-3-Clause), glfx.js (MIT), and
@@ -18,6 +19,9 @@ prepared from `packages/web-assets`:
 - Google Noto Sans SDF Font Glyphs (SIL Open Font License 1.1) — Copyright 2022
   The Noto Project Authors (prepared offline via @fontsource/noto-sans and
   opentype.js MIT). Full text: licenses/Noto-Sans-OFL-1.1.txt
+- React & React DOM (MIT) — Copyright (c) Meta Platforms, Inc. and affiliates.
+- Lucide Icons (`lucide-react`, ISC) — Copyright (c) Lucide Contributors.
+- Tailwind CSS v4 (MIT) — Copyright (c) Tailwind Labs, Inc.
 
 Direct Go module dependencies (declared in go.mod):
 - github.com/danielgtaylor/huma/v2 (MIT)
