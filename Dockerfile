@@ -2,10 +2,12 @@ FROM oven/bun:1.4.5-alpine AS assets
 WORKDIR /src
 COPY package.json bun.lock bunfig.toml turbo.json ./
 COPY packages/web-assets/package.json packages/web-assets/package.json
+COPY apps/web/package.json apps/web/package.json
 RUN bun install --frozen-lockfile --ignore-scripts
 COPY ui ui
 COPY packages/web-assets/assets.mjs packages/web-assets/assets.mjs
-RUN bun run assets
+COPY apps/web apps/web
+RUN bun run assets && bun run --cwd apps/web build
 
 FROM golang:1.27.4-alpine AS build
 WORKDIR /src
