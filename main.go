@@ -45,7 +45,11 @@ type entry struct {
 //go:embed ui
 var bundledUI embed.FS
 
-var digest = regexp.MustCompile("^[0-9a-f]{64}$")
+var (
+	digest            = regexp.MustCompile("^[0-9a-f]{64}$")
+	glyphStackPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9 ,._-]{0,127}$")
+	glyphRangePattern = regexp.MustCompile("^[0-9]+-[0-9]+\\.pbf$")
+)
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -458,6 +462,9 @@ func handlerWithOptions(root, web string, services map[string]string, opts serve
 			http.ServeFileFS(w, r, assets, path)
 		})
 	}
+	mux.HandleFunc("GET /vendor/glyphs/{fontstack}/{range}", func(w http.ResponseWriter, r *http.Request) {
+		serveVendorGlyph(w, r, assets)
+	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, assets, "index.html")
 	})
@@ -473,4 +480,42 @@ func handlerWithOptions(root, web string, services map[string]string, opts serve
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'")
 		router.ServeHTTP(w, r)
 	})
+}
+
+func serveVendorGlyph(w http.ResponseWriter, r *http.Request, assets fs.FS) {
+	rawStack := strings.TrimSpace(r.PathValue("fontstack"))
+	if unescaped, err := url.PathUnescape(rawStack); err == nil {
+		rawStack = strings.TrimSpace(unescaped)
+	}
+	rawRange := strings.TrimSpace(r.PathValue("range"))
+	if !strings.HasSuffix(strings.ToLower(rawRange), ".pbf") {
+		rawRange += ".pbf"
+	}
+	if !glyphStackPattern.MatchString(rawStack) || strings.Contains(rawStack, "..") || !glyphRangePattern.MatchString(rawRange) {
+		http.NotFound(w, r)
+		return
+	}
+
+	candidates := []string{rawStack}
+	if strings.Contains(rawStack, ",") {
+		for _, part := range strings.Split(rawStack, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed != "" && glyphStackPattern.MatchString(trimmed) && !strings.Contains(trimmed, "..") {
+				candidates = append(candidates, trimmed)
+			}
+		}
+	}
+
+	for _, stack := range candidates {
+		assetPath := "vendor/glyphs/" + stack + "/" + rawRange
+		data, err := fs.ReadFile(assets, assetPath)
+		if err != nil {
+			continue
+		}
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		http.ServeContent(w, r, rawRange, time.Time{}, strings.NewReader(string(data)))
+		return
+	}
+	http.NotFound(w, r)
 }

@@ -114,9 +114,9 @@ func inspectCapabilities(ctx context.Context, root string, services map[string]s
 		var basemaps, terrains, imageries, overlays []entry
 		for _, item := range inv.Entries {
 			switch {
-			case item.Format == "geojson":
+			case item.Format == "geojson" || item.Role == "land-management" || item.Role == "mvum" || item.Role == "overlay":
 				overlays = append(overlays, item)
-			case item.Role == "terrain":
+			case item.Role == "terrain" || item.Role == "contours":
 				terrains = append(terrains, item)
 			case item.Role == "imagery":
 				imageries = append(imageries, item)
@@ -340,7 +340,7 @@ func probeRoutingCapability(ctx context.Context, rawURL string, client *http.Cli
 		Configured: true,
 		Available:  true,
 		URL:        rawURL,
-		Profiles:   []string{"auto", "truck", "bicycle", "pedestrian"},
+		Profiles:   []string{"auto", "overland_4x4", "truck", "bicycle", "pedestrian"},
 		Detail:     "Local Valhalla routing ready",
 		Disclaimer: routingMVUMDisclaimer,
 	}
