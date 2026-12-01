@@ -225,17 +225,23 @@ print(f"Validated {count} JSONL issue records in .beads/issues.jsonl.")
 PY
 }
 
-gate_bun_workspace() {
-  bun install --frozen-lockfile --ignore-scripts
-  bun run build
-  bun run test:dev
-}
-
-gate_go_suite() {
-  if [ ! -f "$REPO_ROOT/ui/vendor/maplibre-gl.mjs" ]; then
+ensure_web_assets() {
+  if [ ! -f "$REPO_ROOT/ui/vendor/maplibre-gl.mjs" ] || [ ! -f "$REPO_ROOT/ui/vendor/glyphs/Noto Sans Regular/0-255.pbf" ]; then
     bun install --frozen-lockfile --ignore-scripts
     bun run assets
   fi
+}
+
+gate_bun_workspace() {
+  bun install --frozen-lockfile --ignore-scripts
+  bun run build
+  bun test packages/web-assets/glyphs.test.mjs
+  bun run test:dev
+  bash scripts/prepare-region.sh --self-test
+}
+
+gate_go_suite() {
+  ensure_web_assets
   go vet ./...
   go test -race ./...
 }
@@ -264,10 +270,7 @@ gate_docker_compose() {
 }
 
 gate_ios_contracts() {
-  if [ ! -f "$REPO_ROOT/ui/vendor/maplibre-gl.mjs" ]; then
-    bun install --frozen-lockfile --ignore-scripts
-    bun run assets
-  fi
+  ensure_web_assets
   local pack_args=()
   local pilot_pack=""
   if [ "${TALUS_CHECK_SYNTHETIC:-0}" != "1" ] && pilot_pack="$(find_shared_path "reference-data/pilot/leadville-trip")" && [ -f "$pilot_pack/manifest.json" ]; then
@@ -339,6 +342,7 @@ gate_browser_headless() {
     skip_with "Headless Chromium/Chrome binary not installed"
   fi
 
+  ensure_web_assets
   local talus_bin="$WORK_TMP/talus-browser-bin"
   CGO_ENABLED=0 go build -trimpath -o "$talus_bin" .
 
@@ -496,11 +500,11 @@ for s in socks:
 PY
 )
 
-  "$talus_bin" serve -library "$florence_lib" -listen "127.0.0.1:$PORT_FLORENCE" >/dev/null 2>&1 &
+  "$talus_bin" serve -library "$florence_lib" -state "$WORK_TMP/florence-state" -listen "127.0.0.1:$PORT_FLORENCE" >/dev/null 2>&1 &
   local pid_florence=$!
   BG_PIDS+=("$pid_florence")
 
-  "$talus_bin" serve -library "$field_lib" -pack "$field_pack" -listen "127.0.0.1:$PORT_FIELD" >/dev/null 2>&1 &
+  "$talus_bin" serve -library "$field_lib" -state "$WORK_TMP/field-state" -pack "$field_pack" -listen "127.0.0.1:$PORT_FIELD" >/dev/null 2>&1 &
   local pid_field=$!
   BG_PIDS+=("$pid_field")
 
