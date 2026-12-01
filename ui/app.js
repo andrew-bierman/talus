@@ -264,6 +264,12 @@ async function detectOfflineGlyphs() {
   return glyphConfig;
 }
 
+function glyphTemplateURL() {
+  return `${location.origin}/vendor/glyphs/{fontstack}/{range}.pbf`;
+}
+
+window.recheckGlyphs = detectOfflineGlyphs;
+
 /* Theme & Drawer Controls */
 function readStoredTheme() {
   try {
@@ -1766,7 +1772,7 @@ function mountMap(sources, underlayLayers, overlayVectorLayers, symbolLayers = [
 
   const styleObj = {
     version: 8,
-    ...(glyphConfig.available ? { glyphs: new URL("/vendor/glyphs/{fontstack}/{range}.pbf", location.href).href } : {}),
+    ...(glyphConfig.available ? { glyphs: glyphTemplateURL() } : {}),
     sources: { ...sources, ...rasters.sources, ...overlay.sources, ...fieldSources },
     layers: [
       { id: "ground", type: "background", paint: { "background-color": palette.ground } },

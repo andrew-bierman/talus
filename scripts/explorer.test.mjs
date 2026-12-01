@@ -63,7 +63,7 @@ async function openCDPTab(debuggerOrigin, timeoutMs = 6000) {
     await fetch(`${debuggerOrigin}/json/close/${tab.id}`);
   }
 
-  return { tab, requests, call, evaluate, until, closeTab };
+  return { tab, socket, requests, call, evaluate, until, closeTab };
 }
 
 test.skipIf(!base || !debuggerURL)("explore an archive with GPX and location", async () => {
@@ -472,10 +472,34 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise collapsible 4-tab drawer, Nigh
 test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styling, Pack Slicer, Region Catalog, overland_4x4 sparkline, and GPS track recording", async () => {
   const origin = new URL(fieldBase).origin;
   const debuggerOrigin = new URL(debuggerURL).origin;
-  const { requests, call, evaluate, until, closeTab } = await openCDPTab(debuggerOrigin, 6000);
+  const { socket, requests, call, evaluate, until, closeTab } = await openCDPTab(debuggerOrigin, 6000);
 
   const catalogProbe = await fetch(`${origin}/api/catalog`).catch(() => ({ status: 0 }));
   const liveCatalogAndPacks = catalogProbe.status === 200;
+  const glyphProbe = await fetch(`${origin}/vendor/glyphs/Noto%20Sans%20Regular/0-255.pbf`, { method: "HEAD" }).catch(() => ({ ok: false }));
+  const liveGlyphs = Boolean(glyphProbe.ok);
+
+  if (!liveGlyphs) {
+    // Minimal spec-valid MapLibre glyphs protobuf: fontstack(1) { name(1)="Noto Sans Regular", range(2)="0-255" }
+    const emptyStackBytes = Buffer.from([
+      0x0a, 0x18,
+      0x0a, 0x11, ...Buffer.from("Noto Sans Regular", "utf8"),
+      0x12, 0x05, ...Buffer.from("0-255", "utf8"),
+    ]).toString("base64");
+    socket.addEventListener("message", ({ data }) => {
+      const msg = JSON.parse(data);
+      if (msg.method !== "Fetch.requestPaused") return;
+      const reqURL = msg.params.request.url;
+      const unreplacedBraces = reqURL.includes("%7B") || reqURL.includes("{");
+      call("Fetch.fulfillRequest", {
+        requestId: msg.params.requestId,
+        responseCode: unreplacedBraces ? 404 : 200,
+        responseHeaders: [{ name: "Content-Type", value: "application/x-protobuf" }],
+        body: unreplacedBraces ? "" : emptyStackBytes,
+      }).catch(() => {});
+    });
+    await call("Fetch.enable", { patterns: [{ urlPattern: `${origin}/vendor/glyphs/*` }] });
+  }
 
   try {
     await call("Emulation.setDeviceMetricsOverride", { width: 1440, height: 920, deviceScaleFactor: 1, mobile: false });
@@ -493,6 +517,10 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styli
     })`);
     await evaluate('document.querySelector("#archives button.archive-select").click()');
     await until('Boolean(window.testMap?.getLayer("recorded-line")) && document.querySelector("#credit").hidden === false');
+
+    const glyphStyleURL = await evaluate('window.testMap.getStyle().glyphs || ""');
+    assert.ok(glyphStyleURL.includes("{fontstack}") && glyphStyleURL.includes("{range}"), `glyphs URL must preserve literal template braces: ${glyphStyleURL}`);
+    assert.ok(!glyphStyleURL.includes("%7B") && !glyphStyleURL.includes("%7D"), `glyphs URL must not percent-encode template braces: ${glyphStyleURL}`);
 
     // 1. Verify agency-colored public lands legend + MVUM yearlong/seasonal layer styling.
     const cartographyState = await evaluate(`(() => {
