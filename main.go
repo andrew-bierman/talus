@@ -491,7 +491,9 @@ func serveVendorGlyph(w http.ResponseWriter, r *http.Request, assets fs.FS) {
 		rawStack = strings.TrimSpace(unescaped)
 	}
 	rawRange := strings.TrimSpace(r.PathValue("range"))
-	if !strings.HasSuffix(strings.ToLower(rawRange), ".pbf") {
+	if strings.HasSuffix(strings.ToLower(rawRange), ".pbf") {
+		rawRange = rawRange[:len(rawRange)-4] + ".pbf"
+	} else {
 		rawRange += ".pbf"
 	}
 	if !glyphStackPattern.MatchString(rawStack) || strings.Contains(rawStack, "..") || !glyphRangePattern.MatchString(rawRange) {
@@ -520,5 +522,32 @@ func serveVendorGlyph(w http.ResponseWriter, r *http.Request, assets fs.FS) {
 		http.ServeContent(w, r, rawRange, time.Time{}, strings.NewReader(string(data)))
 		return
 	}
+
+	rangeLabel := strings.TrimSuffix(rawRange, ".pbf")
+	for _, stack := range candidates {
+		info, err := fs.Stat(assets, "vendor/glyphs/"+stack+"/0-255.pbf")
+		if err != nil || info.IsDir() {
+			continue
+		}
+		emptyPBF := encodeEmptyGlyphsPBF(stack, rangeLabel)
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		http.ServeContent(w, r, rawRange, time.Time{}, strings.NewReader(string(emptyPBF)))
+		return
+	}
 	http.NotFound(w, r)
+}
+
+func appendProtoBytesField(dst []byte, fieldNum uint64, payload []byte) []byte {
+	dst = binary.AppendUvarint(dst, (fieldNum<<3)|2)
+	dst = binary.AppendUvarint(dst, uint64(len(payload)))
+	return append(dst, payload...)
+}
+
+func encodeEmptyGlyphsPBF(stackName, rangeLabel string) []byte {
+	var fontstack []byte
+	fontstack = appendProtoBytesField(fontstack, 1, []byte(stackName))
+	fontstack = appendProtoBytesField(fontstack, 2, []byte(rangeLabel))
+	var root []byte
+	return appendProtoBytesField(root, 1, fontstack)
 }

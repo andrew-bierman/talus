@@ -620,8 +620,36 @@ func TestOverland4x4RoutingElevationContoursAndOfflineGlyphs(t *testing.T) {
 		t.Fatalf("comma fontstack fallback = %d", commaRec.Code)
 	}
 
-	// Path traversal and invalid range names must 404.
+	// Installed fontstack requesting an unbundled Unicode range (e.g. Cyrillic 1024-1279 or CJK 19968-20223)
+	// returns a valid minimal empty MapLibre glyphs protobuf so MapLibre's glyph loader never stalls on 404.
+	unbundledRec := httptest.NewRecorder()
+	srv.ServeHTTP(unbundledRec, httptest.NewRequest(http.MethodGet, "/vendor/glyphs/Noto%20Sans%20Regular/1024-1279.pbf", nil))
+	if unbundledRec.Code != http.StatusOK || unbundledRec.Header().Get("Content-Type") != "application/x-protobuf" {
+		t.Fatalf("unbundled glyph range = %d %v", unbundledRec.Code, unbundledRec.Header())
+	}
+	gotStack, gotRange, gotGlyphCount, err := decodeTestGlyphsPBF(unbundledRec.Body.Bytes())
+	if err != nil || gotStack != "Noto Sans Regular" || gotRange != "1024-1279" || gotGlyphCount != 0 {
+		t.Fatalf("decoded empty glyphs PBF = (%q, %q, %d, %v), want (Noto Sans Regular, 1024-1279, 0, nil)", gotStack, gotRange, gotGlyphCount, err)
+	}
+
+	commaUnbundledRec := httptest.NewRecorder()
+	srv.ServeHTTP(commaUnbundledRec, httptest.NewRequest(http.MethodGet, "/vendor/glyphs/Unknown%20Stack,Noto%20Sans%20Regular/19968-20223.pbf", nil))
+	if commaUnbundledRec.Code != http.StatusOK {
+		t.Fatalf("comma unbundled glyph range = %d", commaUnbundledRec.Code)
+	}
+	if s, rng, cnt, decErr := decodeTestGlyphsPBF(commaUnbundledRec.Body.Bytes()); decErr != nil || s != "Noto Sans Regular" || rng != "19968-20223" || cnt != 0 {
+		t.Fatalf("decoded comma empty glyphs PBF = (%q, %q, %d, %v)", s, rng, cnt, decErr)
+	}
+
+	// Unknown fontstacks (and fontstack dirs missing 0-255.pbf), path traversal, and invalid range names must 404.
+	brokenStackDir := filepath.Join(webDir, "vendor", "glyphs", "Broken Stack")
+	if err := os.MkdirAll(brokenStackDir, 0755); err != nil {
+		t.Fatal(err)
+	}
 	for _, badPath := range []string{
+		"/vendor/glyphs/Nonexistent%20Font/0-255.pbf",
+		"/vendor/glyphs/Nonexistent%20Font/1024-1279.pbf",
+		"/vendor/glyphs/Broken%20Stack/1024-1279.pbf",
 		"/vendor/glyphs/..%2F..%2Fsecret/0-255.pbf",
 		"/vendor/glyphs/Noto%20Sans%20Regular/..%2F..%2Fapp.js",
 		"/vendor/glyphs/Noto%20Sans%20Regular/not-a-range.txt",
@@ -632,4 +660,42 @@ func TestOverland4x4RoutingElevationContoursAndOfflineGlyphs(t *testing.T) {
 			t.Fatalf("expected 404 for %s, got %d", badPath, badRec.Code)
 		}
 	}
+}
+
+func decodeTestGlyphsPBF(raw []byte) (stackName, rangeLabel string, glyphCount int, err error) {
+	if len(raw) == 0 {
+		return "", "", 0, os.ErrInvalid
+	}
+	outerTag, n := binary.Uvarint(raw)
+	if n <= 0 || outerTag != ((1<<3)|2) {
+		return "", "", 0, os.ErrInvalid
+	}
+	raw = raw[n:]
+	outerLen, n := binary.Uvarint(raw)
+	if n <= 0 || uint64(len(raw[n:])) != outerLen {
+		return "", "", 0, os.ErrInvalid
+	}
+	inner := raw[n:]
+	for len(inner) > 0 {
+		tag, tn := binary.Uvarint(inner)
+		if tn <= 0 || (tag&7) != 2 {
+			return "", "", 0, os.ErrInvalid
+		}
+		inner = inner[tn:]
+		l, ln := binary.Uvarint(inner)
+		if ln <= 0 || uint64(len(inner[ln:])) < l {
+			return "", "", 0, os.ErrInvalid
+		}
+		val := inner[ln : ln+int(l)]
+		inner = inner[ln+int(l):]
+		switch tag >> 3 {
+		case 1:
+			stackName = string(val)
+		case 2:
+			rangeLabel = string(val)
+		case 3:
+			glyphCount++
+		}
+	}
+	return stackName, rangeLabel, glyphCount, nil
 }
