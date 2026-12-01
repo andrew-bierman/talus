@@ -234,6 +234,8 @@ ensure_web_assets() {
 
 gate_bun_workspace() {
   bun install --frozen-lockfile --ignore-scripts
+  bun run --cwd apps/web typecheck
+  bun run --cwd apps/web test
   bun run build
   bun test packages/web-assets/glyphs.test.mjs
   bun run test:dev
