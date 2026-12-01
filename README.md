@@ -5,6 +5,7 @@
 
 [![Go 1.27.4](https://img.shields.io/badge/Go-1.27.4-00ADD8?logo=go&logoColor=white)](go.mod)
 [![Bun 1.4.5](https://img.shields.io/badge/Bun-1.4.5-fbf0df?logo=bun&logoColor=14151a)](package.json)
+[![React 19 + TS 7](https://img.shields.io/badge/React_19-TypeScript_7-61DAFB?logo=react&logoColor=14151a)](apps/web/package.json)
 [![Docker Compose v5.8.1](https://img.shields.io/badge/Compose-v5.8.1-2496ED?logo=docker&logoColor=white)](compose.yaml)
 [![Swift 6.4](https://img.shields.io/badge/Swift-6.4-F05138?logo=swift&logoColor=white)](apps/ios/Package.swift)
 [![Kotlin 2.4.21](https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?logo=kotlin&logoColor=white)](apps/android/gradle/libs.versions.toml)
@@ -18,15 +19,15 @@ Talus is a self-hosted geographic library and portable trip-pack appliance for o
 
 ## Field Showcase
 
-| Daylight Cartography · Agency Tints, MVUM Classes & Corridor Slice | Night Cabin Rig · Pack Slicer & Western US Region Catalog |
+| Daylight Map Cockpit · Search Omnibox, Layers & Offline Labels | Night Cabin Cockpit · Dark Controls, Trips & Corridor Pack Slicer |
 | --- | --- |
-| ![Talus Daylight explorer showing BLM/USFS/State agency tints, cased year-round vs seasonal MVUM routes, and corridor slice preview](docs/assets/explorer-v2-daylight-cartography.png) | ![Talus Night Cabin Rig panel showing on-demand BBox/GPX Pack Slicer, downloadable mobile packs, and Western US region catalog](docs/assets/explorer-v2-rig-catalog-slicer.png) |
-| **Gaia/CalTopo-grade offline cartography** with embedded `Noto Sans` SDF text labels, distinct BLM/USFS/NPS/State/Private agency tints, cased year-round vs dashed seasonal MVUM roads, 3DEP contours, and live slice preview. | **On-demand BBox/GPX Corridor Pack Slicer & Region Catalog** slicing custom mobile packs (`POST /api/packs/slice` + R-Tree `search.sqlite` subsetting) and browsing curated Western US regions (`GET /api/catalog`). |
+| ![Talus Daylight map cockpit showing floating Leadville FTS5 search omnibox, compact Map Layers popover with provenance disclosure, offline Noto Sans labels, and BLM/USFS/MVUM cartography](docs/assets/cockpit-daylight-map.png) | ![Talus Night Cabin cockpit showing dark MapLibre controls, Trips & Packs slide-over, GPX corridor pack slicer, downloadable packs, and saved waypoints](docs/assets/cockpit-night-trips-packs.png) |
+| **Full-bleed MapLibre GL cockpit (`apps/web`)** with slim 52px workspace rail, floating search omnibox, compact `Map layers` popover (`ⓘ` provenance/legal-access disclosures), embedded `Noto Sans` SDF labels, and Field HUD. | **Low-glare Night Cabin theme & on-demand Corridor Pack Slicer** pairing dark-themed MapLibre controls with BBox/GPX pack slicing (`POST /api/packs/slice` + R-Tree `search.sqlite` subsetting) and waypoints. |
 
-| Night Cabin Field Notes · Expiring Advisories & Waypoints | Native Offline Playback Off the Rig (`apps/android`) |
+| Library & Regional Catalog · Full-Width Backcountry Grid | Native Offline Playback Off the Rig (`apps/android`) |
 | --- | --- |
-| ![Talus Night Cabin low-glare theme showing expired and active field advisories, saved waypoints, and GPX tracks](docs/assets/explorer-night-cabin-notes.png) | <p align="center"><img src="docs/assets/android-offline-leadville.png" width="280" alt="Talus Android Jetpack Compose client in Airplane Mode rendering Leadville PMTiles and searching local SQLite FTS5 + R-Tree"></p> |
-| **Persistent `user.sqlite` field notes & live GPS breadcrumb recorder** surfacing waypoints, recorded GPX tracks, `nosniff` manuals, and cached advisories with automatic `EXPIRED` badges. | **Airplane Mode enabled and server stopped** — rendering local `map.pmtiles` via MapLibre Native and querying `search.sqlite` (FTS5 + R-Tree) directly from device storage. |
+| ![Talus full-width Library & Regional Catalog view showing proportional rig storage bar, installed archive cards, and 5-region Western US backcountry catalog](docs/assets/library-catalog-jellyfin-grid.png) | <p align="center"><img src="docs/assets/android-offline-leadville.png" width="280" alt="Talus Android Jetpack Compose client in Airplane Mode rendering Leadville PMTiles and searching local SQLite FTS5 + R-Tree"></p> |
+| **Jellyfin-style Library & Western US Region Catalog (`GET /api/catalog`)** displaying rig storage breakdown, installed archives, and curated Central Rockies, San Juans, Moab, Colorado, and Utah coverage cards. | **Airplane Mode enabled and server stopped** — rendering local `map.pmtiles` via MapLibre Native and querying `search.sqlite` (FTS5 + R-Tree) directly from device storage. |
 
 ---
 
@@ -35,7 +36,7 @@ Talus is a self-hosted geographic library and portable trip-pack appliance for o
 | Capability | What Talus Ships | Verification & Safety Contract |
 | --- | --- | --- |
 | **Immutable Archive Library** | Content-addressed `library/<sha256>/{archive.*,manifest.json}` supporting vector/raster **PMTiles v3** (`mvt`, `png`, `jpeg`, `webp`, `avif`) and WGS84 **GeoJSON** overlays over HTTP `206 Partial Content` + strong `ETag`s. | Atomic publish by `rename(2)`; `talus verify` validates complete SHA-256 digests, PMTiles v3 section bounds, and RFC 7946 coordinates. |
-| **Zero-CDN Field Explorer** | Embedded `ui/` + offline `Noto Sans` SDF font glyphs (`284 KiB`) bundled into the static `CGO_ENABLED=0` Go binary with agency-tinted BLM/USFS/NPS/State/Private overlays, MVUM vehicle/season classes, 3DEP contours, `overland_4x4` routing + elevation sparkline, and live GPS breadcrumb recording. | Verified in headless Chromium with external WAN DNS/HTTP blocked (`scripts/explorer.test.mjs`). Absent optional engines degrade independently via `GET /api/capabilities`. |
+| **Zero-CDN Field Explorer** | Standalone `apps/web` (`@talus/web`: Bun 1.4.5 + React 19 + TypeScript 7 + Tailwind CSS v4 + Lucide) + offline `Noto Sans` SDF glyphs (`284 KiB`) compiled into `ui/` inside the static `CGO_ENABLED=0` Go binary with 4 rail views (`Map`, `Trips & packs`, `Library`, `Field reference`), agency/MVUM/contour cartography, `overland_4x4` sparkline, and GPS recorder. | Verified via `@talus/web` unit/typecheck suites + headless Chromium with external WAN DNS/HTTP blocked (`scripts/explorer.test.mjs`). Absent optional engines degrade independently via `GET /api/capabilities`. |
 | **Corridor Pack Slicer & Catalog** | On-demand BBox or buffered GPX corridor pack slicer (`talus pack slice`, `GET/POST /api/packs(/slice)`, `/packs/{id}/*`) plus curated 5-region Western US catalog (`GET /api/catalog`) and parameterized `scripts/prepare-region.sh` Tippecanoe vector `.pmtiles` builder. | Subsets `search.sqlite` strictly to in-bounds POIs via R-Tree `place_bounds`, rejects disjoint bboxes (`422`), and scales multi-county/statewide public lands & MVUM past the 32 MiB GeoJSON limit (`docs/regional-prep.md`). |
 | **Field Notes & Signed Releases** | Dedicated WAL `user.sqlite` store (`/api/user/*`) for mutable waypoints, GPX tracks, `nosniff` PDF/Markdown manuals, and expiring advisories, plus offline **Ed25519** manifest signing (`talus keygen`, `pack sign`, `collection sign`, `-pubkey`). | `user.sqlite` stays isolated in state storage across collection activations/rollbacks and snapshots online via `VACUUM INTO` (`docs/preparation.md`). |
 | **Portable Trip Packs** | Self-contained `trip-pack/` directory (`manifest.json`, optional `manifest.json.sig`, `map.pmtiles`, read-only `search.sqlite` with FTS5 prefix + R-Tree spatial index) built with `talus pack build` and transferred via `talus pack fetch`. | Resumable `.partial` HTTP `Range` + `If-Match` downloads; corrupt, truncated, or untrusted-signature payloads are rejected before atomic activation. |
@@ -51,8 +52,8 @@ Talus is a self-hosted geographic library and portable trip-pack appliance for o
 ```mermaid
 flowchart LR
   subgraph Prep["Build & Preparation"]
-    Workspace["Bun 1.4.5 + Turborepo\nPortless (:1355 dev proxy)"]
-    Recipes["Dataset Recipes\nProtomaps · GDAL 3DEP/NAIP\nBLM · USFS MVUM · Osmium"]
+    Workspace["Bun 1.4.5 + Turborepo\n@talus/web (React 19 + TS 7 + Tailwind)\n@talus/web-assets + Portless (:1355)"]
+    Recipes["Dataset Recipes\nprepare-region.sh · Protomaps · GDAL 3DEP\nTippecanoe BLM/MVUM/Contours · Osmium"]
   end
 
   subgraph Rig["Talus Appliance (Go 1.27.4 + Chi + Huma v2 · OpenAPI 3.1)"]

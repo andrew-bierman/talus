@@ -7,6 +7,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Standalone Bun + React 19 + TypeScript 7 + Tailwind CSS v4 web client (`apps/web/`)**:
+  - Migrated the embedded field explorer into `@talus/web` (`Bun.build` + `@tailwindcss/cli` -> `ui/app.js` + `ui/style.css`, embedded via `//go:embed ui` with zero runtime JS server and zero CDN requests), verified by `tsc --noEmit` and `@talus/web` unit + WAN-blocked headless Chrome suites.
+  - Redesigned workspace around a 52px Lucide icon rail + quiet rig health indicator and 4 views: full-bleed **Map Cockpit** (floating search omnibox, compact `Map layers` popover with `ⓘ` provenance/legal disclosures, subtle corner `Map key`, and `tabular-nums` Field HUD), **Trips & packs** slide-over (corridor/viewport Pack Slicer + waypoints + GPX tracks), full-width Jellyfin-style **Library & regional catalog** grid, and two-column **Field reference & rig** view, including dark-themed MapLibre controls in Night Cabin mode.
 - **Gaia/CalTopo-grade offline cartography & embedded `Noto Sans` SDF glyphs**:
   - Deterministic offline `Noto Sans Regular` and `Noto Sans Medium` SDF font glyph generator (`packages/web-assets/glyphs.mjs`, `291,154` B / `284.3 KiB` total under SIL OFL-1.1) served via `/vendor/glyphs/{fontstack}/{range}` with valid empty-stack protobuf fallback for unbundled Unicode blocks.
   - Distinct agency public-land tints (BLM, USFS, NPS, State, USFW/BOR, Private) and cased year-round vs dashed seasonal/4x4 USFS MVUM styling across both GeoJSON and Tippecanoe vector `.pmtiles` overlays, plus weighted index/minor USGS 3DEP topographic contours (`role: "contours"`).
