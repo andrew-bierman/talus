@@ -17,6 +17,8 @@ Talus is the appliance name (`./talus` CLI, `TALUS_` environment variables, `tal
 
 Bun (`bun.lock` only) manages workspace scripts and local asset bundling across `@talus/web-assets` (`packages/web-assets`: MapLibre GL JS, PMTiles, and `284.3 KiB` offline `Noto Sans` SDF font glyphs) and **`@talus/web` (`apps/web`: React 19, TypeScript 7, Tailwind CSS v4, and Lucide)** (`ed56e14`, `b7e8a56`, `fa4ac04`, `93ce528`). `apps/web/build.ts` compiles a single deterministic browser bundle into `ui/app.js` and `ui/style.css` so Go `//go:embed ui` still produces one self-contained `CGO_ENABLED=0` static binary with zero CDN requests. The UI is organized around a 52px workspace rail and four views (`Map` cockpit, `Trips & packs` slide-over, full-width `Library & regional catalog` grid, and `Field reference & rig`); see [`docs/stack.md`](stack.md#web-framework-decision).
 
+The regional catalog distinguishes overlapping local archives from full basemap coverage. A dataset is marked complete only when an archive of its role covers the region bounds. Overlapping layers display as partial coverage.
+
 ## Local development
 
 Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts`). Run `bun run dev` to build via Turborepo and start Talus behind Portless at `http://talus.localhost:1355` (`TALUS_DATA` selects a custom library directory). When host `/tmp` space is constrained, set `TMPDIR` to a private `0700` directory with sufficient headroom before running Portless, Gradle, or headless browser suites. Docker Compose verification targets `v5.8.1`.

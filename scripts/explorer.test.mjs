@@ -510,12 +510,14 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styli
       return {
         archiveCards: document.querySelectorAll("#archive-grid li").length,
         catalogCards: document.querySelectorAll("#catalog-list .catalog-card").length,
+        statewideStatus: document.querySelector('[data-region-id="colorado-statewide"]')?.textContent,
         overflowingView: view.scrollWidth > view.clientWidth + 1,
         overflowingChips: chips.some(chip => chip.scrollWidth > chip.clientWidth + 1),
       };
     })()`);
     assert.ok(libraryAudit.archiveCards >= 3);
     assert.ok(libraryAudit.catalogCards >= 5);
+    assert.match(libraryAudit.statewideStatus, /Partial coverage/);
     assert.equal(libraryAudit.overflowingView, false, "Library view must have zero horizontal scrollbar");
     assert.equal(libraryAudit.overflowingChips, false, "Recipe CopyChips must truncate without horizontal overflow");
 
