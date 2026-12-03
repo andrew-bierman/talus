@@ -71,12 +71,12 @@ func TestCatalogRegionsLiveIntersectionAndOperatorAcquire(t *testing.T) {
 
 	// Leadville intersects leadville-central-rockies and colorado-statewide, NOT san-juans, moab, or utah-statewide!
 	leadvilleReg := byID["leadville-central-rockies"]
-	if !leadvilleReg.Installed || !slices.Contains(leadvilleReg.InstalledLayers, "basemap") ||
+	if leadvilleReg.Installed || !slices.Contains(leadvilleReg.InstalledLayers, "basemap") ||
 		!slices.Contains(leadvilleReg.InstalledLayers, "terrain") || !slices.Contains(leadvilleReg.InstalledLayers, "imagery") {
-		t.Fatalf("expected leadville-central-rockies installed with basemap/terrain/imagery, got %+v", leadvilleReg)
+		t.Fatalf("expected leadville-central-rockies partial coverage with basemap/terrain/imagery, got %+v", leadvilleReg)
 	}
-	if !byID["colorado-statewide"].Installed {
-		t.Fatalf("expected colorado-statewide to detect intersecting Leadville layers: %+v", byID["colorado-statewide"])
+	if statewide := byID["colorado-statewide"]; statewide.Installed || !slices.Contains(statewide.InstalledLayers, "basemap") {
+		t.Fatalf("expected colorado-statewide partial coverage: %+v", byID["colorado-statewide"])
 	}
 	for _, uninstalledID := range []string{"san-juans-alpine-loop", "moab-se-utah", "utah-statewide"} {
 		if byID[uninstalledID].Installed || len(byID[uninstalledID].InstalledLayers) != 0 {
@@ -117,5 +117,23 @@ func TestCatalogRegionsLiveIntersectionAndOperatorAcquire(t *testing.T) {
 	jobs, err := readJobRecords(stateDir)
 	if err != nil || len(jobs) == 0 || jobs[0].Action != "acquire" || jobs[0].Target != "san-juans-alpine-loop" {
 		t.Fatalf("expected recorded acquire job in jobs.json, got %+v, %v", jobs, err)
+	}
+}
+
+func TestCatalogFullBasemapCoverage(t *testing.T) {
+	regions := curatedWesternUSCatalog()
+	bounds := regions[0].Bounds
+	applyCatalogCoverage(regions, []entry{
+		{Role: "basemap", Bounds: bounds},
+		{Role: "terrain", Bounds: [4]float64{bounds[0], bounds[1], bounds[2] - 0.1, bounds[3]}},
+	})
+	region := regions[0]
+	if !region.Installed || !slices.Contains(region.InstalledLayers, "terrain") {
+		t.Fatalf("expected a full basemap with partial terrain, got %+v", region)
+	}
+	for _, dataset := range region.Datasets {
+		if dataset.Installed != (dataset.Role == "basemap") {
+			t.Errorf("unexpected full coverage for dataset %+v", dataset)
+		}
 	}
 }

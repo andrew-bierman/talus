@@ -113,7 +113,7 @@ export function LibraryView({ entries, unavailable, collections, activeCollectio
           <SectionHeader
             title="Western US backcountry catalog"
             count={catalog?.length}
-            action={catalog && <span className="text-[12px] text-fg-3">{installedRegions} of {catalog.length} installed</span>}
+            action={catalog && <span className="text-[12px] text-fg-3">{installedRegions} of {catalog.length} with full basemaps</span>}
           />
           {catalog === null ? (
             <p id="catalog-status" className="m-0 text-[13px] text-fg-2">The regional catalog is not enabled on this rig.</p>
@@ -137,21 +137,22 @@ function RegionCard({ region, onPreview }: { region: CatalogRegion; onPreview(bo
           <strong className="block text-[14.5px] font-semibold leading-tight">{region.name}</strong>
           <p className="m-0 mt-1 text-[12px] leading-snug text-fg-3">{region.subtitle}</p>
         </div>
-        {region.installed ? <Badge tone="ok">Installed</Badge> : <Badge className="num">~{formatBytes(region.estimatedBytes)}</Badge>}
+        {region.installed ? <Badge tone="ok">Full basemap</Badge> : installedLayers.size > 0 ? <Badge tone="warn">Partial coverage</Badge> : <Badge className="num">~{formatBytes(region.estimatedBytes)}</Badge>}
       </div>
-      <p className="num m-0 text-[11.5px] text-fg-3">{formatBounds(region.bounds)}{region.installed ? ` · est. ${formatBytes(region.estimatedBytes)}` : ""}</p>
+      <p className="num m-0 text-[11.5px] text-fg-3">{formatBounds(region.bounds)}{installedLayers.size > 0 ? ` · est. ${formatBytes(region.estimatedBytes)}` : ""}</p>
       {region.datasets && region.datasets.length > 0 && (
         <div className="flex flex-wrap gap-1">
           {region.datasets.map(dataset => {
-            const ready = dataset.installed || installedLayers.has(dataset.role);
+            const ready = dataset.installed;
+            const partial = !ready && installedLayers.has(dataset.role);
             return (
               <span
                 key={dataset.role}
                 data-ready={String(ready)}
-                title={`${dataset.title} · ${formatBytes(dataset.estimatedBytes)} · ${dataset.license}`}
+                title={`${dataset.title} · ${formatBytes(dataset.estimatedBytes)} · ${dataset.license}${partial ? " · Partial coverage" : ""}`}
                 className={cx("dataset-chip rounded-md border px-1.5 py-[1px] text-[11px]", ready ? "border-ok/40 bg-ok/10 text-fg" : "border-line text-fg-3")}
               >
-                {roleLabel(dataset.role)}
+                {roleLabel(dataset.role)}{partial ? " (partial)" : ""}
               </span>
             );
           })}

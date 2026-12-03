@@ -158,10 +158,17 @@ func evaluateCatalogRegions(root string) []CatalogRegion {
 		return regions
 	}
 
+	applyCatalogCoverage(regions, inv.Entries)
+	return regions
+}
+
+func applyCatalogCoverage(regions []CatalogRegion, entries []entry) {
 	for rIdx := range regions {
 		roleSet := map[string]bool{}
-		for _, item := range inv.Entries {
-			if _, ok := intersectBounds(regions[rIdx].Bounds, item.Bounds); !ok {
+		fullRoles := map[string]bool{}
+		for _, item := range entries {
+			overlap, ok := intersectBounds(regions[rIdx].Bounds, item.Bounds)
+			if !ok {
 				continue
 			}
 			role := strings.TrimSpace(item.Role)
@@ -173,6 +180,9 @@ func evaluateCatalogRegions(root string) []CatalogRegion {
 				}
 			}
 			roleSet[role] = true
+			if overlap == regions[rIdx].Bounds {
+				fullRoles[role] = true
+			}
 		}
 		if len(roleSet) == 0 {
 			continue
@@ -182,16 +192,13 @@ func evaluateCatalogRegions(root string) []CatalogRegion {
 			layers = append(layers, role)
 		}
 		sort.Strings(layers)
-		regions[rIdx].Installed = true
+		regions[rIdx].Installed = fullRoles["basemap"]
 		regions[rIdx].InstalledLayers = layers
 		for dIdx := range regions[rIdx].Datasets {
 			dsRole := regions[rIdx].Datasets[dIdx].Role
-			if roleSet[dsRole] {
-				regions[rIdx].Datasets[dIdx].Installed = true
-			}
+			regions[rIdx].Datasets[dIdx].Installed = fullRoles[dsRole]
 		}
 	}
-	return regions
 }
 
 type catalogResponse struct {
