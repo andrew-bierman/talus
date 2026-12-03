@@ -137,3 +137,14 @@ func TestCatalogFullBasemapCoverage(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogGeoJSONDoesNotSupplyBasemapCoverage(t *testing.T) {
+	regions := curatedWesternUSCatalog()
+	applyCatalogCoverage(regions, []entry{
+		{Role: "basemap", Format: "geojson", Bounds: regions[0].Bounds},
+	})
+	region := regions[0]
+	if region.Installed || slices.Contains(region.InstalledLayers, "basemap") {
+		t.Fatalf("expected GeoJSON to contribute overlay coverage only, got %+v", region)
+	}
+}

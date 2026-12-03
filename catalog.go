@@ -172,12 +172,11 @@ func applyCatalogCoverage(regions []CatalogRegion, entries []entry) {
 				continue
 			}
 			role := strings.TrimSpace(item.Role)
-			if role == "" {
-				if item.Format == "geojson" {
-					role = "overlay"
-				} else {
-					role = "basemap"
-				}
+			switch {
+			case item.Format == "geojson" && (role == "" || role == "basemap"):
+				role = "overlay"
+			case role == "":
+				role = "basemap"
 			}
 			roleSet[role] = true
 			if overlap == regions[rIdx].Bounds {
