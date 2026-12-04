@@ -19,6 +19,15 @@ Bun (`bun.lock` only) manages workspace scripts and local asset bundling across 
 
 The regional catalog distinguishes overlapping local archives from full basemap coverage. A dataset is marked complete only when an archive of its role covers the region bounds. Overlapping layers display as partial coverage.
 
+## Two-region demo verification
+
+The private demo on port 8095 ran the catalog fix from `fad4492` with 11 Leadville and San Juan Mountains archives. The San Juan basemap shows full regional coverage, and Colorado statewide shows partial coverage. The live library serves the reimported San Juan 20 m contours under the `contours` role and returns PMTiles bytes on range requests.
+
+- The existing Valhalla, Kiwix, and Martin containers were restarted. All three reported ready through `/api/capabilities`. A Leadville-area route returned 34.7 km and four maneuvers.
+- Live place search uses the default Leadville pack and returned seven hits for Leadville. A San Juan route returned an out-of-coverage response from the local Valhalla graph.
+- The San Juan pack from `.local-tmp/pilot/san-juans/trip-pack` is separately downloadable at `/packs/san-juans-alpine-loop/manifest.json`. A fresh `talus pack fetch` and `talus pack verify` passed, and the fetched 501-place SQLite index returned Silverton.
+- The demo uses a transient user service and can be inspected with `systemctl --user status talus-tailnet-demo`. A reboot requires starting the demo again. Multi-region live search and San Juan routing remain follow-up work, along with the device and network acceptance gates in the roadmap.
+
 ## Local development
 
 Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts`). Run `bun run dev` to build via Turborepo and start Talus behind Portless at `http://talus.localhost:1355` (`TALUS_DATA` selects a custom library directory). When host `/tmp` space is constrained, set `TMPDIR` to a private `0700` directory with sufficient headroom before running Portless, Gradle, or headless browser suites. Docker Compose verification targets `v5.8.1`.
