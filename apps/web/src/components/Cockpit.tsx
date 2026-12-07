@@ -24,19 +24,29 @@ export function SearchOmnibox({ capability, packs, getViewBounds, onSelect, onRo
   const [credit, setCredit] = useState<{ text: string; href: string } | null>(null);
   const [status, setStatus] = useState({ text: "", error: false });
 
+  const regionalPacks = packs?.filter(pack => pack.id !== "default") ?? [];
+  const selectedPack = regionalPacks.some(pack => pack.id === packID) ? packID : "";
+
+  function resetResults() {
+    version.current++;
+    setResults(null);
+    setCredit(null);
+    setStatus({ text: "", error: false });
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     // Read the DOM value so programmatic fills (field tests, autofill) are honoured.
     const query = String(new FormData(event.currentTarget).get("q") ?? "").trim();
+    resetResults();
     if (!query) {
       setStatus({ text: "Enter a place name or category to search.", error: true });
       return;
     }
-    const current = ++version.current;
-    setCredit(null);
+    const current = version.current;
     setStatus({ text: "Searching the local trip pack…", error: false });
     const params = new URLSearchParams({ q: query, limit: "12" });
-    if (packID) params.set("pack", packID);
+    if (selectedPack) params.set("pack", selectedPack);
     const bounds = inView ? getViewBounds() : null;
     if (bounds) params.set("bbox", bounds.join(","));
     try {
@@ -55,14 +65,11 @@ export function SearchOmnibox({ capability, packs, getViewBounds, onSelect, onRo
   }
 
   function clear() {
-    version.current++;
     if (inputRef.current) inputRef.current.value = "";
-    setResults(null);
-    setStatus({ text: "", error: false });
+    resetResults();
   }
 
-  const regionalPacks = packs?.filter(pack => pack.id !== "default") ?? [];
-  const placeholder = !packID && capability?.available ? `Search ${capability.count ?? ""} offline places…`.replace("  ", " ") : "Search places…";
+  const placeholder = !selectedPack && capability?.available ? `Search ${capability.count ?? ""} offline places…`.replace("  ", " ") : "Search places…";
   return (
     <div className="float-panel overflow-hidden">
       <form id="search-form" role="search" onSubmit={submit} className="flex items-center gap-1 p-1.5" noValidate>
@@ -110,13 +117,11 @@ export function SearchOmnibox({ capability, packs, getViewBounds, onSelect, onRo
           Search pack
           <select
             id="search-pack"
-            value={packID}
+            value={selectedPack}
             className="min-w-0 flex-1 rounded border border-line bg-panel-solid px-1.5 py-0.5 text-fg"
             onChange={event => {
               setPackID(event.currentTarget.value);
-              version.current++;
-              setResults(null);
-              setStatus({ text: "", error: false });
+              resetResults();
             }}
           >
             <option value="">Default trip pack</option>
