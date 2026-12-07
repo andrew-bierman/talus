@@ -13,6 +13,7 @@ import (
 )
 
 type searchInput struct {
+	Pack  string `query:"pack" doc:"Optional local trip pack ID. Defaults to the configured trip pack."`
 	Q     string `query:"q" doc:"Token-prefix place query (1–12 words)"`
 	BBox  string `query:"bbox" doc:"Optional west,south,east,north WGS84 bounding box"`
 	Limit int    `query:"limit" default:"20" minimum:"1" maximum:"50" doc:"Maximum number of place matches"`
@@ -42,12 +43,27 @@ type searchResponse struct {
 	Body         searchBody
 }
 
-func registerSearchAPI(api huma.API, cfg serverConfig) {
+func registerSearchAPI(api huma.API, cfg serverConfig, stateDir string) {
 	huma.Get(api, "/api/search", func(ctx context.Context, input *searchInput) (*searchResponse, error) {
-		if cfg.pack == nil {
+		share := cfg.pack
+		if input.Pack != "" && input.Pack != "default" {
+			if !packIDSlugPattern.MatchString(input.Pack) || strings.Contains(input.Pack, "..") {
+				return nil, huma.Error400BadRequest("Invalid trip pack ID")
+			}
+			if stateDir == "" {
+				return nil, huma.Error404NotFound("Trip pack not found")
+			}
+			dir := filepath.Join(stateDir, packsSubdirName, input.Pack)
+			manifest, err := readPackManifest(dir)
+			if err != nil {
+				return nil, huma.Error404NotFound("Trip pack not found")
+			}
+			share = &packShare{dir: dir, manifest: manifest}
+		}
+		if share == nil {
 			return nil, huma.Error503ServiceUnavailable("Local trip-pack search index is not configured")
 		}
-		searchPath, ok := packSearchFile(cfg.pack)
+		searchPath, ok := packSearchFile(share)
 		if !ok {
 			return nil, huma.Error503ServiceUnavailable("Local trip-pack search index is unavailable")
 		}
@@ -70,7 +86,7 @@ func registerSearchAPI(api huma.API, cfg serverConfig) {
 		if err != nil {
 			return nil, huma.Error503ServiceUnavailable("Local trip-pack search query failed")
 		}
-		packBounds := cfg.pack.manifest.Map.Bounds
+		packBounds := share.manifest.Map.Bounds
 		matches := make([]searchMatch, 0, len(found))
 		for _, item := range found {
 			matches = append(matches, searchMatch{
@@ -89,15 +105,15 @@ func registerSearchAPI(api huma.API, cfg serverConfig) {
 				Count:       len(matches),
 				PackBounds:  packBounds,
 				QueryBounds: bounds,
-				Attribution: cfg.pack.manifest.Places.Attribution,
-				License:     cfg.pack.manifest.Places.License,
-				Source:      cfg.pack.manifest.Places.Source,
+				Attribution: share.manifest.Places.Attribution,
+				License:     share.manifest.Places.License,
+				Source:      share.manifest.Places.Source,
 			},
 		}, nil
 	}, func(operation *huma.Operation) {
 		operation.OperationID = "searchPlaces"
 		operation.Summary = "Search local trip-pack places offline"
-		operation.Errors = []int{http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusServiceUnavailable}
+		operation.Errors = []int{http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable}
 	})
 }
 

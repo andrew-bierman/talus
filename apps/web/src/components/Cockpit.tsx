@@ -1,13 +1,14 @@
 import { ArrowLeftRight, Bike, Car, Crosshair, Footprints, Mountain, Route as RouteIcon, Scissors, Search, Truck, X } from "lucide-react";
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
-import { api, type Bounds, type Capability, type Costing, type RouteResponse, type SearchMatch } from "../lib/api";
+import { api, type Bounds, type Capability, type Costing, type Pack, type RouteResponse, type SearchMatch } from "../lib/api";
 import { elevationSparkline, formatDuration } from "../lib/geo";
 import { Badge, cx, Message, Segmented } from "./ui";
 
 export type PickMode = "" | "start" | "end" | "waypoint";
 
-export function SearchOmnibox({ capability, getViewBounds, onSelect, onRouteStop, onPin, routeOpen, onToggleRoute }: {
+export function SearchOmnibox({ capability, packs, getViewBounds, onSelect, onRouteStop, onPin, routeOpen, onToggleRoute }: {
   capability: Capability | undefined;
+  packs: Pack[] | null;
   getViewBounds(): Bounds | null;
   onSelect(match: SearchMatch): void;
   onRouteStop(stop: "start" | "end", match: SearchMatch): void;
@@ -17,6 +18,7 @@ export function SearchOmnibox({ capability, getViewBounds, onSelect, onRouteStop
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const version = useRef(0);
+  const [packID, setPackID] = useState("");
   const [inView, setInView] = useState(false);
   const [results, setResults] = useState<SearchMatch[] | null>(null);
   const [credit, setCredit] = useState<{ text: string; href: string } | null>(null);
@@ -31,8 +33,10 @@ export function SearchOmnibox({ capability, getViewBounds, onSelect, onRouteStop
       return;
     }
     const current = ++version.current;
+    setCredit(null);
     setStatus({ text: "Searching the local trip pack…", error: false });
     const params = new URLSearchParams({ q: query, limit: "12" });
+    if (packID) params.set("pack", packID);
     const bounds = inView ? getViewBounds() : null;
     if (bounds) params.set("bbox", bounds.join(","));
     try {
@@ -57,7 +61,8 @@ export function SearchOmnibox({ capability, getViewBounds, onSelect, onRouteStop
     setStatus({ text: "", error: false });
   }
 
-  const placeholder = capability?.available ? `Search ${capability.count ?? ""} offline places…`.replace("  ", " ") : "Search places…";
+  const regionalPacks = packs?.filter(pack => pack.id !== "default") ?? [];
+  const placeholder = !packID && capability?.available ? `Search ${capability.count ?? ""} offline places…`.replace("  ", " ") : "Search places…";
   return (
     <div className="float-panel overflow-hidden">
       <form id="search-form" role="search" onSubmit={submit} className="flex items-center gap-1 p-1.5" noValidate>
@@ -100,6 +105,25 @@ export function SearchOmnibox({ capability, getViewBounds, onSelect, onRouteStop
           <RouteIcon size={14} />
         </button>
       </form>
+      {regionalPacks.length > 0 && (
+        <label className="flex items-center gap-2 border-t border-line px-3 py-1.5 text-[11.5px] text-fg-3">
+          Search pack
+          <select
+            id="search-pack"
+            value={packID}
+            className="min-w-0 flex-1 rounded border border-line bg-panel-solid px-1.5 py-0.5 text-fg"
+            onChange={event => {
+              setPackID(event.currentTarget.value);
+              version.current++;
+              setResults(null);
+              setStatus({ text: "", error: false });
+            }}
+          >
+            <option value="">Default trip pack</option>
+            {regionalPacks.map(pack => <option key={pack.id} value={pack.id}>{pack.name}</option>)}
+          </select>
+        </label>
+      )}
       {(results || status.text) && (
         <div className="border-t border-line">
           <Message id="search-status" text={status.text} error={status.error} className="px-3 pt-2" />

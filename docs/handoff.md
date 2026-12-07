@@ -26,7 +26,9 @@ The private demo on port 8095 ran the catalog fix from `fad4492` with 11 Leadvil
 - The existing Valhalla, Kiwix, and Martin containers were restarted. All three reported ready through `/api/capabilities`. A Leadville-area route returned 34.7 km and four maneuvers.
 - Live place search uses the default Leadville pack and returned seven hits for Leadville. A San Juan route returned an out-of-coverage response from the local Valhalla graph.
 - The San Juan pack from `.local-tmp/pilot/san-juans/trip-pack` is separately downloadable at `/packs/san-juans-alpine-loop/manifest.json`. A fresh `talus pack fetch` and `talus pack verify` passed, and the fetched 501-place SQLite index returned Silverton.
-- The demo uses a transient user service and can be inspected with `systemctl --user status talus-tailnet-demo`. A reboot requires starting the demo again. Multi-region live search and San Juan routing remain follow-up work, along with the device and network acceptance gates in the roadmap.
+- The demo uses a transient user service and can be inspected with `systemctl --user status talus-tailnet-demo`. A reboot requires starting the demo again. San Juan routing remains follow-up work, along with the device and network acceptance gates in the roadmap.
+
+Choose a downloaded region from **Search pack** on the map to query its SQLite index. The equivalent API is `GET /api/search?q=Silverton&pack=san-juans-alpine-loop`. Omitting the pack keeps the existing default search.
 
 ## Local development
 
