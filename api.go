@@ -60,7 +60,7 @@ func registerAPIWithOptions(router *chi.Mux, root string, services map[string]st
 		operation.Errors = []int{http.StatusServiceUnavailable}
 	})
 	registerCapabilitiesAPI(api, root, services, cfg)
-	registerSearchAPI(api, cfg)
+	registerSearchAPI(api, cfg, resolveStateDir(root, opts.StateDir))
 	registerRouteAPI(api, root, services, cfg)
 	registerOperatorRoutes(api, root, services, opts)
 	registerUserDataRoutes(api, root, opts)

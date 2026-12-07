@@ -699,3 +699,49 @@ func decodeTestGlyphsPBF(raw []byte) (stackName, rangeLabel string, glyphCount i
 	}
 	return stackName, rangeLabel, glyphCount, nil
 }
+
+func TestSearchAPINamedPackWithoutDefault(t *testing.T) {
+	root, share, _ := setupPilotStyleLibraryAndPack(t)
+	state := t.TempDir()
+	named := filepath.Join(state, packsSubdirName, "field-trip")
+	if err := os.MkdirAll(named, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{packManifestName, packSearch} {
+		data, err := os.ReadFile(filepath.Join(share.dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(named, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	router := handlerWithOptions(root, "", nil, serveOptions{StateDir: state})
+	for _, tc := range []struct {
+		pack string
+		code int
+	}{
+		{"field-trip", http.StatusOK},
+		{"default", http.StatusServiceUnavailable},
+		{"missing", http.StatusNotFound},
+		{"..%2fsecret", http.StatusBadRequest},
+	} {
+		t.Run(tc.pack, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/search?q=rang&pack="+tc.pack, nil))
+			if rec.Code != tc.code {
+				t.Fatalf("search status = %d, want %d: %s", rec.Code, tc.code, rec.Body.String())
+			}
+			if tc.code == http.StatusOK {
+				var body searchBody
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				if body.Count != 1 || body.Results[0].Name != "Leadville Ranger Station" ||
+					body.PackBounds != share.manifest.Map.Bounds || body.Source != share.manifest.Places.Source {
+					t.Fatalf("unexpected pack search response: %+v", body)
+				}
+			}
+		})
+	}
+}

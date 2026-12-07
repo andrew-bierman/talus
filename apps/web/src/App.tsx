@@ -485,6 +485,7 @@ export function App() {
           <div className="absolute left-3 top-3 z-20 flex w-[min(392px,calc(100%-112px))] flex-col gap-2 max-sm:w-[calc(100%-24px)] max-sm:top-16">
             <SearchOmnibox
               capability={data.capabilities?.search}
+              packs={data.packs}
               getViewBounds={() => viewState?.bounds ?? null}
               onSelect={match => {
                 setSearchPin(match);

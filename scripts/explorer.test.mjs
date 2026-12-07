@@ -539,6 +539,24 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styli
 
     // 4. Exercise overland_4x4 routing + inline SVG elevation profile sparkline.
     await evaluate('document.querySelector(\'[data-view="map"]\').click()');
+    await evaluate(`(() => {
+      const picker = document.querySelector("#search-pack");
+      picker.value = picker.options[1].value;
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+      const fetchBeforeSearch = window.fetch;
+      window.fetch = (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+        if (url.pathname === "/api/search") window.testSearchPack = url.searchParams.get("pack");
+        return fetchBeforeSearch(input, init);
+      };
+    })()`);
+    await evaluate(`(() => {
+      document.querySelector("#search-input").value = "Halfmoon";
+      document.querySelector("#search-form").requestSubmit();
+    })()`);
+    await until('document.querySelector("#search-status")?.textContent.includes("Halfmoon")');
+    assert.equal(await evaluate('window.testSearchPack === document.querySelector("#search-pack").value'), true);
+    await evaluate('document.querySelector("#search-clear").click()');
     await evaluate('document.querySelector("#route-toggle").click()');
     await until('Boolean(document.querySelector("#route-form"))');
     await evaluate('document.querySelector(\'#route-costing [data-value="overland_4x4"]\').click()');
