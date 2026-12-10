@@ -445,11 +445,12 @@ export function overlayThemePaint(entry: LibraryEntry, theme: Theme): Record<str
 export const rasterLayerID = (entry: LibraryEntry) => `raster-${entry.id}-layer`;
 
 export type FieldSourceID =
-  | "field-preview" | "field-route" | "field-route-stops" | "field-gpx" | "field-recorded"
-  | "field-waypoints" | "field-search" | "field-location";
+  | "field-preview" | "field-bbox" | "field-route" | "field-route-stops" | "field-gpx" | "field-recorded"
+  | "field-waypoints" | "field-search" | "field-inspect" | "field-location";
 
 export const FIELD_SOURCES: FieldSourceID[] = [
-  "field-preview", "field-route", "field-route-stops", "field-gpx", "field-recorded", "field-waypoints", "field-search", "field-location",
+  "field-preview", "field-bbox", "field-route", "field-route-stops", "field-gpx", "field-recorded",
+  "field-waypoints", "field-search", "field-inspect", "field-location",
 ];
 
 export function fieldLayers(): LayerSpecification[] {
@@ -457,6 +458,12 @@ export function fieldLayers(): LayerSpecification[] {
   return [
     { id: "preview-box-fill", source: "field-preview", type: "fill", paint: { "fill-color": "#1d8058", "fill-opacity": 0.1 } },
     { id: "preview-box-outline", source: "field-preview", type: "line", paint: { "line-color": "#1d8058", "line-width": 2.4, "line-dasharray": [3, 1.8] } },
+    { id: "bbox-draw-fill", source: "field-bbox", type: "fill", filter: filter(["==", ["geometry-type"], "Polygon"]),
+      paint: { "fill-color": "#e09f24", "fill-opacity": 0.16 } },
+    { id: "bbox-draw-outline", source: "field-bbox", type: "line", filter: filter(["==", ["geometry-type"], "Polygon"]),
+      paint: { "line-color": "#c8740e", "line-width": 2.6, "line-dasharray": [2.4, 1.4] } },
+    { id: "bbox-draw-corners", source: "field-bbox", type: "circle", filter: filter(["==", ["geometry-type"], "Point"]),
+      paint: { "circle-radius": 4.5, "circle-color": "#e09f24", "circle-stroke-width": 2, "circle-stroke-color": halo } },
     { id: "route-outline", source: "field-route", type: "line", paint: { "line-width": 8, "line-color": halo } },
     { id: "route-line", source: "field-route", type: "line", paint: { "line-width": 4.5, "line-color": "#0e6b50" } },
     { id: "route-stops", source: "field-route-stops", type: "circle", paint: {
@@ -474,6 +481,8 @@ export function fieldLayers(): LayerSpecification[] {
       "circle-radius": 7, "circle-color": "#d68d18", "circle-stroke-width": 2.5, "circle-stroke-color": halo } },
     { id: "search-pin", source: "field-search", type: "circle", paint: {
       "circle-radius": 8, "circle-color": "#c94a1a", "circle-stroke-width": 3, "circle-stroke-color": halo } },
+    { id: "inspect-pin", source: "field-inspect", type: "circle", paint: {
+      "circle-radius": 6.5, "circle-color": "transparent", "circle-stroke-width": 2.8, "circle-stroke-color": "#e09f24" } },
     { id: "location-point", source: "field-location", type: "circle", paint: {
       "circle-radius": 8, "circle-color": "#135ea8", "circle-stroke-width": 3, "circle-stroke-color": halo } },
   ] as LayerSpecification[];

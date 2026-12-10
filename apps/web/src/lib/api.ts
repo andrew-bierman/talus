@@ -191,6 +191,83 @@ export interface Discovery {
   };
 }
 
+export type OperatorJobStatus = "queued" | "running" | "completed" | "succeeded" | "failed" | "canceled" | "cancelled";
+
+export interface OperatorJob {
+  id: string;
+  kind: string;
+  regionId: string;
+  status: OperatorJobStatus | string;
+  stage: string;
+  progress: number;
+  cancelable: boolean;
+  startedAt: string;
+  finishedAt?: string;
+  error?: string;
+  importedArchives?: string[] | number;
+  packId?: string;
+}
+
+export interface JobLogs {
+  id: string;
+  status: string;
+  stage?: string;
+  progress?: number;
+  lines: string[];
+  truncated: boolean;
+}
+
+const OPERATOR_TOKEN_KEY = "talus-operator-token";
+
+export function readOperatorToken(): string {
+  try {
+    return sessionStorage.getItem(OPERATOR_TOKEN_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function writeOperatorToken(token: string): void {
+  try {
+    const trimmed = token.trim();
+    if (trimmed) sessionStorage.setItem(OPERATOR_TOKEN_KEY, trimmed);
+    else sessionStorage.removeItem(OPERATOR_TOKEN_KEY);
+  } catch {
+    // Private session without sessionStorage; caller keeps token in memory.
+  }
+}
+
+export function isJobActive(status: string): boolean {
+  return status === "queued" || status === "running";
+}
+
+export function isJobCompleted(status: string): boolean {
+  return status === "completed" || status === "succeeded";
+}
+
+export function normalizeOperatorJob(input: unknown): OperatorJob {
+  const envelope = (input ?? {}) as Record<string, unknown>;
+  const raw = (envelope.job && typeof envelope.job === "object" ? envelope.job : envelope) as Record<string, unknown>;
+  const status = String(raw.status ?? "queued");
+  const done = isJobCompleted(status);
+  const active = isJobActive(status);
+  const progressRaw = typeof raw.progress === "number" ? raw.progress : done ? 100 : 0;
+  return {
+    id: String(raw.id ?? ""),
+    kind: String(raw.kind ?? raw.action ?? "acquire"),
+    regionId: String(raw.regionId ?? raw.target ?? ""),
+    status,
+    stage: String(raw.stage ?? raw.detail ?? status),
+    progress: Math.max(0, Math.min(100, Math.round(progressRaw))),
+    cancelable: typeof raw.cancelable === "boolean" ? raw.cancelable : active,
+    startedAt: String(raw.startedAt ?? ""),
+    ...(raw.finishedAt ? { finishedAt: String(raw.finishedAt) } : {}),
+    ...(raw.error ? { error: String(raw.error) } : {}),
+    ...(raw.importedArchives !== undefined ? { importedArchives: raw.importedArchives as string[] | number } : {}),
+    ...(raw.packId ? { packId: String(raw.packId) } : {}),
+  };
+}
+
 export class APIError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
@@ -227,6 +304,7 @@ async function optional<T>(path: string): Promise<T | null> {
 }
 
 const json = (body: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(body) });
+const bearer = (token: string): HeadersInit => (token.trim() ? { Authorization: `Bearer ${token.trim()}` } : {});
 
 export const api = {
   library: () => request<Library>("/api/library", {}, "Library unavailable"),
@@ -253,6 +331,49 @@ export const api = {
     request<Track>("/api/user/tracks", json(body), "Rig track store is unavailable."),
   deleteTrack: (id: string) =>
     request<void>(`/api/user/tracks/${encodeURIComponent(id)}`, { method: "DELETE" }, "Could not delete track."),
+  operatorJobs: async (token: string): Promise<OperatorJob[]> => {
+    const body = await request<{ jobs?: unknown[] | null }>("/api/operator/jobs", { headers: bearer(token) }, "Operator jobs unavailable.");
+    return (body.jobs ?? []).map(normalizeOperatorJob);
+  },
+  acquireRegion: async (regionId: string, token: string): Promise<OperatorJob> => {
+    const body = await request<unknown>(
+      `/api/operator/catalog/${encodeURIComponent(regionId)}/acquire`,
+      { method: "POST", headers: bearer(token) },
+      "Region acquisition is unavailable on this rig.",
+    );
+    return normalizeOperatorJob(body);
+  },
+  jobLogs: async (jobId: string, token: string): Promise<JobLogs> => {
+    const body = await request<Partial<JobLogs>>(
+      `/api/operator/jobs/${encodeURIComponent(jobId)}/logs`,
+      { headers: bearer(token) },
+      "Job logs are unavailable.",
+    );
+    return {
+      id: body.id ?? jobId,
+      status: body.status ?? "",
+      ...(body.stage !== undefined ? { stage: body.stage } : {}),
+      ...(body.progress !== undefined ? { progress: body.progress } : {}),
+      lines: Array.isArray(body.lines) ? body.lines.map(String) : [],
+      truncated: Boolean(body.truncated),
+    };
+  },
+  cancelJob: async (jobId: string, token: string): Promise<OperatorJob> => {
+    const body = await request<unknown>(
+      `/api/operator/jobs/${encodeURIComponent(jobId)}/cancel`,
+      { method: "POST", headers: bearer(token) },
+      "Could not cancel acquisition job.",
+    );
+    return normalizeOperatorJob(body);
+  },
+  retryJob: async (jobId: string, token: string): Promise<OperatorJob> => {
+    const body = await request<unknown>(
+      `/api/operator/jobs/${encodeURIComponent(jobId)}/retry`,
+      { method: "POST", headers: bearer(token) },
+      "Could not retry acquisition job.",
+    );
+    return normalizeOperatorJob(body);
+  },
 };
 
 export function documentURL(doc: UserDocument): string {

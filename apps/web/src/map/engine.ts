@@ -5,7 +5,8 @@ import {
   basemapLayers, basemapPaint, fieldLayers, FIELD_SOURCES, glyphTemplateURL, overlayOpacityPaint, overlayStyle, overlayThemePaint,
   PALETTES, rasterLayerID, type BasemapLayerMeta, type BasemapStyle, type FieldSourceID, type Glyphs, type OverlaySource, type Theme,
 } from "../lib/cartography";
-import { featureCollection, type FeatureCollection } from "../lib/geo";
+import { featureCollection, normalizeBounds, type FeatureCollection } from "../lib/geo";
+import { buildFeatureInspection, type FeatureInspection } from "../lib/inspector";
 
 export interface LayerControl {
   visible: boolean;
@@ -27,17 +28,15 @@ export interface ViewState {
   bounds: Bounds;
 }
 
-export interface Inspection {
-  title: string;
-  rows: [string, string][];
-}
+export type { FeatureInspection as Inspection };
 
 export interface EngineEvents {
   ready(): void;
   error(message: string): void;
   view(state: ViewState): void;
   cursor(lngLat: LngLat | null): void;
-  click(lngLat: LngLat, inspection: Inspection | null): void;
+  click(lngLat: LngLat, inspection: FeatureInspection | null): void;
+  drawBBox(bounds: Bounds, complete: boolean): void;
 }
 
 const RASTER_TILE_TYPES = new Set([2, 3, 4, 5]); // PNG, JPEG, WebP, AVIF
@@ -49,8 +48,12 @@ export class MapEngine {
   private fields = new Map<FieldSourceID, FeatureCollection>();
   private basemapMeta: BasemapLayerMeta[] = [];
   private overlayLayers = new Map<string, string[]>();
+  private overlayEntryByLayer = new Map<string, LibraryEntry>();
   private overlayEntries: LibraryEntry[] = [];
   private cursorFrame = 0;
+  private drawMode = false;
+  private suppressClickUntil = 0;
+  private detachDrawListeners: (() => void) | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private static protocolRegistered = false;
 
@@ -111,12 +114,15 @@ export class MapEngine {
     const contourLayers: LayerSpecification[] = [];
     const accessLayers: LayerSpecification[] = [];
     this.overlayLayers.clear();
+    this.overlayEntryByLayer.clear();
     this.overlayEntries = overlays.map(overlay => overlay.entry);
     overlays.forEach((overlay, index) => {
       const style = overlayStyle(overlay, index, options.theme, options.glyphs);
       if (!style) return;
       sources[`overlay-${overlay.entry.id}`] = style.source;
-      this.overlayLayers.set(overlay.entry.id, style.layers.map(layer => layer.id));
+      const ids = style.layers.map(layer => layer.id);
+      this.overlayLayers.set(overlay.entry.id, ids);
+      for (const layerID of ids) this.overlayEntryByLayer.set(layerID, overlay.entry);
       (style.contours ? contourLayers : accessLayers).push(...style.layers);
     });
     for (const id of FIELD_SOURCES) {
@@ -143,9 +149,11 @@ export class MapEngine {
     });
     this.map = map;
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), "bottom-right");
+    this.attachDrawHandlers(map);
+    this.syncDrawInteraction();
+
     map.once("load", () => {
       if (map !== this.map) return;
-      // Field data set while the style was loading is replayed here.
       for (const [id, data] of this.fields) (map.getSource(id) as GeoJSONSource | undefined)?.setData(data as never);
       this.emitView();
       this.events.ready();
@@ -158,16 +166,93 @@ export class MapEngine {
     });
     map.getCanvas().addEventListener("mouseleave", () => this.events.cursor(null));
     map.on("click", event => {
-      if (map !== this.map) return;
-      this.events.click([Number(event.lngLat.lng.toFixed(5)), Number(event.lngLat.lat.toFixed(5))], this.inspect(event.point));
+      if (map !== this.map || this.drawMode || performance.now() < this.suppressClickUntil) return;
+      const lngLat: LngLat = [Number(event.lngLat.lng.toFixed(5)), Number(event.lngLat.lat.toFixed(5))];
+      this.events.click(lngLat, this.inspect(event.point, lngLat));
     });
     map.on("error", event => {
       if (map !== this.map) return;
       const message = String(event.error?.message ?? "");
-      // Glyph ranges outside the bundled Latin set are optional.
       if (message.includes("/vendor/glyphs/")) return;
       this.events.error(message || "Could not render the map.");
     });
+  }
+
+  private attachDrawHandlers(map: MapLibreMap) {
+    const canvas = map.getCanvas();
+    let dragStart: LngLat | null = null;
+
+    const pointFromEvent = (event: MouseEvent | PointerEvent): [number, number] => {
+      const rect = canvas.getBoundingClientRect();
+      return [event.clientX - rect.left, event.clientY - rect.top];
+    };
+
+    const onDown = (event: PointerEvent) => {
+      if (!this.drawMode || event.button !== 0 || map !== this.map) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const origin = map.unproject(pointFromEvent(event));
+      dragStart = [origin.lng, origin.lat];
+      try {
+        canvas.setPointerCapture(event.pointerId);
+      } catch {
+        // Synthetic test events may omit an active pointer ID.
+      }
+    };
+
+    const onMove = (event: PointerEvent) => {
+      if (!this.drawMode || !dragStart || map !== this.map) return;
+      event.preventDefault();
+      const cur = map.unproject(pointFromEvent(event));
+      this.events.drawBBox(normalizeBounds(dragStart, [cur.lng, cur.lat]), false);
+    };
+
+    const onUp = (event: PointerEvent) => {
+      if (!dragStart || map !== this.map) return;
+      const start = dragStart;
+      dragStart = null;
+      try {
+        canvas.releasePointerCapture(event.pointerId);
+      } catch {
+        // Ignore when pointer was not captured.
+      }
+      const cur = map.unproject(pointFromEvent(event));
+      const bounds = normalizeBounds(start, [cur.lng, cur.lat]);
+      this.suppressClickUntil = performance.now() + 220;
+      if (bounds[2] - bounds[0] > 0.00008 && bounds[3] - bounds[1] > 0.00008) {
+        this.events.drawBBox(bounds, true);
+      }
+    };
+
+    canvas.addEventListener("pointerdown", onDown);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    this.detachDrawListeners = () => {
+      canvas.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }
+
+  private syncDrawInteraction() {
+    const map = this.map;
+    if (!map) return;
+    if (this.drawMode) {
+      map.dragPan.disable();
+      map.boxZoom.disable();
+      map.doubleClickZoom.disable();
+    } else {
+      map.dragPan.enable();
+      map.boxZoom.enable();
+      map.doubleClickZoom.enable();
+    }
+  }
+
+  setDrawMode(enabled: boolean) {
+    this.drawMode = enabled;
+    this.syncDrawInteraction();
   }
 
   private async resolveOverlay(entry: LibraryEntry, control: LayerControl): Promise<OverlaySource> {
@@ -196,35 +281,58 @@ export class MapEngine {
     });
   }
 
-  private inspect(point: PointLike): Inspection | null {
+  private inspect(point: PointLike, lngLat: LngLat): FeatureInspection | null {
     const map = this.map;
     if (!map) return null;
+    const pt = Array.isArray(point) ? { x: point[0], y: point[1] } : point;
+    const hitBox: [PointLike, PointLike] = [[pt.x - 6, pt.y - 6], [pt.x + 6, pt.y + 6]];
+
     if (map.getLayer("waypoint-point")) {
-      const hit = map.queryRenderedFeatures(point, { layers: ["waypoint-point"] })[0];
-      if (hit) {
-        const p = hit.properties ?? {};
-        return { title: String(p.name ?? "Waypoint"), rows: [["Coordinates", String(p.coords ?? "")], ["Notes", String(p.notes || "Saved waypoint")]] };
+      const wpHit = map.queryRenderedFeatures(hitBox, { layers: ["waypoint-point"] })[0];
+      if (wpHit) {
+        return buildFeatureInspection((wpHit.properties ?? {}) as Record<string, unknown>, lngLat, { kind: "waypoint" });
       }
     }
-    const layers = [...this.overlayLayers.values()].flat().filter(id => map.getLayer(id));
-    if (!layers.length) return null;
-    const hit = map.queryRenderedFeatures(point, { layers })[0];
-    if (!hit) return null;
-    const p = (hit.properties ?? {}) as Record<string, unknown>;
-    const pick = (...keys: string[]) => keys.map(key => p[key]).find(value => value !== undefined && value !== null && value !== "");
-    const rows: [string, unknown][] = [
-      ["Route ID", pick("id", "ID", "field_id")],
-      ["Designation", pick("mvum_symbol_name")],
-      ["Season", pick("highclearancevehicle_datesopen", "passengervehicle_datesopen", "seasonal", "SEASONAL")],
-      ["Maintenance", pick("operationalmaintlevel")],
-      ["District", pick("districtname", "forestname")],
-      ["Manager", pick("adm_manage", "ADMIN_UNIT_NAME", "LAND_MNGR", "adm_code")],
-      ["Elevation", pick("label", "ele", "elev_m", "ELEV", "elevation")],
-    ];
-    return {
-      title: String(pick("name", "mvum_symbol_name", "ADMIN_UNIT_NAME", "adm_manage", "adm_code") ?? "Map feature"),
-      rows: rows.filter(([, value]) => value !== undefined).map(([label, value]) => [label, String(value)]),
-    };
+
+    // Query thin line/symbol overlays (MVUM roads and 3DEP contours) with a 6px hit tolerance
+    // before broad public-land fill polygons so roads/contours on top of BLM/USFS land win cleanly.
+    const lineOverlayIDs: string[] = [];
+    const fillOverlayIDs: string[] = [];
+    for (const [layerID, entry] of this.overlayEntryByLayer) {
+      if (!map.getLayer(layerID)) continue;
+      if (entry.role === "mvum" || entry.role === "contours" || !layerID.endsWith("-fill")) {
+        if (entry.role === "land-management") fillOverlayIDs.push(layerID);
+        else lineOverlayIDs.push(layerID);
+      } else {
+        fillOverlayIDs.push(layerID);
+      }
+    }
+
+    if (lineOverlayIDs.length) {
+      const hit = map.queryRenderedFeatures(hitBox, { layers: lineOverlayIDs })[0];
+      if (hit) {
+        const entry = this.overlayEntryByLayer.get(hit.layer.id);
+        return buildFeatureInspection((hit.properties ?? {}) as Record<string, unknown>, lngLat, entry ? { entry } : {});
+      }
+    }
+
+    const poiLayers = ["pois-label", "pois-circle", "places-label"].filter(id => map.getLayer(id));
+    if (poiLayers.length) {
+      const poiHit = map.queryRenderedFeatures(hitBox, { layers: poiLayers })[0];
+      if (poiHit) {
+        return buildFeatureInspection((poiHit.properties ?? {}) as Record<string, unknown>, lngLat, { kind: "poi" });
+      }
+    }
+
+    if (fillOverlayIDs.length) {
+      const fillHit = map.queryRenderedFeatures(point, { layers: fillOverlayIDs })[0];
+      if (fillHit) {
+        const entry = this.overlayEntryByLayer.get(fillHit.layer.id);
+        return buildFeatureInspection((fillHit.properties ?? {}) as Record<string, unknown>, lngLat, entry ? { entry } : {});
+      }
+    }
+
+    return null;
   }
 
   setField(id: FieldSourceID, data: FeatureCollection) {
@@ -283,6 +391,8 @@ export class MapEngine {
 
   remove() {
     cancelAnimationFrame(this.cursorFrame);
+    this.detachDrawListeners?.();
+    this.detachDrawListeners = null;
     this.map?.remove();
     this.map = null;
   }
