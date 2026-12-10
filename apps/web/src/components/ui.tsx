@@ -1,71 +1,13 @@
 import { Check, ChevronRight, Copy, Info, X } from "lucide-react";
 import { useEffect, useId, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { LiquidSlider } from "./liquid/LiquidSlider";
+import { LiquidSwitch } from "./liquid/LiquidSwitch";
 
 export const cx = (...classes: (string | false | null | undefined)[]) => classes.filter(Boolean).join(" ");
 
 type DataAttributes = { [key: `data-${string}`]: string | undefined };
 
-// iOS 18 / macOS Sonoma pill toggle switch in Apple Green (#34C759 / #30D158).
-export function Switch({ checked, onChange, label, className, ...rest }: {
-  checked: boolean;
-  onChange(next: boolean): void;
-  label: string;
-  className?: string;
-} & DataAttributes) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => onChange(!checked)}
-      className={cx(
-        "relative inline-flex h-[24px] w-[42px] shrink-0 items-center rounded-full p-[2px] transition-colors duration-200 ease-out",
-        checked ? "bg-ok" : "bg-panel-3",
-        className,
-      )}
-      {...rest}
-    >
-      <span
-        className={cx(
-          "h-[20px] w-[20px] rounded-full bg-white shadow-[0_2px_5px_rgba(0,0,0,0.22),0_0.5px_1px_rgba(0,0,0,0.12)] transition-transform duration-200 ease-out",
-          checked ? "translate-x-[18px]" : "translate-x-0",
-        )}
-      />
-    </button>
-  );
-}
-
-export function Slider({ value, onChange, label, min = 0, max = 100, step = 5, suffix = "%", id, ...rest }: {
-  value: number;
-  onChange(next: number): void;
-  label: string;
-  min?: number;
-  max?: number;
-  step?: number;
-  suffix?: string;
-  id?: string;
-} & DataAttributes) {
-  const fill = `${((value - min) / (max - min)) * 100}%`;
-  return (
-    <div className="flex items-center gap-2.5">
-      <input
-        id={id}
-        type="range"
-        className="slider"
-        aria-label={label}
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        style={{ ["--fill" as string]: fill }}
-        onChange={event => onChange(Number(event.currentTarget.value))}
-        {...rest}
-      />
-      <span className="num w-10 shrink-0 text-right text-[11.5px] text-fg-3">{value}{suffix}</span>
-    </div>
-  );
-}
+export { LiquidSlider as Slider, LiquidSwitch as Switch };
 
 export interface SegmentOption<T extends string> {
   value: T;
