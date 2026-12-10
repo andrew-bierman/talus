@@ -72,17 +72,17 @@ export function TripsPanel({ onClose, slicer, waypoints, tracks }: {
       description="Slice offline packs, pins, and GPX tracks"
       snapPoints={[0.58, 0.9]}
       defaultSnap={0.58}
-      desktopClassName="absolute bottom-4 left-4 top-16 z-30 flex w-[min(392px,calc(100vw-32px))] flex-col overflow-hidden rounded-[20px]"
+      desktopClassName="absolute bottom-16 left-4 top-3.5 z-30 flex w-[min(392px,calc(100vw-32px))] flex-col overflow-hidden rounded-[20px] lg:bottom-4 lg:top-16 xl:top-3.5"
       mobileClassName="pb-6"
     >
-      <header className="flex items-center justify-between border-b border-line px-4 py-3.5">
+      <header className="flex items-center justify-between border-b border-line px-4 py-3">
         <div>
           <h2 className="m-0 text-[17px] font-bold tracking-[-0.02em] text-fg">Trips &amp; Packs</h2>
-          <p className="m-0 text-[12px] text-fg-3">Slice offline packs, pins, and GPX tracks.</p>
+          <p className="m-0 text-[12px] text-fg-3">Slice offline packs, saved pins, and GPX tracks.</p>
         </div>
         <CloseButton onClick={onClose} label="Close trips panel" />
       </header>
-      <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-3.5 py-3.5">
+      <div className="flex flex-1 flex-col gap-3.5 overflow-y-auto px-3.5 py-3">
         <Slicer {...slicer} />
         <SavedPacks {...slicer} />
         <Waypoints {...waypoints} />
@@ -111,7 +111,7 @@ function Slicer(props: SlicerProps) {
         className={open ? "mb-2" : "mb-0"}
       />
       <h3 id="slicer-heading" className="sr-only">Pack slicer</h3>
-      <form id="pack-slice-form" hidden={!open} onSubmit={submit} noValidate className="inset-group flex flex-col gap-2.5 p-3.5">
+      <form id="pack-slice-form" hidden={!open} onSubmit={submit} noValidate className="inset-group flex flex-col gap-2 p-3">
         <input
           id="slice-name"
           name="name"
@@ -210,21 +210,25 @@ function SavedPacks(props: SlicerProps) {
             {props.packs.map(pack => {
               const manifest = new URL(pack.manifestUrl || `/packs/${encodeURIComponent(pack.id)}/manifest.json`, location.origin).href;
               return (
-                <li key={pack.id} className="pack-item flex flex-col gap-2 px-3.5 py-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <strong className="text-[13.5px] font-semibold leading-tight tracking-[-0.01em] text-fg">{pack.name || pack.id}</strong>
-                    {pack.signed && <Badge tone="ok">Verified</Badge>}
+                <li key={pack.id} className="pack-item flex flex-col gap-1.5 px-3.5 py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <strong className="truncate text-[13.5px] font-semibold leading-tight tracking-[-0.01em] text-fg">{pack.name || pack.id}</strong>
+                      {pack.signed && <Badge tone="ok">Verified</Badge>}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button type="button" className="btn btn-sm px-2.5 text-[11.5px]" onClick={() => props.onShowPack(pack)}>Show</button>
+                      <button type="button" className="pack-qr-btn btn btn-sm px-2 text-[11.5px]" onClick={() => props.onShowPackQR(pack, manifest)}>
+                        QR
+                      </button>
+                      <a className="pack-manifest-link btn btn-sm btn-ghost px-2 text-[11.5px]" href={manifest}>Manifest</a>
+                    </div>
                   </div>
-                  <p className="num m-0 text-[11.5px] text-fg-3">
-                    {formatBytes(pack.bytes)} · {pack.placeCount} places · {formatBounds(pack.bounds)}
-                  </p>
-                  <CopyChip text={manifest} label={`Copy manifest URL for ${pack.name}`} className="copy-pack-url" />
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button type="button" className="btn btn-sm" onClick={() => props.onShowPack(pack)}>Show Box</button>
-                    <button type="button" className="pack-qr-btn btn btn-sm" onClick={() => props.onShowPackQR(pack, manifest)}>
-                      QR
-                    </button>
-                    <a className="pack-manifest-link btn btn-sm btn-ghost" href={manifest}>Manifest</a>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="num m-0 min-w-0 truncate text-[11.5px] text-fg-3" title={formatBounds(pack.bounds)}>
+                      {formatBytes(pack.bytes)} · {pack.placeCount.toLocaleString()} places
+                    </p>
+                    <CopyChip text={manifest} shortLabel="Copy URL" label={`Copy manifest URL for ${pack.name}`} className="copy-pack-url shrink-0" />
                   </div>
                 </li>
               );
@@ -439,6 +443,8 @@ function downloadTrackGPX(track: Track) {
 function Tracks(props: TrackProps) {
   const [open, setOpen] = useState(true);
   const fileRef = useRef<HTMLInputElement>(null);
+  const statusMatchesTitle = Boolean(props.gpxName && !props.gpxStatus.error && props.gpxStatus.text === props.gpxName);
+  const alreadySaved = Boolean(props.gpxName && props.tracks?.some(track => track.name === props.gpxName));
 
   return (
     <section aria-label="GPX tracks">
@@ -472,18 +478,24 @@ function Tracks(props: TrackProps) {
 
       <div hidden={!open} className="flex flex-col gap-2">
         {(props.gpxName || props.gpxStatus.text || props.saveStatus.text) && (
-          <div className="inset-group flex flex-col gap-2 p-3">
+          <div className="inset-group flex flex-col gap-2 px-3.5 py-2.5">
             {props.gpxName && (
               <div className="flex items-center justify-between gap-2">
-                <span className="truncate text-[13px] font-semibold text-fg">{props.gpxName}</span>
+                {statusMatchesTitle ? (
+                  <Message id="gpx-status" text={props.gpxStatus.text} error={false} className="truncate text-[13px] font-semibold text-fg" />
+                ) : (
+                  <span className="truncate text-[13px] font-semibold text-fg">{props.gpxName}</span>
+                )}
                 <div className="flex shrink-0 items-center gap-1">
-                  <button id="gpx-focus" type="button" className="btn btn-sm btn-ghost" onClick={props.onFocus}>Show</button>
-                  <button id="gpx-clear" type="button" className="btn btn-sm btn-subtle" onClick={props.onClear}>Clear</button>
+                  <button id="gpx-focus" type="button" className="btn btn-sm btn-ghost px-2.5" onClick={props.onFocus}>Show</button>
+                  <button id="gpx-clear" type="button" className="btn btn-sm btn-subtle px-2.5" onClick={props.onClear}>Clear</button>
                 </div>
               </div>
             )}
-            <Message id="gpx-status" text={props.gpxStatus.text} error={props.gpxStatus.error} className={cx(!props.gpxStatus.error && "font-medium text-fg")} />
-            {props.gpxName && (
+            {!statusMatchesTitle && (
+              <Message id="gpx-status" text={props.gpxStatus.text} error={props.gpxStatus.error} className={cx(!props.gpxStatus.error && "font-medium text-fg")} />
+            )}
+            {props.gpxName && !alreadySaved && (
               <div id="track-save-box" className="flex gap-1.5">
                 <input id="track-save-name" className="field-input" value={props.saveName} onChange={event => props.onSaveName(event.currentTarget.value)} aria-label="Track name on rig" />
                 <button id="track-save-btn" type="button" className="btn btn-sm btn-primary shrink-0" onClick={props.onSave}>Save</button>
@@ -501,7 +513,7 @@ function Tracks(props: TrackProps) {
           <ul id="saved-track-list" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
             {props.tracks.map(track => (
               <li key={track.id} className="track-item flex items-center gap-2.5 px-3.5 py-2.5">
-                <span className="h-[3px] w-3.5 shrink-0 rounded-full bg-[#5856d6]" aria-hidden="true" />
+                <span className="h-[3px] w-3.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
                 <button type="button" className="track-load-btn min-w-0 flex-1 text-left" onClick={() => props.onLoad(track)}>
                   <span className="block truncate text-[13.5px] font-medium tracking-[-0.01em] text-fg">{track.name}</span>
                   <span className="num block truncate text-[11.5px] text-fg-3">{track.points} pts · {formatBounds(track.bounds)}</span>

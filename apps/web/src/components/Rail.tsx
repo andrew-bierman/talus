@@ -41,7 +41,7 @@ export function Rail({ view, onView, health, expiredAdvisories }: {
   return (
     <nav
       aria-label="Workspace"
-      className="pointer-events-none absolute inset-x-0 top-3.5 z-40 flex justify-center px-3 max-sm:bottom-11 max-sm:top-auto"
+      className="pointer-events-none absolute inset-x-0 top-3.5 z-40 flex justify-center px-3 max-lg:bottom-3 max-lg:top-auto"
     >
       <LiquidSurface
         variant={overSolidSheet ? "solid" : "capsule"}
@@ -74,7 +74,7 @@ export function Rail({ view, onView, health, expiredAdvisories }: {
             badge: item.view === "reference" && expiredAdvisories > 0 ? (
               <span
                 id="rail-alert-count"
-                className="num inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-bold text-white"
+                className="num inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-danger-badge px-1 text-[11px] font-bold text-white"
               >
                 {expiredAdvisories}
               </span>
@@ -116,7 +116,7 @@ export function Rail({ view, onView, health, expiredAdvisories }: {
                   <div key={row.keys} className="flex items-center justify-between gap-3 py-1.5 first:pt-0.5 last:pb-0">
                     <dd className="m-0 text-[12.5px] text-fg-2">{row.label}</dd>
                     <dt className="shrink-0">
-                      <kbd className="num inline-flex min-w-[24px] items-center justify-center rounded-[6px] bg-panel-2 px-1.5 py-[2px] text-[10.5px] font-semibold text-fg">
+                      <kbd className="num inline-flex min-w-[24px] items-center justify-center rounded-[6px] bg-panel-2 px-1.5 py-[2px] text-[11px] font-semibold text-fg">
                         {row.keys}
                       </kbd>
                     </dt>

@@ -1,8 +1,8 @@
-import { Compass, Layers, LocateFixed, Moon, Navigation, Sun, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { ChevronRight, Layers, LocateFixed, MapPin, Moon, Navigation, Sun, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import type { Bounds, LibraryEntry } from "../lib/api";
 import { AGENCY_COLORS, MVUM_COLORS, overlaySwatch, type Theme } from "../lib/cartography";
-import { formatBounds, formatBytes, intersectsBounds, roleLabel, type QuickRegion } from "../lib/geo";
+import { conciseLayerTitle, formatBounds, formatBytes, intersectsBounds, roleLabel, shortRegionLabel, type QuickRegion } from "../lib/geo";
 import type { LayerControl } from "../map/engine";
 import { RegionQuickJump } from "./Cockpit";
 import { LiquidSheet, LiquidSurface } from "./liquid";
@@ -18,10 +18,8 @@ export const LEGEND_AGENCIES = [
 
 export type LayerScope = "view" | "all";
 
-// Right-Edge Apple Maps Vertical Glass Control Stack:
-// Capsule 1: Layers + Region Jump
-// Capsule 2: Locate + Follow GPS + Daylight/Night
-// (Capsule 3 directly below at top: 256px is MapLibre's + / - / Compass styled in matching frosted glass.)
+// Top-Right Region Pill + Vertical Apple Maps Liquid Glass Tool Stack.
+// (MapLibre's + / - / Compass camera stack sits cleanly in the bottom-right camera zone.)
 export function LayersPopover({
   basemaps,
   rasters,
@@ -31,6 +29,7 @@ export function LayersPopover({
   controls,
   open,
   onOpenChange,
+  onDismissInspector,
   onSelectBasemap,
   onControl,
   emptyMessage,
@@ -50,6 +49,7 @@ export function LayersPopover({
   controls: Record<string, LayerControl>;
   open: boolean;
   onOpenChange(open: boolean): void;
+  onDismissInspector?(): void;
   onSelectBasemap(entry: LibraryEntry): void;
   onControl(entry: LibraryEntry, control: LayerControl): void;
   emptyMessage: string;
@@ -64,6 +64,14 @@ export function LayersPopover({
   const [scope, setScope] = useState<LayerScope>("view");
   const [regionsOpen, setRegionsOpen] = useState(false);
   const totalCount = basemaps.length + rasters.length + overlays.length;
+  const activeRegion = useMemo(
+    () => regions.find(region => region.id === activeRegionID) ?? regions[0] ?? null,
+    [regions, activeRegionID],
+  );
+
+  useEffect(() => {
+    if (open) setRegionsOpen(false);
+  }, [open]);
 
   const inViewMatch = useMemo(() => {
     if (!viewBounds) return { basemaps, rasters, overlays, count: totalCount };
@@ -80,6 +88,7 @@ export function LayersPopover({
     : { basemaps, rasters, overlays, count: totalCount };
 
   const hasAccessLayers = effective.overlays.some(entry => entry.role === "land-management" || entry.role === "mvum");
+  const showRegionPrefix = scope === "all" || effective.basemaps.length > 1;
 
   function toggleLayers() {
     if (!open) setRegionsOpen(false);
@@ -87,89 +96,101 @@ export function LayersPopover({
   }
 
   function toggleRegions() {
-    if (!regionsOpen) onOpenChange(false);
+    if (!regionsOpen) {
+      onOpenChange(false);
+      onDismissInspector?.();
+    }
     setRegionsOpen(v => !v);
   }
 
   return (
-    <div className="relative flex flex-col items-end gap-2.5">
-      {/* Capsule 1: Map Layers + Region Jump */}
-      <LiquidSurface variant="stack">
-        <button
-          id="layers-toggle"
-          type="button"
-          aria-expanded={open}
-          aria-controls="layers-panel"
-          aria-label="Map layers (L)"
-          title="Map layers (L)"
-          onClick={toggleLayers}
-          className="glass-stack-btn"
-        >
-          <Layers size={17} strokeWidth={1.9} />
-        </button>
-        <button
-          id="region-popover-toggle"
-          type="button"
-          aria-expanded={regionsOpen}
-          aria-controls="region-popover"
-          aria-label="Jump to installed region"
-          title="Installed regions"
-          onClick={toggleRegions}
-          className="glass-stack-btn"
-        >
-          <Compass size={17} strokeWidth={1.9} />
-        </button>
-      </LiquidSurface>
-
-      {/* Capsule 2: Locate / Follow GPS + Light / Dark */}
-      <LiquidSurface variant="stack">
-        <button
-          id="locate"
-          type="button"
-          disabled={locate.pending}
-          data-active={String(locate.active)}
-          aria-label="Find my location"
-          title="Find my location"
-          onClick={locate.onLocate}
-          className="glass-stack-btn"
-        >
-          <LocateFixed size={17} strokeWidth={1.9} />
-        </button>
-        {(locate.active || locate.pending) && (
-          <button
-            id="location-clear"
-            type="button"
-            aria-label={locate.active ? "Clear location" : "Cancel"}
-            title={locate.active ? "Clear location" : "Cancel"}
-            onClick={locate.onClear}
-            className="glass-stack-btn text-danger"
-          >
-            <X size={15} />
-          </button>
+    <div className="relative flex flex-col items-end gap-2 sm:flex-row sm:items-start">
+      {/* Labeled Active-Region Capsule on sm:+ (collapses to 40x40 Globe button on <640px) */}
+      <button
+        id="region-popover-toggle"
+        type="button"
+        aria-expanded={regionsOpen}
+        aria-controls="region-popover"
+        aria-label={activeRegion ? `Active region: ${activeRegion.label}. Jump to installed region` : "Jump to installed region"}
+        title={activeRegion ? `Region: ${activeRegion.label}` : "Installed regions"}
+        onClick={toggleRegions}
+        className={cx(
+          "glass-capsule liquid-surface flex h-10 items-center justify-center gap-1.5 px-3 text-[13px] font-semibold tracking-[-0.01em] transition-colors max-sm:w-10 max-sm:rounded-[15px] max-sm:px-0",
+          regionsOpen ? "bg-accent-soft text-accent" : "text-fg hover:bg-panel-heavy",
         )}
-        <button
-          id="gps-follow"
-          type="button"
-          aria-pressed={follow.active}
-          data-active={String(follow.active)}
-          aria-label="Follow live GPS position"
-          title="Follow live GPS position"
-          onClick={follow.onToggle}
-          className="glass-stack-btn"
-        >
-          <Navigation size={16.5} strokeWidth={1.9} />
-        </button>
-        <button
-          id="theme-cycle-btn"
-          type="button"
-          aria-label={theme === "day" ? "Switch to Night Cabin" : "Switch to Daylight"}
-          title={theme === "day" ? "Night Cabin (D)" : "Daylight (D)"}
-          onClick={() => onTheme(theme === "day" ? "night" : "day")}
-          className="glass-stack-btn"
-        >
-          {theme === "day" ? <Moon size={16.5} strokeWidth={1.9} /> : <Sun size={17} strokeWidth={1.9} />}
-        </button>
-      </LiquidSurface>
+      >
+        <MapPin size={15.5} strokeWidth={1.9} className="shrink-0 text-accent" />
+        <span className="max-w-[116px] truncate max-sm:hidden">{activeRegion?.label ?? "Regions"}</span>
+        <ChevronRight size={13.5} className={cx("shrink-0 rotate-90 text-fg-3 transition-transform max-sm:hidden", regionsOpen && "-rotate-90 text-accent")} />
+      </button>
+
+      <div className="flex flex-col items-end gap-2">
+        {/* Capsule 1: Map Layers */}
+        <LiquidSurface variant="stack">
+          <button
+            id="layers-toggle"
+            type="button"
+            aria-expanded={open}
+            aria-controls="layers-panel"
+            aria-label="Map layers (L)"
+            title="Map layers (L)"
+            onClick={toggleLayers}
+            className="glass-stack-btn"
+          >
+            <Layers size={17} strokeWidth={1.9} />
+          </button>
+        </LiquidSurface>
+
+        {/* Capsule 2: Locate / Follow GPS + Light / Dark */}
+        <LiquidSurface variant="stack">
+          <button
+            id="locate"
+            type="button"
+            disabled={locate.pending}
+            data-active={String(locate.active)}
+            aria-label="Find my location"
+            title="Find my location"
+            onClick={locate.onLocate}
+            className="glass-stack-btn"
+          >
+            <LocateFixed size={17} strokeWidth={1.9} />
+          </button>
+          {(locate.active || locate.pending) && (
+            <button
+              id="location-clear"
+              type="button"
+              aria-label={locate.active ? "Clear location" : "Cancel"}
+              title={locate.active ? "Clear location" : "Cancel"}
+              onClick={locate.onClear}
+              className="glass-stack-btn text-danger-fg"
+            >
+              <X size={15} />
+            </button>
+          )}
+          <button
+            id="gps-follow"
+            type="button"
+            aria-pressed={follow.active}
+            data-active={String(follow.active)}
+            aria-label="Follow live GPS position"
+            title="Follow live GPS position"
+            onClick={follow.onToggle}
+            className="glass-stack-btn"
+          >
+            <Navigation size={16.5} strokeWidth={1.9} />
+          </button>
+          <button
+            id="theme-cycle-btn"
+            type="button"
+            aria-label={theme === "day" ? "Switch to Night Cabin" : "Switch to Daylight"}
+            title={theme === "day" ? "Night Cabin (D)" : "Daylight (D)"}
+            onClick={() => onTheme(theme === "day" ? "night" : "day")}
+            className="glass-stack-btn"
+          >
+            {theme === "day" ? <Moon size={16.5} strokeWidth={1.9} /> : <Sun size={17} strokeWidth={1.9} />}
+          </button>
+        </LiquidSurface>
+      </div>
 
       {/* Accessible radio mirror so programmatic #theme-toggle [data-value="day"|"night"] selectors stay 100% compatible */}
       <div id="theme-toggle" role="radiogroup" aria-label="Display theme" className="sr-only">
@@ -181,10 +202,10 @@ export function LayersPopover({
       <div
         id="region-popover"
         hidden={!regionsOpen}
-        className="float-panel absolute right-[50px] top-[42px] z-30 flex w-[min(276px,calc(100vw-84px))] flex-col gap-2.5 p-3.5"
+        className="float-panel absolute right-[48px] top-0 z-30 flex w-[min(276px,calc(100vw-84px))] flex-col gap-2.5 p-3.5 sm:right-[48px] sm:top-[48px]"
       >
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[13.5px] font-semibold tracking-[-0.012em] text-fg">Regions</span>
+          <span className="text-[13.5px] font-semibold tracking-[-0.012em] text-fg">Installed Regions</span>
           <CloseButton onClick={() => setRegionsOpen(false)} label="Close regions" />
         </div>
         {regions.length > 0 ? (
@@ -211,7 +232,7 @@ export function LayersPopover({
         keepMountedOnDesktop
         snapPoints={[0.62, 0.9]}
         defaultSnap={0.62}
-        desktopClassName="absolute right-[50px] top-0 z-30 flex max-h-[calc(100vh-116px)] w-[min(348px,calc(100vw-76px))] flex-col overflow-hidden"
+        desktopClassName="absolute right-[48px] top-[48px] z-30 flex max-h-[calc(100vh-120px)] w-[min(352px,calc(100vw-76px))] flex-col overflow-hidden"
         mobileClassName="pb-6"
       >
         <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
@@ -281,6 +302,7 @@ export function LayersPopover({
                   <LayerRow
                     key={entry.id}
                     entry={entry}
+                    showRegionPrefix={showRegionPrefix}
                     swatch={entry.role === "terrain" ? "#8b7d6b" : "#007aff"}
                     control={controls[entry.id] ?? { visible: false, opacity: 1 }}
                     onControl={next => onControl(entry, next)}
@@ -302,6 +324,7 @@ export function LayersPopover({
                   <LayerRow
                     key={entry.id}
                     entry={entry}
+                    showRegionPrefix={showRegionPrefix}
                     swatch={overlaySwatch(entry, index)}
                     control={controls[entry.id] ?? { visible: true, opacity: 1 }}
                     onControl={next => onControl(entry, next)}
@@ -329,10 +352,11 @@ function BasemapRow({ entry, selected, control, onSelect, onControl }: {
   onControl(next: LayerControl): void;
 }) {
   const [info, setInfo] = useState(false);
+  const cleanTitle = entry.title.replace(/\s+(?:Vector\s+)?Basemap$/i, "").trim() || entry.title;
   return (
     <li className="px-3.5 py-2.5">
       <div className="flex items-center gap-2.5">
-        <button type="button" aria-pressed={selected} onClick={onSelect} className="archive-select flex min-w-0 flex-1 items-center gap-2.5 text-left">
+        <button type="button" aria-pressed={selected} title={entry.title} onClick={onSelect} className="archive-select flex min-w-0 flex-1 items-center gap-2.5 text-left">
           <span
             className={cx(
               "h-2.5 w-2.5 shrink-0 rounded-full transition-colors",
@@ -340,8 +364,8 @@ function BasemapRow({ entry, selected, control, onSelect, onControl }: {
             )}
           />
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-[13px] font-semibold tracking-[-0.01em] text-fg">{entry.title}</span>
-            <span className="num block truncate text-[11px] text-fg-3">
+            <span className="block truncate text-[13px] font-semibold tracking-[-0.01em] text-fg">{cleanTitle}</span>
+            <span className="num block truncate text-[11.5px] text-fg-3">
               {roleLabel(entry.role, entry.format)}
               {entry.maxZoom ? ` · z${entry.minZoom ?? 0}–${entry.maxZoom}` : ""} · {formatBytes(entry.bytes)}
             </span>
@@ -372,8 +396,9 @@ function BasemapRow({ entry, selected, control, onSelect, onControl }: {
   );
 }
 
-function LayerRow({ entry, swatch, control, onControl }: {
+function LayerRow({ entry, showRegionPrefix, swatch, control, onControl }: {
   entry: LibraryEntry;
+  showRegionPrefix?: boolean;
   swatch: string;
   control: LayerControl;
   onControl(next: LayerControl): void;
@@ -386,16 +411,24 @@ function LayerRow({ entry, swatch, control, onControl }: {
   const opacityAttr = isOverlay
     ? { "data-overlay-opacity": entry.id, "data-opacity-role": entry.role }
     : { "data-raster-opacity": entry.id, "data-opacity-role": entry.role };
+  const displayTitle = conciseLayerTitle(entry);
+  const rLabel = roleLabel(entry.role, entry.format, entry.title);
+  const showRole = !displayTitle.toLowerCase().includes(rLabel.toLowerCase());
+  const regionTag = showRegionPrefix ? shortRegionLabel(entry.title) : "";
 
   return (
     <li data-layer-row={entry.id} className="px-3.5 py-2.5">
       <div className="flex items-center gap-2.5">
         <i className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: swatch }} aria-hidden="true" />
-        <div className="min-w-0 flex-1">
-          <span className="block truncate text-[13px] font-medium tracking-[-0.01em] text-fg">{entry.title}</span>
-          <span className="num block truncate text-[11px] text-fg-3">
-            {roleLabel(entry.role, entry.format)}
-            {entry.maxZoom ? ` · z${entry.minZoom ?? 0}–${entry.maxZoom}` : ""} · {formatBytes(entry.bytes)}
+        <div className="min-w-0 flex-1" title={entry.title}>
+          <span className="block truncate text-[13px] font-medium tracking-[-0.01em] text-fg">{displayTitle}</span>
+          <span className="num block truncate text-[11.5px] text-fg-3">
+            {[
+              regionTag,
+              showRole ? rLabel : "",
+              entry.maxZoom ? `z${entry.minZoom ?? 0}–${entry.maxZoom}` : "",
+              formatBytes(entry.bytes),
+            ].filter(Boolean).join(" · ")}
           </span>
         </div>
         <InfoToggle open={info} onToggle={() => setInfo(!info)} label={`About ${entry.title}`} />
@@ -424,11 +457,11 @@ function LayerRow({ entry, swatch, control, onControl }: {
 function Provenance({ entry }: { entry: LibraryEntry }) {
   const meta = [entry.attribution, entry.license].filter(Boolean).join(" · ");
   return (
-    <div className="layer-info layer-provenance mt-2 flex flex-col gap-1 border-t border-line pt-2 pl-5 text-[11px] leading-snug text-fg-3">
+    <div className="layer-info layer-provenance mt-2 flex flex-col gap-1 border-t border-line pt-2 pl-5 text-[11.5px] leading-snug text-fg-3">
       {entry.vintage && <span>Source date: {entry.vintage}</span>}
       <span className="num">Coverage: {formatBounds(entry.bounds)}</span>
       {meta && <span>{meta}</span>}
-      {entry.accessNote && <span className="text-warn">{entry.accessNote}</span>}
+      {entry.accessNote && <span className="text-warn-fg">{entry.accessNote}</span>}
     </div>
   );
 }
