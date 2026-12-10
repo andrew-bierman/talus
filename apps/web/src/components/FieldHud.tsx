@@ -1,9 +1,9 @@
-import { Circle, Disc, LocateFixed, Moon, Navigation, Sun, Trash, X } from "lucide-react";
+import { Circle, Disc, Trash } from "lucide-react";
 import { useRef } from "react";
 import type { LngLat } from "../lib/api";
-import type { Theme } from "../lib/cartography";
 import { formatLngLat, type Units } from "../lib/geo";
-import { cx, Message, Segmented } from "./ui";
+import { Legend } from "./LayersPopover";
+import { CloseButton, cx, Message, Segmented } from "./ui";
 
 export interface RecorderView {
   recording: boolean;
@@ -17,91 +17,99 @@ export interface RecorderView {
   status: { text: string; error: boolean };
 }
 
-export function FieldHud({ coords, zoom, theme, onTheme, units, onUnits, locate, follow, recorder, hidden, shifted }: {
+// Minimal Bottom-Left Apple Maps Glass Telemetry Capsule (above the bottom-left scale bar).
+export function FieldHud({
+  coords,
+  zoom,
+  units,
+  onUnits,
+  locateStatus,
+  coverageNotice,
+  recorder,
+  accessVisible,
+  legendOpen,
+  onToggleLegend,
+  hidden,
+  shifted,
+}: {
   coords: LngLat | null;
   zoom: number | null;
-  theme: Theme;
-  onTheme(theme: Theme): void;
   units: Units;
   onUnits(units: Units): void;
-  locate: { pending: boolean; active: boolean; onLocate(): void; onClear(): void; status: { text: string; error: boolean }; coverage: string };
-  follow: { active: boolean; onToggle(): void };
+  locateStatus: { text: string; error: boolean };
+  coverageNotice: string;
   recorder: RecorderView;
+  accessVisible: boolean;
+  legendOpen: boolean;
+  onToggleLegend(): void;
   hidden?: boolean;
   shifted?: boolean;
 }) {
   const nameRef = useRef<HTMLInputElement>(null);
   const hasTrack = recorder.points > 0;
+
   return (
-    <div className={cx(
-      "pointer-events-none absolute bottom-3 right-2 z-20 flex flex-col items-center gap-1.5 sm:bottom-3.5",
-      shifted ? "left-2 sm:left-[408px] sm:right-14" : "left-2",
-      hidden && "max-sm:hidden",
-    )}>
-      <div className="flex max-w-full flex-col items-center gap-1.5">
-        <div className="float-panel pointer-events-auto max-w-[min(420px,100%)] px-3 py-1.5" hidden={!locate.status.text && !locate.coverage}>
-          <Message id="location-status" text={locate.status.text} error={locate.status.error} />
-          <Message id="field-coverage" text={locate.coverage} className="text-warn" />
-        </div>
-        {(recorder.recording || hasTrack) && (
-          <div className="float-panel pointer-events-auto flex flex-wrap items-center gap-2 px-2.5 py-1.5">
-            <span className={cx("h-2 w-2 rounded-full", recorder.recording ? "animate-pulse bg-danger" : "bg-fg-3")} />
-            <Message id="record-track-status" text={recorder.status.text} error={recorder.status.error} className="num" />
-            <input
-              id="record-track-name"
-              ref={nameRef}
-              className="field-input h-7 min-h-0 w-40 py-0 text-[12px]"
-              value={recorder.name}
-              onChange={event => recorder.onName(event.currentTarget.value)}
-              aria-label="Recorded track name"
-            />
-            <button id="record-save-btn" type="button" className="btn btn-sm btn-primary" disabled={!hasTrack} onClick={() => recorder.onSave(nameRef.current?.value)}>
-              Save GPX
-            </button>
-            <button id="record-clear-btn" type="button" className="btn btn-sm btn-ghost btn-icon" onClick={recorder.onDiscard} aria-label="Discard recording">
-              <Trash size={13} />
-            </button>
+    <div
+      className={cx(
+        "pointer-events-none absolute bottom-7 z-20 flex flex-col items-start gap-2 max-sm:bottom-6",
+        shifted ? "left-4 sm:left-[416px]" : "left-4 max-sm:left-3.5",
+        hidden && "max-sm:hidden",
+      )}
+    >
+      {/* Expandable Map Key popover */}
+      {accessVisible && legendOpen && (
+        <div id="access-legend-card" className="float-panel pointer-events-auto w-[min(296px,calc(100vw-32px))] p-3.5">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[13px] font-semibold tracking-[-0.01em] text-fg">Map Key</span>
+            <CloseButton onClick={onToggleLegend} label="Close map key" />
           </div>
-        )}
+          <Legend compact />
+          <p className="m-0 mt-2 border-t border-line pt-2 text-[11px] leading-snug text-fg-3">
+            Land status and MVUM are dated context, not legal-access guidance. Verify active travel maps and closure orders.
+          </p>
+        </div>
+      )}
+
+      {/* Geolocation / GPX coverage notice */}
+      <div
+        className="float-panel pointer-events-auto max-w-[min(380px,calc(100vw-32px))] px-3.5 py-2"
+        hidden={!locateStatus.text && !coverageNotice}
+      >
+        <Message id="location-status" text={locateStatus.text} error={locateStatus.error} />
+        <Message id="field-coverage" text={coverageNotice} className="text-warn" />
       </div>
 
-      <div className="float-panel pointer-events-auto flex max-w-full items-center gap-0.5 px-1.5 py-1">
-        <div id="hud-coords" className="num hidden min-w-[13.2rem] px-2 text-[11.5px] text-fg-2 lg:block" aria-live="off">
-          {coords ? formatLngLat(coords) : "—"}
-          {zoom !== null && <span className="ml-2 text-fg-3">z{zoom.toFixed(1)}</span>}
-        </div>
-        <span className="mx-0.5 hidden h-4 w-px bg-line lg:block" />
-        <button id="locate" type="button" className="btn btn-sm btn-ghost px-2" disabled={locate.pending} onClick={locate.onLocate} title="Find my location">
-          <LocateFixed size={13} /> <span className="max-sm:sr-only">Locate</span>
-        </button>
-        {(locate.active || locate.pending) && (
-          <button id="location-clear" type="button" className="btn btn-sm btn-ghost btn-icon" onClick={locate.onClear} title={locate.active ? "Clear location" : "Cancel"}>
-            <X size={13} /> <span className="sr-only">{locate.active ? "Clear location" : "Cancel"}</span>
+      {/* Active GPS breadcrumb recording bar */}
+      {(recorder.recording || hasTrack) && (
+        <div className="float-panel pointer-events-auto flex flex-wrap items-center gap-2 px-3 py-2">
+          <span className={cx("h-2.5 w-2.5 rounded-full", recorder.recording ? "animate-pulse bg-danger" : "bg-fg-3")} />
+          <Message id="record-track-status" text={recorder.status.text} error={recorder.status.error} className="num" />
+          <input
+            id="record-track-name"
+            ref={nameRef}
+            className="field-input h-7 min-h-0 w-40 py-0 text-[12px]"
+            value={recorder.name}
+            onChange={event => recorder.onName(event.currentTarget.value)}
+            aria-label="Recorded track name"
+          />
+          <button id="record-save-btn" type="button" className="btn btn-sm btn-primary" disabled={!hasTrack} onClick={() => recorder.onSave(nameRef.current?.value)}>
+            Save GPX
           </button>
-        )}
-        <button
-          id="gps-follow"
-          type="button"
-          aria-pressed={follow.active}
-          data-active={String(follow.active)}
-          className="btn btn-sm btn-ghost px-2 data-[active=true]:bg-accent-soft data-[active=true]:text-accent"
-          onClick={follow.onToggle}
-          title="Follow live GPS position"
-        >
-          <Navigation size={13} /> <span className="max-sm:sr-only">Follow</span>
-        </button>
-        <button
-          id="record-track-btn"
-          type="button"
-          data-recording={String(recorder.recording)}
-          className={cx("btn btn-sm btn-ghost px-2", recorder.recording && "text-danger")}
-          onClick={recorder.onToggle}
-          title={recorder.recording ? "Stop recording" : "Record GPX track"}
-        >
-          {recorder.recording ? <Disc size={13} /> : <Circle size={13} />}
-          <span className="max-sm:sr-only">{recorder.recording ? "Stop" : "Record"}</span>
-        </button>
-        <span className="mx-0.5 h-4 w-px bg-line" />
+          <button id="record-clear-btn" type="button" className="btn btn-sm btn-subtle btn-icon" onClick={recorder.onDiscard} aria-label="Discard recording">
+            <Trash size={13} />
+          </button>
+        </div>
+      )}
+
+      {/* Minimal Bottom-Left Glass Telemetry Capsule */}
+      <div className="glass-capsule pointer-events-auto flex h-8 max-w-[calc(100vw-28px)] items-center gap-1.5 px-2.5">
+        <div id="hud-coords" className="num truncate px-1 text-[11.5px] font-medium text-fg-2 max-sm:hidden" aria-live="off">
+          {coords ? formatLngLat(coords) : "—"}
+          {zoom !== null && <span className="ml-1.5 text-fg-3">z{zoom.toFixed(1)}</span>}
+        </div>
+
+        <span className="h-3.5 w-[0.5px] bg-line max-sm:hidden" aria-hidden="true" />
+
         <Segmented<Units>
           id="units-toggle"
           label="Measurement units"
@@ -113,17 +121,46 @@ export function FieldHud({ coords, zoom, theme, onTheme, units, onUnits, locate,
             { value: "metric", label: "km" },
           ]}
         />
-        <Segmented<Theme>
-          id="theme-toggle"
-          label="Display theme"
-          value={theme}
-          onChange={onTheme}
-          compact
-          options={[
-            { value: "day", label: "Daylight", icon: <Sun size={13} /> },
-            { value: "night", label: "Night cabin", icon: <Moon size={13} /> },
-          ]}
-        />
+
+        <span className="h-3.5 w-[0.5px] bg-line" aria-hidden="true" />
+
+        <button
+          id="record-track-btn"
+          type="button"
+          data-recording={String(recorder.recording)}
+          onClick={recorder.onToggle}
+          title={recorder.recording ? "Stop recording" : "Record GPX breadcrumb"}
+          className={cx(
+            "inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-[11.5px] font-medium transition-colors",
+            recorder.recording ? "bg-danger-soft font-semibold text-danger" : "text-fg-2 hover:bg-panel-2 hover:text-fg",
+          )}
+        >
+          {recorder.recording ? <Disc size={12} className="animate-pulse" /> : <Circle size={10} className="fill-danger text-danger" />}
+          <span>{recorder.recording ? "Stop" : "Rec"}</span>
+        </button>
+
+        {accessVisible && (
+          <>
+            <span className="h-3.5 w-[0.5px] bg-line" aria-hidden="true" />
+            <button
+              id="access-legend"
+              type="button"
+              aria-expanded={legendOpen}
+              onClick={onToggleLegend}
+              className={cx(
+                "inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-[11.5px] font-medium transition-colors",
+                legendOpen ? "bg-accent-soft text-accent" : "text-fg-2 hover:bg-panel-2 hover:text-fg",
+              )}
+            >
+              <span className="flex -space-x-0.5">
+                {["#d69e2e", "#348a57", "#d93829"].map(color => (
+                  <i key={color} className="h-2 w-2 rounded-full ring-1 ring-[var(--panel-solid)]" style={{ background: color }} />
+                ))}
+              </span>
+              <span>Key</span>
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

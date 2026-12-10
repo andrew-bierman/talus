@@ -53,6 +53,7 @@ export interface TrackProps {
   onDelete(track: Track): void;
 }
 
+// Floating Apple Maps frosted sheet with iOS Inset Grouped cards inside.
 export function TripsPanel({ onClose, slicer, waypoints, tracks }: {
   onClose(): void;
   slicer: SlicerProps;
@@ -60,15 +61,19 @@ export function TripsPanel({ onClose, slicer, waypoints, tracks }: {
   tracks: TrackProps;
 }) {
   return (
-    <aside id="panel-trips" aria-label="Trips and packs" className="absolute inset-y-0 left-0 z-20 flex w-full flex-col border-r border-line bg-panel-solid shadow-float sm:w-[404px]">
-      <header className="flex items-center justify-between border-b border-line px-4 py-3">
+    <aside
+      id="panel-trips"
+      aria-label="Trips and packs"
+      className="float-panel absolute bottom-4 left-4 top-16 z-30 flex w-[min(392px,calc(100vw-32px))] flex-col overflow-hidden rounded-[20px] max-sm:bottom-20 max-sm:left-3 max-sm:right-3 max-sm:top-14 max-sm:w-auto"
+    >
+      <header className="flex items-center justify-between border-b border-line px-4 py-3.5">
         <div>
-          <h2 className="m-0 text-[15px] font-semibold tracking-[-0.01em] text-fg">Trips &amp; packs</h2>
-          <p className="m-0 text-[12px] text-fg-3">Slice offline packs, manage waypoints, and export GPX.</p>
+          <h2 className="m-0 text-[17px] font-bold tracking-[-0.02em] text-fg">Trips &amp; Packs</h2>
+          <p className="m-0 text-[12px] text-fg-3">Slice offline packs, pins, and GPX tracks.</p>
         </div>
         <CloseButton onClick={onClose} label="Close trips panel" />
       </header>
-      <div className="flex flex-1 flex-col divide-y divide-line overflow-y-auto">
+      <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-3.5 py-3.5">
         <Slicer {...slicer} />
         <SavedPacks {...slicer} />
         <Waypoints {...waypoints} />
@@ -89,15 +94,15 @@ function Slicer(props: SlicerProps) {
   const drawnMetrics = props.drawnBounds ? boundsMetrics(props.drawnBounds) : null;
 
   return (
-    <section aria-labelledby="slicer-heading" className="px-4 py-3.5">
+    <section aria-labelledby="slicer-heading">
       <SectionHeader
-        title="Pack slicer"
+        title="Pack Slicer"
         open={open}
         onToggle={() => setOpen(v => !v)}
-        className={open ? "mb-2.5" : "mb-0"}
+        className={open ? "mb-2" : "mb-0"}
       />
       <h3 id="slicer-heading" className="sr-only">Pack slicer</h3>
-      <form id="pack-slice-form" hidden={!open} onSubmit={submit} noValidate className="flex flex-col gap-2.5">
+      <form id="pack-slice-form" hidden={!open} onSubmit={submit} noValidate className="inset-group flex flex-col gap-2.5 p-3.5">
         <input
           id="slice-name"
           name="name"
@@ -108,7 +113,7 @@ function Slicer(props: SlicerProps) {
           aria-label="Pack name"
         />
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[12px] text-fg-2">Coverage</span>
+          <span className="text-[12.5px] font-medium text-fg-2">Source</span>
           <Segmented<SliceMode>
             id="slice-mode"
             label="Slice coverage source"
@@ -116,8 +121,8 @@ function Slicer(props: SlicerProps) {
             value={props.mode}
             onChange={props.onMode}
             options={[
-              { value: "viewport", label: "Map view" },
-              { value: "corridor", label: "GPX corridor" },
+              { value: "viewport", label: "View" },
+              { value: "corridor", label: "Corridor" },
               { value: "bbox", label: "Draw box" },
             ]}
           />
@@ -131,7 +136,7 @@ function Slicer(props: SlicerProps) {
           </div>
         )}
         {props.mode === "bbox" && (
-          <div className="flex items-center justify-between gap-2 rounded-[6px] border border-line bg-panel-2 px-2.5 py-2">
+          <div className="flex items-center justify-between gap-2 rounded-[10px] bg-panel-2 px-3 py-2">
             <span id="slice-bbox-area" className="num min-w-0 truncate text-[11.5px] font-medium text-fg">
               {drawnMetrics
                 ? `${formatAreaKm2(drawnMetrics.areaKm2)} · ${drawnMetrics.widthKm.toFixed(1)} × ${drawnMetrics.heightKm.toFixed(1)} km`
@@ -144,28 +149,28 @@ function Slicer(props: SlicerProps) {
                 id="slice-draw-btn"
                 type="button"
                 data-drawing={String(props.drawingBBox)}
-                className={cx("btn btn-sm", props.drawingBBox && "border-accent bg-accent text-accent-fg")}
+                className={cx("btn btn-sm", props.drawingBBox && "btn-primary")}
                 onClick={props.onToggleDraw}
               >
                 {props.drawingBBox ? "Drawing…" : props.drawnBounds ? "Redraw" : "Draw"}
               </button>
               {props.drawnBounds && (
-                <button id="slice-clear-box-btn" type="button" className="btn btn-sm btn-ghost" onClick={props.onClearDraw} title="Clear drawn box">
+                <button id="slice-clear-box-btn" type="button" className="btn btn-sm btn-subtle" onClick={props.onClearDraw} title="Clear drawn box">
                   Clear
                 </button>
               )}
             </div>
           </div>
         )}
-        <p id="slice-bounds-readout" className="num m-0 text-[11.5px] text-fg-3">
+        <p id="slice-bounds-readout" className="num m-0 text-[11px] text-fg-3">
           {props.target ? formatBounds(props.target) : props.targetHint}
         </p>
-        <div className="flex gap-1.5">
+        <div className="flex gap-2">
           <button id="slice-preview-btn" type="button" className="btn btn-sm" onClick={props.onPreview}>
             Preview
           </button>
           <button id="slice-submit-btn" type="submit" className="btn btn-sm btn-primary flex-1" disabled={props.busy}>
-            <Scissors size={13} /> {props.busy ? "Slicing…" : "Slice trip pack"}
+            <Scissors size={13} /> {props.busy ? "Slicing…" : "Slice Pack"}
           </button>
         </div>
         <Message id="slice-status" text={props.status.text} error={props.status.error} />
@@ -178,9 +183,9 @@ function SavedPacks(props: SlicerProps) {
   const [open, setOpen] = useState(true);
 
   return (
-    <section aria-label="Saved packs" className="px-4 py-3.5">
+    <section aria-label="Saved packs">
       <SectionHeader
-        title="Saved packs"
+        title="Saved Packs"
         count={props.packs?.length}
         open={open}
         onToggle={() => setOpen(v => !v)}
@@ -188,26 +193,26 @@ function SavedPacks(props: SlicerProps) {
       />
       <div hidden={!open}>
         {props.packs === null ? (
-          <p className="m-0 text-[12px] text-fg-3">Pack sharing is not enabled on this rig.</p>
+          <p className="m-0 px-1 text-[12.5px] text-fg-3">Pack sharing is not enabled on this rig.</p>
         ) : props.packs.length === 0 ? (
-          <p className="m-0 text-[12px] text-fg-3">No packs yet. Slice a map view or GPX corridor above.</p>
+          <p className="m-0 px-1 text-[12.5px] text-fg-3">No packs yet. Slice a map view or GPX corridor above.</p>
         ) : (
-          <ul id="sliced-pack-list" className="m-0 flex list-none flex-col divide-y divide-line p-0">
+          <ul id="sliced-pack-list" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
             {props.packs.map(pack => {
               const manifest = new URL(pack.manifestUrl || `/packs/${encodeURIComponent(pack.id)}/manifest.json`, location.origin).href;
               return (
-                <li key={pack.id} className="pack-item flex flex-col gap-1.5 py-2.5 first:pt-0.5 last:pb-0">
+                <li key={pack.id} className="pack-item flex flex-col gap-2 px-3.5 py-3">
                   <div className="flex items-start justify-between gap-2">
-                    <strong className="text-[13px] font-medium leading-tight text-fg">{pack.name || pack.id}</strong>
-                    {pack.signed && <Badge tone="ok">Signed</Badge>}
+                    <strong className="text-[13.5px] font-semibold leading-tight tracking-[-0.01em] text-fg">{pack.name || pack.id}</strong>
+                    {pack.signed && <Badge tone="ok">Verified</Badge>}
                   </div>
                   <p className="num m-0 text-[11.5px] text-fg-3">
                     {formatBytes(pack.bytes)} · {pack.placeCount} places · {formatBounds(pack.bounds)}
                   </p>
                   <CopyChip text={manifest} label={`Copy manifest URL for ${pack.name}`} className="copy-pack-url" />
-                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => props.onShowPack(pack)}>Show box</button>
-                    <button type="button" className="pack-qr-btn btn btn-sm btn-ghost" onClick={() => props.onShowPackQR(pack, manifest)}>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button type="button" className="btn btn-sm" onClick={() => props.onShowPack(pack)}>Show Box</button>
+                    <button type="button" className="pack-qr-btn btn btn-sm" onClick={() => props.onShowPackQR(pack, manifest)}>
                       QR
                     </button>
                     <a className="pack-manifest-link btn btn-sm btn-ghost" href={manifest}>Manifest</a>
@@ -264,7 +269,7 @@ function Waypoints(props: WaypointProps) {
   }, [props.waypoints, normalizedFilter]);
 
   return (
-    <section aria-label="Saved waypoints" className="px-4 py-3.5">
+    <section aria-label="Saved waypoints">
       <SectionHeader
         title="Waypoints"
         count={props.waypoints?.length}
@@ -281,20 +286,20 @@ function Waypoints(props: WaypointProps) {
               setOpen(true);
               setFormOpen(v => !v);
             }}
-            className="btn btn-sm btn-ghost px-2 text-[12px]"
+            className="btn btn-sm btn-ghost px-2.5 text-[12px]"
           >
             {showForm ? "Cancel" : "+ New"}
           </button>
         )}
       />
 
-      {/* Keep #waypoint-form mounted in DOM for programmatic form submission while hiding behind + New until opened */}
+      {/* Keep #waypoint-form mounted in DOM for programmatic form submission while hidden until + New */}
       <form
         id="waypoint-form"
         hidden={!showForm}
         onSubmit={submit}
         noValidate
-        className="mb-2.5 flex flex-col gap-2 rounded-[6px] border border-line bg-panel-2/60 p-2.5"
+        className="inset-group mb-2.5 flex flex-col gap-2 p-3"
       >
         <input
           id="waypoint-name"
@@ -319,7 +324,7 @@ function Waypoints(props: WaypointProps) {
             id="waypoint-pick-map"
             type="button"
             data-picking={String(props.picking)}
-            className="btn btn-icon shrink-0 data-[picking=true]:border-accent data-[picking=true]:bg-accent data-[picking=true]:text-accent-fg"
+            className={cx("btn btn-icon shrink-0", props.picking && "btn-primary")}
             onClick={props.onPick}
             aria-label="Pick waypoint on map"
             title="Pick on map"
@@ -337,17 +342,17 @@ function Waypoints(props: WaypointProps) {
           aria-label="Waypoint note"
         />
         <div className="flex items-center justify-end gap-1.5">
-          <button type="button" className="btn btn-sm btn-ghost" onClick={() => setFormOpen(false)}>Cancel</button>
-          <button id="waypoint-submit" type="submit" className="btn btn-sm btn-primary">Save waypoint</button>
+          <button type="button" className="btn btn-sm btn-subtle" onClick={() => setFormOpen(false)}>Cancel</button>
+          <button id="waypoint-submit" type="submit" className="btn btn-sm btn-primary">Save Pin</button>
         </div>
       </form>
 
       <div hidden={!open}>
-        <Message id="waypoint-status" text={props.status.text} error={props.status.error} className="mb-1.5" />
+        <Message id="waypoint-status" text={props.status.text} error={props.status.error} className="mb-1.5 px-1" />
 
         {props.waypoints && props.waypoints.length > 3 && (
           <div className="relative mb-2">
-            <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-3" />
+            <Search size={13.5} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-3" />
             <input
               id="waypoint-filter"
               type="search"
@@ -355,41 +360,41 @@ function Waypoints(props: WaypointProps) {
               onChange={event => setFilterQuery(event.currentTarget.value)}
               placeholder="Filter waypoints…"
               aria-label="Filter waypoints"
-              className="field-input pl-7 pr-6 text-[12px]"
+              className="field-input rounded-full pl-8 pr-7 text-[12.5px]"
             />
             {filterQuery && (
               <button
                 type="button"
                 aria-label="Clear waypoint filter"
                 onClick={() => setFilterQuery("")}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-3 hover:text-fg"
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-fg-3 hover:text-fg"
               >
-                <X size={12} />
+                <X size={12.5} />
               </button>
             )}
           </div>
         )}
 
         {props.waypoints === null ? (
-          <p className="m-0 text-[12px] text-fg-3">The waypoint store is not enabled on this rig.</p>
+          <p className="m-0 px-1 text-[12.5px] text-fg-3">The waypoint store is not enabled on this rig.</p>
         ) : props.waypoints.length === 0 ? (
-          <p className="m-0 text-[12px] text-fg-3">No saved waypoints yet. Click + New to record a location.</p>
+          <p className="m-0 px-1 text-[12.5px] text-fg-3">No saved pins yet. Tap + New to record a location.</p>
         ) : visibleWaypoints && visibleWaypoints.length === 0 ? (
-          <p className="m-0 text-[12px] text-fg-3">No waypoints match “{filterQuery}”.</p>
+          <p className="m-0 px-1 text-[12.5px] text-fg-3">No waypoints match “{filterQuery}”.</p>
         ) : (
-          <ul id="waypoint-list" className="m-0 flex list-none flex-col divide-y divide-line p-0">
+          <ul id="waypoint-list" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
             {(visibleWaypoints ?? []).map(waypoint => (
-              <li key={waypoint.id} className="waypoint-item group flex items-center gap-2 py-2 first:pt-0.5 last:pb-0">
-                <span className="h-2 w-2 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+              <li key={waypoint.id} className="waypoint-item group flex items-center gap-2.5 px-3.5 py-2.5">
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-warn" aria-hidden="true" />
                 <button type="button" className="waypoint-fly min-w-0 flex-1 text-left" onClick={() => props.onFly(waypoint)}>
-                  <span className="block truncate text-[13px] font-medium text-fg">{waypoint.name}</span>
+                  <span className="block truncate text-[13.5px] font-medium tracking-[-0.01em] text-fg">{waypoint.name}</span>
                   <span className="block truncate text-[11.5px] text-fg-3">
                     <span className="num">{waypoint.lat.toFixed(4)}, {waypoint.lon.toFixed(4)}</span>
                     {waypoint.notes && ` · ${waypoint.notes}`}
                   </span>
                 </button>
-                <button type="button" className="btn btn-sm btn-ghost px-2" onClick={() => props.onRouteTo(waypoint)}>Route to</button>
-                <button type="button" className="waypoint-delete btn btn-sm btn-ghost btn-icon" aria-label={`Delete ${waypoint.name}`} onClick={() => props.onDelete(waypoint)}>
+                <button type="button" className="btn btn-sm btn-ghost px-2.5" onClick={() => props.onRouteTo(waypoint)}>Go</button>
+                <button type="button" className="waypoint-delete btn btn-sm btn-subtle btn-icon text-fg-3 hover:text-danger" aria-label={`Delete ${waypoint.name}`} onClick={() => props.onDelete(waypoint)}>
                   <Trash size={13} />
                 </button>
               </li>
@@ -427,16 +432,16 @@ function Tracks(props: TrackProps) {
   const fileRef = useRef<HTMLInputElement>(null);
 
   return (
-    <section aria-label="GPX tracks" className="px-4 py-3.5">
+    <section aria-label="GPX tracks">
       <SectionHeader
-        title="GPX tracks"
+        title="GPX Tracks"
         count={props.tracks?.length}
         open={open}
         onToggle={() => setOpen(v => !v)}
         className={open ? "mb-2" : "mb-0"}
         action={(
-          <label className="btn btn-sm btn-ghost cursor-pointer px-2 text-[12px]">
-            <FileUp size={12.5} /> Open GPX
+          <label className="btn btn-sm btn-ghost cursor-pointer px-2.5 text-[12px]">
+            <FileUp size={13} /> Import GPX
             <input
               id="gpx-file"
               ref={fileRef}
@@ -458,13 +463,13 @@ function Tracks(props: TrackProps) {
 
       <div hidden={!open} className="flex flex-col gap-2">
         {(props.gpxName || props.gpxStatus.text || props.saveStatus.text) && (
-          <div className="flex flex-col gap-2 rounded-[6px] border border-line bg-panel-2/60 p-2.5">
+          <div className="inset-group flex flex-col gap-2 p-3">
             {props.gpxName && (
               <div className="flex items-center justify-between gap-2">
-                <span className="truncate text-[12px] font-medium text-fg">{props.gpxName}</span>
+                <span className="truncate text-[13px] font-semibold text-fg">{props.gpxName}</span>
                 <div className="flex shrink-0 items-center gap-1">
                   <button id="gpx-focus" type="button" className="btn btn-sm btn-ghost" onClick={props.onFocus}>Show</button>
-                  <button id="gpx-clear" type="button" className="btn btn-sm btn-ghost" onClick={props.onClear}>Clear</button>
+                  <button id="gpx-clear" type="button" className="btn btn-sm btn-subtle" onClick={props.onClear}>Clear</button>
                 </div>
               </div>
             )}
@@ -472,7 +477,7 @@ function Tracks(props: TrackProps) {
             {props.gpxName && (
               <div id="track-save-box" className="flex gap-1.5">
                 <input id="track-save-name" className="field-input" value={props.saveName} onChange={event => props.onSaveName(event.currentTarget.value)} aria-label="Track name on rig" />
-                <button id="track-save-btn" type="button" className="btn btn-sm btn-primary shrink-0" onClick={props.onSave}>Save to rig</button>
+                <button id="track-save-btn" type="button" className="btn btn-sm btn-primary shrink-0" onClick={props.onSave}>Save</button>
               </div>
             )}
             <Message id="track-store-status" text={props.saveStatus.text} error={props.saveStatus.error} />
@@ -480,27 +485,27 @@ function Tracks(props: TrackProps) {
         )}
 
         {props.tracks === null ? (
-          <p className="m-0 text-[12px] text-fg-3">The track store is not enabled on this rig.</p>
+          <p className="m-0 px-1 text-[12.5px] text-fg-3">The track store is not enabled on this rig.</p>
         ) : props.tracks.length === 0 ? (
-          <p className="m-0 text-[12px] text-fg-3">No GPX tracks saved on this rig yet.</p>
+          <p className="m-0 px-1 text-[12.5px] text-fg-3">No GPX tracks saved on this rig yet.</p>
         ) : (
-          <ul id="saved-track-list" className="m-0 flex list-none flex-col divide-y divide-line p-0">
+          <ul id="saved-track-list" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
             {props.tracks.map(track => (
-              <li key={track.id} className="track-item flex items-center gap-2 py-2 first:pt-0.5 last:pb-0">
-                <span className="h-[2.5px] w-3 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+              <li key={track.id} className="track-item flex items-center gap-2.5 px-3.5 py-2.5">
+                <span className="h-[3px] w-3.5 shrink-0 rounded-full bg-[#5856d6]" aria-hidden="true" />
                 <button type="button" className="track-load-btn min-w-0 flex-1 text-left" onClick={() => props.onLoad(track)}>
-                  <span className="block truncate text-[13px] font-medium text-fg">{track.name}</span>
+                  <span className="block truncate text-[13.5px] font-medium tracking-[-0.01em] text-fg">{track.name}</span>
                   <span className="num block truncate text-[11.5px] text-fg-3">{track.points} pts · {formatBounds(track.bounds)}</span>
                 </button>
                 <button
                   type="button"
-                  className="track-download-btn btn btn-sm btn-ghost px-2"
+                  className="track-download-btn btn btn-sm px-2.5"
                   aria-label={`Download ${track.name} GPX`}
                   onClick={() => downloadTrackGPX(track)}
                 >
                   GPX
                 </button>
-                <button type="button" className="track-delete-btn btn btn-sm btn-ghost btn-icon" aria-label={`Delete ${track.name}`} onClick={() => props.onDelete(track)}>
+                <button type="button" className="track-delete-btn btn btn-sm btn-subtle btn-icon text-fg-3 hover:text-danger" aria-label={`Delete ${track.name}`} onClick={() => props.onDelete(track)}>
                   <Trash size={13} />
                 </button>
               </li>

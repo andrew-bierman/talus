@@ -1,4 +1,4 @@
-import { FileText, FileUp, Trash } from "lucide-react";
+import { FileText, FileUp, QrCode, Trash, Wifi } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, documentURL, isAdvisoryExpired, type Advisory, type Capabilities, type Capability, type Discovery, type UserDocument } from "../lib/api";
 import { formatBytes } from "../lib/geo";
@@ -10,11 +10,11 @@ export const ENGINE_ROWS: { key: keyof Capabilities; label: string }[] = [
   { key: "terrain", label: "Terrain" },
   { key: "imagery", label: "Imagery" },
   { key: "overlays", label: "Overlays" },
-  { key: "search", label: "Place search" },
-  { key: "routing", label: "Valhalla routing" },
-  { key: "martin", label: "Martin tiles" },
-  { key: "kiwix", label: "Kiwix references" },
-  { key: "tripPack", label: "Trip pack" },
+  { key: "search", label: "Place Search" },
+  { key: "routing", label: "Valhalla Routing" },
+  { key: "martin", label: "Martin Tiles" },
+  { key: "kiwix", label: "Kiwix Reference" },
+  { key: "tripPack", label: "Trip Pack" },
 ];
 
 const dotState = (capability: Capability) =>
@@ -36,6 +36,7 @@ async function readProblemDetail(response: Response, fallback: string): Promise<
   }
 }
 
+// macOS System Settings / iPadOS 18 Inset Grouped Field & Rig workspace.
 export function ReferenceView({ advisories, documents, discovery, capabilities, onShowQR, onClose }: {
   advisories: Advisory[] | null;
   documents: UserDocument[] | null;
@@ -187,21 +188,21 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
 
   return (
     <section id="view-reference" aria-label="Field reference and rig" className="absolute inset-0 z-30 overflow-y-auto bg-bg">
-      <div className="mx-auto flex max-w-[1160px] flex-col gap-6 px-5 py-6 sm:px-8 sm:py-7">
-        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-line pb-4">
+      <div className="mx-auto flex max-w-[1040px] flex-col gap-7 px-5 pb-14 pt-[72px] sm:px-8 sm:pt-[76px]">
+        <header className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="m-0 text-[20px] font-semibold tracking-[-0.015em] text-fg">Field reference &amp; rig status</h1>
-            <p className="m-0 mt-0.5 text-[12.5px] text-fg-3">Cached advisories, offline manuals, local Wi-Fi pairing, and engine diagnostics.</p>
+            <h1 className="display-title">Field &amp; Rig</h1>
+            <p className="m-0 mt-1 text-[13.5px] text-fg-3">Cached advisories, offline manuals, local Wi-Fi pairing, and engine diagnostics.</p>
           </div>
-          <button type="button" className="btn btn-sm" onClick={onClose}>Back to map</button>
+          <button type="button" className="btn btn-sm btn-primary" onClick={onClose}>Done</button>
         </header>
 
-        <div className="grid gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
-          <div className="flex flex-col gap-6">
+        <div className="grid gap-7 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+          <div className="flex flex-col gap-7">
             {/* Field Advisories */}
             <div>
               <SectionHeader
-                title="Field advisories"
+                title="Field Advisories"
                 count={localAdvisories?.length}
                 action={localAdvisories !== null && (
                   <button
@@ -213,9 +214,9 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
                       setAdvisoryFormOpen(v => !v);
                       setAdvisoryStatus({ text: "", error: false });
                     }}
-                    className="btn btn-sm btn-ghost px-2 text-[12px]"
+                    className="btn btn-sm btn-ghost px-2.5 text-[12.5px]"
                   >
-                    {advisoryFormOpen ? "Cancel" : "+ New advisory"}
+                    {advisoryFormOpen ? "Cancel" : "+ New Advisory"}
                   </button>
                 )}
               />
@@ -225,7 +226,7 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
                   id="advisory-form"
                   onSubmit={handleCreateAdvisory}
                   noValidate
-                  className="mb-3 flex flex-col gap-2 rounded-lg border border-line bg-panel-solid p-3.5"
+                  className="inset-group mb-3 flex flex-col gap-2.5 p-4"
                 >
                   <input
                     id="advisory-title-input"
@@ -262,43 +263,46 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
                     maxLength={16000}
                     placeholder="Gate status, snowline elevation, washout coordinates, or seasonal MVUM dates…"
                     aria-label="Advisory details"
-                    className="field-input min-h-[72px] resize-y py-1.5"
+                    className="field-input min-h-[76px] resize-y py-2"
                   />
                   <div className="flex items-center justify-end gap-1.5">
-                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => setAdvisoryFormOpen(false)}>Cancel</button>
+                    <button type="button" className="btn btn-sm btn-subtle" onClick={() => setAdvisoryFormOpen(false)}>Cancel</button>
                     <button id="advisory-submit-btn" type="submit" disabled={advisoryBusy} className="btn btn-sm btn-primary">
-                      {advisoryBusy ? "Saving…" : "Save advisory"}
+                      {advisoryBusy ? "Saving…" : "Save Advisory"}
                     </button>
                   </div>
                 </form>
               )}
 
-              <Message id="advisory-form-status" text={advisoryStatus.text} error={advisoryStatus.error} className="mb-2" />
+              <Message id="advisory-form-status" text={advisoryStatus.text} error={advisoryStatus.error} className="mb-2 px-1" />
 
               {localAdvisories === null ? (
-                <p className="m-0 text-[13px] text-fg-2">The advisory store is not enabled on this rig.</p>
+                <p className="m-0 px-1 text-[13.5px] text-fg-2">The advisory store is not enabled on this rig.</p>
               ) : sorted.length === 0 ? (
-                <p className="m-0 text-[13px] text-fg-3">No advisories recorded on this rig.</p>
+                <p className="m-0 px-1 text-[13.5px] text-fg-3">No advisories recorded on this rig.</p>
               ) : (
-                <ul id="advisory-list" className="m-0 flex list-none flex-col divide-y divide-line overflow-hidden rounded-lg border border-line bg-panel-solid p-0">
+                <ul id="advisory-list" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
                   {sorted.map(advisory => {
                     const expired = isAdvisoryExpired(advisory);
                     return (
                       <li
                         key={advisory.id}
                         data-expired={String(expired)}
-                        className={cx("advisory-item px-4 py-3", expired && "border-l-2 border-l-danger")}
+                        className={cx("advisory-item px-4 py-3.5", expired && "bg-danger-soft/45")}
                       >
                         <div className="flex items-start justify-between gap-3">
-                          <strong className={cx("text-[13.5px] font-semibold leading-snug text-fg", expired && "text-fg-2 line-through decoration-fg-3/60")}>
-                            {advisory.title}
-                          </strong>
+                          <div className="flex min-w-0 items-center gap-2">
+                            <StatusDot state={expired ? "error" : "ok"} />
+                            <strong className={cx("truncate text-[14px] font-semibold leading-snug tracking-[-0.012em] text-fg", expired && "text-fg-2")}>
+                              {advisory.title}
+                            </strong>
+                          </div>
                           <div className="flex shrink-0 items-center gap-1.5">
                             <span
                               data-expired={String(expired)}
                               className={cx(
-                                "advisory-badge shrink-0 rounded-[4px] px-1.5 py-[1px] text-[10px] font-semibold tracking-wide",
-                                expired ? "bg-danger text-white" : "border border-ok/25 bg-ok/10 text-ok",
+                                "advisory-badge shrink-0 rounded-full px-2 py-[2px] text-[10.5px] font-bold tracking-wide",
+                                expired ? "bg-danger text-white" : "bg-ok/15 text-ok",
                               )}
                             >
                               {expired ? "EXPIRED" : "ACTIVE"}
@@ -307,14 +311,14 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
                               type="button"
                               aria-label={`Delete ${advisory.title}`}
                               onClick={() => void handleDeleteAdvisory(advisory)}
-                              className="advisory-delete btn btn-sm btn-ghost btn-icon h-6 w-6 text-fg-3 hover:text-danger"
+                              className="advisory-delete btn btn-sm btn-subtle btn-icon h-6 w-6 text-fg-3 hover:text-danger"
                             >
                               <Trash size={12.5} />
                             </button>
                           </div>
                         </div>
-                        <p className="m-0 mt-1 text-[12.5px] leading-snug text-fg-2">{advisory.body}</p>
-                        <p className="num m-0 mt-1.5 text-[11px] text-fg-3">
+                        <p className="m-0 mt-1.5 pl-4 text-[13px] leading-snug text-fg-2">{advisory.body}</p>
+                        <p className="num m-0 mt-1.5 pl-4 text-[11.5px] text-fg-3">
                           {advisory.source}
                           {advisory.expiresAt ? ` · ${expired ? "expired" : "expires"} ${advisory.expiresAt.slice(0, 10)}` : ""}
                         </p>
@@ -328,7 +332,7 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
             {/* Offline Manuals */}
             <div>
               <SectionHeader
-                title="Offline manuals"
+                title="Offline Manuals"
                 count={localDocuments?.length}
                 action={localDocuments !== null && (
                   <button
@@ -340,9 +344,9 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
                       setDocFormOpen(v => !v);
                       setDocStatus({ text: "", error: false });
                     }}
-                    className="btn btn-sm btn-ghost px-2 text-[12px]"
+                    className="btn btn-sm btn-ghost px-2.5 text-[12.5px]"
                   >
-                    {docFormOpen ? "Cancel" : "+ Upload manual"}
+                    {docFormOpen ? "Cancel" : "+ Upload Manual"}
                   </button>
                 )}
               />
@@ -352,11 +356,11 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
                   id="document-upload-form"
                   onSubmit={handleUploadDocument}
                   noValidate
-                  className="mb-3 flex flex-col gap-2.5 rounded-lg border border-line bg-panel-solid p-3.5"
+                  className="inset-group mb-3 flex flex-col gap-2.5 p-4"
                 >
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     <label className="btn btn-sm cursor-pointer">
-                      <FileUp size={13} /> Choose file
+                      <FileUp size={13.5} /> Choose File
                       <input
                         id="document-file-input"
                         ref={docFileInputRef}
@@ -372,7 +376,7 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
                         }}
                       />
                     </label>
-                    <span className="num min-w-0 flex-1 truncate text-[11.5px] text-fg-3">
+                    <span className="num min-w-0 flex-1 truncate text-[12px] text-fg-3">
                       {docFile ? `${docFile.name} · ${formatBytes(docFile.size)}` : "PDF, Markdown, or plain text (up to 16 MB)"}
                     </span>
                   </div>
@@ -387,37 +391,39 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
                     aria-label="Manual title"
                   />
                   <div className="flex items-center justify-end gap-1.5">
-                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => setDocFormOpen(false)}>Cancel</button>
+                    <button type="button" className="btn btn-sm btn-subtle" onClick={() => setDocFormOpen(false)}>Cancel</button>
                     <button id="document-submit-btn" type="submit" disabled={docBusy} className="btn btn-sm btn-primary">
-                      {docBusy ? "Uploading…" : "Upload manual"}
+                      {docBusy ? "Uploading…" : "Upload Manual"}
                     </button>
                   </div>
                 </form>
               )}
 
-              <Message id="document-form-status" text={docStatus.text} error={docStatus.error} className="mb-2" />
+              <Message id="document-form-status" text={docStatus.text} error={docStatus.error} className="mb-2 px-1" />
 
               {localDocuments === null ? (
-                <p className="m-0 text-[13px] text-fg-2">The document library is not enabled on this rig.</p>
+                <p className="m-0 px-1 text-[13.5px] text-fg-2">The document library is not enabled on this rig.</p>
               ) : localDocuments.length === 0 ? (
-                <p className="m-0 text-[13px] text-fg-3">No manuals or PDFs uploaded yet.</p>
+                <p className="m-0 px-1 text-[13.5px] text-fg-3">No manuals or PDFs uploaded yet.</p>
               ) : (
-                <ul id="document-list" className="m-0 flex list-none flex-col divide-y divide-line overflow-hidden rounded-lg border border-line bg-panel-solid p-0">
+                <ul id="document-list" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
                   {localDocuments.map(doc => (
-                    <li key={doc.id} className="document-item flex items-center gap-3 px-4 py-2.5">
-                      <FileText size={15} className="shrink-0 text-fg-3" />
+                    <li key={doc.id} className="document-item flex items-center gap-3 px-4 py-3">
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] bg-accent-soft text-accent">
+                        <FileText size={16} />
+                      </span>
                       <div className="min-w-0 flex-1">
-                        <span className="block truncate text-[13px] font-medium text-fg">{doc.title || doc.filename}</span>
-                        <span className="num block truncate text-[11px] text-fg-3">{doc.filename} · {formatBytes(doc.bytes)}</span>
+                        <span className="block truncate text-[13.5px] font-medium tracking-[-0.01em] text-fg">{doc.title || doc.filename}</span>
+                        <span className="num block truncate text-[11.5px] text-fg-3">{doc.filename} · {formatBytes(doc.bytes)}</span>
                       </div>
                       <a className="manual-download btn btn-sm btn-ghost" href={documentURL(doc)}>Open</a>
                       <button
                         type="button"
                         aria-label={`Delete ${doc.title || doc.filename}`}
                         onClick={() => void handleDeleteDocument(doc)}
-                        className="document-delete btn btn-sm btn-ghost btn-icon h-7 w-7 text-fg-3 hover:text-danger"
+                        className="document-delete btn btn-sm btn-subtle btn-icon h-7 w-7 text-fg-3 hover:text-danger"
                       >
-                        <Trash size={12.5} />
+                        <Trash size={13} />
                       </button>
                     </li>
                   ))}
@@ -426,15 +432,22 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
             </div>
           </div>
 
-          <div className="flex flex-col gap-6">
-            {/* Rig Discovery */}
+          <div className="flex flex-col gap-7">
+            {/* Rig Pairing & Local Wi-Fi */}
             <div>
-              <SectionHeader title="Rig discovery" />
-              <div id="discovery-card" className="flex flex-col gap-2.5 rounded-lg border border-line bg-panel-solid p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <strong id="discovery-hostname" className="text-[14px] font-semibold text-fg">{discovery?.hostname || "talus.local"}</strong>
+              <SectionHeader title="Rig Wi-Fi & Pairing" />
+              <div id="discovery-card" className="inset-group flex flex-col gap-3 p-4">
+                <div className="flex items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] bg-accent text-white">
+                      <Wifi size={16} />
+                    </span>
+                    <strong id="discovery-hostname" className="text-[15px] font-semibold tracking-[-0.015em] text-fg">
+                      {discovery?.hostname || "talus.local"}
+                    </strong>
+                  </div>
                   <Badge tone={discovery?.mdnsStatus === "advertising" ? "ok" : discovery?.mdnsStatus === "degraded" ? "warn" : "neutral"}>
-                    {discovery?.mdnsStatus === "advertising" ? "mDNS active" : discovery?.mdnsStatus === "degraded" ? "mDNS degraded" : discovery?.loopbackOnly ? "Loopback only" : "mDNS off"}
+                    {discovery?.mdnsStatus === "advertising" ? "mDNS Active" : discovery?.mdnsStatus === "degraded" ? "mDNS Degraded" : discovery?.loopbackOnly ? "Loopback Only" : "mDNS Off"}
                   </Badge>
                 </div>
                 <CopyChip text={primaryURL} label="Copy rig URL" />
@@ -445,50 +458,52 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
                   </ul>
                 )}
                 {discovery?.manualConnection.hotspotFallbackHint && (
-                  <p className="m-0 text-[11.5px] leading-snug text-fg-3">{discovery.manualConnection.hotspotFallbackHint}</p>
+                  <p className="m-0 text-[12px] leading-snug text-fg-3">{discovery.manualConnection.hotspotFallbackHint}</p>
                 )}
-                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
                   <button
                     id="discovery-qr-btn"
                     type="button"
-                    className="btn btn-sm"
+                    className="btn btn-sm btn-primary"
                     onClick={() => onShowQR({
                       title: discovery?.hostname || "talus.local",
                       subtitle: "Rig LAN & cabin Wi-Fi address",
                       urls: qrUrls,
                     })}
                   >
-                    Show QR
+                    <QrCode size={13.5} /> Pair via QR
                   </button>
                   {discovery?.manualConnection.packManifestUrl && (
-                    <a id="pack-download-link" className="btn btn-sm" href={discovery.manualConnection.packManifestUrl}>Trip pack manifest</a>
+                    <a id="pack-download-link" className="btn btn-sm" href={discovery.manualConnection.packManifestUrl}>Pack Manifest</a>
                   )}
-                  <a className="btn btn-sm btn-ghost" href="/docs">API &amp; OpenAPI</a>
+                  <a className="btn btn-sm btn-ghost" href="/docs">OpenAPI</a>
                 </div>
               </div>
             </div>
 
-            {/* Engine Health */}
+            {/* Engine Health — Inset Grouped table */}
             <div>
-              <SectionHeader title="Engine health" />
-              <table className="w-full border-separate border-spacing-0 overflow-hidden rounded-lg border border-line bg-panel-solid text-[12.5px]">
-                <tbody id="capability-matrix">
-                  {capabilities ? ENGINE_ROWS.map(({ key, label }) => {
-                    const capability = capabilities[key];
-                    return (
-                      <tr key={key} data-capability-cell={key} data-state={capability.state} className="[&:not(:last-child)>td]:border-b [&>td]:border-line">
-                        <td className="w-40 px-3.5 py-2 font-medium text-fg">
-                          <span className="flex items-center gap-2"><StatusDot state={dotState(capability)} />{label}</span>
-                        </td>
-                        <td className="w-28 px-2 py-2 text-fg-2">{stateLabel(capability)}</td>
-                        <td className="px-3.5 py-2 text-[11.5px] text-fg-3">{capability.detail}</td>
-                      </tr>
-                    );
-                  }) : (
-                    <tr><td className="px-3.5 py-3 text-fg-3">Capability report unavailable.</td></tr>
-                  )}
-                </tbody>
-              </table>
+              <SectionHeader title="Engine Diagnostics" />
+              <div className="inset-group">
+                <table className="w-full border-collapse text-[13px]">
+                  <tbody id="capability-matrix" className="divide-y divide-line">
+                    {capabilities ? ENGINE_ROWS.map(({ key, label }) => {
+                      const capability = capabilities[key];
+                      return (
+                        <tr key={key} data-capability-cell={key} data-state={capability.state}>
+                          <td className="w-40 py-2.5 pl-4 pr-2 font-medium text-fg">
+                            <span className="flex items-center gap-2.5"><StatusDot state={dotState(capability)} />{label}</span>
+                          </td>
+                          <td className="w-28 px-2 py-2.5 text-[12.5px] text-fg-2">{stateLabel(capability)}</td>
+                          <td className="py-2.5 pl-2 pr-4 text-[11.5px] text-fg-3">{capability.detail}</td>
+                        </tr>
+                      );
+                    }) : (
+                      <tr><td className="px-4 py-3 text-fg-3">Capability report unavailable.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>

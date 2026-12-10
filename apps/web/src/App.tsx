@@ -3,8 +3,8 @@ import { probeGlyphs, useApplianceData } from "./app/useApplianceData";
 import { useGeolocation } from "./app/useGeolocation";
 import { FeatureInspector } from "./components/FeatureInspector";
 import { FieldHud } from "./components/FieldHud";
-import { RegionQuickJump, RoutePanel, SearchOmnibox, type PickMode } from "./components/Cockpit";
-import { LayersPopover, Legend } from "./components/LayersPopover";
+import { RoutePanel, SearchOmnibox, type PickMode } from "./components/Cockpit";
+import { LayersPopover } from "./components/LayersPopover";
 import { LibraryView } from "./components/LibraryView";
 import { QrModal, type QRTarget } from "./components/QrModal";
 import { Rail, type Health, type View } from "./components/Rail";
@@ -676,9 +676,9 @@ export function App() {
   const drawnArea = useMemo(() => (drawnBounds ? boundsMetrics(drawnBounds) : null), [drawnBounds]);
 
   return (
-    <div className="flex h-full">
+    <div className="relative h-full w-full overflow-hidden bg-[var(--map-bg)]">
       <Rail view={view} onView={setView} health={rigHealth(data.capabilities, data.libraryError)} expiredAdvisories={expiredAdvisories} />
-      <main className="relative min-w-0 flex-1 overflow-hidden bg-[var(--map-bg)]">
+      <main className="relative h-full w-full overflow-hidden bg-[var(--map-bg)]">
         <div
           id="map"
           ref={mapContainer}
@@ -687,129 +687,138 @@ export function App() {
           className={cx("absolute inset-0", (pickMode || activeDraw) && "[&_canvas]:cursor-crosshair")}
         />
 
-        {mapChrome && (
-          <div className="pointer-events-none absolute inset-x-3 top-3 z-20 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2 max-sm:inset-x-2.5 max-sm:top-2.5 lg:grid-cols-[minmax(320px,380px)_minmax(0,1fr)_auto]">
-            {view === "map" ? (
-              <div className="pointer-events-auto flex min-w-0 flex-col gap-2">
-                <SearchOmnibox
-                  capability={data.capabilities?.search}
-                  packs={data.packs}
-                  packID={searchPackID}
-                  onPackIDChange={setSearchPackID}
-                  inputRef={searchInputRef}
-                  getViewBounds={() => viewState?.bounds ?? null}
-                  onSelect={match => {
-                    setSearchPin(match);
-                    engineRef.current?.jumpTo([match.longitude, match.latitude], 13.2);
-                  }}
-                  onRouteStop={(stop, match) => setRouteStop(stop, [match.longitude, match.latitude])}
-                  onPin={pinSearchResult}
-                  routeOpen={routeOpen}
-                  onToggleRoute={() => setRouteOpen(!routeOpen)}
-                />
-                {routeOpen && (
-                  <RoutePanel
-                    costing={costing}
-                    onCosting={setCosting}
-                    units={units}
-                    start={routeStart}
-                    end={routeEnd}
-                    onStart={setRouteStart}
-                    onEnd={setRouteEnd}
-                    pickMode={pickMode}
-                    onPick={setPickMode}
-                    onSubmit={submitRoute}
-                    onSwap={() => {
-                      setRouteStart(routeEnd);
-                      setRouteEnd(routeStart);
-                    }}
-                    onClear={() => {
-                      routeVersion.current++;
-                      setRoute(null);
-                      setRouteBusy(false);
-                      setRouteStatus(NO_STATUS);
-                    }}
-                    onExportGPX={exportRouteGPX}
-                    onSlice={() => {
-                      setSliceMode(gpx || route ? "corridor" : "viewport");
-                      setView("trips");
-                    }}
-                    busy={routeBusy}
-                    status={routeStatus ?? routeIdle}
-                    route={route}
-                    disclaimer={route?.disclaimer || routing?.disclaimer || DEFAULT_DISCLAIMER}
-                  />
-                )}
-              </div>
-            ) : (
-              <div className="hidden lg:block lg:w-[388px]" aria-hidden="true" />
-            )}
-
-            <div className="flex min-w-0 max-w-full flex-col items-center gap-1.5 max-lg:col-span-2 max-lg:row-start-2 max-lg:items-start lg:justify-self-center">
-              {quickRegions.length > 0 && (
-                <RegionQuickJump regions={quickRegions} activeRegionID={activeRegionID} onSelect={handleRegionJump} />
-              )}
-              <p id="map-message" role="status" hidden={!(mapMessage || data.libraryError || emptyMessage)} className="float-panel pointer-events-auto m-0 px-3 py-1.5 text-[12px]">
-                {data.libraryError || mapMessage || emptyMessage}
-              </p>
-              {(activeDraw || drawnBounds) && (
-                <div id="bbox-draw-banner" role="status" className="float-panel pointer-events-auto flex max-w-full items-center gap-2 border-accent px-3 py-1.5 text-[12px]">
-                  <span className="num min-w-0 truncate">
-                    {activeDraw && !drawnArea
-                      ? "Drag on the map to draw a pack bounding box"
-                      : drawnArea
-                        ? <>Selected box · <strong className="font-semibold">{formatBoxSummary(drawnArea, units)}</strong></>
-                        : "Bounding box ready"}
-                  </span>
-                  {activeDraw ? (
-                    <button type="button" className="btn btn-sm" onClick={() => setDrawingBBox(false)}>Done</button>
-                  ) : (
-                    <>
-                      <button type="button" className="btn btn-sm" onClick={() => setDrawingBBox(true)}>Redraw</button>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-ghost"
-                        onClick={() => {
-                          setDrawnBounds(null);
-                          setDrawingBBox(false);
-                        }}
-                      >
-                        Clear
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
-              {preview && (
-                <div id="preview-banner" role="status" className="float-panel pointer-events-auto flex max-w-full items-center gap-2 border-accent px-3 py-1.5 text-[12px]">
-                  <span id="preview-banner-text" className="min-w-0 truncate"><strong className="font-semibold">{preview.title}</strong></span>
-                  <button id="preview-banner-dismiss" type="button" className="btn btn-sm" onClick={() => setPreview(null)}>Clear</button>
-                </div>
-              )}
-              <p id="coverage-banner" role="status" hidden={!outsideCoverage} className="float-panel pointer-events-auto m-0 border-warn px-3 py-1.5 text-[12px] font-medium text-warn">
-                Outside installed coverage. Local map tiles stop at the boundary.
-              </p>
-            </div>
-
-            <div className="pointer-events-auto relative justify-self-end max-lg:col-start-2 max-lg:row-start-1">
-              <LayersPopover
-                basemaps={basemaps}
-                rasters={rasters}
-                overlays={overlays}
-                activeBasemap={basemapID}
-                viewBounds={viewState?.bounds ?? null}
-                controls={controls}
-                open={layersOpen}
-                onOpenChange={setLayersOpen}
-                onSelectBasemap={entry => void mountBasemap(entry)}
-                onControl={setControl}
-                emptyMessage={emptyMessage}
+        {/* Floating Apple Maps Top-Left Search Capsule & Directions Sheet */}
+        {view === "map" && (
+          <div className="pointer-events-auto absolute left-4 top-3.5 z-30 flex w-[min(348px,calc(100vw-84px))] flex-col gap-2.5 max-sm:left-3.5 max-sm:top-3">
+            <SearchOmnibox
+              capability={data.capabilities?.search}
+              packs={data.packs}
+              packID={searchPackID}
+              onPackIDChange={setSearchPackID}
+              inputRef={searchInputRef}
+              getViewBounds={() => viewState?.bounds ?? null}
+              onSelect={match => {
+                setSearchPin(match);
+                engineRef.current?.jumpTo([match.longitude, match.latitude], 13.2);
+              }}
+              onRouteStop={(stop, match) => setRouteStop(stop, [match.longitude, match.latitude])}
+              onPin={pinSearchResult}
+              routeOpen={routeOpen}
+              onToggleRoute={() => setRouteOpen(!routeOpen)}
+            />
+            {routeOpen && (
+              <RoutePanel
+                costing={costing}
+                onCosting={setCosting}
+                units={units}
+                start={routeStart}
+                end={routeEnd}
+                onStart={setRouteStart}
+                onEnd={setRouteEnd}
+                pickMode={pickMode}
+                onPick={setPickMode}
+                onSubmit={submitRoute}
+                onSwap={() => {
+                  setRouteStart(routeEnd);
+                  setRouteEnd(routeStart);
+                }}
+                onClear={() => {
+                  routeVersion.current++;
+                  setRoute(null);
+                  setRouteBusy(false);
+                  setRouteStatus(NO_STATUS);
+                }}
+                onExportGPX={exportRouteGPX}
+                onSlice={() => {
+                  setSliceMode(gpx || route ? "corridor" : "viewport");
+                  setView("trips");
+                }}
+                onClose={() => setRouteOpen(false)}
+                busy={routeBusy}
+                status={routeStatus ?? routeIdle}
+                route={route}
+                disclaimer={route?.disclaimer || routing?.disclaimer || DEFAULT_DISCLAIMER}
               />
-            </div>
+            )}
           </div>
         )}
 
-        {!mapChrome && (
+        {/* Right-Edge Apple Maps Vertical Glass Control Stack (aligned above MapLibre + / - / Compass at right-4) */}
+        {mapChrome && (
+          <div className="pointer-events-auto absolute right-4 top-3.5 z-30 max-sm:right-3 max-sm:top-3">
+            <LayersPopover
+              basemaps={basemaps}
+              rasters={rasters}
+              overlays={overlays}
+              activeBasemap={basemapID}
+              viewBounds={viewState?.bounds ?? null}
+              controls={controls}
+              open={layersOpen}
+              onOpenChange={setLayersOpen}
+              onSelectBasemap={entry => void mountBasemap(entry)}
+              onControl={setControl}
+              emptyMessage={emptyMessage}
+              regions={quickRegions}
+              activeRegionID={activeRegionID}
+              onSelectRegion={handleRegionJump}
+              theme={theme}
+              onTheme={setTheme}
+              locate={{ pending: geo.pending, active: Boolean(geo.position), onLocate: geo.locate, onClear: geo.clear }}
+              follow={{ active: geo.follow, onToggle: geo.toggleFollow }}
+            />
+          </div>
+        )}
+
+        {/* Floating status pills gracefully centered below the top Apple Capsule Nav */}
+        {mapChrome ? (
+          <div
+            className={cx(
+              "pointer-events-none absolute top-[62px] z-20 flex max-w-[min(460px,calc(100vw-112px))] -translate-x-1/2 flex-col items-center gap-1.5 max-sm:top-[58px]",
+              view === "trips" ? "left-1/2 sm:left-[calc(50%+192px)]" : "left-1/2",
+            )}
+          >
+            <p id="map-message" role="status" hidden={!(mapMessage || data.libraryError || emptyMessage)} className="glass-capsule pointer-events-auto m-0 px-3.5 py-1.5 text-[12px] font-medium text-fg">
+              {data.libraryError || mapMessage || emptyMessage}
+            </p>
+            {(activeDraw || drawnBounds) && (
+              <div id="bbox-draw-banner" role="status" className="glass-capsule pointer-events-auto flex max-w-full items-center gap-2 px-3.5 py-1.5 text-[12px]">
+                <span className="num min-w-0 truncate text-fg">
+                  {activeDraw && !drawnArea
+                    ? "Drag on the map to select pack bounds"
+                    : drawnArea
+                      ? <>Selected box · <strong className="font-semibold text-accent">{formatBoxSummary(drawnArea, units)}</strong></>
+                      : "Bounding box ready"}
+                </span>
+                {activeDraw ? (
+                  <button type="button" className="btn btn-sm btn-primary" onClick={() => setDrawingBBox(false)}>Done</button>
+                ) : (
+                  <>
+                    <button type="button" className="btn btn-sm" onClick={() => setDrawingBBox(true)}>Redraw</button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-subtle"
+                      onClick={() => {
+                        setDrawnBounds(null);
+                        setDrawingBBox(false);
+                      }}
+                    >
+                      Clear
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+            {preview && (
+              <div id="preview-banner" role="status" className="glass-capsule pointer-events-auto flex max-w-full items-center gap-2 px-3.5 py-1.5 text-[12px]">
+                <span id="preview-banner-text" className="min-w-0 truncate"><strong className="font-semibold text-fg">{preview.title}</strong></span>
+                <button id="preview-banner-dismiss" type="button" className="btn btn-sm" onClick={() => setPreview(null)}>Clear</button>
+              </div>
+            )}
+            <p id="coverage-banner" role="status" hidden={!outsideCoverage} className="glass-capsule pointer-events-auto m-0 px-3.5 py-1.5 text-[12px] font-medium text-warn">
+              Outside installed coverage · Local tiles stop at the boundary
+            </p>
+          </div>
+        ) : (
           <div className="pointer-events-none sr-only" aria-hidden="true">
             <p id="map-message" hidden />
             <p id="coverage-banner" hidden />
@@ -826,27 +835,8 @@ export function App() {
           />
         )}
 
-        {mapChrome && accessVisible && (
-          <div className={cx("absolute bottom-9 left-3 z-10 flex flex-col items-start gap-1.5 max-sm:bottom-[92px]", inspection && "max-sm:hidden")}>
-            {legendOpen && (
-              <div id="access-legend-card" className="float-panel w-[min(292px,calc(100vw-80px))] p-3">
-                <Legend compact />
-                <p className="m-0 mt-2 border-t border-line pt-2 text-[11px] leading-snug text-fg-3">
-                  Land status and MVUM are dated context, not legal-access guidance. Check current travel maps and closure orders.
-                </p>
-              </div>
-            )}
-            <button id="access-legend" type="button" aria-expanded={legendOpen} onClick={() => setLegendOpen(!legendOpen)} className="float-panel flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-fg-2 hover:text-fg">
-              <span className="flex -space-x-0.5">
-                {["#d49a2a", "#2d7d4c", "#b8331d"].map(color => <i key={color} className="h-2 w-2 rounded-full ring-1 ring-[var(--panel-solid)]" style={{ background: color }} />)}
-              </span>
-              Map key
-            </button>
-          </div>
-        )}
-
         {credit && (
-          <a id="credit" href={credit.href} title={credit.text} className="absolute bottom-1.5 right-2.5 z-10 max-w-[min(320px,26%)] truncate rounded bg-panel px-2 py-0.5 text-[10px] text-fg-3 hover:text-fg max-sm:hidden">
+          <a id="credit" href={credit.href} title={credit.text} className="absolute bottom-2 right-4 z-10 max-w-[min(320px,30%)] truncate rounded-full bg-panel px-2.5 py-0.5 text-[10px] text-fg-3 backdrop-blur-md hover:text-fg max-sm:hidden">
             {credit.text}
           </a>
         )}
@@ -858,12 +848,13 @@ export function App() {
             shifted={view === "trips"}
             coords={cursor ?? viewState?.center ?? null}
             zoom={viewState?.zoom ?? null}
-            theme={theme}
-            onTheme={setTheme}
             units={units}
             onUnits={setUnits}
-            locate={{ pending: geo.pending, active: Boolean(geo.position), onLocate: geo.locate, onClear: geo.clear, status: geo.status, coverage: coverageNotice }}
-            follow={{ active: geo.follow, onToggle: geo.toggleFollow }}
+            locateStatus={geo.status}
+            coverageNotice={coverageNotice}
+            accessVisible={accessVisible}
+            legendOpen={legendOpen}
+            onToggleLegend={() => setLegendOpen(!legendOpen)}
             recorder={{
               recording: geo.recording,
               points: geo.breadcrumbs.length,

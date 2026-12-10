@@ -79,7 +79,7 @@ export function CoverageMiniMap({ bounds, installed, label, compact, className }
       role="img"
       aria-label={label ? `Coverage locator for ${label}` : "Regional coverage locator"}
       className={cx(
-        "coverage-minimap shrink-0 overflow-hidden rounded-[6px] border border-line bg-panel-2",
+        "coverage-minimap shrink-0 overflow-hidden rounded-[10px] bg-panel-2 ring-1 ring-black/5 dark:ring-white/10",
         className,
       )}
     >

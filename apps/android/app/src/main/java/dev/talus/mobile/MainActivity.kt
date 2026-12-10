@@ -58,7 +58,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -84,6 +83,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -131,83 +131,104 @@ private const val PREF_SHOW_GPS_TRACKS = "show_gps_tracks"
 private const val PREF_ENABLED_OVERLAYS = "enabled_overlays"
 private const val PREF_DISPLAYED_TRACK_ID = "displayed_track_id"
 
-private data class InstrumentPalette(
-    val frostedPanel: Color,
-    val sheetSurface: Color,
+/**
+ * Apple Maps / iOS 18 HIG surface, vibrancy, and semantic color tokens.
+ */
+private data class ApplePalette(
+    val glassSurface: Color,
+    val bottomBarGlass: Color,
+    val glassBorder: Color,
+    val sheetCanvas: Color,
+    val groupedCard: Color,
+    val segmentedActive: Color,
     val secondaryFill: Color,
-    val hairline: Color,
-    val ink: Color,
-    val mutedInk: Color,
-    val accent: Color,
-    val accentSoft: Color,
-    val destructive: Color,
-    val offlineDot: Color,
-    val onlineDot: Color,
-    val canvasGround: Color,
+    val tertiaryFill: Color,
+    val separator: Color,
+    val grabber: Color,
+    val label: Color,
+    val secondaryLabel: Color,
+    val blue: Color,
+    val blueTint: Color,
+    val green: Color,
+    val orange: Color,
+    val red: Color,
+    val mapGround: Color,
 )
 
-private val DaylightPalette = InstrumentPalette(
-    frostedPanel = Color(0xF0FFFFFF),
-    sheetSurface = Color(0xFFFFFFFF),
-    secondaryFill = Color(0xFFF5F6F8),
-    hairline = Color(0x180F172A),
-    ink = Color(0xFF0F172A),
-    mutedInk = Color(0xFF64748B),
-    accent = Color(0xFF2563EB),
-    accentSoft = Color(0x162563EB),
-    destructive = Color(0xFFDC2626),
-    offlineDot = Color(0xFFD97706),
-    onlineDot = Color(0xFF16A34A),
-    canvasGround = Color(0xFFF4F5F7),
+private val AppleLightPalette = ApplePalette(
+    glassSurface = Color(0xDBFFFFFF),     // rgba(255, 255, 255, 0.86)
+    bottomBarGlass = Color(0xEBFFFFFF),   // rgba(255, 255, 255, 0.92)
+    glassBorder = Color(0x14000000),      // rgba(0, 0, 0, 0.08)
+    sheetCanvas = Color(0xFFF2F2F7),      // Apple systemGroupedBackground
+    groupedCard = Color(0xFFFFFFFF),      // Apple secondarySystemGroupedBackground
+    segmentedActive = Color(0xFFFFFFFF),
+    secondaryFill = Color(0x1F787880),    // rgba(120, 120, 128, 0.12)
+    tertiaryFill = Color(0x33787880),     // rgba(120, 120, 128, 0.20)
+    separator = Color(0x223C3C43),        // rgba(60, 60, 67, 0.13)
+    grabber = Color(0x3D3C3C43),          // rgba(60, 60, 67, 0.24)
+    label = Color(0xFF1D1D1F),
+    secondaryLabel = Color(0xAD3C3C43),   // rgba(60, 60, 67, 0.68)
+    blue = Color(0xFF007AFF),             // Apple Blue
+    blueTint = Color(0x18007AFF),
+    green = Color(0xFF34C759),            // Apple Green
+    orange = Color(0xFFFF9500),           // Apple Orange
+    red = Color(0xFFFF3B30),              // Apple Red
+    mapGround = Color(0xFFF5F5F2),
 )
 
-private val NightCabinPalette = InstrumentPalette(
-    frostedPanel = Color(0xEA111419),
-    sheetSurface = Color(0xFF0B0D10),
-    secondaryFill = Color(0xFF161A21),
-    hairline = Color(0x18FFFFFF),
-    ink = Color(0xFFF1F5F9),
-    mutedInk = Color(0xFF8B949E),
-    accent = Color(0xFF60A5FA),
-    accentSoft = Color(0x243B82F6),
-    destructive = Color(0xFFEF4444),
-    offlineDot = Color(0xFFF59E0B),
-    onlineDot = Color(0xFF22C55E),
-    canvasGround = Color(0xFF0B0D10),
+private val AppleDarkPalette = ApplePalette(
+    glassSurface = Color(0xD91C1C1E),     // rgba(28, 28, 30, 0.85)
+    bottomBarGlass = Color(0xE81C1C1E),   // rgba(28, 28, 30, 0.91)
+    glassBorder = Color(0x1FFFFFFF),      // rgba(255, 255, 255, 0.12)
+    sheetCanvas = Color(0xFF000000),      // Apple Dark systemGroupedBackground
+    groupedCard = Color(0xFF1C1C1E),      // Apple Dark secondarySystemGroupedBackground
+    segmentedActive = Color(0xFF2C2C2E),
+    secondaryFill = Color(0x3D787880),
+    tertiaryFill = Color(0x52787880),
+    separator = Color(0x73545458),        // rgba(84, 84, 88, 0.45)
+    grabber = Color(0x47EBEBF5),
+    label = Color(0xFFF5F5F7),
+    secondaryLabel = Color(0x9EEBEBF5),   // rgba(235, 235, 245, 0.62)
+    blue = Color(0xFF0A84FF),             // Apple Dark Blue
+    blueTint = Color(0x260A84FF),
+    green = Color(0xFF30D158),            // Apple Dark Green
+    orange = Color(0xFFFF9F0A),           // Apple Dark Orange
+    red = Color(0xFFFF453A),              // Apple Dark Red
+    mapGround = Color(0xFF0B0E13),
 )
 
-private val DaylightColorScheme = lightColorScheme(
-    primary = Color(0xFF2563EB),
+private val AppleLightColorScheme = lightColorScheme(
+    primary = Color(0xFF007AFF),
     onPrimary = Color(0xFFFFFFFF),
-    secondary = Color(0xFF475569),
+    secondary = Color(0xFF34C759),
     onSecondary = Color(0xFFFFFFFF),
     surface = Color(0xFFFFFFFF),
-    background = Color(0xFFF4F5F7),
-    onBackground = Color(0xFF0F172A),
-    onSurface = Color(0xFF0F172A),
-    surfaceVariant = Color(0xFFE2E8F0),
-    onSurfaceVariant = Color(0xFF64748B),
-    error = Color(0xFFDC2626),
+    background = Color(0xFFF2F2F7),
+    onBackground = Color(0xFF1D1D1F),
+    onSurface = Color(0xFF1D1D1F),
+    surfaceVariant = Color(0xFFE5E5EA),
+    onSurfaceVariant = Color(0xFF636366),
+    error = Color(0xFFFF3B30),
 )
 
-private val NightCabinColorScheme = darkColorScheme(
-    primary = Color(0xFF60A5FA),
-    onPrimary = Color(0xFF08111F),
-    secondary = Color(0xFF94A3B8),
-    onSecondary = Color(0xFF0B0D10),
-    surface = Color(0xFF0F1217),
-    background = Color(0xFF0B0D10),
-    onBackground = Color(0xFFF1F5F9),
-    onSurface = Color(0xFFF1F5F9),
-    surfaceVariant = Color(0xFF1E242E),
-    onSurfaceVariant = Color(0xFF8B949E),
-    error = Color(0xFFEF4444),
+private val AppleDarkColorScheme = darkColorScheme(
+    primary = Color(0xFF0A84FF),
+    onPrimary = Color(0xFFFFFFFF),
+    secondary = Color(0xFF30D158),
+    onSecondary = Color(0xFF000000),
+    surface = Color(0xFF1C1C1E),
+    background = Color(0xFF000000),
+    onBackground = Color(0xFFF5F5F7),
+    onSurface = Color(0xFFF5F5F7),
+    surfaceVariant = Color(0xFF2C2C2E),
+    onSurfaceVariant = Color(0xFFAEAEB2),
+    error = Color(0xFFFF453A),
 )
 
-private enum class DrawerTab(val title: String) {
-    PACKS("Packs"),
-    TRACKS("Tracks"),
-    RIG_SYNC("Rig sync"),
+private enum class DrawerTab {
+    PACKS,
+    TRACKS,
+    RIG_SYNC,
 }
 
 class MainActivity : ComponentActivity() {
@@ -229,7 +250,7 @@ class MainActivity : ComponentActivity() {
             }
 
             MaterialTheme(
-                colorScheme = if (theme == MapTheme.NIGHT_CABIN) NightCabinColorScheme else DaylightColorScheme,
+                colorScheme = if (theme == MapTheme.NIGHT_CABIN) AppleDarkColorScheme else AppleLightColorScheme,
             ) {
                 TalusCockpitScreen(
                     manifestOverride = manifestOverride,
@@ -283,12 +304,8 @@ internal data class ConnectivityState(
             else -> "Network connected"
         }
 
-    val shortStatus: String
-        get() = when {
-            airplaneMode -> "Airplane"
-            !hasNetwork -> "Offline"
-            else -> "Online"
-        }
+    val capsuleLabel: String
+        get() = if (isOffline) "Offline" else "Online"
 }
 
 internal data class ScreenState(
@@ -814,7 +831,7 @@ private fun TalusCockpitScreen(
     val connectivity by rememberConnectivityState()
     val focusManager = LocalFocusManager.current
     val night = state.layerSettings.theme == MapTheme.NIGHT_CABIN
-    val palette = if (night) NightCabinPalette else DaylightPalette
+    val palette = if (night) AppleDarkPalette else AppleLightPalette
 
     var hasLocPerm by remember { mutableStateOf(hasLocationPermission(context)) }
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -853,7 +870,7 @@ private fun TalusCockpitScreen(
     }
 
     if (showLayersSheet) {
-        LayersBottomSheet(
+        AppleLayersSheet(
             settings = state.layerSettings,
             availableOverlays = state.pack?.overlays.orEmpty(),
             palette = palette,
@@ -866,16 +883,14 @@ private fun TalusCockpitScreen(
     }
 
     activeDrawerTab?.let { tab ->
-        FieldDrawerBottomSheet(
+        AppleFieldDrawerSheet(
             currentTab = tab,
             onSelectTab = { activeDrawerTab = it },
             onDismiss = { activeDrawerTab = null },
             palette = palette,
             packs = state.installedPacks,
             activePackId = state.pack?.id,
-            onActivatePack = { id ->
-                model.activatePack(id)
-            },
+            onActivatePack = model::activatePack,
             onDeletePack = model::deletePack,
             savedTracks = state.savedTracks,
             displayedTrackId = state.displayedTrack?.id,
@@ -925,7 +940,7 @@ private fun TalusCockpitScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.canvasGround),
+            .background(palette.mapGround),
     ) {
         val activePack = state.pack
         if (activePack != null) {
@@ -943,18 +958,18 @@ private fun TalusCockpitScreen(
             EmptyCartographicBackdrop(palette = palette)
         }
 
-        // Floating Top Omnibox + Search Overlay
+        // Top Floating Apple Maps Capsule Search Bar + Live Recording Pill + Search Dropdown
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(start = 12.dp, end = 12.dp, top = 8.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp)
                 .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            TopFloatingOmnibox(
+            AppleSearchCapsule(
                 pack = activePack,
-                packCount = state.installedPacks.size,
                 connectivity = connectivity,
                 query = search,
                 palette = palette,
@@ -977,36 +992,66 @@ private fun TalusCockpitScreen(
                     model.clearSearch()
                     focusManager.clearFocus()
                 },
-                onOpenPacks = { activeDrawerTab = DrawerTab.PACKS },
-                onOpenRigSync = { activeDrawerTab = DrawerTab.RIG_SYNC },
             )
+
+            if (activePack != null && state.isRecordingTrack) {
+                Surface(
+                    onClick = model::stopAndSaveTrackRecording,
+                    enabled = state.activeTrackPoints.isNotEmpty(),
+                    color = palette.red,
+                    shape = RoundedCornerShape(999.dp),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.height(30.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(Color.White, RoundedCornerShape(1.5.dp)),
+                        )
+                        Text(
+                            text = "REC · ${state.activeTrackPoints.size} pts · ${formatCompactDistance(state.activeTrackDistanceMeters)}",
+                            style = TextStyle(
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                        )
+                    }
+                }
+            }
 
             state.error?.takeIf { activePack != null && activeDrawerTab == null }?.let { message ->
                 Surface(
-                    color = palette.frostedPanel,
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, palette.destructive.copy(alpha = 0.45f)),
-                    shadowElevation = 3.dp,
+                    color = palette.glassSurface,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(0.5.dp, palette.red.copy(alpha = 0.45f)),
+                    shadowElevation = 6.dp,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = message,
-                            color = palette.destructive,
-                            fontSize = 12.sp,
+                            color = palette.red,
+                            fontSize = 13.sp,
                             modifier = Modifier.weight(1f),
                         )
                         Text(
                             text = "Dismiss",
-                            color = palette.mutedInk,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
+                            color = palette.blue,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
-                                .padding(start = 10.dp)
+                                .padding(start = 12.dp)
                                 .clickable(onClick = model::dismissError),
                         )
                     }
@@ -1014,7 +1059,7 @@ private fun TalusCockpitScreen(
             }
 
             if (activePack != null && showSearchOverlay && state.searched) {
-                SearchResultsOverlay(
+                AppleSearchDropdownCard(
                     results = state.results,
                     selected = state.selected,
                     filterInBounds = state.filterInBounds,
@@ -1030,52 +1075,54 @@ private fun TalusCockpitScreen(
             }
         }
 
-        // Onboarding Rig Connection Panel when no local pack is installed yet
+        // Onboarding Inset-Grouped Card when no local pack is installed yet
         if (activePack == null && activeDrawerTab == null) {
             Surface(
-                color = palette.frostedPanel,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, palette.hairline),
-                shadowElevation = 6.dp,
+                color = palette.glassSurface,
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(0.5.dp, palette.glassBorder),
+                shadowElevation = 12.dp,
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(horizontal = 16.dp)
                     .fillMaxWidth(),
             ) {
-                RigTransferContent(
-                    address = address,
-                    onAddressChange = { address = it },
-                    loading = state.loading,
-                    inspecting = state.inspecting,
-                    progress = state.progress,
-                    preview = state.preview,
-                    error = state.error,
-                    palette = palette,
-                    onInspect = {
-                        focusManager.clearFocus()
-                        model.inspect(address)
-                    },
-                    onDownload = {
-                        focusManager.clearFocus()
-                        model.download(address)
-                    },
-                    onDownloadRigPack = { rigPack ->
-                        focusManager.clearFocus()
-                        address = rigPack.manifestUri.toString()
-                        model.download(rigPack.manifestUri.toString())
-                    },
-                )
+                Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                    RigTransferInsetContent(
+                        address = address,
+                        onAddressChange = { address = it },
+                        loading = state.loading,
+                        inspecting = state.inspecting,
+                        progress = state.progress,
+                        preview = state.preview,
+                        error = state.error,
+                        palette = palette,
+                        insideGroupedSheet = false,
+                        onInspect = {
+                            focusManager.clearFocus()
+                            model.inspect(address)
+                        },
+                        onDownload = {
+                            focusManager.clearFocus()
+                            model.download(address)
+                        },
+                        onDownloadRigPack = { rigPack ->
+                            focusManager.clearFocus()
+                            address = rigPack.manifestUri.toString()
+                            model.download(rigPack.manifestUri.toString())
+                        },
+                    )
+                }
             }
         }
 
-        // Floating Right-Side Precision Tool Rail
+        // Single Cohesive Right-Edge Vertical Glass Pill (Layers, Dark/Light, Locate/Follow, Record)
         if (activePack != null) {
-            RightPrecisionToolRail(
+            AppleRightControlPill(
                 night = night,
                 followGps = state.followGps,
                 isRecording = state.isRecordingTrack,
-                activePointCount = state.activeTrackPoints.size,
-                activeDistanceMeters = state.activeTrackDistanceMeters,
+                canSaveRecording = state.activeTrackPoints.isNotEmpty(),
                 palette = palette,
                 onOpenLayers = { showLayersSheet = true },
                 onToggleTheme = model::toggleTheme,
@@ -1105,42 +1152,43 @@ private fun TalusCockpitScreen(
                 onStopAndSaveRecording = model::stopAndSaveTrackRecording,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .padding(end = 12.dp),
+                    .padding(end = 14.dp),
             )
 
-            // Floating Bottom Telemetry Bar
-            BottomTelemetryBar(
+            // Apple Maps Bottom Grabber Sheet Bar
+            AppleBottomGrabberBar(
                 pack = activePack,
+                packCount = state.installedPacks.size,
                 verified = state.packVerified,
+                isOffline = connectivity.isOffline,
                 gpsFix = state.gpsFix,
                 followGps = state.followGps,
                 selected = state.selected,
                 displayedTrack = state.displayedTrack,
                 savedTrackCount = state.savedTracks.size,
                 palette = palette,
+                onExpandPacks = { activeDrawerTab = DrawerTab.PACKS },
+                onExpandTracks = { activeDrawerTab = DrawerTab.TRACKS },
+                onExpandRigSync = { activeDrawerTab = DrawerTab.RIG_SYNC },
                 onResetOverview = {
                     model.select(null)
                     model.setFollowGps(false)
                     overviewTrigger++
                 },
-                onOpenTracks = { activeDrawerTab = DrawerTab.TRACKS },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
     }
 }
 
 @Composable
-private fun EmptyCartographicBackdrop(palette: InstrumentPalette) {
+private fun EmptyCartographicBackdrop(palette: ApplePalette) {
     Canvas(modifier = Modifier.fillMaxSize()) {
-        val step = 36.dp.toPx()
+        val step = 42.dp.toPx()
         var x = 0f
         while (x <= size.width) {
             drawLine(
-                color = palette.hairline,
+                color = palette.separator,
                 start = Offset(x, 0f),
                 end = Offset(x, size.height),
                 strokeWidth = 1f,
@@ -1150,7 +1198,7 @@ private fun EmptyCartographicBackdrop(palette: InstrumentPalette) {
         var y = 0f
         while (y <= size.height) {
             drawLine(
-                color = palette.hairline,
+                color = palette.separator,
                 start = Offset(0f, y),
                 end = Offset(size.width, y),
                 strokeWidth = 1f,
@@ -1160,283 +1208,247 @@ private fun EmptyCartographicBackdrop(palette: InstrumentPalette) {
     }
 }
 
+@Suppress("DEPRECATION")
 @Composable
-private fun TopFloatingOmnibox(
+private fun AppleSearchCapsule(
     pack: InstalledPack?,
-    packCount: Int,
     connectivity: ConnectivityState,
     query: String,
-    palette: InstrumentPalette,
+    palette: ApplePalette,
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
     onClearSearch: () -> Unit,
-    onOpenPacks: () -> Unit,
-    onOpenRigSync: () -> Unit,
 ) {
+    val shortRegion = remember(pack?.manifest?.title) {
+        pack?.manifest?.title
+            ?.substringBefore(",")
+            ?.removeSuffix(" Basemap")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
     Surface(
-        color = palette.frostedPanel,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, palette.hairline),
-        shadowElevation = 4.dp,
-        modifier = Modifier.fillMaxWidth(),
+        color = palette.glassSurface,
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(0.5.dp, palette.glassBorder),
+        shadowElevation = 8.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            SearchMagnifierIcon(color = palette.secondaryLabel)
+
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
             ) {
-                SearchMagnifierIcon(color = palette.mutedInk)
-
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    if (query.isEmpty()) {
-                        Text(
-                            text = if (pack != null) "Find a place…" else "Talus field cartography",
-                            color = palette.mutedInk,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (pack != null) {
-                        BasicTextField(
-                            value = query,
-                            onValueChange = onQueryChange,
-                            singleLine = true,
-                            textStyle = TextStyle(
-                                color = palette.ink,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Normal,
-                            ),
-                            cursorBrush = SolidColor(palette.accent),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics { contentDescription = "Find a place" },
-                        )
-                    }
-                }
-
-                if (pack != null && query.isNotBlank()) {
+                if (query.isEmpty()) {
                     Text(
-                        text = "Clear",
-                        color = palette.mutedInk,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .clickable(role = Role.Button, onClick = onClearSearch)
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                    )
-                    Text(
-                        text = "Search",
-                        color = palette.accent,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clickable(role = Role.Button, onClick = onSearch)
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        text = if (shortRegion != null) "Search $shortRegion…" else "Search offline maps…",
+                        color = palette.secondaryLabel,
+                        fontSize = 15.sp,
+                        letterSpacing = (-0.2).sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(16.dp)
-                        .background(palette.hairline),
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.semantics { contentDescription = connectivity.badgeLabel },
-                ) {
-                    Box(
+                if (pack != null) {
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = palette.label,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                            letterSpacing = (-0.2).sp,
+                        ),
+                        cursorBrush = SolidColor(palette.blue),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
                         modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(if (connectivity.isOffline) palette.offlineDot else palette.onlineDot),
-                    )
-                    Text(
-                        text = connectivity.shortStatus,
-                        color = palette.mutedInk,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
+                            .fillMaxWidth()
+                            .semantics { contentDescription = "Find a place" },
                     )
                 }
             }
 
-            if (pack != null) {
-                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                Row(
+            if (pack != null && query.isNotBlank()) {
+                // Authentic iOS circular clear icon
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(palette.tertiaryFill)
+                        .clickable(role = Role.Button, onClick = onClearSearch)
+                        .semantics { contentDescription = "Clear" },
                 ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = pack.manifest.title,
-                            color = palette.ink,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        Text(
-                            text = " · ${pack.manifest.placeCount} places",
-                            style = TextStyle(
-                                color = palette.mutedInk,
-                                fontSize = 12.sp,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            maxLines = 1,
-                        )
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(start = 10.dp),
-                    ) {
-                        Text(
-                            text = "Packs ($packCount)",
-                            style = TextStyle(
-                                color = palette.accent,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            modifier = Modifier
-                                .clickable(role = Role.Button, onClick = onOpenPacks)
-                                .padding(vertical = 2.dp),
-                        )
-                        Text(
-                            text = "Rig sync",
-                            color = palette.mutedInk,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier
-                                .clickable(role = Role.Button, onClick = onOpenRigSync)
-                                .padding(vertical = 2.dp),
-                        )
+                    Canvas(modifier = Modifier.size(8.dp)) {
+                        val s = 1.6.dp.toPx()
+                        drawLine(palette.secondaryLabel, Offset(0f, 0f), Offset(size.width, size.height), s, StrokeCap.Round)
+                        drawLine(palette.secondaryLabel, Offset(size.width, 0f), Offset(0f, size.height), s, StrokeCap.Round)
                     }
                 }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.blue)
+                        .clickable(role = Role.Button, onClick = onSearch)
+                        .padding(horizontal = 12.dp),
+                ) {
+                    Text(
+                        text = "Search",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.secondaryFill)
+                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                    .semantics { contentDescription = connectivity.badgeLabel },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.5.dp)
+                        .clip(CircleShape)
+                        .background(if (connectivity.isOffline) palette.orange else palette.green),
+                )
+                Text(
+                    text = connectivity.capsuleLabel,
+                    color = palette.secondaryLabel,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun SearchResultsOverlay(
+private fun AppleSearchDropdownCard(
     results: List<Place>,
     selected: Place?,
     filterInBounds: Boolean,
-    palette: InstrumentPalette,
+    palette: ApplePalette,
     onToggleBounds: () -> Unit,
     onSelectPlace: (Place) -> Unit,
     onClose: () -> Unit,
 ) {
     Surface(
-        color = palette.frostedPanel,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, palette.hairline),
-        shadowElevation = 6.dp,
+        color = palette.glassSurface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(0.5.dp, palette.glassBorder),
+        shadowElevation = 10.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = "Matching places (${results.size})",
                     style = TextStyle(
-                        color = palette.ink,
-                        fontSize = 13.sp,
+                        color = palette.label,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.2).sp,
                         fontFeatureSettings = "tnum",
                     ),
                 )
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (filterInBounds) "In pack bounds ✓" else "All indexed",
-                        color = if (filterInBounds) palette.accent else palette.mutedInk,
-                        fontSize = 12.sp,
+                        text = if (filterInBounds) "In Bounds ✓" else "All Pack",
+                        color = palette.blue,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.clickable(role = Role.Button, onClick = onToggleBounds),
                     )
                     Text(
-                        text = "Close",
-                        color = palette.mutedInk,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.clickable(role = Role.Button, onClick = onClose),
+                        text = "Done",
+                        color = palette.blue,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clickable(role = Role.Button, onClick = onClose)
+                            .semantics { contentDescription = "Close" },
                     )
                 }
             }
-            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+            HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
 
             if (results.isEmpty()) {
                 Text(
                     text = "No matching offline places in this pack.",
-                    color = palette.mutedInk,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                    color = palette.secondaryLabel,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                 )
             } else {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 216.dp),
+                        .heightIn(max = 220.dp),
                 ) {
                     itemsIndexed(
                         items = results,
                         key = { _, it -> "${it.name}:${it.longitude}:${it.latitude}" },
                     ) { index, place ->
                         if (index > 0) {
-                            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 16.dp),
+                                thickness = 0.5.dp,
+                                color = palette.separator,
+                            )
                         }
                         val isSelected = selected == place
                         val category = place.category.replace('_', ' ').ifBlank { "place" }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(if (isSelected) palette.accentSoft else Color.Transparent)
+                                .background(if (isSelected) palette.blueTint else Color.Transparent)
                                 .clickable { onSelectPlace(place) }
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                .padding(horizontal = 16.dp, vertical = 11.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = place.name,
-                                    color = palette.ink,
-                                    fontSize = 14.sp,
+                                    color = palette.label,
+                                    fontSize = 15.sp,
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    letterSpacing = (-0.2).sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = category,
-                                    color = palette.mutedInk,
+                                    color = palette.secondaryLabel,
                                     fontSize = 12.sp,
                                     maxLines = 1,
                                 )
@@ -1444,11 +1456,11 @@ private fun SearchResultsOverlay(
                             Text(
                                 text = formatCoordinate(place.latitude, place.longitude),
                                 style = TextStyle(
-                                    color = palette.mutedInk,
+                                    color = palette.secondaryLabel,
                                     fontSize = 12.sp,
                                     fontFeatureSettings = "tnum",
                                 ),
-                                modifier = Modifier.padding(start = 8.dp),
+                                modifier = Modifier.padding(start = 10.dp),
                             )
                         }
                     }
@@ -1459,13 +1471,12 @@ private fun SearchResultsOverlay(
 }
 
 @Composable
-private fun RightPrecisionToolRail(
+private fun AppleRightControlPill(
     night: Boolean,
     followGps: Boolean,
     isRecording: Boolean,
-    activePointCount: Int,
-    activeDistanceMeters: Double,
-    palette: InstrumentPalette,
+    canSaveRecording: Boolean,
+    palette: ApplePalette,
     onOpenLayers: () -> Unit,
     onToggleTheme: () -> Unit,
     onToggleFollow: () -> Unit,
@@ -1473,113 +1484,97 @@ private fun RightPrecisionToolRail(
     onStopAndSaveRecording: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+    Surface(
+        color = palette.glassSurface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(0.5.dp, palette.glassBorder),
+        shadowElevation = 8.dp,
+        modifier = modifier.width(44.dp),
     ) {
-        Surface(
-            color = palette.frostedPanel,
-            shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, palette.hairline),
-            shadowElevation = 4.dp,
-            modifier = Modifier.width(42.dp),
-        ) {
-            Column(modifier = Modifier.width(42.dp)) {
-                ToolRailButton(
-                    description = "Layers",
-                    active = false,
-                    palette = palette,
-                    onClick = onOpenLayers,
-                ) {
-                    LayersVectorIcon(color = palette.ink)
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                ToolRailButton(
-                    description = if (night) "Daylight" else "Night Cabin",
-                    active = night,
-                    palette = palette,
-                    onClick = onToggleTheme,
-                ) {
-                    ThemeVectorIcon(
-                        night = night,
-                        color = if (night) palette.accent else palette.ink,
-                    )
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                ToolRailButton(
-                    description = if (followGps) "Following GPS" else "Follow GPS",
-                    active = followGps,
-                    palette = palette,
-                    onClick = onToggleFollow,
-                ) {
-                    CrosshairVectorIcon(
-                        color = if (followGps) palette.accent else palette.ink,
-                    )
-                }
-            }
-        }
-
-        if (!isRecording) {
-            Surface(
-                onClick = onStartRecording,
-                color = palette.frostedPanel,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, palette.hairline),
-                shadowElevation = 4.dp,
-                modifier = Modifier
-                    .size(42.dp)
-                    .semantics {
-                        contentDescription = "Record track"
-                        role = Role.Button
-                    },
+        Column(modifier = Modifier.width(44.dp)) {
+            ApplePillCell(
+                description = "Layers",
+                activeTint = Color.Transparent,
+                onClick = onOpenLayers,
             ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                LayersVectorIcon(color = palette.label)
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 8.dp),
+                thickness = 0.5.dp,
+                color = palette.separator,
+            )
+
+            ApplePillCell(
+                description = if (night) "Daylight" else "Night Cabin",
+                activeTint = if (night) palette.blueTint else Color.Transparent,
+                onClick = onToggleTheme,
+            ) {
+                ThemeVectorIcon(
+                    night = night,
+                    color = if (night) palette.blue else palette.label,
+                )
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 8.dp),
+                thickness = 0.5.dp,
+                color = palette.separator,
+            )
+
+            ApplePillCell(
+                description = if (followGps) "Following GPS" else "Follow GPS",
+                activeTint = if (followGps) palette.blueTint else Color.Transparent,
+                onClick = onToggleFollow,
+            ) {
+                AppleLocateArrowIcon(
+                    filled = followGps,
+                    color = if (followGps) palette.blue else palette.label,
+                )
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 8.dp),
+                thickness = 0.5.dp,
+                color = palette.separator,
+            )
+
+            if (!isRecording) {
+                ApplePillCell(
+                    description = "Record track",
+                    activeTint = Color.Transparent,
+                    onClick = onStartRecording,
+                ) {
                     Canvas(modifier = Modifier.size(18.dp)) {
                         drawCircle(
-                            color = palette.mutedInk.copy(alpha = 0.45f),
+                            color = palette.secondaryLabel.copy(alpha = 0.45f),
                             radius = size.minDimension / 2f,
                             style = Stroke(width = 1.4.dp.toPx()),
                         )
                         drawCircle(
-                            color = palette.destructive,
-                            radius = 4.5.dp.toPx(),
+                            color = palette.red,
+                            radius = 4.6.dp.toPx(),
                         )
                     }
                 }
-            }
-        } else {
-            Surface(
-                onClick = onStopAndSaveRecording,
-                enabled = activePointCount > 0,
-                color = Color(0xFFDC2626),
-                shape = RoundedCornerShape(8.dp),
-                shadowElevation = 5.dp,
-                modifier = Modifier
-                    .height(40.dp)
-                    .semantics {
-                        contentDescription = "Stop & save GPX"
-                        role = Role.Button
-                    },
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+            } else {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .background(palette.red)
+                        .clickable(
+                            enabled = canSaveRecording,
+                            role = Role.Button,
+                            onClick = onStopAndSaveRecording,
+                        )
+                        .semantics { contentDescription = "Stop & save GPX" },
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(8.dp)
-                            .background(Color.White, RoundedCornerShape(1.5.dp)),
-                    )
-                    Text(
-                        text = "REC · $activePointCount pts · ${formatCompactDistance(activeDistanceMeters)}",
-                        style = TextStyle(
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFeatureSettings = "tnum",
-                        ),
+                            .size(11.dp)
+                            .background(Color.White, RoundedCornerShape(2.dp)),
                     )
                 }
             }
@@ -1588,18 +1583,17 @@ private fun RightPrecisionToolRail(
 }
 
 @Composable
-private fun ToolRailButton(
+private fun ApplePillCell(
     description: String,
-    active: Boolean,
-    palette: InstrumentPalette,
+    activeTint: Color,
     onClick: () -> Unit,
     icon: @Composable () -> Unit,
 ) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(42.dp)
-            .background(if (active) palette.accentSoft else Color.Transparent)
+            .size(44.dp)
+            .background(activeTint)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = description },
     ) {
@@ -1608,67 +1602,83 @@ private fun ToolRailButton(
 }
 
 @Composable
-private fun BottomTelemetryBar(
+private fun AppleBottomGrabberBar(
     pack: InstalledPack,
+    packCount: Int,
     verified: Boolean,
+    isOffline: Boolean,
     gpsFix: GpsFix?,
     followGps: Boolean,
     selected: Place?,
     displayedTrack: SavedTrack?,
     savedTrackCount: Int,
-    palette: InstrumentPalette,
+    palette: ApplePalette,
+    onExpandPacks: () -> Unit,
+    onExpandTracks: () -> Unit,
+    onExpandRigSync: () -> Unit,
     onResetOverview: () -> Unit,
-    onOpenTracks: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        color = palette.frostedPanel,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, palette.hairline),
-        shadowElevation = 4.dp,
+        color = palette.bottomBarGlass,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        border = BorderStroke(0.5.dp, palette.glassBorder),
+        shadowElevation = 12.dp,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+                .navigationBarsPadding(),
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+            // iOS 36dp × 5dp grabber handle pill
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(role = Role.Button, onClick = onExpandPacks)
+                    .padding(top = 8.dp, bottom = 6.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.grabber),
+                )
+            }
+
+            // Main region title + iOS capsule action buttons
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 18.dp, end = 16.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(role = Role.Button, onClick = onExpandPacks),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
-                    if (gpsFix != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(palette.accent),
-                        )
-                    }
-                    val primaryReadout = when {
-                        gpsFix != null -> buildString {
-                            append(formatCoordinate(gpsFix.latitude, gpsFix.longitude))
-                            gpsFix.elevationMeters?.let {
-                                append(String.format(Locale.US, " · %,.0f m", it))
-                            }
-                        }
-                        selected != null ->
-                            "${selected.name} · ${formatCoordinate(selected.latitude, selected.longitude)}"
-                        else ->
-                            pack.manifest.bounds.formatSummary()
-                    }
                     Text(
-                        text = primaryReadout,
+                        text = pack.manifest.title,
+                        color = palette.label,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.35).sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val packsWord = if (packCount == 1) "1 pack" else "$packCount packs"
+                    val stateWord = if (isOffline) "Offline" else "Ready"
+                    Text(
+                        text = "${pack.manifest.placeCount} places · $packsWord · $stateWord",
                         style = TextStyle(
-                            color = palette.ink,
+                            color = palette.secondaryLabel,
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.15).sp,
                             fontFeatureSettings = "tnum",
                         ),
                         maxLines = 1,
@@ -1676,70 +1686,145 @@ private fun BottomTelemetryBar(
                     )
                 }
 
-                val secondaryParts = buildList {
-                    if (displayedTrack != null) {
-                        add("GPX: ${displayedTrack.name} · ${displayedTrack.pointCount} pts · ${formatCompactDistance(displayedTrack.distanceMeters)}")
-                    } else if (selected != null && gpsFix != null) {
-                        add("Pin: ${selected.name} · ${formatCoordinate(selected.latitude, selected.longitude)}")
-                    }
-                    if (isEmpty()) {
-                        add(formatBytes(pack.diskBytes))
-                        if (verified) add("SHA-256 verified")
-                        add("Offline PMTiles")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 10.dp),
+                ) {
+                    AppleCapsuleActionButton(
+                        label = "Packs",
+                        accessibilityLabel = "Packs ($packCount)",
+                        palette = palette,
+                        onClick = onExpandPacks,
+                    )
+                    AppleCapsuleActionButton(
+                        label = "Tracks",
+                        accessibilityLabel = "Tracks ($savedTrackCount)",
+                        palette = palette,
+                        onClick = onExpandTracks,
+                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(palette.secondaryFill)
+                            .clickable(role = Role.Button, onClick = onExpandRigSync)
+                            .semantics { contentDescription = "Rig sync" },
+                    ) {
+                        RigSyncIcon(color = palette.blue)
                     }
                 }
-                Text(
-                    text = secondaryParts.joinToString(" · "),
-                    style = TextStyle(
-                        color = palette.mutedInk,
-                        fontSize = 12.sp,
-                        fontFeatureSettings = "tnum",
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
 
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 18.dp, end = 16.dp),
+                thickness = 0.5.dp,
+                color = palette.separator,
+            )
+
+            // Full-width tabular telemetry strip (zero truncation)
             Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 18.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = 10.dp),
             ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (gpsFix != null) palette.blue else palette.green),
+                    )
+                    val telemetryLine = when {
+                        gpsFix != null && displayedTrack != null -> buildString {
+                            append(formatCoordinate(gpsFix.latitude, gpsFix.longitude))
+                            gpsFix.elevationMeters?.let { append(String.format(Locale.US, " · %,.0f m", it)) }
+                            append(" · GPX ${formatCompactDistance(displayedTrack.distanceMeters)}")
+                        }
+                        gpsFix != null -> buildString {
+                            append(formatCoordinate(gpsFix.latitude, gpsFix.longitude))
+                            gpsFix.elevationMeters?.let { append(String.format(Locale.US, " · %,.0f m", it)) }
+                        }
+                        displayedTrack != null ->
+                            "GPX: ${displayedTrack.name} · ${displayedTrack.pointCount} pts · ${formatCompactDistance(displayedTrack.distanceMeters)}"
+                        selected != null ->
+                            "${selected.name} · ${formatCoordinate(selected.latitude, selected.longitude)}"
+                        else -> buildString {
+                            append(formatBytes(pack.diskBytes))
+                            if (verified) append(" · SHA-256 verified")
+                            append(" · Apple Maps Topo")
+                        }
+                    }
+                    Text(
+                        text = telemetryLine,
+                        style = TextStyle(
+                            color = palette.secondaryLabel,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
                 if (selected != null || followGps || displayedTrack != null) {
                     Text(
                         text = "Overview",
-                        color = palette.mutedInk,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .clickable(role = Role.Button, onClick = onResetOverview)
-                            .padding(vertical = 3.dp),
-                    )
-                }
-                Text(
-                    text = "Tracks ($savedTrackCount)",
-                    style = TextStyle(
-                        color = palette.accent,
+                        color = palette.blue,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        fontFeatureSettings = "tnum",
-                    ),
-                    modifier = Modifier
-                        .clickable(role = Role.Button, onClick = onOpenTracks)
-                        .padding(vertical = 3.dp),
-                )
+                        modifier = Modifier
+                            .padding(start = 10.dp)
+                            .clickable(role = Role.Button, onClick = onResetOverview),
+                    )
+                }
             }
         }
     }
 }
 
+@Composable
+private fun AppleCapsuleActionButton(
+    label: String,
+    accessibilityLabel: String,
+    palette: ApplePalette,
+    onClick: () -> Unit,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(palette.secondaryFill)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 13.dp)
+            .semantics { contentDescription = accessibilityLabel },
+    ) {
+        Text(
+            text = label,
+            color = palette.blue,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.15).sp,
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FieldDrawerBottomSheet(
+private fun AppleFieldDrawerSheet(
     currentTab: DrawerTab,
     onSelectTab: (DrawerTab) -> Unit,
     onDismiss: () -> Unit,
-    palette: InstrumentPalette,
+    palette: ApplePalette,
     packs: List<InstalledPack>,
     activePackId: String?,
     onActivatePack: (String) -> Unit,
@@ -1766,53 +1851,30 @@ private fun FieldDrawerBottomSheet(
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = palette.sheetSurface,
-        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+        containerColor = palette.sheetCanvas,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 24.dp),
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Clean underline tab bar (zero pill chips)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp),
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                for (tab in DrawerTab.entries) {
-                    val isSelected = currentTab == tab
-                    val label = when (tab) {
+            // Authentic iOS Segmented Control
+            AppleSegmentedControl(
+                options = DrawerTab.entries,
+                selected = currentTab,
+                palette = palette,
+                labelFor = { tab ->
+                    when (tab) {
                         DrawerTab.PACKS -> "Packs (${packs.size})"
                         DrawerTab.TRACKS -> "Tracks (${savedTracks.size})"
-                        DrawerTab.RIG_SYNC -> "Rig sync"
+                        DrawerTab.RIG_SYNC -> "Rig Sync"
                     }
-                    Column(
-                        modifier = Modifier
-                            .clickable(role = Role.Tab) { onSelectTab(tab) }
-                            .padding(vertical = 8.dp),
-                    ) {
-                        Text(
-                            text = label,
-                            style = TextStyle(
-                                color = if (isSelected) palette.ink else palette.mutedInk,
-                                fontSize = 14.sp,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                fontFeatureSettings = "tnum",
-                            ),
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .height(2.dp)
-                                .width(58.dp)
-                                .background(if (isSelected) palette.accent else Color.Transparent),
-                        )
-                    }
-                }
-            }
-            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                },
+                onSelect = onSelectTab,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
 
             when (currentTab) {
                 DrawerTab.PACKS -> {
@@ -1820,21 +1882,22 @@ private fun FieldDrawerBottomSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                            .padding(horizontal = 20.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = "Installed trip packs (${packs.size}) · ${formatBytes(totalDisk)}",
                             style = TextStyle(
-                                color = palette.mutedInk,
+                                color = palette.secondaryLabel,
                                 fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
                                 fontFeatureSettings = "tnum",
                             ),
                         )
                         Text(
-                            text = "+ Add pack",
-                            color = palette.accent,
+                            text = "Add Pack",
+                            color = palette.blue,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.clickable(role = Role.Button) {
@@ -1842,81 +1905,86 @@ private fun FieldDrawerBottomSheet(
                             },
                         )
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
 
-                    for ((index, item) in packs.withIndex()) {
-                        if (index > 0) {
-                            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                        }
-                        val isActive = item.id == activePackId
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(if (isActive) palette.accentSoft else Color.Transparent)
-                                .padding(horizontal = 18.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = item.manifest.title + if (isActive) " · Active" else "",
-                                    color = palette.ink,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = buildString {
-                                        append(formatBytes(item.diskBytes))
-                                        append(" · ${item.manifest.placeCount} places · ")
-                                        append(if (item.verified) "SHA-256 verified" else "Unverified")
-                                    },
-                                    style = TextStyle(
-                                        color = palette.mutedInk,
-                                        fontSize = 12.sp,
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                )
-                                Text(
-                                    text = item.manifest.bounds.formatSummary(),
-                                    style = TextStyle(
-                                        color = palette.mutedInk,
-                                        fontSize = 12.sp,
-                                        fontFeatureSettings = "tnum",
-                                    ),
+                    // iOS Inset Grouped Card
+                    Column(
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.groupedCard),
+                    ) {
+                        for ((index, item) in packs.withIndex()) {
+                            if (index > 0) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 16.dp),
+                                    thickness = 0.5.dp,
+                                    color = palette.separator,
                                 )
                             }
-
+                            val isActive = item.id == activePackId
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(if (isActive) palette.blueTint else Color.Transparent)
+                                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(start = 12.dp),
                             ) {
-                                if (!isActive) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
                                     Text(
-                                        text = "Switch",
-                                        color = palette.accent,
-                                        fontSize = 13.sp,
+                                        text = item.manifest.title + if (isActive) " · Active" else "",
+                                        color = palette.label,
+                                        fontSize = 15.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier
-                                            .clickable(role = Role.Button) { onActivatePack(item.id) }
-                                            .padding(vertical = 4.dp),
+                                        letterSpacing = (-0.2).sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append(formatBytes(item.diskBytes))
+                                            append(" · ${item.manifest.placeCount} places · ")
+                                            append(if (item.verified) "Verified" else "Unverified")
+                                        },
+                                        style = TextStyle(
+                                            color = palette.secondaryLabel,
+                                            fontSize = 12.sp,
+                                            fontFeatureSettings = "tnum",
+                                        ),
                                     )
                                 }
-                                Text(
-                                    text = "Delete",
-                                    color = palette.destructive,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier
-                                        .clickable(role = Role.Button) { onDeletePack(item.id) }
-                                        .padding(vertical = 4.dp)
-                                        .semantics { contentDescription = "Delete ${item.manifest.title}" },
-                                )
+
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(start = 12.dp),
+                                ) {
+                                    if (!isActive) {
+                                        Text(
+                                            text = "Switch",
+                                            color = palette.blue,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clickable(role = Role.Button) { onActivatePack(item.id) }
+                                                .padding(vertical = 4.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = "Delete",
+                                        color = palette.red,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier
+                                            .clickable(role = Role.Button) { onDeletePack(item.id) }
+                                            .padding(vertical = 4.dp)
+                                            .semantics { contentDescription = "Delete ${item.manifest.title}" },
+                                    )
+                                }
                             }
                         }
                     }
@@ -1926,7 +1994,7 @@ private fun FieldDrawerBottomSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                            .padding(horizontal = 20.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1934,20 +2002,20 @@ private fun FieldDrawerBottomSheet(
                             text = if (isRecording) {
                                 "Recording · $activePointCount pts · ${formatDistance(activeDistanceMeters)}"
                             } else {
-                                "Offline GPX 1.1 breadcrumb tracks"
+                                "Saved GPX 1.1 trails"
                             },
                             style = TextStyle(
-                                color = if (isRecording) palette.destructive else palette.mutedInk,
+                                color = if (isRecording) palette.red else palette.secondaryLabel,
                                 fontSize = 13.sp,
-                                fontWeight = if (isRecording) FontWeight.SemiBold else FontWeight.Normal,
+                                fontWeight = FontWeight.Medium,
                                 fontFeatureSettings = "tnum",
                             ),
                             modifier = Modifier.weight(1f),
                         )
                         if (!isRecording) {
                             Text(
-                                text = "+ Record track",
-                                color = palette.accent,
+                                text = "New Track",
+                                color = palette.blue,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.clickable(role = Role.Button, onClick = onStartRecording),
@@ -1955,7 +2023,7 @@ private fun FieldDrawerBottomSheet(
                         } else {
                             Text(
                                 text = "Stop & save GPX",
-                                color = palette.destructive,
+                                color = palette.red,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.clickable(
@@ -1966,74 +2034,86 @@ private fun FieldDrawerBottomSheet(
                             )
                         }
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
 
-                    if (savedTracks.isEmpty()) {
-                        Text(
-                            text = "No saved GPX tracks on device yet.",
-                            color = palette.mutedInk,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
-                        )
-                    } else {
-                        for ((index, track) in savedTracks.withIndex()) {
-                            if (index > 0) {
-                                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                            }
-                            val isShown = track.id == displayedTrackId
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(if (isShown) palette.accentSoft else Color.Transparent)
-                                    .padding(horizontal = 18.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = track.name,
-                                        color = palette.ink,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "${track.pointCount} pts · ${formatDistance(track.distanceMeters)} · GPX 1.1",
-                                        style = TextStyle(
-                                            color = palette.mutedInk,
-                                            fontSize = 12.sp,
-                                            fontFeatureSettings = "tnum",
-                                        ),
+                    Column(
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.groupedCard),
+                    ) {
+                        if (savedTracks.isEmpty()) {
+                            Text(
+                                text = "No saved GPX tracks yet.",
+                                color = palette.secondaryLabel,
+                                fontSize = 14.sp,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                            )
+                        } else {
+                            for ((index, track) in savedTracks.withIndex()) {
+                                if (index > 0) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(start = 16.dp),
+                                        thickness = 0.5.dp,
+                                        color = palette.separator,
                                     )
                                 }
+                                val isShown = track.id == displayedTrackId
                                 Row(
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(if (isShown) palette.blueTint else Color.Transparent)
+                                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(start = 12.dp),
                                 ) {
-                                    Text(
-                                        text = if (isShown) "Showing" else "Show",
-                                        color = palette.accent,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier
-                                            .clickable(role = Role.Button) { onToggleTrackDisplay(track) }
-                                            .padding(vertical = 4.dp),
-                                    )
-                                    Text(
-                                        text = "Delete",
-                                        color = palette.destructive,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier
-                                            .clickable(role = Role.Button) { onDeleteTrack(track.id) }
-                                            .padding(vertical = 4.dp)
-                                            .semantics { contentDescription = "Delete track ${track.name}" },
-                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = track.name,
+                                            color = palette.label,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            letterSpacing = (-0.2).sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${track.pointCount} pts · ${formatDistance(track.distanceMeters)}",
+                                            style = TextStyle(
+                                                color = palette.secondaryLabel,
+                                                fontSize = 12.sp,
+                                                fontFeatureSettings = "tnum",
+                                            ),
+                                        )
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(start = 12.dp),
+                                    ) {
+                                        Text(
+                                            text = if (isShown) "Showing" else "Show",
+                                            color = palette.blue,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clickable(role = Role.Button) { onToggleTrackDisplay(track) }
+                                                .padding(vertical = 4.dp),
+                                        )
+                                        Text(
+                                            text = "Delete",
+                                            color = palette.red,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier
+                                                .clickable(role = Role.Button) { onDeleteTrack(track.id) }
+                                                .padding(vertical = 4.dp)
+                                                .semantics { contentDescription = "Delete track ${track.name}" },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2041,7 +2121,7 @@ private fun FieldDrawerBottomSheet(
                 }
 
                 DrawerTab.RIG_SYNC -> {
-                    RigTransferContent(
+                    RigTransferInsetContent(
                         address = address,
                         onAddressChange = onAddressChange,
                         loading = loading,
@@ -2050,6 +2130,7 @@ private fun FieldDrawerBottomSheet(
                         preview = preview,
                         error = error,
                         palette = palette,
+                        insideGroupedSheet = true,
                         onInspect = onInspect,
                         onDownload = onDownload,
                         onDownloadRigPack = onDownloadRigPack,
@@ -2060,8 +2141,9 @@ private fun FieldDrawerBottomSheet(
     }
 }
 
+@Suppress("DEPRECATION")
 @Composable
-private fun RigTransferContent(
+private fun RigTransferInsetContent(
     address: String,
     onAddressChange: (String) -> Unit,
     loading: Boolean,
@@ -2069,7 +2151,8 @@ private fun RigTransferContent(
     progress: TransferProgress?,
     preview: RemotePackPreview?,
     error: String?,
-    palette: InstrumentPalette,
+    palette: ApplePalette,
+    insideGroupedSheet: Boolean,
     onInspect: () -> Unit,
     onDownload: () -> Unit,
     onDownloadRigPack: (RemoteRigPack) -> Unit,
@@ -2077,192 +2160,209 @@ private fun RigTransferContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
             text = "Connect to Talus rig",
-            color = palette.ink,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
+            color = palette.label,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.3).sp,
+            modifier = Modifier.padding(horizontal = 4.dp),
         )
 
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(palette.secondaryFill, RoundedCornerShape(6.dp))
-                .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (insideGroupedSheet) palette.groupedCard else palette.secondaryFill)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (address.isEmpty()) {
-                Text(
-                    text = "http://10.0.2.2:8090/trip-pack/manifest.json",
-                    color = palette.mutedInk,
-                    fontSize = 13.sp,
-                )
-            }
-            BasicTextField(
-                value = address,
-                onValueChange = onAddressChange,
-                singleLine = true,
-                textStyle = TextStyle(
-                    color = palette.ink,
-                    fontSize = 13.sp,
-                ),
-                cursorBrush = SolidColor(palette.accent),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Uri,
-                    imeAction = ImeAction.Done,
-                ),
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .semantics { contentDescription = "Trip pack manifest or rig URL" },
-            )
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = onInspect,
-                enabled = address.isNotBlank() && !loading && !inspecting,
-                shape = RoundedCornerShape(6.dp),
-                border = BorderStroke(1.dp, palette.hairline),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.secondaryFill)
+                    .padding(horizontal = 12.dp, vertical = 11.dp),
             ) {
-                Text(
-                    text = if (inspecting) "Inspecting…" else "Inspect pack",
-                    color = palette.ink,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-            Button(
-                onClick = onDownload,
-                enabled = address.isNotBlank() && !loading,
-                shape = RoundedCornerShape(6.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.accent,
-                    contentColor = Color.White,
-                ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-            ) {
-                Text(
-                    text = "Download trip pack",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
-
-        error?.let { msg ->
-            Text(
-                text = msg,
-                color = palette.destructive,
-                fontSize = 12.sp,
-            )
-        }
-
-        if (loading) {
-            if (progress == null || progress.total <= 0L) {
-                LinearProgressIndicator(
-                    color = palette.accent,
-                    trackColor = palette.secondaryFill,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    text = "Fetching manifest and staging transfer…",
-                    color = palette.mutedInk,
-                    fontSize = 12.sp,
-                )
-            } else {
-                LinearProgressIndicator(
-                    progress = { (progress.bytes.toDouble() / progress.total).toFloat().coerceIn(0f, 1f) },
-                    color = palette.accent,
-                    trackColor = palette.secondaryFill,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    text = "Staging ${progress.currentAsset} · ${formatBytes(progress.bytes)} / ${formatBytes(progress.total)} · SHA-256 verified on completion",
-                    style = TextStyle(
-                        color = palette.mutedInk,
-                        fontSize = 12.sp,
-                        fontFeatureSettings = "tnum",
+                if (address.isEmpty()) {
+                    Text(
+                        text = "http://10.0.2.2:8090/trip-pack/manifest.json",
+                        color = palette.secondaryLabel,
+                        fontSize = 14.sp,
+                    )
+                }
+                BasicTextField(
+                    value = address,
+                    onValueChange = onAddressChange,
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = palette.label,
+                        fontSize = 14.sp,
                     ),
+                    cursorBrush = SolidColor(palette.blue),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Done,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = "Trip pack manifest or rig URL" },
                 )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = onInspect,
+                    enabled = address.isNotBlank() && !loading && !inspecting,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.secondaryFill,
+                        contentColor = palette.blue,
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = if (inspecting) "Inspecting…" else "Inspect pack",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Button(
+                    onClick = onDownload,
+                    enabled = address.isNotBlank() && !loading,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.blue,
+                        contentColor = Color.White,
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = "Download trip pack",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            error?.let { msg ->
+                Text(
+                    text = msg,
+                    color = palette.red,
+                    fontSize = 13.sp,
+                )
+            }
+
+            if (loading) {
+                if (progress == null || progress.total <= 0L) {
+                    LinearProgressIndicator(
+                        color = palette.blue,
+                        trackColor = palette.secondaryFill,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = "Staging offline pack transfer…",
+                        color = palette.secondaryLabel,
+                        fontSize = 12.sp,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { (progress.bytes.toDouble() / progress.total).toFloat().coerceIn(0f, 1f) },
+                        color = palette.blue,
+                        trackColor = palette.secondaryFill,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = "Staging ${progress.currentAsset} · ${formatBytes(progress.bytes)} / ${formatBytes(progress.total)}",
+                        style = TextStyle(
+                            color = palette.secondaryLabel,
+                            fontSize = 12.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                    )
+                }
             }
         }
 
         preview?.let { info ->
-            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-            val m = info.manifest
-            val healthText = when (info.rigReady) {
-                true -> " · Rig healthy"
-                false -> " · Rig degraded"
-                null -> ""
-            }
-            Text(
-                text = "Rig manifest preview$healthText — ${m.title}",
-                color = palette.ink,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = "${formatBytes(m.totalBytes)} · ${m.placeCount} places · ${m.bounds.formatSummary()}",
-                style = TextStyle(
-                    color = palette.mutedInk,
-                    fontSize = 12.sp,
-                    fontFeatureSettings = "tnum",
-                ),
-            )
-            val rights = listOf(m.displayLicense, m.displayAttribution)
-                .filter { it.isNotBlank() }
-                .joinToString(" · ")
-            if (rights.isNotBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (insideGroupedSheet) palette.groupedCard else palette.secondaryFill)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val m = info.manifest
+                val healthText = when (info.rigReady) {
+                    true -> " · Rig healthy"
+                    false -> " · Rig degraded"
+                    null -> ""
+                }
                 Text(
-                    text = rights,
-                    color = palette.mutedInk,
-                    fontSize = 11.sp,
+                    text = "Rig manifest preview$healthText — ${m.title}",
+                    color = palette.label,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
-            }
-
-            if (info.availableRigPacks.isNotEmpty()) {
-                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
                 Text(
-                    text = "Rig multi-pack catalog (${info.availableRigPacks.size})",
+                    text = "${formatBytes(m.totalBytes)} · ${m.placeCount} places · ${m.bounds.formatSummary()}",
                     style = TextStyle(
-                        color = palette.ink,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        color = palette.secondaryLabel,
+                        fontSize = 12.sp,
                         fontFeatureSettings = "tnum",
                     ),
                 )
-                for (rigPack in info.availableRigPacks) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "${rigPack.name} · ${formatBytes(rigPack.bytes)} · ${rigPack.placeCount} places",
-                            style = TextStyle(
-                                color = palette.mutedInk,
-                                fontSize = 12.sp,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = "Install",
-                            color = palette.accent,
-                            fontSize = 12.sp,
+
+                if (info.availableRigPacks.isNotEmpty()) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        thickness = 0.5.dp,
+                        color = palette.separator,
+                    )
+                    Text(
+                        text = "Rig multi-pack catalog (${info.availableRigPacks.size})",
+                        style = TextStyle(
+                            color = palette.label,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                    )
+                    for (rigPack in info.availableRigPacks) {
+                        Row(
                             modifier = Modifier
-                                .padding(start = 10.dp)
-                                .clickable(enabled = !loading, role = Role.Button) {
-                                    onDownloadRigPack(rigPack)
-                                },
-                        )
+                                .fillMaxWidth()
+                                .padding(vertical = 5.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${rigPack.name} · ${formatBytes(rigPack.bytes)} · ${rigPack.placeCount} places",
+                                style = TextStyle(
+                                    color = palette.secondaryLabel,
+                                    fontSize = 12.sp,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "Install",
+                                color = palette.blue,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .padding(start = 12.dp)
+                                    .clickable(enabled = !loading, role = Role.Button) {
+                                        onDownloadRigPack(rigPack)
+                                    },
+                            )
+                        }
                     }
                 }
             }
@@ -2272,10 +2372,10 @@ private fun RigTransferContent(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LayersBottomSheet(
+private fun AppleLayersSheet(
     settings: MapLayerSettings,
     availableOverlays: List<LocalOverlayLayer>,
-    palette: InstrumentPalette,
+    palette: ApplePalette,
     onDismiss: () -> Unit,
     onSelectTheme: (MapTheme) -> Unit,
     onToggleBasemap: () -> Unit,
@@ -2285,103 +2385,142 @@ private fun LayersBottomSheet(
     val installedByRole = remember(availableOverlays) { availableOverlays.associateBy { it.role } }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = palette.sheetSurface,
-        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+        containerColor = palette.sheetCanvas,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 24.dp),
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Row(
+            Text(
+                text = "Map layers & cockpit theme",
+                color = palette.label,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.35).sp,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+
+            AppleSegmentedControl(
+                options = MapTheme.entries,
+                selected = settings.theme,
+                palette = palette,
+                labelFor = { it.label },
+                onSelect = onSelectTheme,
+            )
+
+            // Primary Map Layers Inset Grouped Card
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.groupedCard),
             ) {
-                Text(
-                    text = "Map layers & cockpit theme",
-                    color = palette.ink,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
+                AppleInsetSwitchRow(
+                    title = "Apple Maps Topo basemap",
+                    subtitle = "Landcover · Water · Roads · Buildings · POIs",
+                    checked = settings.showBasemap,
+                    enabled = true,
+                    palette = palette,
+                    onToggle = onToggleBasemap,
                 )
-
-                // Clean architectural 2-segment control (tight 6dp radius, zero pill bubbles)
-                Row(
-                    modifier = Modifier
-                        .background(palette.secondaryFill, RoundedCornerShape(6.dp))
-                        .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
-                        .padding(2.dp),
-                ) {
-                    for (theme in MapTheme.entries) {
-                        val active = settings.theme == theme
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(if (active) palette.sheetSurface else Color.Transparent)
-                                .clickable(role = Role.RadioButton) { onSelectTheme(theme) }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                        ) {
-                            Text(
-                                text = theme.label,
-                                color = if (active) palette.ink else palette.mutedInk,
-                                fontSize = 12.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            )
-                        }
-                    }
-                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 16.dp),
+                    thickness = 0.5.dp,
+                    color = palette.separator,
+                )
+                AppleInsetSwitchRow(
+                    title = "GPS location & GPX trails",
+                    subtitle = "Live blue location puck and breadcrumb polylines",
+                    checked = settings.showGpsAndTracks,
+                    enabled = true,
+                    palette = palette,
+                    onToggle = onToggleGpsAndTracks,
+                )
             }
-
-            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-
-            LayerToggleFlatRow(
-                title = "Offline vector basemap",
-                subtitle = "Earth · Water · Landcover · Roads · Buildings · POIs",
-                checked = settings.showBasemap,
-                enabled = true,
-                palette = palette,
-                onToggle = onToggleBasemap,
-            )
-            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-
-            LayerToggleFlatRow(
-                title = "GPS position & GPX tracks",
-                subtitle = "Live blue-dot location marker and breadcrumb polylines",
-                checked = settings.showGpsAndTracks,
-                enabled = true,
-                palette = palette,
-                onToggle = onToggleGpsAndTracks,
-            )
-            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
 
             Text(
                 text = "Regional overlays",
-                color = palette.ink,
+                color = palette.secondaryLabel,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
-            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
 
-            for ((index, role) in OverlayRole.entries.withIndex()) {
-                if (index > 0) {
-                    HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+            // Optional Regional Overlays Inset Grouped Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.groupedCard),
+            ) {
+                for ((index, role) in OverlayRole.entries.withIndex()) {
+                    if (index > 0) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 16.dp),
+                            thickness = 0.5.dp,
+                            color = palette.separator,
+                        )
+                    }
+                    val localLayer = installedByRole[role]
+                    val subtitle = if (localLayer != null) {
+                        "${localLayer.file.name} · ${formatBytes(localLayer.file.length())}"
+                    } else {
+                        "Not bundled in active pack"
+                    }
+                    AppleInsetSwitchRow(
+                        title = role.label,
+                        subtitle = subtitle,
+                        checked = localLayer != null && role in settings.enabledOverlays,
+                        enabled = localLayer != null,
+                        palette = palette,
+                        onToggle = { onToggleOverlay(role) },
+                    )
                 }
-                val localLayer = installedByRole[role]
-                val subtitle = if (localLayer != null) {
-                    "${localLayer.file.name} · ${formatBytes(localLayer.file.length())}"
-                } else {
-                    "Not bundled in active pack"
-                }
-                LayerToggleFlatRow(
-                    title = role.label,
-                    subtitle = subtitle,
-                    checked = localLayer != null && role in settings.enabledOverlays,
-                    enabled = localLayer != null,
-                    palette = palette,
-                    onToggle = { onToggleOverlay(role) },
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> AppleSegmentedControl(
+    options: List<T>,
+    selected: T,
+    palette: ApplePalette,
+    labelFor: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(9.dp))
+            .background(palette.secondaryFill)
+            .padding(2.dp),
+    ) {
+        for (option in options) {
+            val isActive = option == selected
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(if (isActive) palette.segmentedActive else Color.Transparent)
+                    .clickable(role = Role.Tab) { onSelect(option) }
+                    .padding(vertical = 7.dp),
+            ) {
+                Text(
+                    text = labelFor(option),
+                    style = TextStyle(
+                        color = if (isActive) palette.label else palette.secondaryLabel,
+                        fontSize = 13.sp,
+                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    maxLines = 1,
                 )
             }
         }
@@ -2389,31 +2528,32 @@ private fun LayersBottomSheet(
 }
 
 @Composable
-private fun LayerToggleFlatRow(
+private fun AppleInsetSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
     enabled: Boolean,
-    palette: InstrumentPalette,
+    palette: ApplePalette,
     onToggle: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 9.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                color = if (enabled) palette.ink else palette.mutedInk,
-                fontSize = 14.sp,
+                color = if (enabled) palette.label else palette.secondaryLabel,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
+                letterSpacing = (-0.2).sp,
             )
             Text(
                 text = subtitle,
-                color = palette.mutedInk,
+                color = palette.secondaryLabel,
                 fontSize = 12.sp,
             )
         }
@@ -2423,7 +2563,10 @@ private fun LayerToggleFlatRow(
             enabled = enabled,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
-                checkedTrackColor = palette.accent,
+                checkedTrackColor = palette.green,
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = palette.tertiaryFill,
+                uncheckedBorderColor = Color.Transparent,
             ),
         )
     }
@@ -2474,7 +2617,6 @@ private fun FullBleedOfflineMap(
         }
     }
 
-    // Apply or rebuild MapLibre style when active pack or layer/theme settings change.
     LaunchedEffect(view, pack.id, layerSettings) {
         val styleJson = mapStyle(
             file = mapFile,
@@ -2490,7 +2632,6 @@ private fun FullBleedOfflineMap(
         }
     }
 
-    // Recenter camera onto the active pack's bounds whenever the active pack switches.
     LaunchedEffect(view, pack.id) {
         view.getMapAsync { map ->
             val bounds = pack.manifest.bounds
@@ -2500,7 +2641,7 @@ private fun FullBleedOfflineMap(
             if (trackMid != null && selected == null && !followGps) {
                 map.cameraPosition = CameraPosition.Builder()
                     .target(LatLng(trackMid.latitude, trackMid.longitude))
-                    .zoom(13.4)
+                    .zoom(13.5)
                     .build()
             } else {
                 map.cameraPosition = CameraPosition.Builder()
@@ -2511,7 +2652,6 @@ private fun FullBleedOfflineMap(
         }
     }
 
-    // Fast in-place GeoJSON updates for selected place, GPS blue dot, and breadcrumb trails.
     LaunchedEffect(
         view,
         selected,
@@ -2542,14 +2682,13 @@ private fun FullBleedOfflineMap(
         }
     }
 
-    // Camera updates for place selection, live GPS follow, saved track inspection, or overview reset.
     LaunchedEffect(view, selected, followGps, gpsFix, displayedTrack?.id, overviewTrigger) {
         view.getMapAsync { map ->
             when {
                 selected != null -> {
                     map.cameraPosition = CameraPosition.Builder()
                         .target(LatLng(selected.latitude, selected.longitude))
-                        .zoom(13.5)
+                        .zoom(13.6)
                         .build()
                 }
                 followGps && gpsFix != null -> {
@@ -2563,7 +2702,7 @@ private fun FullBleedOfflineMap(
                     if (pack.manifest.bounds.contains(mid.longitude, mid.latitude)) {
                         map.cameraPosition = CameraPosition.Builder()
                             .target(LatLng(mid.latitude, mid.longitude))
-                            .zoom(13.4)
+                            .zoom(13.5)
                             .build()
                     }
                 }
@@ -2588,8 +2727,8 @@ private fun FullBleedOfflineMap(
 
 @Composable
 private fun SearchMagnifierIcon(color: Color) {
-    Canvas(modifier = Modifier.size(15.dp)) {
-        val stroke = 1.6.dp.toPx()
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val stroke = 1.7.dp.toPx()
         val r = size.minDimension * 0.36f
         val center = Offset(size.width * 0.42f, size.height * 0.42f)
         drawCircle(color = color, radius = r, center = center, style = Stroke(width = stroke))
@@ -2605,8 +2744,8 @@ private fun SearchMagnifierIcon(color: Color) {
 
 @Composable
 private fun LayersVectorIcon(color: Color) {
-    Canvas(modifier = Modifier.size(17.dp)) {
-        val stroke = 1.6.dp.toPx()
+    Canvas(modifier = Modifier.size(18.dp)) {
+        val stroke = 1.65.dp.toPx()
         val w = size.width
         val h = size.height
         val top = Path().apply {
@@ -2632,12 +2771,11 @@ private fun LayersVectorIcon(color: Color) {
 
 @Composable
 private fun ThemeVectorIcon(night: Boolean, color: Color) {
-    Canvas(modifier = Modifier.size(17.dp)) {
-        val stroke = 1.6.dp.toPx()
+    Canvas(modifier = Modifier.size(18.dp)) {
+        val stroke = 1.65.dp.toPx()
         val cx = size.width / 2f
         val cy = size.height / 2f
         if (night) {
-            // Crisp geometric sun icon to switch back to Daylight
             val r = size.minDimension * 0.22f
             drawCircle(color = color, radius = r, center = Offset(cx, cy), style = Stroke(width = stroke))
             val inner = size.minDimension * 0.34f
@@ -2671,20 +2809,43 @@ private fun ThemeVectorIcon(night: Boolean, color: Color) {
     }
 }
 
+/**
+ * Apple Maps iOS `location` / `location.fill` diagonal navigation arrow icon.
+ */
 @Composable
-private fun CrosshairVectorIcon(color: Color) {
-    Canvas(modifier = Modifier.size(17.dp)) {
-        val stroke = 1.6.dp.toPx()
-        val cx = size.width / 2f
-        val cy = size.height / 2f
-        val r = size.minDimension * 0.32f
-        drawCircle(color = color, radius = r, center = Offset(cx, cy), style = Stroke(width = stroke))
-        drawCircle(color = color, radius = 1.8.dp.toPx(), center = Offset(cx, cy))
-        val outer = size.minDimension * 0.48f
-        drawLine(color, Offset(cx, cy - outer), Offset(cx, cy - r), stroke, StrokeCap.Round)
-        drawLine(color, Offset(cx, cy + r), Offset(cx, cy + outer), stroke, StrokeCap.Round)
-        drawLine(color, Offset(cx - outer, cy), Offset(cx - r, cy), stroke, StrokeCap.Round)
-        drawLine(color, Offset(cx + r, cy), Offset(cx + outer, cy), stroke, StrokeCap.Round)
+private fun AppleLocateArrowIcon(filled: Boolean, color: Color) {
+    Canvas(modifier = Modifier.size(18.dp)) {
+        val w = size.width
+        val h = size.height
+        val arrow = Path().apply {
+            moveTo(w * 0.84f, h * 0.16f)
+            lineTo(w * 0.14f, h * 0.47f)
+            lineTo(w * 0.46f, h * 0.54f)
+            lineTo(w * 0.53f, h * 0.86f)
+            close()
+        }
+        if (filled) {
+            drawPath(arrow, color = color, style = Fill)
+        } else {
+            drawPath(
+                arrow,
+                color = color,
+                style = Stroke(width = 1.65.dp.toPx(), join = StrokeJoin.Round),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RigSyncIcon(color: Color) {
+    Canvas(modifier = Modifier.size(15.dp)) {
+        val stroke = 1.7.dp.toPx()
+        val w = size.width
+        val h = size.height
+        drawLine(color, Offset(w * 0.50f, h * 0.14f), Offset(w * 0.50f, h * 0.68f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.28f, h * 0.48f), Offset(w * 0.50f, h * 0.70f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.72f, h * 0.48f), Offset(w * 0.50f, h * 0.70f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.20f, h * 0.86f), Offset(w * 0.80f, h * 0.86f), stroke, StrokeCap.Round)
     }
 }
 

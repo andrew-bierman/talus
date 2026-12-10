@@ -35,71 +35,71 @@ export interface Palette {
 
 export const PALETTES: Record<Theme, Palette> = {
   day: {
-    ground: "#f1f3f6",
-    earth: "#f1f3f6",
-    landuse: "#e6ecf0",
-    landcover: "#dfe9e3",
-    water: "#8ec0de",
-    buildings: "#dce1e7",
-    roads: "#7c8798",
+    ground: "#f5f5f2",
+    earth: "#f5f5f2",
+    landuse: "#ebf0e7",
+    landcover: "#dfecdc",
+    water: "#a8d5f0",
+    buildings: "#e6e5e0",
+    roads: "#8e8e93",
     roadCasing: "#ffffff",
-    highway: "#d97706",
-    majorRoad: "#64748b",
-    minorRoad: "#8b96a5",
-    pathRoad: "#6b7280",
-    boundaries: "#8792a2",
-    pois: "#334155",
-    labelPrimary: "#0f172a",
-    labelRoad: "#334155",
-    labelWater: "#1d5a80",
-    labelContour: "#645749",
+    highway: "#f5a623",
+    majorRoad: "#7c7c82",
+    minorRoad: "#a5a5ab",
+    pathRoad: "#8b8175",
+    boundaries: "#98989f",
+    pois: "#3a3a3c",
+    labelPrimary: "#1d1d1f",
+    labelRoad: "#3a3a3c",
+    labelWater: "#216799",
+    labelContour: "#706252",
     labelHalo: "#ffffff",
     mvumCasing: "#ffffff",
-    contourLine: "#8c7f70",
-    contourIndex: "#6b5d4d",
-    fallbackFill: "#e4e9ee",
-    fallbackLine: "#64748b",
-    fallbackCircle: "#334155",
+    contourLine: "#a39583",
+    contourIndex: "#7d6e5b",
+    fallbackFill: "#eaeae5",
+    fallbackLine: "#8e8e93",
+    fallbackCircle: "#3a3a3c",
   },
   night: {
-    ground: "#0b0d10",
-    earth: "#0f1318",
-    landuse: "#131820",
-    landcover: "#141c21",
-    water: "#12283a",
-    buildings: "#19202a",
-    roads: "#64748b",
-    roadCasing: "#080a0d",
-    highway: "#d97706",
-    majorRoad: "#7c8ba1",
-    minorRoad: "#526071",
-    pathRoad: "#525b66",
-    boundaries: "#475569",
-    pois: "#94a3b8",
-    labelPrimary: "#e2e8f0",
-    labelRoad: "#cbd5e1",
-    labelWater: "#7cb6d6",
-    labelContour: "#a39887",
-    labelHalo: "#0b0d10",
-    mvumCasing: "#0b0d10",
-    contourLine: "#786e60",
-    contourIndex: "#9e907d",
-    fallbackFill: "#141920",
-    fallbackLine: "#64748b",
-    fallbackCircle: "#94a3b8",
+    ground: "#08090c",
+    earth: "#0d1014",
+    landuse: "#111716",
+    landcover: "#121b18",
+    water: "#0e263a",
+    buildings: "#171c22",
+    roads: "#636366",
+    roadCasing: "#050608",
+    highway: "#ff9f0a",
+    majorRoad: "#8e8e93",
+    minorRoad: "#48484a",
+    pathRoad: "#5c5750",
+    boundaries: "#48484a",
+    pois: "#aeaeb2",
+    labelPrimary: "#f5f5f7",
+    labelRoad: "#d1d1d6",
+    labelWater: "#6ec1f5",
+    labelContour: "#9e9282",
+    labelHalo: "#08090c",
+    mvumCasing: "#08090c",
+    contourLine: "#6b6154",
+    contourIndex: "#8f8270",
+    fallbackFill: "#14181e",
+    fallbackLine: "#636366",
+    fallbackCircle: "#aeaeb2",
   },
 };
 
 export const AGENCY_COLORS = {
-  blm: "#d49a2a",
-  usfs: "#2d7d4c",
-  nps: "#75589c",
-  state: "#3273a8",
-  wildlife: "#2f807d",
-  private: "#8f887b",
+  blm: "#d69e2e",
+  usfs: "#348a57",
+  nps: "#7b61a6",
+  state: "#2e7bb8",
+  wildlife: "#2b8a87",
+  private: "#8e8e93",
 } as const;
 
-export const MVUM_COLORS = { yearlong: "#b8331d", seasonal: "#d96b12" } as const;
+export const MVUM_COLORS = { yearlong: "#d93829", seasonal: "#ff9500" } as const;
 
 export const GLYPH_STACKS = { regular: "Noto Sans Regular", medium: "Noto Sans Medium" } as const;
 
@@ -301,7 +301,7 @@ export function agencyColor(): ExpressionSpecification {
   ]);
 }
 
-export const agencyFillOpacity = (scale: number) => expr(["case", isPrivate, 0.04 * scale, 0.22 * scale]);
+export const agencyFillOpacity = (scale: number) => expr(["case", isPrivate, 0.03 * scale, 0.16 * scale]);
 
 const seasonalText = expr(["downcase", ["to-string", ["coalesce", ["get", "seasonal"], ["get", "SEASONAL"], ["get", "mvum_symbol_name"], ""]]]);
 export const MVUM_SEASONAL_FILTER = filter(["all", ["==", ["geometry-type"], "LineString"], ["in", "seasonal", seasonalText]]);
@@ -456,34 +456,34 @@ export const FIELD_SOURCES: FieldSourceID[] = [
 export function fieldLayers(): LayerSpecification[] {
   const halo = "#ffffff";
   return [
-    { id: "preview-box-fill", source: "field-preview", type: "fill", paint: { "fill-color": "#2563eb", "fill-opacity": 0.08 } },
-    { id: "preview-box-outline", source: "field-preview", type: "line", paint: { "line-color": "#2563eb", "line-width": 2, "line-dasharray": [3, 1.8] } },
+    { id: "preview-box-fill", source: "field-preview", type: "fill", paint: { "fill-color": "#007aff", "fill-opacity": 0.09 } },
+    { id: "preview-box-outline", source: "field-preview", type: "line", paint: { "line-color": "#007aff", "line-width": 2, "line-dasharray": [3, 1.8] } },
     { id: "bbox-draw-fill", source: "field-bbox", type: "fill", filter: filter(["==", ["geometry-type"], "Polygon"]),
-      paint: { "fill-color": "#2563eb", "fill-opacity": 0.12 } },
+      paint: { "fill-color": "#007aff", "fill-opacity": 0.12 } },
     { id: "bbox-draw-outline", source: "field-bbox", type: "line", filter: filter(["==", ["geometry-type"], "Polygon"]),
-      paint: { "line-color": "#2563eb", "line-width": 2.2, "line-dasharray": [2.4, 1.4] } },
+      paint: { "line-color": "#007aff", "line-width": 2.2, "line-dasharray": [2.4, 1.4] } },
     { id: "bbox-draw-corners", source: "field-bbox", type: "circle", filter: filter(["==", ["geometry-type"], "Point"]),
-      paint: { "circle-radius": 4, "circle-color": "#2563eb", "circle-stroke-width": 2, "circle-stroke-color": halo } },
+      paint: { "circle-radius": 4.2, "circle-color": "#007aff", "circle-stroke-width": 2, "circle-stroke-color": halo } },
     { id: "route-outline", source: "field-route", type: "line", paint: { "line-width": 7.5, "line-color": halo } },
-    { id: "route-line", source: "field-route", type: "line", paint: { "line-width": 4.2, "line-color": "#2563eb" } },
+    { id: "route-line", source: "field-route", type: "line", paint: { "line-width": 4.5, "line-color": "#007aff" } },
     { id: "route-stops", source: "field-route-stops", type: "circle", paint: {
-      "circle-radius": 6, "circle-color": expr(["match", ["get", "stop"], "start", "#16a34a", "#dc2626"]),
+      "circle-radius": 6, "circle-color": expr(["match", ["get", "stop"], "start", "#34c759", "#ff3b30"]),
       "circle-stroke-width": 2.5, "circle-stroke-color": halo } },
     { id: "gpx-outline", source: "field-gpx", type: "line", paint: { "line-width": 6.5, "line-color": halo } },
-    { id: "gpx-line", source: "field-gpx", type: "line", paint: { "line-width": 3.8, "line-color": "#7c3aed" } },
+    { id: "gpx-line", source: "field-gpx", type: "line", paint: { "line-width": 4, "line-color": "#5856d6" } },
     { id: "gpx-point", source: "field-gpx", type: "circle", paint: {
-      "circle-radius": 5.5, "circle-color": "#7c3aed", "circle-stroke-width": 2, "circle-stroke-color": halo } },
+      "circle-radius": 5.5, "circle-color": "#5856d6", "circle-stroke-width": 2, "circle-stroke-color": halo } },
     { id: "recorded-outline", source: "field-recorded", type: "line", paint: { "line-width": 6.5, "line-color": halo } },
-    { id: "recorded-line", source: "field-recorded", type: "line", paint: { "line-width": 3.8, "line-color": "#0284c7" } },
+    { id: "recorded-line", source: "field-recorded", type: "line", paint: { "line-width": 4, "line-color": "#007aff" } },
     { id: "recorded-point", source: "field-recorded", type: "circle", paint: {
-      "circle-radius": 4.5, "circle-color": "#0284c7", "circle-stroke-width": 1.8, "circle-stroke-color": halo } },
+      "circle-radius": 4.5, "circle-color": "#007aff", "circle-stroke-width": 1.8, "circle-stroke-color": halo } },
     { id: "waypoint-point", source: "field-waypoints", type: "circle", paint: {
-      "circle-radius": 6.5, "circle-color": "#0f172a", "circle-stroke-width": 2.5, "circle-stroke-color": halo } },
+      "circle-radius": 6.5, "circle-color": "#ff9500", "circle-stroke-width": 2.5, "circle-stroke-color": halo } },
     { id: "search-pin", source: "field-search", type: "circle", paint: {
-      "circle-radius": 7.5, "circle-color": "#2563eb", "circle-stroke-width": 2.8, "circle-stroke-color": halo } },
+      "circle-radius": 7.5, "circle-color": "#ff3b30", "circle-stroke-width": 2.8, "circle-stroke-color": halo } },
     { id: "inspect-pin", source: "field-inspect", type: "circle", paint: {
-      "circle-radius": 6.5, "circle-color": "transparent", "circle-stroke-width": 2.5, "circle-stroke-color": "#2563eb" } },
+      "circle-radius": 7, "circle-color": "rgba(0, 122, 255, 0.14)", "circle-stroke-width": 2.5, "circle-stroke-color": "#007aff" } },
     { id: "location-point", source: "field-location", type: "circle", paint: {
-      "circle-radius": 7.5, "circle-color": "#2563eb", "circle-stroke-width": 3, "circle-stroke-color": halo } },
+      "circle-radius": 7.5, "circle-color": "#007aff", "circle-stroke-width": 3, "circle-stroke-color": halo } },
   ] as LayerSpecification[];
 }
