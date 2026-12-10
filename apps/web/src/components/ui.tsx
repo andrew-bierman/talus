@@ -144,10 +144,11 @@ export function CopyChip({ text, className, label }: { text: string; className?:
   );
 }
 
-export function Badge({ tone = "neutral", children, className, ...rest }: {
+export function Badge({ tone = "neutral", children, className, id, ...rest }: {
   tone?: "neutral" | "ok" | "warn" | "danger" | "accent";
   children: ReactNode;
   className?: string;
+  id?: string;
 } & DataAttributes) {
   const tones = {
     neutral: "border-line bg-panel-2 text-fg-2",
@@ -157,7 +158,7 @@ export function Badge({ tone = "neutral", children, className, ...rest }: {
     accent: "border-transparent bg-accent-soft text-accent",
   };
   return (
-    <span className={cx("inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-[1px] text-[10.5px] font-semibold", tones[tone], className)} {...rest}>
+    <span id={id} className={cx("inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-[1px] text-[10.5px] font-semibold", tones[tone], className)} {...rest}>
       {children}
     </span>
   );
