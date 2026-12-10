@@ -49,6 +49,33 @@ export function pathKm(points: LngLat[]): number {
 
 const round5 = (value: number) => Number(value.toFixed(5));
 
+export function normalizeBounds(a: LngLat, b: LngLat): Bounds {
+  return [
+    round5(Math.max(-180, Math.min(a[0], b[0]))),
+    round5(Math.max(-90, Math.min(a[1], b[1]))),
+    round5(Math.min(180, Math.max(a[0], b[0]))),
+    round5(Math.min(90, Math.max(a[1], b[1]))),
+  ];
+}
+
+// Spherical WGS84 bounding-box dimensions and area in square kilometers.
+export function boundsMetrics([w, s, e, n]: Bounds): { widthKm: number; heightKm: number; areaKm2: number } {
+  const rad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const midLat = (s + n) / 2;
+  const widthKm = haversineKm([w, midLat], [e, midLat]);
+  const heightKm = haversineKm([(w + e) / 2, s], [(w + e) / 2, n]);
+  const areaKm2 = Math.abs(R * R * rad(e - w) * (Math.sin(rad(n)) - Math.sin(rad(s))));
+  return { widthKm, heightKm, areaKm2 };
+}
+
+export function formatAreaKm2(areaKm2: number): string {
+  if (!Number.isFinite(areaKm2) || areaKm2 <= 0) return "0 km²";
+  if (areaKm2 < 1) return `${areaKm2.toFixed(2)} km²`;
+  if (areaKm2 < 100) return `${areaKm2.toFixed(1)} km²`;
+  return `${Math.round(areaKm2).toLocaleString()} km²`;
+}
+
 // Expands a WGS84 box by a ground distance, clamped to valid coordinates.
 export function bufferBounds([w, s, e, n]: Bounds, km: number): Bounds {
   const dLat = km / 111.32;

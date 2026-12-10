@@ -1,16 +1,20 @@
-import { Download, Eye, FileUp, MapPin, Package, Scissors, Trash } from "lucide-react";
+import { Download, Eye, FileUp, MapPin, Package, QrCode, Scissors, SquareDashedMousePointer, Trash, X } from "lucide-react";
 import { useEffect, useRef, type FormEvent } from "react";
 import type { Bounds, LngLat, Pack, Track, Waypoint } from "../lib/api";
-import { formatBounds, formatBytes } from "../lib/geo";
+import { boundsMetrics, formatAreaKm2, formatBounds, formatBytes } from "../lib/geo";
 import { Badge, CloseButton, CopyChip, cx, Message, SectionHeader, Segmented, Slider } from "./ui";
 
-export type SliceMode = "viewport" | "corridor";
+export type SliceMode = "viewport" | "corridor" | "bbox";
 
 export interface SlicerProps {
   mode: SliceMode;
   onMode(mode: SliceMode): void;
   bufferKm: number;
   onBuffer(km: number): void;
+  drawingBBox: boolean;
+  drawnBounds: Bounds | null;
+  onToggleDraw(): void;
+  onClearDraw(): void;
   target: Bounds | null;
   targetHint: string;
   onPreview(): void;
@@ -19,6 +23,7 @@ export interface SlicerProps {
   status: { text: string; error: boolean };
   packs: Pack[] | null;
   onShowPack(pack: Pack): void;
+  onShowPackQR(pack: Pack, manifestURL: string): void;
 }
 
 export interface WaypointProps {
@@ -77,20 +82,25 @@ function Slicer(props: SlicerProps) {
     event.preventDefault();
     props.onSlice(String(new FormData(event.currentTarget).get("name") ?? "").trim());
   }
+  const drawnMetrics = props.drawnBounds ? boundsMetrics(props.drawnBounds) : null;
   return (
     <section aria-labelledby="slicer-heading">
       <SectionHeader title="Trip pack slicer" />
       <h3 id="slicer-heading" className="sr-only">Trip pack slicer</h3>
       <form id="pack-slice-form" onSubmit={submit} noValidate className="flex flex-col gap-2.5 rounded-xl border border-line p-3">
         <input id="slice-name" name="name" className="field-input" placeholder="Pack name, e.g. Alpine Loop weekend" maxLength={80} autoComplete="off" aria-label="Pack name" />
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[12px] text-fg-2">Coverage</span>
           <Segmented<SliceMode>
             id="slice-mode"
             label="Slice coverage source"
             value={props.mode}
             onChange={props.onMode}
-            options={[{ value: "viewport", label: "Map view" }, { value: "corridor", label: "GPX corridor" }]}
+            options={[
+              { value: "viewport", label: "Map view" },
+              { value: "corridor", label: "GPX corridor" },
+              { value: "bbox", label: "Draw box" },
+            ]}
           />
         </div>
         {props.mode === "corridor" && (
@@ -98,6 +108,36 @@ function Slicer(props: SlicerProps) {
             <span className="w-14 shrink-0 text-[12px] text-fg-2">Buffer</span>
             <div className="flex-1">
               <Slider id="slice-buffer" label="Corridor buffer in kilometers" min={2} max={20} step={1} suffix=" km" value={props.bufferKm} onChange={props.onBuffer} />
+            </div>
+          </div>
+        )}
+        {props.mode === "bbox" && (
+          <div className="flex flex-col gap-1.5 rounded-lg border border-line bg-panel-2 p-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span id="slice-bbox-area" className="num text-[11.5px] font-semibold text-fg">
+                {drawnMetrics
+                  ? `${formatAreaKm2(drawnMetrics.areaKm2)} · ${drawnMetrics.widthKm.toFixed(1)} × ${drawnMetrics.heightKm.toFixed(1)} km`
+                  : props.drawingBBox
+                    ? "Drag rectangle on map…"
+                    : "No box drawn yet"}
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  id="slice-draw-btn"
+                  type="button"
+                  data-drawing={String(props.drawingBBox)}
+                  className={cx("btn btn-sm", props.drawingBBox && "border-accent bg-accent text-accent-fg")}
+                  onClick={props.onToggleDraw}
+                >
+                  <SquareDashedMousePointer size={12} />
+                  {props.drawingBBox ? "Drawing…" : props.drawnBounds ? "Redraw" : "Draw"}
+                </button>
+                {props.drawnBounds && (
+                  <button id="slice-clear-box-btn" type="button" className="btn btn-sm btn-ghost" onClick={props.onClearDraw} title="Clear drawn box">
+                    <X size={12} /> Clear
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -134,8 +174,11 @@ function Slicer(props: SlicerProps) {
                   {formatBytes(pack.bytes)} · {pack.placeCount} places · {formatBounds(pack.bounds)}
                 </p>
                 <CopyChip text={manifest} label={`Copy manifest URL for ${pack.name}`} className="copy-pack-url" />
-                <div className="flex gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
                   <button type="button" className="btn btn-sm" onClick={() => props.onShowPack(pack)}><Eye size={12} /> Show box</button>
+                  <button type="button" className="pack-qr-btn btn btn-sm" onClick={() => props.onShowPackQR(pack, manifest)}>
+                    <QrCode size={12} /> QR
+                  </button>
                   <a className="pack-manifest-link btn btn-sm btn-ghost" href={manifest}><Download size={12} /> Manifest</a>
                 </div>
               </li>
