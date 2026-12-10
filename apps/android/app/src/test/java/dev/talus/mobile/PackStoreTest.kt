@@ -588,10 +588,10 @@ class PackStoreTest {
             .map { layers.getJSONObject(it) }
             .associateBy { it.getString("id") }
 
-        assertEquals("#0B0D10", layerById.getValue("ground").getJSONObject("paint").getString("background-color"))
+        assertEquals("#0B0E13", layerById.getValue("ground").getJSONObject("paint").getString("background-color"))
         val daylightDoc = JSONObject(mapStyle(file = basemap, settings = MapLayerSettings(theme = MapTheme.DAYLIGHT)))
         assertEquals(
-            "#F4F5F7",
+            "#F5F5F2",
             daylightDoc.getJSONArray("layers").getJSONObject(0).getJSONObject("paint").getString("background-color"),
         )
         assertEquals("none", layerById.getValue("roads-line").getJSONObject("layout").getString("visibility"))
