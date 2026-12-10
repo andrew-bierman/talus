@@ -8,6 +8,7 @@ export interface QRTarget {
   urls: { label: string; url: string }[];
 }
 
+// Apple Continuity / AirDrop-inspired local Wi-Fi QR pairing modal.
 export function QrModal({ target, onClose }: { target: QRTarget; onClose(): void }) {
   const [index, setIndex] = useState("0");
   useEffect(() => {
@@ -40,7 +41,7 @@ export function QrModal({ target, onClose }: { target: QRTarget; onClose(): void
   return (
     <div
       id="qr-modal-backdrop"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-sm"
       onClick={event => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -50,19 +51,19 @@ export function QrModal({ target, onClose }: { target: QRTarget; onClose(): void
         role="dialog"
         aria-modal="true"
         aria-labelledby="qr-modal-title"
-        className="float-panel flex w-full max-w-[356px] flex-col gap-3 rounded-lg border border-line bg-panel-solid p-4"
+        className="float-panel flex w-full max-w-[364px] flex-col gap-3.5 rounded-[22px] p-5"
       >
-        <div className="flex items-start justify-between gap-2">
+        <div className="flex items-start justify-between gap-2.5">
           <div className="min-w-0">
-            <h2 id="qr-modal-title" className="m-0 truncate text-[15px] font-semibold tracking-[-0.01em] text-fg">{target.title}</h2>
-            <p className="m-0 mt-0.5 text-[12px] text-fg-3">{target.subtitle}</p>
+            <h2 id="qr-modal-title" className="m-0 truncate text-[17px] font-bold tracking-[-0.02em] text-fg">{target.title}</h2>
+            <p className="m-0 mt-0.5 text-[12.5px] text-fg-3">{target.subtitle}</p>
           </div>
           <CloseButton onClick={onClose} label="Close QR code" />
         </div>
 
         {hasLanFallback && (
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11.5px] text-fg-2">Address</span>
+            <span className="text-[12px] font-medium text-fg-2">Network</span>
             <Segmented
               id="qr-url-select"
               label="Connection address"
@@ -74,7 +75,7 @@ export function QrModal({ target, onClose }: { target: QRTarget; onClose(): void
           </div>
         )}
 
-        <div className="flex items-center justify-center rounded-lg border border-line bg-white p-3.5">
+        <div className="flex items-center justify-center rounded-[16px] bg-white p-4 shadow-[0_0_0_0.5px_rgba(0,0,0,0.08)]">
           {encoded?.svg && encoded.matrix ? (
             <svg
               id="qr-svg"
@@ -88,25 +89,25 @@ export function QrModal({ target, onClose }: { target: QRTarget; onClose(): void
               className="block h-52 w-52"
             >
               <rect width="100%" height="100%" fill="#ffffff" />
-              <path d={encoded.svg.path} fill="#0f172a" />
+              <path d={encoded.svg.path} fill="#1d1d1f" />
             </svg>
           ) : (
-            <p className="m-0 py-12 text-center text-[12px] text-danger">{encoded?.error || "QR unavailable"}</p>
+            <p className="m-0 py-12 text-center text-[12.5px] text-danger">{encoded?.error || "QR unavailable"}</p>
           )}
         </div>
 
         <CopyChip text={selected.url} label={`Copy ${target.title} URL`} />
 
-        <ol className="m-0 flex list-none flex-col gap-1 border-t border-line pt-2.5 pl-0 text-[11.5px] leading-snug text-fg-2">
+        <ol className="m-0 flex list-none flex-col gap-1.5 rounded-[12px] bg-panel-2 p-3 text-[11.5px] leading-snug text-fg-2">
           <li className="flex gap-2">
-            <span className="num shrink-0 font-semibold text-fg-3">1.</span>
-            <span>Connect your phone or tablet to the same rig Wi-Fi or vehicle hotspot.</span>
+            <span className="num shrink-0 font-semibold text-accent">1.</span>
+            <span>Join the same rig Wi-Fi or vehicle hotspot on your iPhone, iPad, or Android device.</span>
           </li>
           <li className="flex gap-2">
-            <span className="num shrink-0 font-semibold text-fg-3">2.</span>
+            <span className="num shrink-0 font-semibold text-accent">2.</span>
             <span>
-              Scan with the camera or Talus mobile app — generated locally with zero network calls.
-              {hasLanFallback && " Switch to LAN IP above if a phone hotspot blocks .local mDNS."}
+              Scan locally with your camera or Talus mobile app — zero cloud or external requests.
+              {hasLanFallback && " Choose LAN IP above if your hotspot blocks .local mDNS."}
             </span>
           </li>
         </ol>

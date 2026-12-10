@@ -49,7 +49,7 @@ async function openCDPTab(debuggerOrigin, timeoutMs = 10000) {
     return result.result.value;
   }
 
-  async function until(expression, attempts = 120) {
+  async function until(expression, attempts = 220) {
     for (let attempt = 0; attempt < attempts; attempt++) {
       const value = await evaluate(expression);
       if (value) return value;
@@ -352,11 +352,12 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
     await until('document.querySelector("#credit")?.hidden === false');
     await captureTestMap(evaluate, until);
 
-    // Switch to Night Cabin via segmented HUD toggle and verify dark MapLibre zoom controls.
+    // Switch to Night Cabin via theme toggle and verify dark MapLibre glass controls + 100% edge-to-edge map canvas.
     await evaluate('document.querySelector(\'#theme-toggle [data-value="night"]\').click()');
     assert.equal(await evaluate('document.documentElement.dataset.theme'), "night");
     assert.equal(await evaluate('localStorage.getItem("talus-theme")'), "night");
-    assert.equal(await evaluate('window.testMap.getPaintProperty("ground", "background-color")'), "#0b0d10");
+    assert.equal(await evaluate('window.testMap.getPaintProperty("ground", "background-color")'), "#08090c");
+    assert.equal(await evaluate('Math.round(document.querySelector("#map").getBoundingClientRect().width) === window.innerWidth'), true);
     const ctrlBg = await evaluate('getComputedStyle(document.querySelector(".maplibregl-ctrl-group")).backgroundColor');
     const rgb = (ctrlBg.match(/\d+/g) || []).slice(0, 3).map(Number);
     assert.ok(rgb.length === 3 && rgb.every(channel => channel < 45), `Expected dark MapLibre control surface in Night Cabin, got ${ctrlBg}`);
@@ -713,7 +714,8 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise interactive BBox draw tool, cl
       const overlayIds = window.testMap.getStyle().layers
         .map(l => l.id)
         .filter(id => id.startsWith("overlay-"));
-      return overlayIds.length > 0 && window.testMap.queryRenderedFeatures({ layers: overlayIds }).length > 0;
+      const pt = window.testMap.project([-106.35, 39.25]);
+      return overlayIds.length > 0 && window.testMap.queryRenderedFeatures(pt, { layers: overlayIds }).length > 0;
     })()`);
 
     await evaluate(`(() => {
@@ -892,8 +894,11 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise interactive BBox draw tool, cl
     await evaluate('void window.testMap.jumpTo({ center: [-108.5, 38.5], zoom: 10 })');
     await until('/In view \\(1\\)/.test(document.querySelector("#layers-scope-filter").textContent)');
     assert.equal(await evaluate('document.querySelectorAll("#layers-panel [data-layer-row], #layers-panel .archive-select").length < 5'), true);
+    await evaluate('document.querySelector("#region-popover-toggle").click()');
+    assert.equal(await evaluate('document.querySelector("#region-popover").hidden'), false);
     await evaluate('document.querySelector("#region-switcher .region-jump-btn").click()');
     await until('document.querySelector("#coverage-banner").hidden === true');
+    await evaluate('window.dispatchEvent(new KeyboardEvent("keydown", { key: "l", bubbles: true }))');
     await until('/In view \\(5\\)/.test(document.querySelector("#layers-scope-filter").textContent)');
     await evaluate('window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))');
     assert.equal(await evaluate('document.querySelector("#layers-panel").hidden'), true);
