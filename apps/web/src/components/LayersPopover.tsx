@@ -1,10 +1,11 @@
-import { Layers, X } from "lucide-react";
+import { Compass, Layers, LocateFixed, Moon, Navigation, Sun, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { Bounds, LibraryEntry } from "../lib/api";
-import { AGENCY_COLORS, MVUM_COLORS, overlaySwatch } from "../lib/cartography";
-import { formatBounds, formatBytes, intersectsBounds, roleLabel } from "../lib/geo";
+import { AGENCY_COLORS, MVUM_COLORS, overlaySwatch, type Theme } from "../lib/cartography";
+import { formatBounds, formatBytes, intersectsBounds, roleLabel, type QuickRegion } from "../lib/geo";
 import type { LayerControl } from "../map/engine";
-import { cx, InfoToggle, Segmented, Slider, Switch } from "./ui";
+import { RegionQuickJump } from "./Cockpit";
+import { CloseButton, cx, InfoToggle, Segmented, Slider, Switch } from "./ui";
 
 export const LEGEND_AGENCIES = [
   { key: "blm", label: "BLM", color: AGENCY_COLORS.blm },
@@ -16,6 +17,10 @@ export const LEGEND_AGENCIES = [
 
 export type LayerScope = "view" | "all";
 
+// Right-Edge Apple Maps Vertical Glass Control Stack:
+// Capsule 1: Layers + Region Jump
+// Capsule 2: Locate + Follow GPS + Daylight/Night
+// (Capsule 3 directly below at top: 256px is MapLibre's + / - / Compass styled in matching frosted glass.)
 export function LayersPopover({
   basemaps,
   rasters,
@@ -28,6 +33,13 @@ export function LayersPopover({
   onSelectBasemap,
   onControl,
   emptyMessage,
+  regions,
+  activeRegionID,
+  onSelectRegion,
+  theme,
+  onTheme,
+  locate,
+  follow,
 }: {
   basemaps: LibraryEntry[];
   rasters: LibraryEntry[];
@@ -40,8 +52,16 @@ export function LayersPopover({
   onSelectBasemap(entry: LibraryEntry): void;
   onControl(entry: LibraryEntry, control: LayerControl): void;
   emptyMessage: string;
+  regions: QuickRegion[];
+  activeRegionID: string | null;
+  onSelectRegion(region: QuickRegion): void;
+  theme: Theme;
+  onTheme(theme: Theme): void;
+  locate: { pending: boolean; active: boolean; onLocate(): void; onClear(): void };
+  follow: { active: boolean; onToggle(): void };
 }) {
   const [scope, setScope] = useState<LayerScope>("view");
+  const [regionsOpen, setRegionsOpen] = useState(false);
   const totalCount = basemaps.length + rasters.length + overlays.length;
 
   const inViewMatch = useMemo(() => {
@@ -53,130 +73,238 @@ export function LayersPopover({
     return { basemaps: b, rasters: r, overlays: o, count: b.length + r.length + o.length };
   }, [basemaps, rasters, overlays, viewBounds, totalCount]);
 
-  // Fall back to all layers if panned completely outside every archive's bounds so controls never vanish.
+  // Fall back to all layers if panned outside every archive's bounds so controls never vanish.
   const effective = scope === "view" && inViewMatch.count > 0
     ? inViewMatch
     : { basemaps, rasters, overlays, count: totalCount };
 
   const hasAccessLayers = effective.overlays.some(entry => entry.role === "land-management" || entry.role === "mvum");
 
-  return (
-    <div className="flex flex-col items-end gap-1.5">
-      <button
-        id="layers-toggle"
-        type="button"
-        aria-expanded={open}
-        aria-controls="layers-panel"
-        title="Map layers (L)"
-        onClick={() => onOpenChange(!open)}
-        className={cx(
-          "float-panel relative flex h-9 items-center gap-2 px-3 text-[12.5px] font-medium text-fg max-sm:px-2.5",
-          open && "border-accent text-accent",
-        )}
-      >
-        <Layers size={15} />
-        <span>Layers</span>
-        {totalCount > effective.count && (
-          <span className="num text-[11px] text-fg-3 max-sm:hidden">{effective.count}/{totalCount}</span>
-        )}
-      </button>
+  function toggleLayers() {
+    if (!open) setRegionsOpen(false);
+    onOpenChange(!open);
+  }
 
+  function toggleRegions() {
+    if (!regionsOpen) onOpenChange(false);
+    setRegionsOpen(v => !v);
+  }
+
+  return (
+    <div className="relative flex flex-col items-end gap-2.5">
+      {/* Capsule 1: Map Layers + Region Jump */}
+      <div className="glass-stack">
+        <button
+          id="layers-toggle"
+          type="button"
+          aria-expanded={open}
+          aria-controls="layers-panel"
+          aria-label="Map layers (L)"
+          title="Map layers (L)"
+          onClick={toggleLayers}
+          className="glass-stack-btn"
+        >
+          <Layers size={17} strokeWidth={1.9} />
+        </button>
+        <button
+          id="region-popover-toggle"
+          type="button"
+          aria-expanded={regionsOpen}
+          aria-controls="region-popover"
+          aria-label="Jump to installed region"
+          title="Installed regions"
+          onClick={toggleRegions}
+          className="glass-stack-btn"
+        >
+          <Compass size={17} strokeWidth={1.9} />
+        </button>
+      </div>
+
+      {/* Capsule 2: Locate / Follow GPS + Light / Dark */}
+      <div className="glass-stack">
+        <button
+          id="locate"
+          type="button"
+          disabled={locate.pending}
+          data-active={String(locate.active)}
+          aria-label="Find my location"
+          title="Find my location"
+          onClick={locate.onLocate}
+          className="glass-stack-btn"
+        >
+          <LocateFixed size={17} strokeWidth={1.9} />
+        </button>
+        {(locate.active || locate.pending) && (
+          <button
+            id="location-clear"
+            type="button"
+            aria-label={locate.active ? "Clear location" : "Cancel"}
+            title={locate.active ? "Clear location" : "Cancel"}
+            onClick={locate.onClear}
+            className="glass-stack-btn text-danger"
+          >
+            <X size={15} />
+          </button>
+        )}
+        <button
+          id="gps-follow"
+          type="button"
+          aria-pressed={follow.active}
+          data-active={String(follow.active)}
+          aria-label="Follow live GPS position"
+          title="Follow live GPS position"
+          onClick={follow.onToggle}
+          className="glass-stack-btn"
+        >
+          <Navigation size={16.5} strokeWidth={1.9} />
+        </button>
+        <button
+          id="theme-cycle-btn"
+          type="button"
+          aria-label={theme === "day" ? "Switch to Night Cabin" : "Switch to Daylight"}
+          title={theme === "day" ? "Night Cabin (D)" : "Daylight (D)"}
+          onClick={() => onTheme(theme === "day" ? "night" : "day")}
+          className="glass-stack-btn"
+        >
+          {theme === "day" ? <Moon size={16.5} strokeWidth={1.9} /> : <Sun size={17} strokeWidth={1.9} />}
+        </button>
+      </div>
+
+      {/* Accessible radio mirror so programmatic #theme-toggle [data-value="day"|"night"] selectors stay 100% compatible */}
+      <div id="theme-toggle" role="radiogroup" aria-label="Display theme" className="sr-only">
+        <button type="button" role="radio" aria-checked={theme === "day"} data-value="day" onClick={() => onTheme("day")}>Daylight</button>
+        <button type="button" role="radio" aria-checked={theme === "night"} data-value="night" onClick={() => onTheme("night")}>Night cabin</button>
+      </div>
+
+      {/* Compact Region Jump Popover (kept mounted in DOM so #region-switcher .region-jump-btn is always reachable) */}
+      <div
+        id="region-popover"
+        hidden={!regionsOpen}
+        className="float-panel absolute right-[50px] top-[42px] z-30 flex w-[min(276px,calc(100vw-84px))] flex-col gap-2.5 p-3.5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[13.5px] font-semibold tracking-[-0.012em] text-fg">Regions</span>
+          <CloseButton onClick={() => setRegionsOpen(false)} label="Close regions" />
+        </div>
+        {regions.length > 0 ? (
+          <RegionQuickJump
+            regions={regions}
+            activeRegionID={activeRegionID}
+            onSelect={region => {
+              onSelectRegion(region);
+              setRegionsOpen(false);
+            }}
+          />
+        ) : (
+          <p className="m-0 text-[12px] text-fg-3">No regional basemaps installed yet.</p>
+        )}
+      </div>
+
+      {/* Apple Maps Frosted Layers Sheet with Apple Green (#34C759) Switches */}
       <div
         id="layers-panel"
         hidden={!open}
-        className="float-panel absolute right-0 top-[42px] z-30 flex max-h-[calc(100vh-136px)] w-[min(336px,calc(100vw-76px))] flex-col overflow-hidden"
+        className="float-panel absolute right-[50px] top-0 z-30 flex max-h-[calc(100vh-116px)] w-[min(344px,calc(100vw-76px))] flex-col overflow-hidden"
       >
-        <div className="flex items-center justify-between gap-2 border-b border-line px-3.5 py-2.5">
-          <span className="text-[13px] font-semibold text-fg">Layers</span>
+        <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
+          <span className="text-[15px] font-semibold tracking-[-0.015em] text-fg">Map Layers</span>
           <div className="flex items-center gap-1.5">
             {totalCount > 1 && (
               <Segmented<LayerScope>
                 id="layers-scope-filter"
                 label="Filter layers by viewport"
+                compact
                 value={scope}
                 onChange={setScope}
-                compact
                 options={[
                   { value: "view", label: `In view (${inViewMatch.count})` },
                   { value: "all", label: `All (${totalCount})` },
                 ]}
               />
             )}
-            <button type="button" className="btn btn-ghost btn-icon btn-sm" aria-label="Close layers" onClick={() => onOpenChange(false)}>
-              <X size={14} />
-            </button>
+            <CloseButton onClick={() => onOpenChange(false)} label="Close layers" />
           </div>
         </div>
 
-        <div className="flex flex-col divide-y divide-line overflow-y-auto">
-          {emptyMessage && <p id="empty" className="m-0 px-3.5 py-3 text-[12.5px] text-fg-2">{emptyMessage}</p>}
-
-          {effective.basemaps.length > 0 && (
-            <section className="px-3.5 py-2.5">
-              <div className="mb-1.5 flex items-baseline justify-between">
-                <h3 className="m-0 text-[12px] font-semibold text-fg-2">Basemap</h3>
-                <span className="num text-[11px] text-fg-3">{effective.basemaps.length}</span>
-              </div>
-              <ul id="archives" className="m-0 flex list-none flex-col divide-y divide-line p-0">
-                {effective.basemaps.map(entry => (
-                  <BasemapRow
-                    key={entry.id}
-                    entry={entry}
-                    selected={entry.id === activeBasemap}
-                    control={controls[entry.id]}
-                    onSelect={() => onSelectBasemap(entry)}
-                    onControl={control => onControl(entry, control)}
-                  />
-                ))}
-              </ul>
-            </section>
+        <div className="flex flex-col gap-4 overflow-y-auto px-4 py-3.5">
+          {scope === "view" && inViewMatch.count === 0 && totalCount > 0 && (
+            <p className="m-0 rounded-[10px] bg-panel-2 px-3 py-2 text-[11.5px] text-fg-3">
+              No layers intersect this view — showing all {totalCount} installed archives.
+            </p>
           )}
 
+          {/* Basemaps */}
+          <div>
+            <div className="mb-1.5 flex items-baseline justify-between px-1">
+              <span className="text-[12.5px] font-semibold tracking-[-0.01em] text-fg-2">Basemap</span>
+              <span className="num text-[11.5px] text-fg-3">{effective.basemaps.length}</span>
+            </div>
+            {effective.basemaps.length === 0 ? (
+              <p className="m-0 px-1 text-[12.5px] text-fg-3">{emptyMessage || "No basemap archives installed."}</p>
+            ) : (
+              <ul id="archives" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
+                {effective.basemaps.map(entry => {
+                  const selected = entry.id === activeBasemap;
+                  const control = controls[entry.id] ?? { visible: true, opacity: 1 };
+                  return (
+                    <BasemapRow
+                      key={entry.id}
+                      entry={entry}
+                      selected={selected}
+                      control={control}
+                      onSelect={() => onSelectBasemap(entry)}
+                      onControl={next => onControl(entry, next)}
+                    />
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+
+          {/* Terrain & Imagery */}
           {effective.rasters.length > 0 && (
-            <section className="px-3.5 py-2.5">
-              <div className="mb-1.5 flex items-baseline justify-between">
-                <h3 className="m-0 text-[12px] font-semibold text-fg-2">Terrain &amp; imagery</h3>
-                <span className="num text-[11px] text-fg-3">{effective.rasters.length}</span>
+            <div>
+              <div className="mb-1.5 flex items-baseline justify-between px-1">
+                <span className="text-[12.5px] font-semibold tracking-[-0.01em] text-fg-2">Terrain &amp; Imagery</span>
+                <span className="num text-[11.5px] text-fg-3">{effective.rasters.length}</span>
               </div>
-              <ul id="raster-list" className="m-0 flex list-none flex-col divide-y divide-line p-0">
+              <ul id="raster-list" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
                 {effective.rasters.map(entry => (
                   <LayerRow
                     key={entry.id}
                     entry={entry}
-                    control={controls[entry.id]}
-                    onControl={control => onControl(entry, control)}
-                    kind="raster"
-                    swatch={entry.role === "terrain" ? "#64748b" : "#0284c7"}
+                    swatch={entry.role === "terrain" ? "#8b7d6b" : "#007aff"}
+                    control={controls[entry.id] ?? { visible: false, opacity: 1 }}
+                    onControl={next => onControl(entry, next)}
                   />
                 ))}
               </ul>
-            </section>
+            </div>
           )}
 
+          {/* Overlays: Contours, BLM, MVUM */}
           {effective.overlays.length > 0 && (
-            <section className="px-3.5 py-2.5">
-              <div className="mb-1.5 flex items-baseline justify-between">
-                <h3 className="m-0 text-[12px] font-semibold text-fg-2">Land, contours &amp; access</h3>
-                <span className="num text-[11px] text-fg-3">{effective.overlays.length}</span>
+            <div>
+              <div className="mb-1.5 flex items-baseline justify-between px-1">
+                <span className="text-[12.5px] font-semibold tracking-[-0.01em] text-fg-2">Land, Contours &amp; Access</span>
+                <span className="num text-[11.5px] text-fg-3">{effective.overlays.length}</span>
               </div>
-              <ul id="overlay-list" className="m-0 flex list-none flex-col divide-y divide-line p-0">
+              <ul id="overlay-list" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
                 {effective.overlays.map((entry, index) => (
                   <LayerRow
                     key={entry.id}
                     entry={entry}
-                    control={controls[entry.id]}
-                    onControl={control => onControl(entry, control)}
-                    kind="overlay"
                     swatch={overlaySwatch(entry, index)}
+                    control={controls[entry.id] ?? { visible: true, opacity: 1 }}
+                    onControl={next => onControl(entry, next)}
                   />
                 ))}
               </ul>
-            </section>
-          )}
-
-          {hasAccessLayers && (
-            <div className="px-3.5 py-2.5">
-              <Legend />
+              {hasAccessLayers && (
+                <div className="mt-2.5 rounded-[12px] bg-panel-2 px-3 py-2.5">
+                  <Legend />
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -185,117 +313,139 @@ export function LayersPopover({
   );
 }
 
+function BasemapRow({ entry, selected, control, onSelect, onControl }: {
+  entry: LibraryEntry;
+  selected: boolean;
+  control: LayerControl;
+  onSelect(): void;
+  onControl(next: LayerControl): void;
+}) {
+  const [info, setInfo] = useState(false);
+  return (
+    <li className="px-3.5 py-2.5">
+      <div className="flex items-center gap-2.5">
+        <button type="button" aria-pressed={selected} onClick={onSelect} className="archive-select flex min-w-0 flex-1 items-center gap-2.5 text-left">
+          <span
+            className={cx(
+              "h-2.5 w-2.5 shrink-0 rounded-full transition-colors",
+              selected ? "bg-accent ring-3 ring-accent-soft" : "border border-line-strong bg-transparent",
+            )}
+          />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[13px] font-semibold tracking-[-0.01em] text-fg">{entry.title}</span>
+            <span className="num block truncate text-[11px] text-fg-3">
+              {roleLabel(entry.role, entry.format)}
+              {entry.maxZoom ? ` · z${entry.minZoom ?? 0}–${entry.maxZoom}` : ""} · {formatBytes(entry.bytes)}
+            </span>
+          </span>
+        </button>
+        <InfoToggle open={info} onToggle={() => setInfo(!info)} label={`About ${entry.title}`} />
+        {selected && (
+          <Switch
+            checked={control.visible}
+            label={`${entry.title} visibility`}
+            data-basemap-toggle={entry.id}
+            onChange={visible => onControl({ ...control, visible })}
+          />
+        )}
+      </div>
+      {selected && control.visible && (
+        <div className="mt-2 pl-5">
+          <Slider
+            label={`${entry.title} opacity`}
+            data-basemap-opacity={entry.id}
+            value={Math.round(control.opacity * 100)}
+            onChange={value => onControl({ ...control, opacity: value / 100 })}
+          />
+        </div>
+      )}
+      {info && <Provenance entry={entry} />}
+    </li>
+  );
+}
+
+function LayerRow({ entry, swatch, control, onControl }: {
+  entry: LibraryEntry;
+  swatch: string;
+  control: LayerControl;
+  onControl(next: LayerControl): void;
+}) {
+  const [info, setInfo] = useState(false);
+  const isOverlay = entry.format === "geojson" || entry.role === "contours" || entry.role === "land-management" || entry.role === "mvum";
+  const toggleAttr = isOverlay
+    ? { "data-overlay-toggle": entry.id, "data-overlay-role": entry.role }
+    : { "data-raster-toggle": entry.id, "data-raster-role": entry.role };
+  const opacityAttr = isOverlay
+    ? { "data-overlay-opacity": entry.id, "data-opacity-role": entry.role }
+    : { "data-raster-opacity": entry.id, "data-opacity-role": entry.role };
+
+  return (
+    <li data-layer-row={entry.id} className="px-3.5 py-2.5">
+      <div className="flex items-center gap-2.5">
+        <i className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: swatch }} aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <span className="block truncate text-[13px] font-medium tracking-[-0.01em] text-fg">{entry.title}</span>
+          <span className="num block truncate text-[11px] text-fg-3">
+            {roleLabel(entry.role, entry.format)}
+            {entry.maxZoom ? ` · z${entry.minZoom ?? 0}–${entry.maxZoom}` : ""} · {formatBytes(entry.bytes)}
+          </span>
+        </div>
+        <InfoToggle open={info} onToggle={() => setInfo(!info)} label={`About ${entry.title}`} />
+        <Switch
+          checked={control.visible}
+          label={`${entry.title} visibility`}
+          {...toggleAttr}
+          onChange={visible => onControl({ ...control, visible })}
+        />
+      </div>
+      {control.visible && (
+        <div className="mt-2 pl-5">
+          <Slider
+            label={`${entry.title} opacity`}
+            {...opacityAttr}
+            value={Math.round(control.opacity * 100)}
+            onChange={value => onControl({ ...control, opacity: value / 100 })}
+          />
+        </div>
+      )}
+      {info && <Provenance entry={entry} />}
+    </li>
+  );
+}
+
+function Provenance({ entry }: { entry: LibraryEntry }) {
+  const meta = [entry.attribution, entry.license].filter(Boolean).join(" · ");
+  return (
+    <div className="layer-info layer-provenance mt-2 flex flex-col gap-1 border-t border-line pt-2 pl-5 text-[11px] leading-snug text-fg-3">
+      {entry.vintage && <span>Source date: {entry.vintage}</span>}
+      <span className="num">Coverage: {formatBounds(entry.bounds)}</span>
+      {meta && <span>{meta}</span>}
+      {entry.accessNote && <span className="text-warn">{entry.accessNote}</span>}
+    </div>
+  );
+}
+
 export function Legend({ compact }: { compact?: boolean }) {
   return (
-    <div id={compact ? undefined : "cartography-legend"} className="flex flex-col gap-1.5">
+    <div id={compact ? undefined : "cartography-legend"} className="flex flex-col gap-1.5 text-[11px] text-fg-2">
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
         {LEGEND_AGENCIES.map(agency => (
-          <span key={agency.key} className="inline-flex items-center gap-1 text-[11px] text-fg-2">
-            <i
-              data-agency={compact ? undefined : agency.key}
-              className="inline-block h-2 w-2 rounded-full"
-              style={{
-                background: agency.key === "private" ? "transparent" : agency.color,
-                boxShadow: agency.key === "private" ? `inset 0 0 0 1.5px ${agency.color}` : undefined,
-              }}
-            />
+          <span key={agency.key} data-agency={agency.key} className="inline-flex items-center gap-1.5">
+            <i className="h-2 w-2 rounded-full" style={{ background: agency.color }} />
             {agency.label}
           </span>
         ))}
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="inline-flex items-center gap-1.5 text-[11px] text-fg-2">
-          <i data-mvum={compact ? undefined : "yearlong"} className="inline-block w-3.5 border-t-2" style={{ borderColor: MVUM_COLORS.yearlong }} />
+        <span data-mvum="yearlong" className="inline-flex items-center gap-1.5">
+          <i className="h-0.5 w-3.5 rounded-full" style={{ background: MVUM_COLORS.yearlong }} />
           MVUM year-round
         </span>
-        <span className="inline-flex items-center gap-1.5 text-[11px] text-fg-2">
-          <i data-mvum={compact ? undefined : "seasonal"} className="inline-block w-3.5 border-t-2 border-dashed" style={{ borderColor: MVUM_COLORS.seasonal }} />
+        <span data-mvum="seasonal" className="inline-flex items-center gap-1.5">
+          <i className="h-0 w-3.5 border-t-2 border-dashed" style={{ borderColor: MVUM_COLORS.seasonal }} />
           Seasonal
         </span>
       </div>
     </div>
-  );
-}
-
-function micro(entry: LibraryEntry) {
-  const parts = [roleLabel(entry.role, entry.format)];
-  if (entry.maxZoom) parts.push(`z${entry.minZoom ?? 0}–${entry.maxZoom}`);
-  parts.push(formatBytes(entry.bytes));
-  return parts.join(" · ");
-}
-
-function Provenance({ entry }: { entry: LibraryEntry }) {
-  return (
-    <div className="layer-info mt-2 flex flex-col gap-1.5 border-t border-line pt-2 text-[11px] leading-snug" role="note">
-      <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
-        {entry.vintage && <><dt className="text-fg-3">Vintage</dt><dd className="m-0 text-fg-2">{entry.vintage}</dd></>}
-        <dt className="text-fg-3">License</dt><dd className="m-0 text-fg-2">{entry.license}</dd>
-        <dt className="text-fg-3">Bounds</dt><dd className="num m-0 text-fg-2">{formatBounds(entry.bounds)}</dd>
-      </dl>
-      {entry.accessNote && <p className="m-0 text-fg-3">{entry.accessNote}</p>}
-      <a href={entry.source} className="truncate text-fg-3 underline decoration-line-strong underline-offset-2 hover:text-fg">{entry.attribution}</a>
-    </div>
-  );
-}
-
-function BasemapRow({ entry, selected, control, onSelect, onControl }: {
-  entry: LibraryEntry;
-  selected: boolean;
-  control: LayerControl | undefined;
-  onSelect(): void;
-  onControl(control: LayerControl): void;
-}) {
-  const [info, setInfo] = useState(false);
-  const value = control ?? { visible: true, opacity: 1 };
-  return (
-    <li className="py-2 first:pt-0.5 last:pb-0.5">
-      <div className="flex items-center gap-2">
-        <span className={cx("h-2 w-2 shrink-0 rounded-full", selected ? "bg-accent" : "border border-line-strong")} aria-hidden="true" />
-        <button type="button" className="archive-select min-w-0 flex-1 text-left" aria-pressed={selected} onClick={onSelect}>
-          <span className={cx("block truncate text-[12.5px]", selected ? "font-semibold text-fg" : "font-medium text-fg-2 hover:text-fg")}>{entry.title}</span>
-          <span className="num block text-[11px] text-fg-3">{micro(entry)}</span>
-        </button>
-        <InfoToggle open={info} onToggle={() => setInfo(!info)} label={`About ${entry.title}`} />
-        {selected && <Switch data-basemap-toggle="true" checked={value.visible} label={`Show ${entry.title}`} onChange={visible => onControl({ ...value, visible })} />}
-      </div>
-      {selected && (
-        <div className="mt-1.5 pl-4">
-          <Slider data-opacity-role="basemap" label={`${entry.title} opacity`} value={Math.round(value.opacity * 100)} onChange={pct => onControl({ ...value, opacity: pct / 100 })} />
-        </div>
-      )}
-      {info && <Provenance entry={entry} />}
-    </li>
-  );
-}
-
-function LayerRow({ entry, control, onControl, kind, swatch }: {
-  entry: LibraryEntry;
-  control: LayerControl | undefined;
-  onControl(control: LayerControl): void;
-  kind: "raster" | "overlay";
-  swatch: string;
-}) {
-  const [info, setInfo] = useState(false);
-  const value = control ?? { visible: false, opacity: 1 };
-  const role = entry.role || kind;
-  const roleAttribute = kind === "raster" ? { "data-raster-role": role } : { "data-overlay-role": role };
-  return (
-    <li className="py-2 first:pt-0.5 last:pb-0.5" data-layer-id={entry.id}>
-      <div className="flex items-center gap-2.5">
-        <Switch checked={value.visible} label={`Show ${entry.title}`} onChange={visible => onControl({ ...value, visible })} {...roleAttribute} />
-        <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: swatch }} aria-hidden="true" />
-        <div className="min-w-0 flex-1">
-          <span className="block truncate text-[12.5px] font-medium text-fg">{entry.title}</span>
-          <span className="num block truncate text-[11px] text-fg-3">{micro(entry)}</span>
-        </div>
-        <InfoToggle open={info} onToggle={() => setInfo(!info)} label={`About ${entry.title}`} />
-      </div>
-      {value.visible && (
-        <div className="mt-1 pl-[42px]">
-          <Slider data-opacity-role={role} label={`${entry.title} opacity`} value={Math.round(value.opacity * 100)} onChange={pct => onControl({ ...value, opacity: pct / 100 })} />
-        </div>
-      )}
-      {info && <Provenance entry={entry} />}
-    </li>
   );
 }

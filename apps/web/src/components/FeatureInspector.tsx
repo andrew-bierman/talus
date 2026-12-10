@@ -5,9 +5,9 @@ import type { FeatureInspection } from "../lib/inspector";
 import { CloseButton, cx } from "./ui";
 
 const KIND_LABEL: Record<FeatureInspection["kind"], string> = {
-  land: "Public land",
-  mvum: "MVUM route",
-  contour: "3DEP contour",
+  land: "Public Land",
+  mvum: "MVUM Route",
+  contour: "3DEP Contour",
   waypoint: "Waypoint",
   poi: "Place",
 };
@@ -18,6 +18,7 @@ function formatElevationUnits(elev: { meters: number; feet: number }, units: Uni
   return units === "imperial" ? `${ft} · ${m}` : `${m} · ${ft}`;
 }
 
+// Apple Maps frosted-glass Place / Parcel / Trail Inspector sheet.
 export function FeatureInspector({ inspection, units, onClose, onRouteTo, onSaveWaypoint }: {
   inspection: FeatureInspection;
   units: Units;
@@ -50,11 +51,11 @@ export function FeatureInspector({ inspection, units, onClose, onRouteTo, onSave
       id="feature-card"
       data-feature-kind={inspection.kind}
       aria-label="Map feature inspector"
-      className="float-panel absolute bottom-16 right-12 z-20 flex w-[min(324px,calc(100%-64px))] flex-col gap-2.5 p-3.5 text-[12px] max-sm:bottom-[88px] max-sm:left-2.5 max-sm:right-12 max-sm:w-auto"
+      className="float-panel absolute bottom-8 right-16 z-20 flex w-[min(336px,calc(100%-32px))] flex-col gap-3 p-4 text-[12.5px] max-sm:bottom-24 max-sm:left-3.5 max-sm:right-16 max-sm:w-auto"
     >
-      <div className="flex items-start justify-between gap-2">
+      <div className="flex items-start justify-between gap-2.5">
         <div className="min-w-0 flex-1">
-          <div className="mb-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] font-medium text-fg-2">
+          <div className="mb-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] font-semibold text-fg-2">
             {inspection.agency ? (
               <span id="feature-agency-badge" data-agency-code={inspection.agency.code} className="inline-flex items-center gap-1.5">
                 <i className="inline-block h-2 w-2 rounded-full" style={{ background: inspection.agency.color }} />
@@ -78,11 +79,11 @@ export function FeatureInspector({ inspection, units, onClose, onRouteTo, onSave
               </>
             )}
           </div>
-          <strong id="feature-title" className="block truncate text-[13.5px] font-semibold leading-snug text-fg">
+          <strong id="feature-title" className="block truncate text-[16px] font-bold leading-snug tracking-[-0.018em] text-fg">
             {displayTitle}
           </strong>
           {inspection.subtitle && (
-            <span id="feature-subtitle" className="block truncate text-[11px] text-fg-3">
+            <span id="feature-subtitle" className="block truncate text-[12px] text-fg-3">
               {inspection.subtitle}
             </span>
           )}
@@ -90,33 +91,33 @@ export function FeatureInspector({ inspection, units, onClose, onRouteTo, onSave
         <CloseButton onClick={onClose} label="Close feature inspector" />
       </div>
 
-      <dl id="feature-props" className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-line pt-2">
+      <dl id="feature-props" className="m-0 flex flex-col divide-y divide-line rounded-[12px] bg-panel-2 px-3 py-1">
         {inspection.rows.map(([label, value]) => {
           const rendered = label === "Elevation" && inspection.elevation
             ? formatElevationUnits(inspection.elevation, units)
             : value;
           return (
-            <div key={label} className="contents">
-              <dt className="text-fg-3">{label}</dt>
-              <dd className="m-0 text-fg-2">{rendered}</dd>
+            <div key={label} className="flex items-baseline justify-between gap-3 py-1.5">
+              <dt className="shrink-0 text-[12px] text-fg-3">{label}</dt>
+              <dd className="m-0 min-w-0 text-right text-[12px] font-medium text-fg">{rendered}</dd>
             </div>
           );
         })}
-        <div className="contents">
-          <dt className="text-fg-3">Location</dt>
-          <dd id="feature-coords" className="num m-0 text-fg-2">{formatLngLat(inspection.lngLat, 5)}</dd>
+        <div className="flex items-baseline justify-between gap-3 py-1.5">
+          <dt className="shrink-0 text-[12px] text-fg-3">Coordinates</dt>
+          <dd id="feature-coords" className="num m-0 text-right text-[11.5px] text-fg-2">{formatLngLat(inspection.lngLat, 5)}</dd>
         </div>
       </dl>
 
       {inspection.accessNote && (
-        <p id="feature-access-note" className="m-0 border-t border-line pt-2 text-[11px] leading-snug text-fg-3">
+        <p id="feature-access-note" className="m-0 text-[11px] leading-snug text-fg-3">
           {inspection.accessNote}
         </p>
       )}
 
-      <div className="flex items-center gap-1.5 border-t border-line pt-2">
+      <div className="flex items-center gap-2">
         <button id="feature-route-to" type="button" className="btn btn-sm flex-1" onClick={() => onRouteTo(inspection.lngLat)}>
-          Route to
+          Directions
         </button>
         {inspection.kind !== "waypoint" && (
           <button
@@ -126,7 +127,7 @@ export function FeatureInspector({ inspection, units, onClose, onRouteTo, onSave
             className="btn btn-sm btn-primary flex-1"
             onClick={() => void handleSave()}
           >
-            {saved ? "Saved" : "Save waypoint"}
+            {saved ? "Saved" : "Save Pin"}
           </button>
         )}
       </div>
