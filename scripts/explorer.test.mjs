@@ -408,8 +408,36 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
     assert.equal(await evaluate('Boolean(document.querySelector(\'[data-layout-id="workspace-nav-pill"]\'))'), true);
     await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await Bun.sleep(180);
-    const mobileMapHeight = await evaluate('document.querySelector("#map").getBoundingClientRect().height');
-    assert.ok(mobileMapHeight >= 700, `Expected full-height map on narrow cabin viewport, got ${mobileMapHeight}`);
+    const mobileAudit = await evaluate(`(() => {
+      const box = el => {
+        if (!el || el.hidden) return null;
+        const r = el.getBoundingClientRect();
+        return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
+      };
+      const overlaps = (a, b) => Boolean(a && b && a.w > 0 && b.w > 0 && a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y);
+      const search = box(document.querySelector("#search-form"));
+      const regionBtn = box(document.querySelector("#region-popover-toggle"));
+      const rail = box(document.querySelector('nav[aria-label="Workspace"] > div'));
+      const hud = box(document.querySelector("#units-toggle")?.closest(".glass-capsule"));
+      const scale = box(document.querySelector(".maplibregl-ctrl-bottom-left"));
+      const zoom = box(document.querySelector(".maplibregl-ctrl-bottom-right"));
+      return {
+        mapHeight: document.querySelector("#map").getBoundingClientRect().height,
+        scrollWidth: document.documentElement.scrollWidth,
+        railHudOverlap: overlaps(rail, hud),
+        railScaleOverlap: overlaps(rail, scale),
+        railZoomOverlap: overlaps(rail, zoom),
+        hudScaleOverlap: overlaps(hud, scale),
+        searchRegionOverlap: overlaps(search, regionBtn),
+      };
+    })()`);
+    assert.ok(mobileAudit.mapHeight >= 700, `Expected full-height map on narrow cabin viewport, got ${mobileAudit.mapHeight}`);
+    assert.ok(mobileAudit.scrollWidth <= 390, `Expected zero horizontal overflow on 390px mobile map, got ${mobileAudit.scrollWidth}`);
+    assert.equal(mobileAudit.railHudOverlap, false, "Mobile bottom Rail must not overlap FieldHud");
+    assert.equal(mobileAudit.railScaleOverlap, false, "Mobile bottom Rail must not overlap scale bar");
+    assert.equal(mobileAudit.railZoomOverlap, false, "Mobile bottom Rail must not overlap zoom controls");
+    assert.equal(mobileAudit.hudScaleOverlap, false, "Mobile FieldHud must not overlap scale bar");
+    assert.equal(mobileAudit.searchRegionOverlap, false, "Mobile Search must not overlap Region control");
     await evaluate('document.querySelector("#layers-toggle").click()');
     await until('document.querySelector("#layers-panel")?.dataset?.liquidSheet === "vaul"');
     assert.equal(await evaluate('Boolean(document.querySelector("#layers-panel .liquid-sheet-grabber"))'), true);
