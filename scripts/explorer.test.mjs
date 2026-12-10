@@ -616,3 +616,252 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styli
     await closeTab();
   }
 }, 60000);
+
+test.skipIf(!fieldBase || !debuggerURL)("exercise interactive BBox draw tool, clickable BLM/MVUM Feature Inspector, offline SVG QR modal, and live Catalog Acquisition UI", async () => {
+  const origin = new URL(fieldBase).origin;
+  const debuggerOrigin = new URL(debuggerURL).origin;
+  const { requests, call, evaluate, until, closeTab } = await openCDPTab(debuggerOrigin, 6000);
+
+  try {
+    await call("Emulation.setDeviceMetricsOverride", { width: 1440, height: 920, deviceScaleFactor: 1, mobile: false });
+    await call("Network.enable");
+    await call("Network.setCacheDisabled", { cacheDisabled: true });
+    await call("Page.navigate", { url: fieldBase });
+    await until('document.querySelector("#credit")?.hidden === false');
+    await captureTestMap(evaluate, until);
+
+    // 1. Interactive BBox Draw Tool on Map -> Slice Trip Pack.
+    await evaluate('void window.testMap.jumpTo({ center: [-106.33, 39.25], zoom: 11.8 })');
+    await until('window.testMap.areTilesLoaded()');
+    await evaluate('document.querySelector(\'[data-view="trips"]\').click()');
+    await until('Boolean(document.querySelector("#pack-slice-form"))');
+    await evaluate('document.querySelector(\'#slice-mode [data-value="bbox"]\').click()');
+    assert.equal(await evaluate('document.querySelector("#map").dataset.drawingBbox'), "true");
+
+    await evaluate(`(() => {
+      const canvas = window.testMap.getCanvas();
+      const rect = canvas.getBoundingClientRect();
+      const x1 = rect.left + 580;
+      const y1 = rect.top + 280;
+      const x2 = rect.left + 900;
+      const y2 = rect.top + 540;
+      canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: x1, clientY: y1, pointerId: 1 }));
+      window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, button: 0, clientX: x2, clientY: y2, pointerId: 1 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, clientX: x2, clientY: y2, pointerId: 1 }));
+    })()`);
+
+    await until('document.querySelector("#map").dataset.drawingBbox === "false"');
+    const bboxState = await evaluate(`window.testMap.getSource("field-bbox").getData().then(d => ({
+      featureTypes: d.features.map(f => f.geometry.type),
+      areaText: document.querySelector("#slice-bbox-area")?.textContent ?? "",
+      bannerText: document.querySelector("#bbox-draw-banner")?.textContent ?? "",
+    }))`);
+    assert.ok(bboxState.featureTypes.includes("Polygon"), "Expected drawn Polygon in field-bbox");
+    assert.equal(bboxState.featureTypes.filter(t => t === "Point").length, 4, "Expected 4 corner handles in field-bbox");
+    assert.match(bboxState.areaText, /km²/);
+    assert.match(bboxState.bannerText, /Selected box/);
+
+    await evaluate(`(() => {
+      document.querySelector("#slice-name").value = "Drawn Mosquito Box";
+      document.querySelector("#pack-slice-form").requestSubmit();
+    })()`);
+    await until('Array.from(document.querySelectorAll("#sliced-pack-list .pack-item strong")).some(el => el.textContent === "Drawn Mosquito Box")');
+
+    // 2. Offline Scannable SVG QR Codes on Pack row & Rig Discovery card.
+    await evaluate('document.querySelector("#sliced-pack-list .pack-qr-btn").click()');
+    await until('Boolean(document.querySelector("#qr-svg"))');
+    const packQR = await evaluate(`({
+      value: document.querySelector("#qr-svg").dataset.qrValue,
+      pathLen: document.querySelector("#qr-svg path")?.getAttribute("d")?.length ?? 0,
+    })`);
+    assert.match(packQR.value, /\/manifest\.json$/);
+    assert.ok(packQR.pathLen > 120, `Expected non-trivial SVG QR path, got length ${packQR.pathLen}`);
+    await evaluate('document.querySelector(\'#qr-modal [aria-label="Close QR code"]\').click()');
+    await until('!document.querySelector("#qr-modal")');
+
+    await evaluate('document.querySelector(\'[data-view="reference"]\').click()');
+    await until('Boolean(document.querySelector("#discovery-qr-btn"))');
+    await evaluate('document.querySelector("#discovery-qr-btn").click()');
+    await until('Boolean(document.querySelector("#qr-svg"))');
+    assert.match(await evaluate('document.querySelector("#qr-svg").dataset.qrValue'), /^http:\/\//);
+    await evaluate('document.querySelector(\'#qr-modal [aria-label="Close QR code"]\').click()');
+    await until('!document.querySelector("#qr-modal")');
+
+    // 3. Rich Clickable Map Feature Inspector (BLM / MVUM) + Save Waypoint + Route To.
+    await evaluate('document.querySelector(\'[data-view="map"]\').click()');
+    await evaluate('void window.testMap.jumpTo({ center: [-106.35, 39.25], zoom: 12 })');
+    await until(`(() => {
+      const overlayIds = window.testMap.getStyle().layers
+        .map(l => l.id)
+        .filter(id => id.startsWith("overlay-"));
+      return overlayIds.length > 0 && window.testMap.queryRenderedFeatures({ layers: overlayIds }).length > 0;
+    })()`);
+
+    await evaluate(`(() => {
+      const pt = window.testMap.project([-106.35, 39.25]);
+      window.testMap.fire("click", {
+        point: pt,
+        lngLat: { lng: -106.35, lat: 39.25 },
+        originalEvent: new MouseEvent("click"),
+      });
+    })()`);
+    await until('Boolean(document.querySelector("#feature-card"))');
+    const inspectorInfo = await evaluate(`({
+      kind: document.querySelector("#feature-card").dataset.featureKind,
+      agency: document.querySelector("#feature-agency-badge")?.dataset.agencyCode ?? "",
+      coords: document.querySelector("#feature-coords")?.textContent ?? "",
+      accessNote: document.querySelector("#feature-access-note")?.textContent ?? "",
+    })`);
+    assert.ok(["land", "mvum"].includes(inspectorInfo.kind), `Expected land or mvum inspection, got ${inspectorInfo.kind}`);
+    assert.ok(["BLM", "USFS", "NPS", "State", "Private"].includes(inspectorInfo.agency), `Expected agency badge, got ${inspectorInfo.agency}`);
+    assert.match(inspectorInfo.coords, /39\.25000° N/);
+    assert.ok(inspectorInfo.accessNote.length > 15);
+
+    await evaluate('document.querySelector("#feature-save-waypoint").click()');
+    await until('document.querySelector("#feature-save-waypoint")?.textContent.includes("Saved")');
+    await evaluate('document.querySelector("#feature-route-to").click()');
+    await until('Boolean(document.querySelector("#route-form"))');
+    assert.match(await evaluate('document.querySelector("#route-end").value'), /-106\.35000, 39\.25000/);
+
+    // Clean up waypoint created from Feature Inspector if persisted on live user store.
+    const wpsResp = await fetch(`${origin}/api/user/waypoints`).catch(() => null);
+    if (wpsResp?.ok) {
+      const wpsJson = await wpsResp.json();
+      for (const wp of wpsJson.waypoints ?? []) {
+        if (Math.abs(wp.lon - (-106.35)) < 0.001 && Math.abs(wp.lat - 39.25) < 0.001) {
+          await fetch(`${origin}/api/user/waypoints/${encodeURIComponent(wp.id)}`, { method: "DELETE" }).catch(() => {});
+        }
+      }
+    }
+
+    // 4. Live Catalog Acquisition UI (Token Popover -> Progress -> Logs -> Cancel -> Retry -> Auto-Refresh).
+    await evaluate(`(() => {
+      sessionStorage.removeItem("talus-operator-token");
+      const jobs = new Map();
+      let seq = 0;
+      window.__catalogRefreshCount = 0;
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (input, init = {}) => {
+        const reqUrl = typeof input === "string" ? input : input.url;
+        const parsed = new URL(reqUrl, location.origin);
+        const path = parsed.pathname;
+        const method = (init.method || "GET").toUpperCase();
+        const headers = new Headers(init.headers || {});
+        const auth = headers.get("Authorization") || "";
+        const jsonRes = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json" } });
+
+        if (path === "/api/catalog" && method === "GET") {
+          window.__catalogRefreshCount++;
+          return origFetch(input, init);
+        }
+        if (path.startsWith("/api/operator/")) {
+          if (auth !== "Bearer secret-rig-token") {
+            return jsonRes({ title: "Unauthorized", detail: "Missing or invalid operator bearer token" }, 401);
+          }
+          const acquireMatch = path.match(/^\\/api\\/operator\\/catalog\\/([^/]+)\\/acquire$/);
+          if (acquireMatch && method === "POST") {
+            const id = "acq-" + (++seq);
+            const job = {
+              id,
+              kind: "acquire",
+              regionId: decodeURIComponent(acquireMatch[1]),
+              status: "running",
+              stage: "Downloading Protomaps basemap & 3DEP hillshade",
+              progress: 45,
+              cancelable: true,
+              startedAt: new Date().toISOString(),
+            };
+            jobs.set(id, job);
+            return jsonRes(job, 202);
+          }
+          if (path === "/api/operator/jobs" && method === "GET") {
+            for (const job of jobs.values()) {
+              if (job.status === "running" && job._completeOnNextPoll) {
+                job.status = "completed";
+                job.progress = 100;
+                job.cancelable = false;
+                job.stage = "Imported 6 verified archives + search.sqlite";
+              }
+            }
+            return jsonRes({ jobs: Array.from(jobs.values()) });
+          }
+          const logsMatch = path.match(/^\\/api\\/operator\\/jobs\\/([^/]+)\\/logs$/);
+          if (logsMatch && method === "GET") {
+            const job = jobs.get(decodeURIComponent(logsMatch[1]));
+            return jsonRes({
+              id: job?.id ?? "unknown",
+              status: job?.status ?? "running",
+              stage: job?.stage ?? "",
+              progress: job?.progress ?? 0,
+              lines: [
+                "[1/6] Cropping Protomaps OSM basemap for moab-se-utah (-109.95,38.30,-109.15,38.90)",
+                "[2/6] Fetching BLM Utah & SITLA surface management polygons",
+                "[3/6] Generating 20 m USGS 3DEP vector contours",
+              ],
+              truncated: false,
+            });
+          }
+          const cancelMatch = path.match(/^\\/api\\/operator\\/jobs\\/([^/]+)\\/cancel$/);
+          if (cancelMatch && method === "POST") {
+            const job = jobs.get(decodeURIComponent(cancelMatch[1]));
+            job.status = "canceled";
+            job.cancelable = false;
+            job.stage = "Canceled by operator";
+            return jsonRes(job, 200);
+          }
+          const retryMatch = path.match(/^\\/api\\/operator\\/jobs\\/([^/]+)\\/retry$/);
+          if (retryMatch && method === "POST") {
+            const prev = jobs.get(decodeURIComponent(retryMatch[1]));
+            const id = "acq-" + (++seq);
+            const next = {
+              id,
+              kind: "acquire",
+              regionId: prev.regionId,
+              status: "running",
+              stage: "Resuming Moab regional build",
+              progress: 72,
+              cancelable: true,
+              startedAt: new Date().toISOString(),
+              _completeOnNextPoll: true,
+            };
+            jobs.set(id, next);
+            return jsonRes(next, 202);
+          }
+        }
+        return origFetch(input, init);
+      };
+    })()`);
+
+    await evaluate('document.querySelector(\'[data-view="library"]\').click()');
+    await until('Boolean(document.querySelector(\'[data-acquire-region="moab-se-utah"]\'))');
+
+    // Clicking Acquire without a token opens the Operator Token popover automatically.
+    await evaluate('document.querySelector(\'[data-acquire-region="moab-se-utah"]\').click()');
+    await until('Boolean(document.querySelector("#operator-token-panel"))');
+    await evaluate(`(() => {
+      document.querySelector("#operator-token-input").value = "secret-rig-token";
+      document.querySelector("#operator-token-panel").requestSubmit();
+    })()`);
+    assert.equal(await evaluate('sessionStorage.getItem("talus-operator-token")'), "secret-rig-token");
+
+    // Active running job renders progress bar, stage, and expandable live log tail.
+    await until('document.querySelector(\'[data-region-id="moab-se-utah"] .region-job-box\')?.dataset.jobStatus === "running"');
+    assert.equal(await evaluate('document.querySelector(\'[data-region-id="moab-se-utah"] .job-progress-bar\').getAttribute("aria-valuenow")'), "45");
+
+    await evaluate('document.querySelector(\'[data-region-id="moab-se-utah"] .job-logs-toggle\').click()');
+    await until('document.querySelector(\'[data-region-id="moab-se-utah"] .job-logs-tail\')?.textContent.includes("BLM Utah & SITLA")');
+
+    // Cancel transitions job to canceled and exposes Retry; Retry advances to completed & auto-refreshes catalog!
+    await evaluate('document.querySelector(\'[data-region-id="moab-se-utah"] .job-cancel-btn\').click()');
+    await until('document.querySelector(\'[data-region-id="moab-se-utah"] .region-job-box\')?.dataset.jobStatus === "canceled"');
+
+    const refreshesBefore = await evaluate("window.__catalogRefreshCount");
+    await evaluate('document.querySelector(\'[data-region-id="moab-se-utah"] .job-retry-btn\').click()');
+    await until('document.querySelector(\'[data-region-id="moab-se-utah"] .region-job-box\')?.dataset.jobStatus === "completed"');
+    await until(`window.__catalogRefreshCount > ${refreshesBefore}`);
+
+    assert.ok(Array.from(requests).filter(url => /^https?:/.test(url)).every(url => new URL(url).origin === origin));
+  } finally {
+    await closeTab();
+  }
+}, 60000);

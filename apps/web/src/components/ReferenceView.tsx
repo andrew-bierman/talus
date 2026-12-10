@@ -1,6 +1,7 @@
-import { ArrowLeft, Download, ExternalLink, FileText, Radio } from "lucide-react";
+import { ArrowLeft, Download, ExternalLink, FileText, QrCode, Radio } from "lucide-react";
 import { documentURL, isAdvisoryExpired, type Advisory, type Capabilities, type Capability, type Discovery, type UserDocument } from "../lib/api";
 import { formatBytes } from "../lib/geo";
+import type { QRTarget } from "./QrModal";
 import { Badge, CopyChip, cx, SectionHeader, StatusDot } from "./ui";
 
 export const ENGINE_ROWS: { key: keyof Capabilities; label: string }[] = [
@@ -20,15 +21,21 @@ const dotState = (capability: Capability) =>
 const stateLabel = (capability: Capability) =>
   capability.state === "ready" ? "Ready" : capability.state === "unavailable" ? "Offline" : capability.state === "degraded" ? "Degraded" : "Not configured";
 
-export function ReferenceView({ advisories, documents, discovery, capabilities, onClose }: {
+export function ReferenceView({ advisories, documents, discovery, capabilities, onShowQR, onClose }: {
   advisories: Advisory[] | null;
   documents: UserDocument[] | null;
   discovery: Discovery | null;
   capabilities: Capabilities | null;
+  onShowQR(target: QRTarget): void;
   onClose(): void;
 }) {
   const sorted = [...(advisories ?? [])].sort((a, b) => Number(isAdvisoryExpired(b)) - Number(isAdvisoryExpired(a)));
   const primaryURL = discovery?.manualConnection.primaryUrl || location.origin;
+  const extraLanURLs = (discovery?.lanUrls ?? []).filter(url => url !== primaryURL);
+  const qrUrls = [
+    { label: discovery?.hostname || "Primary", url: primaryURL },
+    ...extraLanURLs.map((url, idx) => ({ label: extraLanURLs.length === 1 ? "LAN IP" : `LAN ${idx + 1}`, url })),
+  ];
   return (
     <section id="view-reference" aria-label="Field reference and rig" className="absolute inset-0 z-30 overflow-y-auto bg-bg">
       <div className="mx-auto flex max-w-[1240px] flex-col gap-6 px-5 py-6 sm:px-8 sm:py-8">
@@ -119,6 +126,18 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
                   <p className="m-0 text-[11.5px] leading-snug text-fg-3">{discovery.manualConnection.hotspotFallbackHint}</p>
                 )}
                 <div className="flex flex-wrap gap-1.5">
+                  <button
+                    id="discovery-qr-btn"
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => onShowQR({
+                      title: discovery?.hostname || "talus.local",
+                      subtitle: "Rig LAN & cabin Wi-Fi address",
+                      urls: qrUrls,
+                    })}
+                  >
+                    <QrCode size={12} /> Show QR
+                  </button>
                   {discovery?.manualConnection.packManifestUrl && (
                     <a id="pack-download-link" className="btn btn-sm" href={discovery.manualConnection.packManifestUrl}><Download size={12} /> Trip pack manifest</a>
                   )}

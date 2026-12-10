@@ -131,17 +131,24 @@ type CollectionInspection struct {
 }
 
 type JobRecord struct {
-	ID             string `json:"id"`
-	Action         string `json:"action"`
-	Target         string `json:"target"`
-	Trigger        string `json:"trigger"`
-	Status         string `json:"status"`
-	StartedAt      string `json:"startedAt"`
-	FinishedAt     string `json:"finishedAt,omitempty"`
-	DurationMs     int64  `json:"durationMs"`
-	BytesProcessed int64  `json:"bytesProcessed,omitempty"`
-	Detail         string `json:"detail,omitempty"`
-	Error          string `json:"error,omitempty"`
+	ID               string   `json:"id"`
+	Kind             string   `json:"kind,omitempty"`
+	Action           string   `json:"action"`
+	RegionID         string   `json:"regionId,omitempty"`
+	Target           string   `json:"target"`
+	Trigger          string   `json:"trigger"`
+	Status           string   `json:"status"`
+	Stage            string   `json:"stage"`
+	Progress         int      `json:"progress"`
+	Cancelable       bool     `json:"cancelable"`
+	StartedAt        string   `json:"startedAt"`
+	FinishedAt       string   `json:"finishedAt,omitempty"`
+	DurationMs       int64    `json:"durationMs"`
+	BytesProcessed   int64    `json:"bytesProcessed,omitempty"`
+	Detail           string   `json:"detail,omitempty"`
+	Error            string   `json:"error,omitempty"`
+	ImportedArchives []string `json:"importedArchives,omitempty"`
+	PackID           string   `json:"packId,omitempty"`
 }
 
 func collectionKey(id, version string) string {
@@ -1774,15 +1781,57 @@ func newJobID(now time.Time) string {
 	return fmt.Sprintf("job-%s-%s", now.UTC().Format("20060102T150405.000Z"), hex.EncodeToString(rnd[:]))
 }
 
+func isTerminalJobStatus(status string) bool {
+	switch status {
+	case "completed", "succeeded", "failed", "canceled":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeJobRecord(rec *JobRecord) {
+	if rec.Kind == "" {
+		rec.Kind = rec.Action
+	}
+	if rec.Action == "" {
+		rec.Action = rec.Kind
+	}
+	if (rec.Kind == "acquire" || rec.Action == "acquire") && rec.RegionID == "" {
+		rec.RegionID = rec.Target
+	}
+	if rec.Target == "" && rec.RegionID != "" {
+		rec.Target = rec.RegionID
+	}
+	if rec.Stage == "" {
+		switch rec.Status {
+		case "succeeded", "completed":
+			rec.Stage = "completed"
+		default:
+			rec.Stage = rec.Status
+		}
+	}
+	if (rec.Status == "succeeded" || rec.Status == "completed") && rec.Progress == 0 {
+		rec.Progress = 100
+	}
+	if isTerminalJobStatus(rec.Status) {
+		rec.Cancelable = false
+	}
+}
+
 func runRecordedJob(stateDir, action, target, trigger string, fn func() (int64, string, error)) error {
 	start := time.Now().UTC()
 	job := JobRecord{
-		ID:        newJobID(start),
-		Action:    action,
-		Target:    target,
-		Trigger:   trigger,
-		Status:    "running",
-		StartedAt: start.Format(time.RFC3339Nano),
+		ID:         newJobID(start),
+		Kind:       action,
+		Action:     action,
+		Target:     target,
+		Trigger:    trigger,
+		Status:     "running",
+		Stage:      "running",
+		Progress:   0,
+		Cancelable: false,
+		StartedAt:  start.Format(time.RFC3339Nano),
 	}
 	if stateDir != "" {
 		if err := upsertJobRecord(stateDir, job); err != nil {
@@ -1797,9 +1846,12 @@ func runRecordedJob(stateDir, action, target, trigger string, fn func() (int64, 
 	job.Detail = detail
 	if runErr != nil {
 		job.Status = "failed"
+		job.Stage = "failed"
 		job.Error = runErr.Error()
 	} else {
 		job.Status = "succeeded"
+		job.Stage = "completed"
+		job.Progress = 100
 	}
 	if stateDir != "" {
 		if ledgerErr := upsertJobRecord(stateDir, job); ledgerErr != nil && runErr == nil {
@@ -1809,7 +1861,42 @@ func runRecordedJob(stateDir, action, target, trigger string, fn func() (int64, 
 	return runErr
 }
 
+func writeLockedJobRecords(stateDir, jobsPath string, records []JobRecord) error {
+	if len(records) > maxJobRecords {
+		records = records[len(records)-maxJobRecords:]
+	}
+	payload, err := json.MarshalIndent(records, "", "  ")
+	if err != nil {
+		return err
+	}
+	payload = append(payload, '\n')
+	var suffix [4]byte
+	_, _ = rand.Read(suffix[:])
+	pending := filepath.Join(stateDir, fmt.Sprintf(".jobs.json.%x.tmp", suffix))
+	f, err := os.OpenFile(pending, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(pending)
+	if _, err := f.Write(payload); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(pending, jobsPath); err != nil {
+		return err
+	}
+	return syncDirectory(stateDir)
+}
+
 func upsertJobRecord(stateDir string, record JobRecord) error {
+	normalizeJobRecord(&record)
 	if err := os.MkdirAll(stateDir, 0700); err != nil {
 		return err
 	}
@@ -1845,38 +1932,59 @@ func upsertJobRecord(stateDir string, record JobRecord) error {
 	if !replaced {
 		records = append(records, record)
 	}
-	if len(records) > maxJobRecords {
-		records = records[len(records)-maxJobRecords:]
+	return writeLockedJobRecords(stateDir, jobsPath, records)
+}
+
+func mutateJobRecord(stateDir, jobID string, mutate func(*JobRecord) error) (JobRecord, error) {
+	var updated JobRecord
+	if strings.TrimSpace(stateDir) == "" {
+		return updated, os.ErrNotExist
+	}
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		return updated, err
+	}
+	lockPath := filepath.Join(stateDir, "jobs.lock")
+	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return updated, err
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
+		return updated, err
+	}
+	defer unix.Flock(int(lock.Fd()), unix.LOCK_UN)
+
+	jobsPath := filepath.Join(stateDir, "jobs.json")
+	var records []JobRecord
+	if data, err := os.ReadFile(jobsPath); err == nil && len(bytes.TrimSpace(data)) > 0 {
+		if err := json.Unmarshal(data, &records); err != nil {
+			return updated, fmt.Errorf("corrupt job ledger: %w", err)
+		}
+	} else if err != nil {
+		return updated, err
 	}
 
-	payload, err := json.MarshalIndent(records, "", "  ")
-	if err != nil {
-		return err
+	idx := -1
+	for i := range records {
+		if records[i].ID == jobID {
+			idx = i
+			break
+		}
 	}
-	payload = append(payload, '\n')
-	var suffix [4]byte
-	_, _ = rand.Read(suffix[:])
-	pending := filepath.Join(stateDir, fmt.Sprintf(".jobs.json.%x.tmp", suffix))
-	f, err := os.OpenFile(pending, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|unix.O_NOFOLLOW, 0600)
-	if err != nil {
-		return err
+	if idx < 0 {
+		return updated, os.ErrNotExist
 	}
-	defer os.Remove(pending)
-	if _, err := f.Write(payload); err != nil {
-		f.Close()
-		return err
+	rec := records[idx]
+	normalizeJobRecord(&rec)
+	if err := mutate(&rec); err != nil {
+		return rec, err
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
+	normalizeJobRecord(&rec)
+	records[idx] = rec
+	if err := writeLockedJobRecords(stateDir, jobsPath, records); err != nil {
+		return updated, err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(pending, jobsPath); err != nil {
-		return err
-	}
-	return syncDirectory(stateDir)
+	return rec, nil
 }
 
 func readJobRecords(stateDir string) ([]JobRecord, error) {
@@ -1897,6 +2005,9 @@ func readJobRecords(stateDir string) ([]JobRecord, error) {
 	var records []JobRecord
 	if err := json.Unmarshal(data, &records); err != nil {
 		return nil, err
+	}
+	for i := range records {
+		normalizeJobRecord(&records[i])
 	}
 	// Return newest first so operators see recent failures/activations immediately.
 	for i, j := 0, len(records)-1; i < j; i, j = i+1, j-1 {

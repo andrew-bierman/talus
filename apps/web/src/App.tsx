@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { probeGlyphs, useApplianceData } from "./app/useApplianceData";
 import { useGeolocation } from "./app/useGeolocation";
+import { FeatureInspector } from "./components/FeatureInspector";
 import { FieldHud } from "./components/FieldHud";
 import { RoutePanel, SearchOmnibox, type PickMode } from "./components/Cockpit";
 import { LayersPopover, Legend } from "./components/LayersPopover";
 import { LibraryView } from "./components/LibraryView";
+import { QrModal, type QRTarget } from "./components/QrModal";
 import { Rail, type Health, type View } from "./components/Rail";
 import { ReferenceView } from "./components/ReferenceView";
 import { TripsPanel, type SliceMode } from "./components/TripsPanel";
 import { cx } from "./components/ui";
 import { api, isAdvisoryExpired, type Bounds, type Capabilities, type Costing, type LibraryEntry, type LngLat, type RouteResponse, type SearchMatch, type Track, type Waypoint } from "./lib/api";
 import type { Glyphs, Theme } from "./lib/cartography";
-import { bboxPolygon, bufferBounds, contains, feature, featureCollection, parseLngLat, pathKm } from "./lib/geo";
+import { bboxPolygon, boundsMetrics, bufferBounds, contains, feature, featureCollection, formatAreaKm2, parseLngLat, pathKm } from "./lib/geo";
 import { buildGPX, parseGPX, type ParsedGPX } from "./lib/gpx";
-import { MapEngine, type EngineEvents, type Inspection, type LayerControl, type ViewState } from "./map/engine";
+import type { FeatureInspection } from "./lib/inspector";
+import { MapEngine, type EngineEvents, type LayerControl, type ViewState } from "./map/engine";
 
 const THEME_KEY = "talus-theme";
 const OVERLAY_ROLES = new Set(["land-management", "mvum", "contours"]);
@@ -50,10 +53,11 @@ type Status = { text: string; error: boolean };
 const errorText = (error: unknown, fallback: string) => (error instanceof Error && error.message ? error.message : fallback);
 
 export function App() {
-  const { data, refreshPacks, refreshWaypoints, refreshTracks, refreshReference, refreshCatalog } = useApplianceData();
+  const { data, refreshLibrary, refreshPacks, refreshWaypoints, refreshTracks, refreshReference, refreshCatalog } = useApplianceData();
   const [view, setView] = useState<View>("map");
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [glyphs, setGlyphs] = useState<Glyphs | null | undefined>(undefined);
+  const [qrTarget, setQRTarget] = useState<QRTarget | null>(null);
 
   // Map
   const mapContainer = useRef<HTMLDivElement>(null);
@@ -64,7 +68,7 @@ export function App() {
   const [mapMessage, setMapMessage] = useState("");
   const [viewState, setViewState] = useState<ViewState | null>(null);
   const [cursor, setCursor] = useState<LngLat | null>(null);
-  const [inspection, setInspection] = useState<Inspection | null>(null);
+  const [inspection, setInspection] = useState<FeatureInspection | null>(null);
   const [pickMode, setPickMode] = useState<PickMode>("");
   const [preview, setPreview] = useState<{ bounds: Bounds; title: string } | null>(null);
   const [legendOpen, setLegendOpen] = useState(false);
@@ -89,9 +93,11 @@ export function App() {
   const [routeBusy, setRouteBusy] = useState(false);
   const routeVersion = useRef(0);
 
-  // Slicer
+  // Slicer & interactive BBox draw
   const [sliceMode, setSliceMode] = useState<SliceMode>("viewport");
   const [bufferKm, setBufferKm] = useState(5);
+  const [drawingBBox, setDrawingBBox] = useState(false);
+  const [drawnBounds, setDrawnBounds] = useState<Bounds | null>(null);
   const [sliceBusy, setSliceBusy] = useState(false);
   const [sliceStatus, setSliceStatus] = useState<Status>(NO_STATUS);
 
@@ -135,6 +141,12 @@ export function App() {
     engineRef.current?.setTheme(theme);
   }, [theme]);
 
+  // Sync interactive BBox draw mode into MapEngine.
+  const activeDraw = drawingBBox && (view === "map" || view === "trips");
+  useLayoutEffect(() => {
+    engineRef.current?.setDrawMode(activeDraw);
+  }, [activeDraw]);
+
   // Engine lifecycle. Events read the latest handlers through a ref.
   const handlers = useRef<EngineEvents | null>(null);
   handlers.current = {
@@ -162,6 +174,13 @@ export function App() {
       }
       setInspection(inspected);
     },
+    drawBBox: (bounds, complete) => {
+      setDrawnBounds(bounds);
+      if (complete) {
+        setDrawingBBox(false);
+        setSliceStatus(NO_STATUS);
+      }
+    },
   };
   useEffect(() => {
     const container = mapContainer.current;
@@ -172,6 +191,7 @@ export function App() {
       view: state => handlers.current?.view(state),
       cursor: lngLat => handlers.current?.cursor(lngLat),
       click: (lngLat, inspected) => handlers.current?.click(lngLat, inspected),
+      drawBBox: (bounds, complete) => handlers.current?.drawBBox(bounds, complete),
     });
     engineRef.current = engine;
     void probeGlyphs().then(setGlyphs);
@@ -214,6 +234,10 @@ export function App() {
     if (view === "library") void refreshCatalog();
   }, [view, refreshReference, refreshCatalog]);
 
+  const handleCatalogAcquired = useCallback(() => {
+    void Promise.all([refreshLibrary(), refreshCatalog(), refreshPacks(), refreshReference()]);
+  }, [refreshLibrary, refreshCatalog, refreshPacks, refreshReference]);
+
   const setControl = useCallback((entry: LibraryEntry, control: LayerControl) => {
     setOverrides(current => ({ ...current, [entry.id]: control }));
     const engine = engineRef.current;
@@ -233,6 +257,9 @@ export function App() {
   useLayoutEffect(() => setField("field-search", searchPin
     ? featureCollection([feature("Point", [searchPin.longitude, searchPin.latitude], { name: searchPin.name })])
     : featureCollection()), [searchPin]);
+  useLayoutEffect(() => setField("field-inspect", inspection
+    ? featureCollection([feature("Point", inspection.lngLat, { title: inspection.title })])
+    : featureCollection()), [inspection]);
   useLayoutEffect(() => setField("field-route", route ? featureCollection([feature("LineString", route.geometry.coordinates)]) : featureCollection()), [route]);
   const routeStops = useMemo(() => {
     const stops = [];
@@ -255,6 +282,20 @@ export function App() {
     id: waypoint.id, name: waypoint.name, notes: waypoint.notes, coords: `${waypoint.lat.toFixed(4)}, ${waypoint.lon.toFixed(4)}`,
   })))), [data.waypoints]);
   useLayoutEffect(() => setField("field-preview", preview ? featureCollection([bboxPolygon(preview.bounds, preview.title)]) : featureCollection()), [preview]);
+  useLayoutEffect(() => {
+    if (!drawnBounds) {
+      setField("field-bbox", featureCollection());
+      return;
+    }
+    const [w, s, e, n] = drawnBounds;
+    setField("field-bbox", featureCollection([
+      bboxPolygon(drawnBounds, "Drawn pack box"),
+      feature("Point", [w, s]),
+      feature("Point", [e, s]),
+      feature("Point", [e, n]),
+      feature("Point", [w, n]),
+    ]));
+  }, [drawnBounds]);
 
   const showPreview = useCallback((bounds: Bounds, title: string, fit: boolean) => {
     setPreview({ bounds, title });
@@ -349,13 +390,14 @@ export function App() {
 
   // Slicer
   const sliceTarget = useMemo<Bounds | null>(() => {
+    if (sliceMode === "bbox") return drawnBounds;
     if (sliceMode === "corridor") {
       if (gpx) return bufferBounds(gpx.bounds, bufferKm);
       if (route) return bufferBounds(route.bounds, bufferKm);
       return null;
     }
     return viewState?.bounds ?? basemap?.bounds ?? null;
-  }, [sliceMode, gpx, route, bufferKm, viewState, basemap]);
+  }, [sliceMode, drawnBounds, gpx, route, bufferKm, viewState, basemap]);
 
   useEffect(() => {
     if (sliceMode === "corridor" && sliceTarget) setPreview(current => (current ? { ...current, bounds: sliceTarget } : current));
@@ -364,8 +406,13 @@ export function App() {
   async function slicePack(name: string) {
     if (!name) return setSliceStatus({ text: "Name the trip pack first.", error: true });
     if (!basemap) return setSliceStatus({ text: "Open an installed regional basemap first.", error: true });
-    if (!sliceTarget) return setSliceStatus({ text: "Load a GPX corridor or position the map first.", error: true });
-    showPreview(sliceTarget, name, false);
+    if (!sliceTarget) {
+      return setSliceStatus({
+        text: sliceMode === "bbox" ? "Draw a bounding box on the map first." : "Load a GPX corridor or position the map first.",
+        error: true,
+      });
+    }
+    if (sliceMode !== "bbox") showPreview(sliceTarget, name, false);
     setSliceBusy(true);
     setSliceStatus({ text: "Slicing the regional map and place index…", error: false });
     try {
@@ -397,6 +444,25 @@ export function App() {
       return true;
     } catch (error) {
       setWaypointStatus({ text: errorText(error, "Could not save the waypoint."), error: true });
+      return false;
+    }
+  }
+
+  async function saveInspectedWaypoint(inspected: FeatureInspection): Promise<boolean> {
+    const [lon, lat] = inspected.lngLat;
+    const summary = inspected.rows.map(([k, v]) => `${k}: ${v}`).slice(0, 2).join(" · ");
+    try {
+      await api.createWaypoint({
+        name: inspected.title.slice(0, 120),
+        lat,
+        lon,
+        notes: (summary || inspected.subtitle || "Map pin").slice(0, 280),
+      });
+      await refreshWaypoints();
+      return true;
+    } catch {
+      setPickedWaypoint(inspected.lngLat);
+      setView("trips");
       return false;
     }
   }
@@ -474,12 +540,19 @@ export function App() {
 
   const emptyMessage = data.library && basemaps.length === 0 ? "Import a PMTiles archive to start exploring." : "";
   const mapChrome = view === "map" || view === "trips";
+  const drawnArea = useMemo(() => (drawnBounds ? boundsMetrics(drawnBounds) : null), [drawnBounds]);
 
   return (
     <div className="flex h-full">
       <Rail view={view} onView={setView} health={rigHealth(data.capabilities, data.libraryError)} expiredAdvisories={expiredAdvisories} />
       <main className="relative min-w-0 flex-1 overflow-hidden bg-[var(--map-bg)]">
-        <div id="map" ref={mapContainer} data-picking={String(Boolean(pickMode))} className={cx("absolute inset-0", pickMode && "[&_canvas]:cursor-crosshair")} />
+        <div
+          id="map"
+          ref={mapContainer}
+          data-picking={String(Boolean(pickMode))}
+          data-drawing-bbox={String(activeDraw)}
+          className={cx("absolute inset-0", (pickMode || activeDraw) && "[&_canvas]:cursor-crosshair")}
+        />
 
         {view === "map" && (
           <div className="absolute left-3 top-3 z-20 flex w-[min(392px,calc(100%-112px))] flex-col gap-2 max-sm:w-[calc(100%-24px)] max-sm:top-16">
@@ -546,12 +619,40 @@ export function App() {
         )}
 
         <div className={cx(
-          "pointer-events-none absolute top-3 z-10 flex w-[min(440px,calc(100%-24px))] -translate-x-1/2 flex-col items-center gap-2 max-sm:top-[118px] lg:w-[min(440px,calc(100%-860px))]",
+          "pointer-events-none absolute top-3 z-10 flex w-[min(460px,calc(100%-24px))] -translate-x-1/2 flex-col items-center gap-2 max-sm:top-[118px] lg:w-[min(460px,calc(100%-860px))]",
           view === "trips" ? "left-1/2 sm:left-[calc(50%+200px)]" : "left-1/2",
         )}>
           <p id="map-message" role="status" hidden={!(mapMessage || data.libraryError || emptyMessage)} className="float-panel pointer-events-auto m-0 px-3 py-2 text-[12.5px]">
             {data.libraryError || mapMessage || emptyMessage}
           </p>
+          {(activeDraw || drawnBounds) && (
+            <div id="bbox-draw-banner" role="status" className="float-panel pointer-events-auto flex items-center gap-2 border-warn px-3 py-1.5 text-[12px]">
+              <span className="num min-w-0 truncate">
+                {activeDraw && !drawnArea
+                  ? "Drag on the map to draw a pack bounding box"
+                  : drawnArea
+                    ? <>Selected box · <strong className="font-semibold">{formatAreaKm2(drawnArea.areaKm2)}</strong> ({drawnArea.widthKm.toFixed(1)} × {drawnArea.heightKm.toFixed(1)} km)</>
+                    : "Bounding box ready"}
+              </span>
+              {activeDraw ? (
+                <button type="button" className="btn btn-sm" onClick={() => setDrawingBBox(false)}>Done</button>
+              ) : (
+                <>
+                  <button type="button" className="btn btn-sm" onClick={() => setDrawingBBox(true)}>Redraw</button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => {
+                      setDrawnBounds(null);
+                      setDrawingBBox(false);
+                    }}
+                  >
+                    Clear
+                  </button>
+                </>
+              )}
+            </div>
+          )}
           {preview && (
             <div id="preview-banner" role="status" className="float-panel pointer-events-auto flex items-center gap-2 border-accent px-3 py-1.5 text-[12px]">
               <span id="preview-banner-text" className="min-w-0 truncate"><strong className="font-semibold">{preview.title}</strong></span>
@@ -564,17 +665,12 @@ export function App() {
         </div>
 
         {mapChrome && inspection && (
-          <div id="feature-card" className="float-panel absolute bottom-[132px] left-3 z-20 w-[min(320px,calc(100%-24px))] p-3 text-[12px] sm:bottom-16">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <strong id="feature-title" className="truncate text-[13px] font-semibold">{inspection.title}</strong>
-              <button id="feature-close" type="button" className="btn btn-sm btn-ghost" onClick={() => setInspection(null)}>Close</button>
-            </div>
-            <dl id="feature-props" className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-              {inspection.rows.map(([label, value]) => (
-                <div key={label} className="contents"><dt className="text-fg-3">{label}</dt><dd className="m-0">{value}</dd></div>
-              ))}
-            </dl>
-          </div>
+          <FeatureInspector
+            inspection={inspection}
+            onClose={() => setInspection(null)}
+            onRouteTo={lngLat => setRouteStop("end", lngLat)}
+            onSaveWaypoint={saveInspectedWaypoint}
+          />
         )}
 
         {mapChrome && accessVisible && (
@@ -632,33 +728,70 @@ export function App() {
 
         {view === "trips" && (
           <TripsPanel
-            onClose={() => setView("map")}
+            onClose={() => {
+              setDrawingBBox(false);
+              setView("map");
+            }}
             slicer={{
               mode: sliceMode,
               onMode: mode => {
                 setSliceMode(mode);
                 setSliceStatus(NO_STATUS);
+                if (mode === "bbox") {
+                  setPickMode("");
+                  setDrawingBBox(!drawnBounds);
+                } else {
+                  setDrawingBBox(false);
+                }
               },
               bufferKm,
               onBuffer: setBufferKm,
+              drawingBBox: activeDraw,
+              drawnBounds,
+              onToggleDraw: () => {
+                setPickMode("");
+                setDrawingBBox(!activeDraw);
+              },
+              onClearDraw: () => {
+                setDrawnBounds(null);
+                setDrawingBBox(true);
+              },
               target: sliceTarget,
-              targetHint: sliceMode === "corridor" ? "Open a GPX track or plan a route to slice a buffered corridor." : "Open a regional basemap to choose an area.",
+              targetHint: sliceMode === "bbox"
+                ? "Drag a rectangle on the map to select your trip pack bounds."
+                : sliceMode === "corridor"
+                  ? "Open a GPX track or plan a route to slice a buffered corridor."
+                  : "Open a regional basemap to choose an area.",
               onPreview: () => {
-                if (!sliceTarget) return setSliceStatus({ text: "Load a GPX track or open a map view before previewing.", error: true });
+                if (!sliceTarget) {
+                  return setSliceStatus({
+                    text: sliceMode === "bbox" ? "Draw a bounding box on the map before previewing." : "Load a GPX track or open a map view before previewing.",
+                    error: true,
+                  });
+                }
                 setSliceStatus(NO_STATUS);
-                showPreview(sliceTarget, "Pack slice preview", true);
+                if (sliceMode === "bbox") engineRef.current?.fitBounds(sliceTarget, 13.5, 48);
+                else showPreview(sliceTarget, "Pack slice preview", true);
               },
               onSlice: slicePack,
               busy: sliceBusy,
               status: sliceStatus,
               packs: data.packs,
               onShowPack: pack => showPreview(pack.bounds, pack.name || pack.id, true),
+              onShowPackQR: (pack, manifestURL) => setQRTarget({
+                title: pack.name || pack.id,
+                subtitle: `Offline trip pack manifest · ${pack.placeCount} places`,
+                urls: [{ label: "Manifest", url: manifestURL }],
+              }),
             }}
             waypoints={{
               waypoints: data.waypoints,
               picked: pickedWaypoint,
               picking: pickMode === "waypoint",
-              onPick: () => setPickMode(pickMode === "waypoint" ? "" : "waypoint"),
+              onPick: () => {
+                setDrawingBBox(false);
+                setPickMode(pickMode === "waypoint" ? "" : "waypoint");
+              },
               onCreate: createWaypoint,
               onFly: waypoint => engineRef.current?.jumpTo([waypoint.lon, waypoint.lat], 13.4),
               onRouteTo: waypoint => setRouteStop("end", [waypoint.lon, waypoint.lat]),
@@ -704,6 +837,7 @@ export function App() {
               setView("map");
               showPreview(bounds, title, true);
             }}
+            onAcquired={handleCatalogAcquired}
             onClose={() => setView("map")}
           />
         )}
@@ -714,9 +848,12 @@ export function App() {
             documents={data.documents}
             discovery={data.discovery}
             capabilities={data.capabilities}
+            onShowQR={setQRTarget}
             onClose={() => setView("map")}
           />
         )}
+
+        {qrTarget && <QrModal target={qrTarget} onClose={() => setQRTarget(null)} />}
       </main>
     </div>
   );

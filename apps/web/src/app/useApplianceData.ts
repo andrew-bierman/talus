@@ -29,6 +29,14 @@ export function useApplianceData() {
   const [data, setData] = useState<ApplianceData>(EMPTY);
   const patch = useCallback((next: Partial<ApplianceData>) => setData(current => ({ ...current, ...next })), []);
 
+  const refreshLibrary = useCallback(async () => {
+    try {
+      const library = await api.library();
+      patch({ library, libraryError: "" });
+    } catch (error) {
+      patch({ libraryError: error instanceof Error ? error.message : "Library unavailable" });
+    }
+  }, [patch]);
   const refreshPacks = useCallback(async () => {
     const result = await api.packs();
     patch({ packs: result ? result.packs ?? [] : null });
@@ -59,18 +67,15 @@ export function useApplianceData() {
   }, [patch]);
 
   useEffect(() => {
-    api.library().then(
-      library => patch({ library, libraryError: "" }),
-      error => patch({ libraryError: error instanceof Error ? error.message : "Library unavailable" }),
-    );
+    void refreshLibrary();
     void refreshReference();
     void refreshCatalog();
     void refreshPacks();
     void refreshWaypoints();
     void refreshTracks();
-  }, [patch, refreshReference, refreshCatalog, refreshPacks, refreshWaypoints, refreshTracks]);
+  }, [refreshLibrary, refreshReference, refreshCatalog, refreshPacks, refreshWaypoints, refreshTracks]);
 
-  return { data, refreshPacks, refreshWaypoints, refreshTracks, refreshReference, refreshCatalog };
+  return { data, refreshLibrary, refreshPacks, refreshWaypoints, refreshTracks, refreshReference, refreshCatalog };
 }
 
 // HEAD-probes the bundled SDF glyph stacks before any symbol layer is attached.

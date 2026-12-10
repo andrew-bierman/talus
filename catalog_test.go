@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCatalogRegionsLiveIntersectionAndOperatorAcquire(t *testing.T) {
@@ -44,6 +45,7 @@ func TestCatalogRegionsLiveIntersectionAndOperatorAcquire(t *testing.T) {
 	// Populate Leadville pilot-style layers [-106.55, 39.13, -106.14, 39.40] and verify intersection!
 	pilotRoot, _, _ := setupPilotStyleLibraryAndPack(t)
 	stateDir := filepath.Join(t.TempDir(), "state")
+	t.Setenv("TALUS_ACQUIRE_SCRIPT", filepath.Join(stateDir, "nonexistent-acquire-stub.sh"))
 	const opToken = "catalog-operator-secret"
 
 	srv := handlerWithOptions(pilotRoot, "", nil, serveOptions{
@@ -117,6 +119,14 @@ func TestCatalogRegionsLiveIntersectionAndOperatorAcquire(t *testing.T) {
 	jobs, err := readJobRecords(stateDir)
 	if err != nil || len(jobs) == 0 || jobs[0].Action != "acquire" || jobs[0].Target != "san-juans-alpine-loop" {
 		t.Fatalf("expected recorded acquire job in jobs.json, got %+v, %v", jobs, err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, rErr := readJobRecords(stateDir)
+		if rErr == nil && len(cur) > 0 && isTerminalJobStatus(cur[0].Status) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
