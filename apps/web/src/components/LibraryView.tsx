@@ -1,13 +1,14 @@
-import { ArrowLeft, DownloadCloud, HardDrive, KeyRound, MapPinned, RotateCcw, Square, Terminal } from "lucide-react";
+import { ChevronRight, DownloadCloud, Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   api, APIError, isJobActive, isJobCompleted, readOperatorToken, writeOperatorToken,
   type Bounds, type CatalogRegion, type CollectionSummary, type JobLogs, type LibraryEntry, type OperatorJob,
 } from "../lib/api";
 import { formatBounds, formatBytes, roleLabel } from "../lib/geo";
-import { Badge, CopyChip, cx, Message, SectionHeader, StatusDot } from "./ui";
+import { CoverageMiniMap, groupArchivesByRegion } from "./CoverageMiniMap";
+import { Badge, CopyChip, cx, Message, SectionHeader, Segmented, StatusDot } from "./ui";
 
-const ROLE_ORDER = ["basemap", "terrain", "imagery", "contours", "land-management", "mvum", "overlay", ""];
+type CatalogFilter = "all" | "installed" | "available";
 
 export function LibraryView({ entries, unavailable, collections, activeCollection, catalog, onPreview, onAcquired, onClose }: {
   entries: LibraryEntry[];
@@ -24,6 +25,10 @@ export function LibraryView({ entries, unavailable, collections, activeCollectio
   const [tokenDraft, setTokenDraft] = useState<string>(token);
   const [tokenHint, setTokenHint] = useState<{ text: string; error: boolean }>({ text: "", error: false });
   const [pendingRegion, setPendingRegion] = useState<string | null>(null);
+
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<CatalogFilter>("all");
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
 
   const [jobs, setJobs] = useState<Record<string, OperatorJob>>({});
   const [logsByJob, setLogsByJob] = useState<Record<string, JobLogs>>({});
@@ -158,7 +163,6 @@ export function LibraryView({ entries, unavailable, collections, activeCollectio
     if (nextOpen && token) void fetchLogs(job.id, token);
   }
 
-  // Pick the newest acquire job per catalog region.
   const latestJobByRegion = useMemo(() => {
     const map = new Map<string, OperatorJob>();
     const ordered = Object.values(jobs)
@@ -169,22 +173,51 @@ export function LibraryView({ entries, unavailable, collections, activeCollectio
   }, [jobs]);
 
   const installedBytes = entries.reduce((sum, entry) => sum + entry.bytes, 0);
-  const byRole = new Map<string, { count: number; bytes: number }>();
-  for (const entry of entries) {
-    const role = entry.role || (entry.format === "geojson" ? "overlay" : "basemap");
-    const bucket = byRole.get(role) ?? { count: 0, bytes: 0 };
-    byRole.set(role, { count: bucket.count + 1, bytes: bucket.bytes + entry.bytes });
-  }
-  const sorted = [...entries].sort((a, b) => ROLE_ORDER.indexOf(a.role ?? "") - ROLE_ORDER.indexOf(b.role ?? ""));
+  const byRole = useMemo(() => {
+    const map = new Map<string, { count: number; bytes: number }>();
+    for (const entry of entries) {
+      const role = entry.role || (entry.format === "geojson" ? "overlay" : "basemap");
+      const bucket = map.get(role) ?? { count: 0, bytes: 0 };
+      map.set(role, { count: bucket.count + 1, bytes: bucket.bytes + entry.bytes });
+    }
+    return map;
+  }, [entries]);
+
+  const normalizedQuery = query.trim().toLowerCase();
+
+  const filteredEntries = useMemo(() => {
+    if (filter === "available") return [];
+    if (!normalizedQuery) return entries;
+    return entries.filter(entry =>
+      `${entry.title} ${entry.id} ${roleLabel(entry.role, entry.format)} ${entry.license}`.toLowerCase().includes(normalizedQuery),
+    );
+  }, [entries, filter, normalizedQuery]);
+
+  const archiveGroups = useMemo(
+    () => groupArchivesByRegion(filteredEntries, catalog),
+    [filteredEntries, catalog],
+  );
+
+  const filteredCatalog = useMemo(() => {
+    if (!catalog) return null;
+    return catalog.filter(region => {
+      if (filter === "installed" && !region.installed) return false;
+      if (filter === "available" && region.installed) return false;
+      if (!normalizedQuery) return true;
+      const dsText = (region.datasets ?? []).map(ds => `${ds.role} ${roleLabel(ds.role)} ${ds.title}`).join(" ");
+      return `${region.name} ${region.subtitle} ${region.id} ${dsText}`.toLowerCase().includes(normalizedQuery);
+    });
+  }, [catalog, filter, normalizedQuery]);
+
   const installedRegions = catalog?.filter(region => region.installed).length ?? 0;
 
   return (
     <section id="view-library" aria-label="Library and catalog" className="absolute inset-0 z-30 overflow-y-auto bg-bg">
-      <div className="mx-auto flex max-w-[1240px] flex-col gap-8 px-5 py-6 sm:px-8 sm:py-8">
-        <header className="relative flex flex-wrap items-end justify-between gap-4">
+      <div className="mx-auto flex max-w-[1160px] flex-col gap-6 px-5 py-6 sm:px-8 sm:py-7">
+        <header className="relative flex flex-wrap items-center justify-between gap-4 border-b border-line pb-4">
           <div>
-            <p className="eyebrow m-0">Library</p>
-            <h1 className="m-0 mt-1 text-[22px] font-semibold tracking-tight">Installed maps &amp; regional catalog</h1>
+            <h1 className="m-0 text-[20px] font-semibold tracking-[-0.015em] text-fg">Library &amp; regional catalog</h1>
+            <p className="m-0 mt-0.5 text-[12.5px] text-fg-3">Local PMTiles archives on this rig and reproducible regional builds.</p>
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -193,13 +226,12 @@ export function LibraryView({ entries, unavailable, collections, activeCollectio
               aria-expanded={tokenOpen}
               aria-controls="operator-token-panel"
               onClick={() => setTokenOpen(!tokenOpen)}
-              className={cx("btn", tokenOpen && "border-accent")}
+              className={cx("btn btn-sm", tokenOpen && "border-accent")}
             >
               <StatusDot state={token ? "ok" : "off"} />
-              <KeyRound size={13} />
               {token ? "Token active" : "Operator token"}
             </button>
-            <button type="button" className="btn" onClick={onClose}><ArrowLeft size={14} /> Back to map</button>
+            <button type="button" className="btn btn-sm" onClick={onClose}>Back to map</button>
           </div>
 
           {tokenOpen && (
@@ -207,9 +239,9 @@ export function LibraryView({ entries, unavailable, collections, activeCollectio
               id="operator-token-panel"
               onSubmit={saveToken}
               noValidate
-              className="float-panel absolute right-0 top-full z-40 mt-2 flex w-[min(340px,100%)] flex-col gap-2 bg-panel-solid p-3.5"
+              className="float-panel absolute right-0 top-full z-40 mt-2 flex w-[min(340px,100%)] flex-col gap-2 rounded-lg border border-line bg-panel-solid p-3.5"
             >
-              <span className="text-[12.5px] font-semibold">Operator authorization</span>
+              <span className="text-[12.5px] font-semibold text-fg">Operator authorization</span>
               <p className="m-0 text-[11.5px] leading-snug text-fg-3">
                 Matches <code className="num">TALUS_OPERATOR_TOKEN</code> on this rig. Kept in session storage only.
               </p>
@@ -249,94 +281,222 @@ export function LibraryView({ entries, unavailable, collections, activeCollectio
           )}
         </header>
 
-        <div id="storage-summary" className="rounded-xl border border-line bg-panel-solid p-4">
-          <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-            <span className="flex items-center gap-2 text-[13px] font-semibold"><HardDrive size={15} className="text-fg-3" /> On this rig</span>
-            <span className="num text-[13px] text-fg-2">
-              <span id="status">{entries.length === 1 ? "1 archive" : `${entries.length} archives`}</span> · {formatBytes(installedBytes)}
-              {unavailable > 0 && <span className="text-danger"> · {unavailable} unavailable</span>}
-            </span>
+        {/* Storage summary + filter bar */}
+        <div className="flex flex-col gap-3">
+          <div id="storage-summary" className="rounded-lg border border-line bg-panel-solid px-4 py-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[12.5px]">
+                <span className="font-semibold text-fg">Rig storage</span>
+                <span className="text-fg-3">·</span>
+                <span className="num text-fg-2">
+                  <span id="status">{entries.length === 1 ? "1 archive" : `${entries.length} archives`}</span> · {formatBytes(installedBytes)}
+                  {unavailable > 0 && <span className="text-danger"> · {unavailable} unavailable</span>}
+                </span>
+              </div>
+              <p className="m-0 truncate text-[11.5px] text-fg-3">
+                {[...byRole].map(([role, bucket], idx) => (
+                  <span key={role}>
+                    {idx > 0 && " · "}
+                    <span className="text-fg-2">{roleLabel(role)}</span>{" "}
+                    <span className="num">{formatBytes(bucket.bytes)}</span>
+                  </span>
+                ))}
+              </p>
+            </div>
+            {entries.length > 0 && (
+              <div className="mt-2 flex h-1 overflow-hidden rounded-full bg-panel-2" aria-hidden="true">
+                {[...byRole].map(([role, bucket], index) => (
+                  <span
+                    key={role}
+                    style={{ width: `${(bucket.bytes / Math.max(1, installedBytes)) * 100}%`, opacity: Math.max(0.3, 1 - index * 0.12) }}
+                    className="bg-accent"
+                  />
+                ))}
+              </div>
+            )}
           </div>
-          <div className="flex h-2 overflow-hidden rounded-full bg-panel-2" aria-hidden="true">
-            {[...byRole].map(([role, bucket], index) => (
-              <span key={role} style={{ width: `${(bucket.bytes / Math.max(1, installedBytes)) * 100}%`, opacity: 1 - index * 0.11 }} className="bg-accent first:rounded-l-full last:rounded-r-full" />
-            ))}
-          </div>
-          <div className="mt-2.5 flex flex-wrap gap-x-5 gap-y-1">
-            {[...byRole].map(([role, bucket]) => (
-              <span key={role} className="text-[12px] text-fg-2">
-                {roleLabel(role)} <span className="num text-fg-3">{formatBytes(bucket.bytes)}</span>
-              </span>
-            ))}
+
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="relative min-w-[220px] flex-1 sm:max-w-[340px]">
+              <Search size={13.5} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-3" />
+              <input
+                id="library-search"
+                type="search"
+                value={query}
+                onChange={event => setQuery(event.currentTarget.value)}
+                placeholder="Filter regions or layers…"
+                aria-label="Filter regions or layers"
+                className="field-input pl-8 pr-7 text-[12.5px]"
+              />
+              {query && (
+                <button
+                  type="button"
+                  aria-label="Clear library filter"
+                  onClick={() => setQuery("")}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-3 hover:text-fg"
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+            <Segmented<CatalogFilter>
+              id="library-filter"
+              label="Filter by availability"
+              compact
+              value={filter}
+              onChange={setFilter}
+              options={[
+                { value: "all", label: "All" },
+                { value: "installed", label: "Installed" },
+                { value: "available", label: "Available" },
+              ]}
+            />
           </div>
         </div>
 
-        <div>
-          <SectionHeader title="Installed archives" count={entries.length} />
-          {entries.length === 0 ? (
-            <p className="m-0 text-[13px] text-fg-2">Import a PMTiles archive to start exploring.</p>
-          ) : (
-            <ul id="archive-grid" className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3 p-0">
-              {sorted.map(entry => (
-                <li key={entry.id} className="flex flex-col gap-1.5 rounded-xl border border-line bg-panel-solid p-3.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <strong className="text-[13.5px] font-semibold leading-tight">{entry.title}</strong>
-                    <Badge>{roleLabel(entry.role, entry.format)}</Badge>
-                  </div>
-                  <p className="num m-0 text-[11.5px] text-fg-3">{formatBytes(entry.bytes)}{entry.maxZoom ? ` · z${entry.minZoom ?? 0}–${entry.maxZoom}` : ""}{entry.vintage ? ` · ${entry.vintage}` : ""}</p>
-                  <p className="num m-0 text-[11.5px] text-fg-3">{formatBounds(entry.bounds)}</p>
-                  <div className="mt-auto flex items-center justify-between gap-2 pt-1">
-                    <span className="truncate text-[11.5px] text-fg-3">{entry.license}</span>
-                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => onPreview(entry.bounds, entry.title)}>
-                      <MapPinned size={12} /> Coverage
-                    </button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-
-        {collections && collections.length > 0 && (
+        {/* Grouped Installed Archives */}
+        {filter !== "available" && (
           <div>
-            <SectionHeader title="Collections" count={collections.length} />
-            <ul id="collection-list" className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(320px,1fr))] gap-3 p-0">
+            <SectionHeader
+              title="Installed on rig"
+              count={filteredEntries.length}
+              action={archiveGroups.length > 1 ? (
+                <span className="num text-[11.5px] text-fg-3">{archiveGroups.length} regions</span>
+              ) : undefined}
+            />
+            {entries.length === 0 ? (
+              <p className="m-0 text-[13px] text-fg-2">Import a PMTiles archive or acquire a catalog region below to start exploring.</p>
+            ) : archiveGroups.length === 0 ? (
+              <p className="m-0 text-[12.5px] text-fg-3">No installed archives match “{query}”.</p>
+            ) : (
+              <div id="archive-grid" className="flex flex-col gap-3">
+                {archiveGroups.map(group => {
+                  const isOpen = !collapsedGroups[group.id];
+                  return (
+                    <div key={group.id} data-region-group={group.id} className="overflow-hidden rounded-lg border border-line bg-panel-solid">
+                      <div className="flex flex-wrap items-center justify-between gap-3 bg-panel-2/50 px-3.5 py-2.5">
+                        <button
+                          type="button"
+                          aria-expanded={isOpen}
+                          onClick={() => setCollapsedGroups(cur => ({ ...cur, [group.id]: !cur[group.id] }))}
+                          className="group flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                        >
+                          <ChevronRight
+                            size={14}
+                            className={cx("shrink-0 text-fg-3 transition-transform duration-150 group-hover:text-fg", isOpen && "rotate-90")}
+                          />
+                          <CoverageMiniMap bounds={group.bounds} installed compact label={group.title} className="hidden sm:block" />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-baseline gap-x-2">
+                              <strong className="truncate text-[13.5px] font-semibold text-fg">{group.title}</strong>
+                              <span className="num text-[11.5px] text-fg-3">
+                                {group.entries.length === 1 ? "1 layer" : `${group.entries.length} layers`} · {formatBytes(group.totalBytes)}
+                              </span>
+                            </div>
+                            <p className="num m-0 truncate text-[11px] text-fg-3">{formatBounds(group.bounds)}</p>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm shrink-0"
+                          onClick={() => onPreview(group.bounds, group.title)}
+                        >
+                          Open on map
+                        </button>
+                      </div>
+
+                      {isOpen && (
+                        <ul className="m-0 list-none divide-y divide-line border-t border-line p-0">
+                          {group.entries.map(entry => (
+                            <li key={entry.id} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-baseline gap-x-2">
+                                  <strong className="truncate text-[13px] font-medium text-fg">{entry.title}</strong>
+                                  <span className="text-[11.5px] text-fg-2">{roleLabel(entry.role, entry.format)}</span>
+                                </div>
+                                <p className="num m-0 mt-0.5 truncate text-[11.5px] text-fg-3">
+                                  {formatBytes(entry.bytes)}
+                                  {entry.maxZoom ? ` · z${entry.minZoom ?? 0}–${entry.maxZoom}` : ""}
+                                  {entry.vintage ? ` · ${entry.vintage}` : ""}
+                                  {` · ${formatBounds(entry.bounds)}`}
+                                  {entry.license ? ` · ${entry.license}` : ""}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-ghost shrink-0"
+                                onClick={() => onPreview(entry.bounds, entry.title)}
+                              >
+                                Coverage
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Staged Collections */}
+        {collections && collections.length > 0 && filter !== "available" && (
+          <div>
+            <SectionHeader title="Staged collections" count={collections.length} />
+            <ul id="collection-list" className="m-0 list-none divide-y divide-line overflow-hidden rounded-lg border border-line bg-panel-solid p-0">
               {collections.map(collection => (
-                <li key={collection.key} data-collection-state={collection.state} className="flex flex-col gap-1.5 rounded-xl border border-line bg-panel-solid p-3.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <strong className="text-[13.5px] font-semibold">{collection.title || collection.id} <span className="num font-normal text-fg-3">{collection.version}</span></strong>
-                    <Badge tone={collection.state === "active" ? "ok" : "neutral"}>{collection.state}</Badge>
+                <li key={collection.key} data-collection-state={collection.state} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <strong className="truncate text-[13.5px] font-semibold text-fg">
+                        {collection.title || collection.id}{" "}
+                        <span className="num font-normal text-fg-3">{collection.version}</span>
+                      </strong>
+                      <Badge tone={collection.state === "active" ? "ok" : "neutral"}>{collection.state}</Badge>
+                    </div>
+                    <p className="num m-0 mt-0.5 text-[11.5px] text-fg-3">
+                      {formatBytes(collection.installedBytes || collection.totalBytes)}
+                      {collection.vintage ? ` · ${collection.vintage}` : ""}
+                      {collection.key === activeCollection?.key ? " · serving" : ""}
+                      {collection.usableLayers && collection.usableLayers.length > 0
+                        ? ` · ${collection.usableLayers.map(layer => roleLabel(layer)).join(" · ")}`
+                        : ""}
+                    </p>
+                    {collection.missingDependencies && collection.missingDependencies.length > 0 && (
+                      <p className="m-0 mt-0.5 text-[11.5px] text-warn">
+                        {collection.missingDependencies.map(dep => `${dep.name}: ${dep.reason}`).join(" · ")}
+                      </p>
+                    )}
                   </div>
-                  <p className="num m-0 text-[11.5px] text-fg-3">
-                    {formatBytes(collection.installedBytes || collection.totalBytes)}{collection.vintage ? ` · ${collection.vintage}` : ""}
-                    {collection.key === activeCollection?.key ? " · serving" : ""}
-                  </p>
-                  {collection.usableLayers && collection.usableLayers.length > 0 && (
-                    <p className="m-0 text-[11.5px] text-fg-2">{collection.usableLayers.map(layer => roleLabel(layer)).join(" · ")}</p>
-                  )}
-                  {collection.missingDependencies && collection.missingDependencies.length > 0 && (
-                    <p className="m-0 text-[11.5px] text-warn">{collection.missingDependencies.map(dep => `${dep.name}: ${dep.reason}`).join(" · ")}</p>
-                  )}
                 </li>
               ))}
             </ul>
           </div>
         )}
 
+        {/* Western US Backcountry Catalog */}
         <div>
           <SectionHeader
             title="Western US backcountry catalog"
-            count={catalog?.length}
-            action={catalog && <span className="text-[12px] text-fg-3">{installedRegions} of {catalog.length} with full basemaps</span>}
+            count={filteredCatalog?.length}
+            action={catalog && (
+              <span className="num text-[11.5px] text-fg-3">
+                {installedRegions} of {catalog.length} installed
+              </span>
+            )}
           />
           {catalog === null ? (
             <p id="catalog-status" className="m-0 text-[13px] text-fg-2">The regional catalog is not enabled on this rig.</p>
+          ) : filteredCatalog && filteredCatalog.length === 0 ? (
+            <p className="m-0 text-[12.5px] text-fg-3">No catalog regions match the current filter.</p>
           ) : (
-            <ul id="catalog-list" className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(340px,1fr))] gap-3 p-0">
-              {catalog.map(region => {
+            <ul id="catalog-list" className="m-0 list-none divide-y divide-line overflow-hidden rounded-lg border border-line bg-panel-solid p-0">
+              {(filteredCatalog ?? []).map(region => {
                 const job = latestJobByRegion.get(region.id) ?? null;
                 return (
-                  <RegionCard
+                  <RegionRow
                     key={region.id}
                     region={region}
                     job={job}
@@ -368,7 +528,7 @@ function jobTone(status: string): "neutral" | "ok" | "warn" | "danger" | "accent
   return "neutral";
 }
 
-function RegionCard({ region, job, logs, logsOpen, busy, error, onPreview, onAcquire, onCancel, onRetry, onToggleLogs }: {
+function RegionRow({ region, job, logs, logsOpen, busy, error, onPreview, onAcquire, onCancel, onRetry, onToggleLogs }: {
   region: CatalogRegion;
   job: OperatorJob | null;
   logs: JobLogs | null;
@@ -386,98 +546,123 @@ function RegionCard({ region, job, logs, logsOpen, busy, error, onPreview, onAcq
   const canRetry = Boolean(job && (job.status === "failed" || job.status === "canceled" || job.status === "cancelled"));
 
   return (
-    <li data-region-id={region.id} data-installed={String(region.installed)} className={cx("catalog-card flex min-w-0 flex-col gap-2.5 rounded-xl border bg-panel-solid p-4", region.installed ? "border-ok/50" : "border-line")}>
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <strong className="block text-[14.5px] font-semibold leading-tight">{region.name}</strong>
-          <p className="m-0 mt-1 text-[12px] leading-snug text-fg-3">{region.subtitle}</p>
-        </div>
-        {region.installed ? <Badge tone="ok">Full basemap</Badge> : installedLayers.size > 0 ? <Badge tone="warn">Partial coverage</Badge> : <Badge className="num">~{formatBytes(region.estimatedBytes)}</Badge>}
-      </div>
-      <p className="num m-0 text-[11.5px] text-fg-3">{formatBounds(region.bounds)}{installedLayers.size > 0 ? ` · est. ${formatBytes(region.estimatedBytes)}` : ""}</p>
-      {region.datasets && region.datasets.length > 0 && (
-        <div className="flex flex-wrap gap-1">
-          {region.datasets.map(dataset => {
-            const ready = dataset.installed;
-            const partial = !ready && installedLayers.has(dataset.role);
-            return (
-              <span
-                key={dataset.role}
-                data-ready={String(ready)}
-                title={`${dataset.title} · ${formatBytes(dataset.estimatedBytes)} · ${dataset.license}${partial ? " · Partial coverage" : ""}`}
-                className={cx("dataset-chip rounded-md border px-1.5 py-[1px] text-[11px]", ready ? "border-ok/40 bg-ok/10 text-fg" : "border-line text-fg-3")}
-              >
-                {roleLabel(dataset.role)}{partial ? " (partial)" : ""}
-              </span>
-            );
-          })}
-        </div>
-      )}
-      {region.recipeCommand && <CopyChip text={region.recipeCommand} className="recipe-chip" label={`Copy prep command for ${region.name}`} />}
+    <li
+      data-region-id={region.id}
+      data-installed={String(region.installed)}
+      className="catalog-card flex min-w-0 flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between"
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-3.5">
+        <CoverageMiniMap bounds={region.bounds} installed={region.installed} label={region.name} />
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <strong className="text-[14px] font-semibold leading-snug text-fg">{region.name}</strong>
+            {region.installed ? (
+              <Badge tone="ok">Full basemap</Badge>
+            ) : installedLayers.size > 0 ? (
+              <Badge tone="warn">Partial coverage</Badge>
+            ) : (
+              <span className="num text-[11.5px] text-fg-3">~{formatBytes(region.estimatedBytes)}</span>
+            )}
+          </div>
 
-      {job && (
-        <div
-          data-job-id={job.id}
-          data-job-status={job.status}
-          className="region-job-box flex flex-col gap-2 rounded-lg border border-line bg-panel-2 p-2.5"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <Badge tone={jobTone(job.status)} className="job-status-badge">{job.status}</Badge>
-              <span className="job-stage min-w-0 truncate text-[11.5px] text-fg-2">{job.stage}</span>
-            </div>
-            <span className="job-progress-pct num shrink-0 text-[11.5px] font-semibold text-fg">{job.progress}%</span>
-          </div>
-          <div
-            role="progressbar"
-            aria-label={`${region.name} download progress`}
-            aria-valuenow={job.progress}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            className="job-progress-bar h-1.5 overflow-hidden rounded-full bg-line"
-          >
-            <span
-              className={cx(
-                "block h-full rounded-full transition-[width] duration-300",
-                job.status === "failed" ? "bg-danger" : isJobCompleted(job.status) ? "bg-ok" : "bg-accent",
-              )}
-              style={{ width: `${job.progress}%` }}
-            />
-          </div>
-          {job.error && <p className="job-error m-0 text-[11px] leading-snug text-danger">{job.error}</p>}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              aria-expanded={logsOpen}
-              className="job-logs-toggle btn btn-sm btn-ghost px-2"
-              onClick={onToggleLogs}
-            >
-              <Terminal size={12} /> {logsOpen ? "Hide logs" : "Logs"}
-            </button>
-            {active && job.cancelable && (
-              <button type="button" className="job-cancel-btn btn btn-sm ml-auto text-danger" onClick={onCancel}>
-                <Square size={11} /> Cancel
-              </button>
-            )}
-            {canRetry && (
-              <button type="button" className="job-retry-btn btn btn-sm ml-auto" onClick={onRetry}>
-                <RotateCcw size={11} /> Retry
-              </button>
-            )}
-          </div>
-          {logsOpen && (
-            <pre className="job-logs-tail num m-0 max-h-36 overflow-y-auto whitespace-pre-wrap break-all rounded-lg border border-line bg-bg p-2 text-[10.5px] leading-relaxed text-fg-2">
-              {logs ? (logs.lines.length ? logs.lines.join("\n") : "Waiting for output…") : "Loading job logs…"}
-            </pre>
+          <p className="m-0 text-[12.5px] leading-snug text-fg-2">{region.subtitle}</p>
+
+          <p className="num m-0 text-[11.5px] text-fg-3">
+            {formatBounds(region.bounds)}
+            {(region.installed || installedLayers.size > 0) ? ` · est. ${formatBytes(region.estimatedBytes)}` : ""}
+          </p>
+
+          {region.datasets && region.datasets.length > 0 && (
+            <p className="m-0 text-[11.5px] leading-relaxed text-fg-3">
+              {region.datasets.map((dataset, idx) => {
+                const ready = dataset.installed;
+                const partial = !ready && installedLayers.has(dataset.role);
+                return (
+                  <span
+                    key={dataset.role}
+                    data-ready={String(ready)}
+                    title={`${dataset.title} · ${formatBytes(dataset.estimatedBytes)} · ${dataset.license}${partial ? " · Partial coverage" : ""}`}
+                    className={cx(ready ? "font-medium text-fg-2" : "text-fg-3")}
+                  >
+                    {idx > 0 && <span className="mx-1.5 text-fg-3/60">·</span>}
+                    {roleLabel(dataset.role)}{partial ? " (partial)" : ""}
+                  </span>
+                );
+              })}
+            </p>
           )}
+
+          {region.recipeCommand && (
+            <div className="mt-0.5 max-w-full sm:max-w-[540px]">
+              <CopyChip text={region.recipeCommand} className="recipe-chip" label={`Copy prep command for ${region.name}`} />
+            </div>
+          )}
+
+          {job && (
+            <div
+              data-job-id={job.id}
+              data-job-status={job.status}
+              className="region-job-box mt-1 flex flex-col gap-2 rounded-[6px] border border-line bg-panel-2 p-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Badge tone={jobTone(job.status)} className="job-status-badge">{job.status}</Badge>
+                  <span className="job-stage min-w-0 truncate text-[11.5px] text-fg-2">{job.stage}</span>
+                </div>
+                <span className="job-progress-pct num shrink-0 text-[11.5px] font-semibold text-fg">{job.progress}%</span>
+              </div>
+              <div
+                role="progressbar"
+                aria-label={`${region.name} download progress`}
+                aria-valuenow={job.progress}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                className="job-progress-bar h-1 overflow-hidden rounded-full bg-line"
+              >
+                <span
+                  className={cx(
+                    "block h-full rounded-full transition-[width] duration-300",
+                    job.status === "failed" ? "bg-danger" : isJobCompleted(job.status) ? "bg-ok" : "bg-accent",
+                  )}
+                  style={{ width: `${job.progress}%` }}
+                />
+              </div>
+              {job.error && <p className="job-error m-0 text-[11px] leading-snug text-danger">{job.error}</p>}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-expanded={logsOpen}
+                  className="job-logs-toggle btn btn-sm btn-ghost px-2"
+                  onClick={onToggleLogs}
+                >
+                  {logsOpen ? "Hide logs" : "Logs"}
+                </button>
+                {active && job.cancelable && (
+                  <button type="button" className="job-cancel-btn btn btn-sm ml-auto text-danger" onClick={onCancel}>
+                    Cancel
+                  </button>
+                )}
+                {canRetry && (
+                  <button type="button" className="job-retry-btn btn btn-sm ml-auto" onClick={onRetry}>
+                    Retry
+                  </button>
+                )}
+              </div>
+              {logsOpen && (
+                <pre className="job-logs-tail num m-0 max-h-36 overflow-y-auto whitespace-pre-wrap break-all rounded-[6px] border border-line bg-bg p-2 text-[10.5px] leading-relaxed text-fg-2">
+                  {logs ? (logs.lines.length ? logs.lines.join("\n") : "Waiting for output…") : "Loading job logs…"}
+                </pre>
+              )}
+            </div>
+          )}
+
+          {error && <p className="region-acquire-error m-0 text-[11.5px] leading-snug text-danger">{error}</p>}
         </div>
-      )}
+      </div>
 
-      {error && <p className="region-acquire-error m-0 text-[11.5px] leading-snug text-danger">{error}</p>}
-
-      <div className="mt-auto flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
-        <button type="button" className="catalog-preview-btn btn btn-sm" onClick={() => onPreview(region.bounds, region.name)}>
-          <MapPinned size={12} /> Preview coverage
+      <div className="flex shrink-0 items-center justify-end gap-1.5 sm:pt-0.5">
+        <button type="button" className="catalog-preview-btn btn btn-sm btn-ghost" onClick={() => onPreview(region.bounds, region.name)}>
+          Preview coverage
         </button>
         <button
           type="button"
@@ -486,7 +671,7 @@ function RegionCard({ region, job, logs, logsOpen, busy, error, onPreview, onAcq
           className={cx("catalog-acquire-btn btn btn-sm", !region.installed && "btn-primary")}
           onClick={onAcquire}
         >
-          <DownloadCloud size={12} />
+          {!region.installed && <DownloadCloud size={13} />}
           {busy ? "Starting…" : active ? "Acquiring…" : region.installed ? "Re-acquire" : "Acquire"}
         </button>
       </div>
