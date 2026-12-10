@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { encodeQR, qrSVGPath } from "../lib/qr";
-import { CloseButton, CopyChip, Segmented } from "./ui";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { encodeQR, qrSVGPath } from "@/lib/qr";
+import { CopyChip, Segmented } from "./ui";
 
 export interface QRTarget {
   title: string;
@@ -8,20 +9,13 @@ export interface QRTarget {
   urls: { label: string; url: string }[];
 }
 
-// Apple Continuity / AirDrop-inspired local Wi-Fi QR pairing modal.
+// Apple Continuity / AirDrop-inspired local Wi-Fi QR pairing modal powered by shadcn/Radix Dialog
+// (accessible focus trap, Escape dismissal, backdrop click dismissal, and aria-labelledby/describedby).
 export function QrModal({ target, onClose }: { target: QRTarget; onClose(): void }) {
   const [index, setIndex] = useState("0");
   useEffect(() => {
     setIndex("0");
   }, [target]);
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
 
   const selected = target.urls[Number(index)] ?? target.urls[0];
   const encoded = useMemo(() => {
@@ -39,27 +33,22 @@ export function QrModal({ target, onClose }: { target: QRTarget; onClose(): void
   const hasLanFallback = target.urls.length > 1;
 
   return (
-    <div
-      id="qr-modal-backdrop"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-sm"
-      onClick={event => {
-        if (event.target === event.currentTarget) onClose();
+    <Dialog
+      open={true}
+      onOpenChange={open => {
+        if (!open) onClose();
       }}
     >
-      <div
+      <DialogContent
         id="qr-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="qr-modal-title"
-        className="float-panel flex w-full max-w-[364px] flex-col gap-3.5 rounded-[22px] p-5"
+        overlayId="qr-modal-backdrop"
+        closeLabel="Close QR code"
+        className="max-w-[364px]"
       >
-        <div className="flex items-start justify-between gap-2.5">
-          <div className="min-w-0">
-            <h2 id="qr-modal-title" className="m-0 truncate text-[17px] font-bold tracking-[-0.02em] text-fg">{target.title}</h2>
-            <p className="m-0 mt-0.5 text-[12.5px] text-fg-3">{target.subtitle}</p>
-          </div>
-          <CloseButton onClick={onClose} label="Close QR code" />
-        </div>
+        <DialogHeader className="pr-8">
+          <DialogTitle id="qr-modal-title" className="truncate">{target.title}</DialogTitle>
+          <DialogDescription>{target.subtitle}</DialogDescription>
+        </DialogHeader>
 
         {hasLanFallback && (
           <div className="flex items-center justify-between gap-2">
@@ -111,7 +100,7 @@ export function QrModal({ target, onClose }: { target: QRTarget; onClose(): void
             </span>
           </li>
         </ol>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { cn } from "@/lib/utils";
 import { LiquidSurface, LiquidTabBar } from "./liquid";
-import { cx } from "./ui";
 
 export type View = "map" | "trips" | "library" | "reference";
 export type Health = "ok" | "warn" | "error";
@@ -26,7 +27,8 @@ const HEALTH_LABEL: Record<Health, string> = {
   error: "Basemap or library unavailable",
 };
 
-// Floating top-center iOS 26 Liquid Glass capsule navigation with Motion spring pill morphing.
+// Floating top-center iOS 26 Liquid Glass capsule navigation with Motion spring pill morphing
+// and Radix/shadcn Popover keyboard-shortcuts sheet.
 export function Rail({ view, onView, health, expiredAdvisories }: {
   view: View;
   onView(view: View): void;
@@ -34,26 +36,6 @@ export function Rail({ view, onView, health, expiredAdvisories }: {
   expiredAdvisories: number;
 }) {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const shortcutsWrapRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!shortcutsOpen) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setShortcutsOpen(false);
-    };
-    const onPointer = (event: MouseEvent) => {
-      if (shortcutsWrapRef.current && !shortcutsWrapRef.current.contains(event.target as Node)) {
-        setShortcutsOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("mousedown", onPointer);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("mousedown", onPointer);
-    };
-  }, [shortcutsOpen]);
-
   const overSolidSheet = view === "library" || view === "reference";
 
   return (
@@ -102,28 +84,28 @@ export function Rail({ view, onView, health, expiredAdvisories }: {
 
         <span className="mx-0.5 h-4 w-[0.5px] bg-line max-sm:hidden" aria-hidden="true" />
 
-        <div ref={shortcutsWrapRef} className="relative max-sm:hidden">
-          <button
-            id="rail-shortcuts-btn"
-            type="button"
-            aria-label="Keyboard shortcuts"
-            aria-expanded={shortcutsOpen}
-            aria-controls="rail-shortcuts-popover"
-            title="Keyboard shortcuts"
-            onClick={() => setShortcutsOpen(open => !open)}
-            className={cx(
-              "num flex h-7 w-7 items-center justify-center rounded-full text-[12px] font-semibold transition-colors",
-              shortcutsOpen ? "bg-accent-soft text-accent" : "text-fg-2 hover:bg-panel-2 hover:text-fg",
-            )}
-          >
-            ?
-          </button>
-          {shortcutsOpen && (
-            <div
+        <div className="max-sm:hidden">
+          <Popover open={shortcutsOpen} onOpenChange={setShortcutsOpen}>
+            <PopoverTrigger asChild>
+              <button
+                id="rail-shortcuts-btn"
+                type="button"
+                aria-label="Keyboard shortcuts"
+                title="Keyboard shortcuts"
+                className={cn(
+                  "num flex h-7 w-7 items-center justify-center rounded-full text-[12px] font-semibold transition-colors",
+                  shortcutsOpen ? "bg-accent-soft text-accent" : "text-fg-2 hover:bg-panel-2 hover:text-fg",
+                )}
+              >
+                ?
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
               id="rail-shortcuts-popover"
-              role="dialog"
+              align="end"
+              sideOffset={10}
               aria-label="Keyboard shortcuts"
-              className="float-panel liquid-surface absolute right-0 top-[42px] z-50 w-[236px] p-3.5"
+              className="w-[236px] p-3.5"
             >
               <div className="mb-2 flex items-center justify-between">
                 <span className="text-[13px] font-semibold tracking-[-0.01em] text-fg">Shortcuts</span>
@@ -141,8 +123,8 @@ export function Rail({ view, onView, health, expiredAdvisories }: {
                   </div>
                 ))}
               </dl>
-            </div>
-          )}
+            </PopoverContent>
+          </Popover>
         </div>
 
         <button
@@ -155,7 +137,7 @@ export function Rail({ view, onView, health, expiredAdvisories }: {
           className="mr-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-panel-2"
         >
           <span
-            className={cx("h-2 w-2 rounded-full ring-4", {
+            className={cn("h-2 w-2 rounded-full ring-4", {
               ok: "bg-ok ring-ok/16",
               warn: "bg-warn ring-warn/20",
               error: "bg-danger ring-danger/20",

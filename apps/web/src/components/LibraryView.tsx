@@ -6,6 +6,8 @@ import {
 } from "../lib/api";
 import { formatBounds, formatBytes, roleLabel } from "../lib/geo";
 import { CoverageMiniMap, groupArchivesByRegion } from "./CoverageMiniMap";
+import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Badge, CopyChip, cx, Message, SectionHeader, Segmented, StatusDot } from "./ui";
 
 type CatalogFilter = "all" | "installed" | "available";
@@ -231,65 +233,75 @@ export function LibraryView({ entries, unavailable, collections, activeCollectio
             <p className="m-0 mt-1 text-[13.5px] text-fg-3">Offline topographic regions, terrain rasters, and public-land archives on this rig.</p>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              id="operator-token-toggle"
-              type="button"
-              aria-expanded={tokenOpen}
-              aria-controls="operator-token-panel"
-              onClick={() => setTokenOpen(!tokenOpen)}
-              className={cx("btn btn-sm", tokenOpen && "bg-accent-soft text-accent")}
-            >
-              <StatusDot state={token ? "ok" : "off"} />
-              {token ? "Token Active" : "Operator Token"}
-            </button>
-            <button type="button" className="btn btn-sm btn-primary" onClick={onClose}>Done</button>
+            <Popover open={tokenOpen} onOpenChange={setTokenOpen}>
+              <PopoverTrigger asChild>
+                <Button
+                  id="operator-token-toggle"
+                  variant="secondary"
+                  size="sm"
+                  className={cx(tokenOpen && "bg-accent-soft text-accent")}
+                >
+                  <StatusDot state={token ? "ok" : "off"} />
+                  {token ? "Token Active" : "Operator Token"}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                sideOffset={10}
+                className="w-[min(344px,calc(100vw-32px))] p-4"
+                onOpenAutoFocus={event => {
+                  event.preventDefault();
+                  tokenInputRef.current?.focus();
+                }}
+              >
+                <form
+                  id="operator-token-panel"
+                  onSubmit={saveToken}
+                  noValidate
+                  className="flex flex-col gap-2.5"
+                >
+                  <span className="text-[14px] font-semibold tracking-[-0.012em] text-fg">Operator Authorization</span>
+                  <p className="m-0 text-[12px] leading-snug text-fg-3">
+                    Matches <code className="num">TALUS_OPERATOR_TOKEN</code> on this rig. Kept in session storage only.
+                  </p>
+                  <input
+                    id="operator-token-input"
+                    ref={tokenInputRef}
+                    name="token"
+                    type="password"
+                    value={tokenDraft}
+                    onChange={event => setTokenDraft(event.currentTarget.value)}
+                    placeholder="Bearer token"
+                    autoComplete="off"
+                    aria-label="Operator bearer token"
+                    className="field-input num"
+                  />
+                  <div className="flex items-center justify-end gap-1.5">
+                    {token && (
+                      <Button
+                        id="operator-token-clear"
+                        variant="subtle"
+                        size="sm"
+                        className="mr-auto text-danger"
+                        onClick={() => {
+                          setTokenDraft("");
+                          setToken("");
+                          writeOperatorToken("");
+                          setTokenHint({ text: "Cleared operator token.", error: false });
+                        }}
+                      >
+                        Clear
+                      </Button>
+                    )}
+                    <Button variant="subtle" size="sm" onClick={() => setTokenOpen(false)}>Cancel</Button>
+                    <Button id="operator-token-save" type="submit" variant="primary" size="sm">Save</Button>
+                  </div>
+                  <Message id="operator-token-status" text={tokenHint.text} error={tokenHint.error} />
+                </form>
+              </PopoverContent>
+            </Popover>
+            <Button variant="primary" size="sm" onClick={onClose}>Done</Button>
           </div>
-
-          {tokenOpen && (
-            <form
-              id="operator-token-panel"
-              onSubmit={saveToken}
-              noValidate
-              className="float-panel absolute right-0 top-full z-40 mt-2.5 flex w-[min(344px,100%)] flex-col gap-2.5 p-4"
-            >
-              <span className="text-[14px] font-semibold tracking-[-0.012em] text-fg">Operator Authorization</span>
-              <p className="m-0 text-[12px] leading-snug text-fg-3">
-                Matches <code className="num">TALUS_OPERATOR_TOKEN</code> on this rig. Kept in session storage only.
-              </p>
-              <input
-                id="operator-token-input"
-                ref={tokenInputRef}
-                name="token"
-                type="password"
-                value={tokenDraft}
-                onChange={event => setTokenDraft(event.currentTarget.value)}
-                placeholder="Bearer token"
-                autoComplete="off"
-                aria-label="Operator bearer token"
-                className="field-input num"
-              />
-              <div className="flex items-center justify-end gap-1.5">
-                {token && (
-                  <button
-                    id="operator-token-clear"
-                    type="button"
-                    className="btn btn-sm btn-subtle mr-auto text-danger"
-                    onClick={() => {
-                      setTokenDraft("");
-                      setToken("");
-                      writeOperatorToken("");
-                      setTokenHint({ text: "Cleared operator token.", error: false });
-                    }}
-                  >
-                    Clear
-                  </button>
-                )}
-                <button type="button" className="btn btn-sm btn-subtle" onClick={() => setTokenOpen(false)}>Cancel</button>
-                <button id="operator-token-save" type="submit" className="btn btn-sm btn-primary">Save</button>
-              </div>
-              <Message id="operator-token-status" text={tokenHint.text} error={tokenHint.error} />
-            </form>
-          )}
         </header>
 
         {/* iOS / macOS Settings-style Rig Storage & Filter Bar */}
