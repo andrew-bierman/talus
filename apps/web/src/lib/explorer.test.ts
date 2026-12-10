@@ -113,8 +113,10 @@ describe("cartography", () => {
       }
     }
 
+    const dayGround = PALETTES.day.ground;
+    expect(dayGround).toBe("#f5f5f2");
     const nightGround = PALETTES.night.ground;
-    expect(nightGround).toBe("#0b0d10");
+    expect(nightGround).toBe("#08090c");
     const roadMeta = style.meta.find(meta => meta.role === "road-casing")!;
     expect(basemapPaint(roadMeta, "night")).toEqual({ "line-color": PALETTES.night.roadCasing });
   });
