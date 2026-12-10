@@ -17,6 +17,7 @@
     "skipLibCheck": true,
     "types": ["bun"],
     "paths": {
+      "@/*": ["./src/*"],
       "/vendor/maplibre-gl.mjs": ["../../node_modules/maplibre-gl"]
     }
   },

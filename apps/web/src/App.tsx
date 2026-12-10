@@ -197,6 +197,7 @@ export function App() {
   // Keyboard shortcuts: / search, L layers, D theme, 1-4 views, Esc dismiss.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if (event.key === "Escape") {
         if (isEditableTarget(event.target)) {
           (event.target as HTMLElement).blur();

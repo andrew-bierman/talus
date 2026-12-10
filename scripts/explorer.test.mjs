@@ -694,17 +694,25 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise interactive BBox draw tool, cl
     })()`);
     await until('Array.from(document.querySelectorAll("#sliced-pack-list .pack-item strong")).some(el => el.textContent === "Drawn Mosquito Box")');
 
-    // 2. Offline Scannable SVG QR Codes on Pack row & Rig Discovery card.
+    // 2. Offline Scannable SVG QR Codes on Pack row & Rig Discovery card (shadcn/Radix Dialog focus + Escape close).
     await evaluate('document.querySelector("#sliced-pack-list .pack-qr-btn").click()');
     await until('Boolean(document.querySelector("#qr-svg"))');
     const packQR = await evaluate(`({
+      slot: document.querySelector("#qr-modal")?.dataset?.slot ?? "",
       value: document.querySelector("#qr-svg").dataset.qrValue,
       pathLen: document.querySelector("#qr-svg path")?.getAttribute("d")?.length ?? 0,
     })`);
+    assert.equal(packQR.slot, "dialog-content");
     assert.match(packQR.value, /\/manifest\.json$/);
     assert.ok(packQR.pathLen > 120, `Expected non-trivial SVG QR path, got length ${packQR.pathLen}`);
     await evaluate('document.querySelector(\'#qr-modal [aria-label="Close QR code"]\').click()');
     await until('!document.querySelector("#qr-modal")');
+
+    // Verify shadcn/Radix Popover on ? Keyboard Shortcuts opens in portal and dismisses on Escape without changing views.
+    await evaluate('document.querySelector("#rail-shortcuts-btn").click()');
+    await until('document.querySelector("#rail-shortcuts-popover")?.dataset?.slot === "popover-content"');
+    await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))');
+    await until('!document.querySelector("#rail-shortcuts-popover")');
 
     await evaluate('document.querySelector(\'[data-view="reference"]\').click()');
     await until('Boolean(document.querySelector("#discovery-qr-btn"))');
