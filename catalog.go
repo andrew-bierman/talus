@@ -2,11 +2,8 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"net/http"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 )
@@ -207,23 +204,7 @@ type catalogResponse struct {
 	}
 }
 
-type acquireCatalogRegionInput struct {
-	Authorization string `header:"Authorization" doc:"Bearer token matching TALUS_OPERATOR_TOKEN"`
-	OperatorToken string `header:"X-Talus-Operator-Token" doc:"Optional fallback header matching TALUS_OPERATOR_TOKEN"`
-	ID            string `path:"id" doc:"Curated catalog region ID"`
-}
-
-type acquireCatalogRegionResponse struct {
-	CacheControl string `header:"Cache-Control"`
-	Body         struct {
-		Job    JobRecord     `json:"job"`
-		Region CatalogRegion `json:"region"`
-	}
-}
-
-func registerCatalogAPI(api huma.API, root string, opts serveOptions) {
-	operatorSecurity := []map[string][]string{{"operatorBearer": {}}}
-
+func registerCatalogAPI(api huma.API, root string) {
 	huma.Get(api, "/api/catalog", func(_ context.Context, _ *struct{}) (*catalogResponse, error) {
 		resp := &catalogResponse{CacheControl: "no-store"}
 		resp.Body.Regions = evaluateCatalogRegions(root)
@@ -231,65 +212,5 @@ func registerCatalogAPI(api huma.API, root string, opts serveOptions) {
 	}, func(op *huma.Operation) {
 		op.OperationID = "listCatalogRegions"
 		op.Summary = "List curated Western US overlanding regions with live installed-layer detection"
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID:   "acquireCatalogRegion",
-		Method:        http.MethodPost,
-		Path:          "/api/operator/catalog/{id}/acquire",
-		Summary:       "Record a tracked regional acquisition plan in the operator job ledger",
-		DefaultStatus: http.StatusAccepted,
-		Security:      operatorSecurity,
-		Errors: []int{
-			http.StatusUnauthorized,
-			http.StatusForbidden,
-			http.StatusNotFound,
-			http.StatusServiceUnavailable,
-		},
-	}, func(_ context.Context, in *acquireCatalogRegionInput) (*acquireCatalogRegionResponse, error) {
-		if err := authorizeOperator(opts.OperatorToken, in.Authorization, in.OperatorToken); err != nil {
-			return nil, err
-		}
-
-		targetID := strings.TrimSpace(in.ID)
-		regions := evaluateCatalogRegions(root)
-		var matched *CatalogRegion
-		for i := range regions {
-			if regions[i].ID == targetID {
-				copyReg := regions[i]
-				matched = &copyReg
-				break
-			}
-		}
-		if matched == nil {
-			return nil, huma.Error404NotFound(fmt.Sprintf("catalog region %q not found", targetID))
-		}
-
-		stateDir := resolveStateDir(root, opts.StateDir)
-		if stateDir == "" {
-			return nil, huma.Error503ServiceUnavailable("Operator state directory is not configured")
-		}
-
-		now := time.Now().UTC()
-		job := JobRecord{
-			ID:             newJobID(now),
-			Action:         "acquire",
-			Target:         matched.ID,
-			Trigger:        "operator-api",
-			Status:         "queued",
-			StartedAt:      now.Format(time.RFC3339Nano),
-			FinishedAt:     now.Format(time.RFC3339Nano),
-			DurationMs:     0,
-			BytesProcessed: matched.EstimatedBytes,
-			Detail:         fmt.Sprintf("queued acquisition plan for %s (%s)", matched.Name, matched.RecipeCommand),
-		}
-		if err := upsertJobRecord(stateDir, job); err != nil {
-			return nil, huma.Error503ServiceUnavailable("Unable to record acquisition job in ledger")
-		}
-
-		resp := &acquireCatalogRegionResponse{CacheControl: "no-store"}
-		resp.Body.Job = job
-		resp.Body.Region = *matched
-		return resp, nil
 	})
 }

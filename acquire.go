@@ -1,0 +1,1090 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+	"golang.org/x/sys/unix"
+)
+
+const (
+	acquisitionsSubdirName = "acquisitions"
+	jobLogsSubdirName      = "job-logs"
+	defaultAcquireScript   = "scripts/prepare-region.sh"
+	maxJobLogBytes         = 256 << 10
+	maxReturnedLogLines    = 400
+	logTruncatedMarker     = "[talus] Log output capped at 256 KiB."
+)
+
+var (
+	jobIDPattern         = regexp.MustCompile(`^job-[0-9TZ.:-]+-[0-9a-f]{8}$`)
+	stageBannerPattern   = regexp.MustCompile(`^==>\s*\[([^\]]+)\]\s*(.*)$`)
+	progressKVPattern    = regexp.MustCompile(`(?:^|\s)PROGRESS=([0-9]{1,3})(?:\s|$)`)
+	stageKVPattern       = regexp.MustCompile(`^STAGE=(.+)$`)
+	errJobAlreadyDone    = errors.New("job is already in a terminal state")
+	errJobStillRunning   = errors.New("job is still running; cancel it before retrying")
+	errNotAcquireJob     = errors.New("only regional acquisition jobs can be retried")
+	curatedRegionIDAllow = map[string]bool{
+		"leadville-central-rockies": true,
+		"san-juans-alpine-loop":     true,
+		"moab-se-utah":              true,
+		"colorado-statewide":        true,
+		"utah-statewide":            true,
+	}
+)
+
+type runningAcquireJob struct {
+	cancel    context.CancelFunc
+	startedAt time.Time
+	mu        sync.Mutex
+	canceled  bool
+}
+
+func (r *runningAcquireJob) markCanceled() {
+	r.mu.Lock()
+	r.canceled = true
+	r.mu.Unlock()
+	if r.cancel != nil {
+		r.cancel()
+	}
+}
+
+func (r *runningAcquireJob) isCanceled() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.canceled
+}
+
+type regionAcquirer struct {
+	root          string
+	stateDir      string
+	defaultScript string
+
+	mu       sync.Mutex
+	running  map[string]*runningAcquireJob
+	importMu sync.Mutex
+	wg       sync.WaitGroup
+}
+
+func newRegionAcquirer(root, stateDir, configuredScript string) *regionAcquirer {
+	return &regionAcquirer{
+		root:          root,
+		stateDir:      stateDir,
+		defaultScript: strings.TrimSpace(configuredScript),
+		running:       map[string]*runningAcquireJob{},
+	}
+}
+
+func allowlistedCatalogRegion(root, id string) (CatalogRegion, bool) {
+	trimmed := strings.TrimSpace(id)
+	if !curatedRegionIDAllow[trimmed] {
+		return CatalogRegion{}, false
+	}
+	regions := evaluateCatalogRegions(root)
+	for i := range regions {
+		if regions[i].ID == trimmed {
+			return regions[i], true
+		}
+	}
+	return CatalogRegion{}, false
+}
+
+func (a *regionAcquirer) enrichJobList(jobs []JobRecord) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i := range jobs {
+		normalizeJobRecord(&jobs[i])
+		if isTerminalJobStatus(jobs[i].Status) {
+			jobs[i].Cancelable = false
+			continue
+		}
+		if jobs[i].Kind == "acquire" || jobs[i].Action == "acquire" {
+			_, inFlight := a.running[jobs[i].ID]
+			jobs[i].Cancelable = inFlight || !isTerminalJobStatus(jobs[i].Status)
+		}
+	}
+}
+
+func (a *regionAcquirer) Wait(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		a.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (a *regionAcquirer) resolveScriptPath() string {
+	if a.defaultScript != "" {
+		return a.defaultScript
+	}
+	if env := strings.TrimSpace(os.Getenv("TALUS_ACQUIRE_SCRIPT")); env != "" {
+		return env
+	}
+	return defaultAcquireScript
+}
+
+func (a *regionAcquirer) startAcquire(region CatalogRegion, trigger string) (JobRecord, error) {
+	if strings.TrimSpace(a.stateDir) == "" {
+		return JobRecord{}, errors.New("operator state directory is not configured")
+	}
+	if !curatedRegionIDAllow[region.ID] {
+		return JobRecord{}, fmt.Errorf("region %q is not allowlisted", region.ID)
+	}
+
+	now := time.Now().UTC()
+	job := JobRecord{
+		ID:             newJobID(now),
+		Kind:           "acquire",
+		Action:         "acquire",
+		RegionID:       region.ID,
+		Target:         region.ID,
+		Trigger:        trigger,
+		Status:         "queued",
+		Stage:          "queued",
+		Progress:       0,
+		Cancelable:     true,
+		StartedAt:      now.Format(time.RFC3339Nano),
+		DurationMs:     0,
+		BytesProcessed: region.EstimatedBytes,
+		Detail:         fmt.Sprintf("queued regional acquisition for %s", region.Name),
+	}
+
+	jobCtx, cancel := context.WithCancel(context.Background())
+	handle := &runningAcquireJob{
+		cancel:    cancel,
+		startedAt: now,
+	}
+
+	a.mu.Lock()
+	a.running[job.ID] = handle
+	a.mu.Unlock()
+
+	if err := upsertJobRecord(a.stateDir, job); err != nil {
+		a.mu.Lock()
+		delete(a.running, job.ID)
+		a.mu.Unlock()
+		cancel()
+		return JobRecord{}, err
+	}
+
+	a.wg.Add(1)
+	go func() {
+		defer a.wg.Done()
+		defer func() {
+			cancel()
+			a.mu.Lock()
+			delete(a.running, job.ID)
+			a.mu.Unlock()
+		}()
+		a.runAcquireWorker(jobCtx, handle, job.ID, now, region)
+	}()
+
+	return job, nil
+}
+
+func (a *regionAcquirer) cancelJob(jobID string) (JobRecord, error) {
+	trimmed := strings.TrimSpace(jobID)
+	if !jobIDPattern.MatchString(trimmed) {
+		return JobRecord{}, os.ErrNotExist
+	}
+
+	a.mu.Lock()
+	handle := a.running[trimmed]
+	a.mu.Unlock()
+
+	if handle != nil {
+		handle.markCanceled()
+	}
+
+	now := time.Now().UTC()
+	updated, err := mutateJobRecord(a.stateDir, trimmed, func(rec *JobRecord) error {
+		if isTerminalJobStatus(rec.Status) {
+			return errJobAlreadyDone
+		}
+		started, parseErr := time.Parse(time.RFC3339Nano, rec.StartedAt)
+		if parseErr != nil {
+			started = now
+		}
+		rec.Status = "canceled"
+		rec.Stage = "canceled"
+		rec.Cancelable = false
+		rec.FinishedAt = now.Format(time.RFC3339Nano)
+		rec.DurationMs = max(int64(0), now.Sub(started).Milliseconds())
+		rec.Error = "canceled by operator"
+		rec.Detail = fmt.Sprintf("canceled acquisition for %s", rec.RegionID)
+		return nil
+	})
+	if err != nil {
+		return JobRecord{}, err
+	}
+
+	_ = appendSingleJobLogLine(a.stateDir, trimmed, "[talus] Acquisition canceled by operator.")
+	return updated, nil
+}
+
+func (a *regionAcquirer) retryJob(jobID string) (JobRecord, CatalogRegion, error) {
+	trimmed := strings.TrimSpace(jobID)
+	if !jobIDPattern.MatchString(trimmed) {
+		return JobRecord{}, CatalogRegion{}, os.ErrNotExist
+	}
+	records, err := readJobRecords(a.stateDir)
+	if err != nil {
+		return JobRecord{}, CatalogRegion{}, err
+	}
+	var found *JobRecord
+	for i := range records {
+		if records[i].ID == trimmed {
+			rec := records[i]
+			found = &rec
+			break
+		}
+	}
+	if found == nil {
+		return JobRecord{}, CatalogRegion{}, os.ErrNotExist
+	}
+	if found.Kind != "acquire" && found.Action != "acquire" {
+		return JobRecord{}, CatalogRegion{}, errNotAcquireJob
+	}
+	if !isTerminalJobStatus(found.Status) {
+		return JobRecord{}, CatalogRegion{}, errJobStillRunning
+	}
+
+	regionID := strings.TrimSpace(found.RegionID)
+	if regionID == "" {
+		regionID = strings.TrimSpace(found.Target)
+	}
+	region, ok := allowlistedCatalogRegion(a.root, regionID)
+	if !ok {
+		return JobRecord{}, CatalogRegion{}, os.ErrNotExist
+	}
+	newJob, err := a.startAcquire(region, "operator-retry")
+	if err != nil {
+		return JobRecord{}, CatalogRegion{}, err
+	}
+	return newJob, region, nil
+}
+
+func (a *regionAcquirer) runAcquireWorker(ctx context.Context, handle *runningAcquireJob, jobID string, startedAt time.Time, region CatalogRegion) {
+	logWriter, err := openCappedJobLog(a.stateDir, jobID)
+	if err != nil {
+		a.failJob(jobID, startedAt, fmt.Sprintf("open job log: %v", err))
+		return
+	}
+	defer logWriter.Close()
+
+	_ = logWriter.WriteLine(fmt.Sprintf("[talus] Starting regional acquisition for %s (%s)", region.ID, region.Name))
+
+	if handle.isCanceled() || ctx.Err() != nil {
+		return
+	}
+
+	rawScript := a.resolveScriptPath()
+	absScript, absErr := filepath.Abs(rawScript)
+	if absErr != nil {
+		absScript = rawScript
+	}
+	scriptInfo, statErr := os.Stat(absScript)
+	if statErr != nil || scriptInfo.IsDir() {
+		msg := fmt.Sprintf("acquisition script not found: %s", rawScript)
+		_ = logWriter.WriteLine("[talus] ERROR: " + msg)
+		a.failJob(jobID, startedAt, msg)
+		return
+	}
+
+	acqBaseDir, err := filepath.Abs(filepath.Join(a.stateDir, acquisitionsSubdirName))
+	if err != nil {
+		_ = logWriter.WriteLine(fmt.Sprintf("[talus] ERROR: resolve acquisitions dir: %v", err))
+		a.failJob(jobID, startedAt, err.Error())
+		return
+	}
+	if err := os.MkdirAll(acqBaseDir, 0700); err != nil {
+		_ = logWriter.WriteLine(fmt.Sprintf("[talus] ERROR: prepare acquisitions dir: %v", err))
+		a.failJob(jobID, startedAt, err.Error())
+		return
+	}
+	// Do NOT pre-create outDir: scripts/prepare-region.sh enforces no-clobber and atomically renames into --out.
+	outDir := filepath.Join(acqBaseDir, jobID)
+	_ = os.RemoveAll(outDir)
+	defer os.RemoveAll(outDir)
+
+	curStage := "starting"
+	curProgress := 5
+	_, _ = mutateJobRecord(a.stateDir, jobID, func(rec *JobRecord) error {
+		if isTerminalJobStatus(rec.Status) {
+			return nil
+		}
+		rec.Status = "running"
+		rec.Stage = curStage
+		rec.Progress = curProgress
+		rec.Cancelable = true
+		rec.Detail = fmt.Sprintf("running regional preparation for %s", region.Name)
+		return nil
+	})
+
+	var cmd *exec.Cmd
+	if scriptInfo.Mode()&0111 != 0 {
+		cmd = exec.CommandContext(ctx, absScript, "--region", region.ID, "--out", outDir)
+	} else {
+		cmd = exec.CommandContext(ctx, "bash", absScript, "--region", region.ID, "--out", outDir)
+	}
+	cmd.Env = buildAcquireCommandEnv(a.stateDir)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
+	cmd.WaitDelay = 500 * time.Millisecond
+
+	pr, pw := io.Pipe()
+	cmd.Stdout = pw
+	cmd.Stderr = pw
+
+	if startErr := cmd.Start(); startErr != nil {
+		_ = pw.Close()
+		_ = pr.Close()
+		msg := fmt.Sprintf("start acquisition script: %v", startErr)
+		_ = logWriter.WriteLine("[talus] ERROR: " + msg)
+		a.failJob(jobID, startedAt, msg)
+		return
+	}
+
+	streamDone := make(chan struct{})
+	var lastNonEmptyLine string
+	go func() {
+		defer close(streamDone)
+		reader := bufio.NewReaderSize(pr, 32<<10)
+		for {
+			chunk, readErr := reader.ReadString('\n')
+			if len(chunk) > 0 {
+				line := strings.TrimRight(chunk, "\r\n")
+				_ = logWriter.WriteLine(line)
+				if trimmed := strings.TrimSpace(line); trimmed != "" {
+					lastNonEmptyLine = trimmed
+				}
+				nextStage, nextProg, changed := parseAcquireProgressLine(line, curStage, curProgress)
+				if changed && !handle.isCanceled() {
+					curStage = nextStage
+					curProgress = nextProg
+					stageCopy := curStage
+					progCopy := curProgress
+					_, _ = mutateJobRecord(a.stateDir, jobID, func(rec *JobRecord) error {
+						if isTerminalJobStatus(rec.Status) {
+							return nil
+						}
+						rec.Status = "running"
+						rec.Stage = stageCopy
+						rec.Progress = progCopy
+						rec.Cancelable = true
+						return nil
+					})
+				}
+			}
+			if readErr != nil {
+				return
+			}
+		}
+	}()
+
+	waitErr := cmd.Wait()
+	_ = pw.Close()
+	<-streamDone
+	_ = pr.Close()
+
+	if handle.isCanceled() || ctx.Err() != nil {
+		return
+	}
+	if waitErr != nil {
+		errDetail := waitErr.Error()
+		if lastNonEmptyLine != "" {
+			errDetail = fmt.Sprintf("%s (%v)", lastNonEmptyLine, waitErr)
+		}
+		_ = logWriter.WriteLine("[talus] ERROR: " + errDetail)
+		a.failJob(jobID, startedAt, errDetail)
+		return
+	}
+
+	_, _ = mutateJobRecord(a.stateDir, jobID, func(rec *JobRecord) error {
+		if isTerminalJobStatus(rec.Status) {
+			return nil
+		}
+		rec.Status = "running"
+		rec.Stage = "importing"
+		rec.Progress = 95
+		rec.Cancelable = true
+		rec.Detail = fmt.Sprintf("verifying and importing %s archives and trip pack", region.ID)
+		return nil
+	})
+	_ = logWriter.WriteLine("[talus] Verifying regional archives and trip pack before live import...")
+
+	a.importMu.Lock()
+	if handle.isCanceled() || ctx.Err() != nil {
+		a.importMu.Unlock()
+		return
+	}
+	importedIDs, packID, importedBytes, impErr := importAcquiredRegionOutput(a.root, a.stateDir, region.ID, outDir, handle.isCanceled)
+	a.importMu.Unlock()
+
+	if handle.isCanceled() || ctx.Err() != nil {
+		return
+	}
+	if impErr != nil {
+		_ = logWriter.WriteLine("[talus] ERROR: verification/import failed: " + impErr.Error())
+		a.failJob(jobID, startedAt, impErr.Error())
+		return
+	}
+
+	_ = logWriter.WriteLine(fmt.Sprintf("[talus] Completed live import for %s: %d archives, pack %s (%d bytes).", region.ID, len(importedIDs), packID, importedBytes))
+	finish := time.Now().UTC()
+	_, _ = mutateJobRecord(a.stateDir, jobID, func(rec *JobRecord) error {
+		if isTerminalJobStatus(rec.Status) {
+			return nil
+		}
+		rec.Status = "completed"
+		rec.Stage = "completed"
+		rec.Progress = 100
+		rec.Cancelable = false
+		rec.FinishedAt = finish.Format(time.RFC3339Nano)
+		rec.DurationMs = max(int64(0), finish.Sub(startedAt).Milliseconds())
+		rec.BytesProcessed = importedBytes
+		rec.ImportedArchives = importedIDs
+		rec.PackID = packID
+		rec.Detail = fmt.Sprintf("imported %d regional archives and trip pack %s", len(importedIDs), packID)
+		rec.Error = ""
+		return nil
+	})
+}
+
+func (a *regionAcquirer) failJob(jobID string, startedAt time.Time, errMsg string) {
+	finish := time.Now().UTC()
+	_, _ = mutateJobRecord(a.stateDir, jobID, func(rec *JobRecord) error {
+		if isTerminalJobStatus(rec.Status) {
+			return nil
+		}
+		rec.Status = "failed"
+		rec.Stage = "failed"
+		rec.Cancelable = false
+		rec.FinishedAt = finish.Format(time.RFC3339Nano)
+		rec.DurationMs = max(int64(0), finish.Sub(startedAt).Milliseconds())
+		rec.Error = errMsg
+		return nil
+	})
+}
+
+func buildAcquireCommandEnv(stateDir string) []string {
+	env := os.Environ()
+	hasValidTmp := false
+	for _, kv := range env {
+		if val, ok := strings.CutPrefix(kv, "TMPDIR="); ok {
+			cleaned := filepath.Clean(strings.TrimSpace(val))
+			if cleaned != "" && cleaned != "/tmp" && !strings.HasPrefix(cleaned, "/tmp/") {
+				hasValidTmp = true
+			}
+		}
+	}
+	if !hasValidTmp && strings.TrimSpace(stateDir) != "" {
+		safeTmp := filepath.Join(filepath.Clean(stateDir), "tmp")
+		_ = os.MkdirAll(safeTmp, 0700)
+		filtered := make([]string, 0, len(env)+1)
+		for _, kv := range env {
+			if !strings.HasPrefix(kv, "TMPDIR=") {
+				filtered = append(filtered, kv)
+			}
+		}
+		filtered = append(filtered, "TMPDIR="+safeTmp)
+		return filtered
+	}
+	return env
+}
+
+func parseAcquireProgressLine(line, curStage string, curProgress int) (string, int, bool) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return curStage, curProgress, false
+	}
+
+	nextStage := curStage
+	nextProg := curProgress
+
+	if m := progressKVPattern.FindStringSubmatch(trimmed); len(m) == 2 {
+		if v, err := strconv.Atoi(m[1]); err == nil {
+			clamped := min(94, max(curProgress, v))
+			nextProg = clamped
+		}
+	}
+	if m := stageKVPattern.FindStringSubmatch(trimmed); len(m) == 2 {
+		if label := strings.TrimSpace(m[1]); label != "" {
+			nextStage = label
+		}
+	}
+
+	switch {
+	case strings.HasPrefix(trimmed, "==> [Stage 1]"):
+		nextStage = "Stage 1/4: Extracting Protomaps basemap"
+		nextProg = max(nextProg, 15)
+	case strings.HasPrefix(trimmed, "==> [Stage 2]"):
+		nextStage = "Stage 2/4: Acquiring BLM & USFS MVUM overlays"
+		nextProg = max(nextProg, 35)
+	case strings.HasPrefix(trimmed, "==> [Stage 3b]"):
+		nextStage = "Stage 3b/4: Acquiring USGS aerial imagery"
+		nextProg = max(nextProg, 70)
+	case strings.HasPrefix(trimmed, "==> [Stage 3]"):
+		nextStage = "Stage 3/4: Building 3DEP hillshade & contours"
+		nextProg = max(nextProg, 55)
+	case strings.HasPrefix(trimmed, "==> [Stage 4b]"):
+		nextStage = "Stage 4b/4: Building trip pack & collection"
+		nextProg = max(nextProg, 88)
+	case strings.HasPrefix(trimmed, "==> [Stage 4]"):
+		nextStage = "Stage 4/4: Extracting regional POIs"
+		nextProg = max(nextProg, 80)
+	case strings.HasPrefix(trimmed, "==> [Synthetic]"):
+		nextStage = "Generating regional layers"
+		nextProg = max(nextProg, 40)
+	case strings.HasPrefix(trimmed, "==> Completed"):
+		nextStage = "Finalizing regional bundle"
+		nextProg = max(nextProg, 92)
+	default:
+		if m := stageBannerPattern.FindStringSubmatch(trimmed); len(m) == 3 {
+			label := strings.TrimSpace(m[2])
+			if label == "" {
+				label = strings.TrimSpace(m[1])
+			}
+			if label != "" {
+				nextStage = label
+			}
+			nextProg = min(90, max(nextProg, curProgress+15))
+		}
+	}
+
+	return nextStage, nextProg, nextStage != curStage || nextProg != curProgress
+}
+
+type cappedJobLog struct {
+	mu      sync.Mutex
+	file    *os.File
+	written int64
+	capped  bool
+}
+
+func jobLogFilePath(stateDir, jobID string) (string, error) {
+	if strings.TrimSpace(stateDir) == "" || !jobIDPattern.MatchString(jobID) {
+		return "", errors.New("invalid job log path")
+	}
+	return filepath.Join(filepath.Clean(stateDir), jobLogsSubdirName, jobID+".log"), nil
+}
+
+func openCappedJobLog(stateDir, jobID string) (*cappedJobLog, error) {
+	path, err := jobLogFilePath(stateDir, jobID)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	var size int64
+	if err == nil {
+		size = info.Size()
+	}
+	return &cappedJobLog{file: f, written: size, capped: size >= maxJobLogBytes}, nil
+}
+
+func (l *cappedJobLog) WriteLine(line string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file == nil || l.capped {
+		return nil
+	}
+	clean := strings.TrimRight(line, "\r\n") + "\n"
+	remaining := int64(maxJobLogBytes) - l.written
+	if int64(len(clean)) > remaining {
+		if remaining > 0 {
+			_, _ = l.file.WriteString(clean[:remaining])
+		}
+		_, _ = l.file.WriteString("\n" + logTruncatedMarker + "\n")
+		l.written = maxJobLogBytes
+		l.capped = true
+		return nil
+	}
+	n, err := l.file.WriteString(clean)
+	l.written += int64(n)
+	return err
+}
+
+func (l *cappedJobLog) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file == nil {
+		return nil
+	}
+	_ = l.file.Sync()
+	err := l.file.Close()
+	l.file = nil
+	return err
+}
+
+func appendSingleJobLogLine(stateDir, jobID, line string) error {
+	logger, err := openCappedJobLog(stateDir, jobID)
+	if err != nil {
+		return err
+	}
+	defer logger.Close()
+	return logger.WriteLine(line)
+}
+
+func readJobLogLines(stateDir, jobID string) ([]string, bool, error) {
+	path, err := jobLogFilePath(stateDir, jobID)
+	if err != nil {
+		return nil, false, err
+	}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return []string{}, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if len(data) == 0 {
+		return []string{}, false, nil
+	}
+	truncated := len(data) >= maxJobLogBytes || bytes.Contains(data, []byte(logTruncatedMarker))
+	text := strings.TrimSuffix(string(data), "\n")
+	rawLines := strings.Split(text, "\n")
+	lines := make([]string, 0, len(rawLines))
+	for _, rl := range rawLines {
+		lines = append(lines, strings.TrimRight(rl, "\r"))
+	}
+	if len(lines) > maxReturnedLogLines {
+		lines = lines[len(lines)-maxReturnedLogLines:]
+		truncated = true
+	}
+	return lines, truncated, nil
+}
+
+func importAcquiredRegionOutput(root, stateDir, regionID, outDir string, isCanceled func() bool) ([]string, string, int64, error) {
+	if !packIDSlugPattern.MatchString(regionID) || strings.Contains(regionID, "..") {
+		return nil, "", 0, fmt.Errorf("invalid region pack ID %q", regionID)
+	}
+	libOut := filepath.Join(outDir, "library")
+	libDirs, err := os.ReadDir(libOut)
+	if err != nil {
+		return nil, "", 0, fmt.Errorf("acquired output is missing library directory: %w", err)
+	}
+
+	var verifiedEntries []entry
+	var totalBytes int64
+	for _, d := range libDirs {
+		if !d.IsDir() || strings.HasPrefix(d.Name(), ".") {
+			continue
+		}
+		if !digest.MatchString(d.Name()) {
+			return nil, "", 0, fmt.Errorf("unexpected non-digest directory in acquired library: %s", d.Name())
+		}
+		item, err := readFlatEntry(libOut, d.Name())
+		if err != nil {
+			return nil, "", 0, fmt.Errorf("invalid archive manifest %s: %w", d.Name(), err)
+		}
+		if err := verifyFlatArchive(libOut, item); err != nil {
+			return nil, "", 0, fmt.Errorf("archive %s failed SHA-256 verification: %w", item.ID, err)
+		}
+		enrichEntryFile(filepath.Join(libOut, item.ID, item.filename()), &item)
+		verifiedEntries = append(verifiedEntries, item)
+		totalBytes += item.Bytes
+	}
+	if len(verifiedEntries) == 0 {
+		return nil, "", 0, errors.New("acquired library contains zero verified archives")
+	}
+	sort.Slice(verifiedEntries, func(i, j int) bool {
+		return verifiedEntries[i].ID < verifiedEntries[j].ID
+	})
+
+	packOut := filepath.Join(outDir, "trip-pack")
+	packManifest, err := readPackManifest(packOut)
+	if err != nil {
+		return nil, "", 0, fmt.Errorf("acquired trip-pack manifest invalid: %w", err)
+	}
+	if err := verifyPackFiles(packOut, packManifest); err != nil {
+		return nil, "", 0, fmt.Errorf("acquired trip-pack failed SHA-256 verification: %w", err)
+	}
+	for _, pf := range packManifest.Files {
+		totalBytes += pf.Bytes
+	}
+
+	activeRoot, err := resolveActiveLibrary(root)
+	if err != nil {
+		return nil, "", 0, fmt.Errorf("resolve active library: %w", err)
+	}
+	if err := os.MkdirAll(activeRoot, 0755); err != nil {
+		return nil, "", 0, err
+	}
+	packsRoot := filepath.Join(filepath.Clean(stateDir), packsSubdirName)
+	if err := os.MkdirAll(packsRoot, 0755); err != nil {
+		return nil, "", 0, err
+	}
+
+	type stagedArchive struct {
+		id       string
+		stageDir string
+	}
+	var stagedArchives []stagedArchive
+	var stagedPackDir string
+	committed := false
+	defer func() {
+		if !committed {
+			for _, sa := range stagedArchives {
+				_ = os.RemoveAll(sa.stageDir)
+			}
+			if stagedPackDir != "" {
+				_ = os.RemoveAll(stagedPackDir)
+			}
+		}
+	}()
+
+	// Stage archives into activeRoot temp directories before any live rename.
+	for _, item := range verifiedEntries {
+		if isCanceled != nil && isCanceled() {
+			return nil, "", 0, context.Canceled
+		}
+		existingItem, readErr := readFlatEntry(activeRoot, item.ID)
+		if readErr == nil && verifyFlatArchive(activeRoot, existingItem) == nil {
+			continue
+		}
+		stageDir, err := os.MkdirTemp(activeRoot, ".acquire-archive-")
+		if err != nil {
+			return nil, "", 0, err
+		}
+		stagedArchives = append(stagedArchives, stagedArchive{id: item.ID, stageDir: stageDir})
+
+		srcArchive := filepath.Join(libOut, item.ID, item.filename())
+		dstArchive := filepath.Join(stageDir, item.filename())
+		copiedBytes, copiedHash, err := copyAndSyncFile(srcArchive, dstArchive)
+		if err != nil {
+			return nil, "", 0, err
+		}
+		if copiedBytes != item.Bytes || copiedHash != item.SHA256 {
+			return nil, "", 0, fmt.Errorf("staged archive %s checksum mismatch", item.ID)
+		}
+		srcManifest := filepath.Join(libOut, item.ID, "manifest.json")
+		dstManifest := filepath.Join(stageDir, "manifest.json")
+		if _, _, err := copyAndSyncFile(srcManifest, dstManifest); err != nil {
+			return nil, "", 0, err
+		}
+		if err := os.Chmod(stageDir, 0755); err != nil {
+			return nil, "", 0, err
+		}
+		if err := syncDirectory(stageDir); err != nil {
+			return nil, "", 0, err
+		}
+	}
+
+	// Stage trip-pack into <state>/packs/.acquire-pack-* before live swap.
+	stagedPackDir, err = os.MkdirTemp(packsRoot, ".acquire-pack-"+regionID+"-")
+	if err != nil {
+		return nil, "", 0, err
+	}
+	filesToCopy := []string{packManifestName}
+	for _, pf := range packManifest.Files {
+		filesToCopy = append(filesToCopy, pf.Name)
+	}
+	if sigInfo, sigErr := os.Stat(filepath.Join(packOut, packSigFilename)); sigErr == nil && sigInfo.Mode().IsRegular() && sigInfo.Size() <= maxSigFileBytes {
+		filesToCopy = append(filesToCopy, packSigFilename)
+	}
+	for _, fn := range filesToCopy {
+		if _, _, err := copyAndSyncFile(filepath.Join(packOut, fn), filepath.Join(stagedPackDir, fn)); err != nil {
+			return nil, "", 0, err
+		}
+	}
+	if err := verifyPack(stagedPackDir); err != nil {
+		return nil, "", 0, fmt.Errorf("staged trip-pack verification failed: %w", err)
+	}
+	if err := os.Chmod(stagedPackDir, 0755); err != nil {
+		return nil, "", 0, err
+	}
+	if err := syncDirectory(stagedPackDir); err != nil {
+		return nil, "", 0, err
+	}
+
+	if isCanceled != nil && isCanceled() {
+		return nil, "", 0, context.Canceled
+	}
+
+	// Atomically promote staged archives into activeRoot.
+	for _, sa := range stagedArchives {
+		targetDir := filepath.Join(activeRoot, sa.id)
+		if _, statErr := os.Lstat(targetDir); statErr == nil {
+			if existing, rErr := readFlatEntry(activeRoot, sa.id); rErr == nil && verifyFlatArchive(activeRoot, existing) == nil {
+				_ = os.RemoveAll(sa.stageDir)
+				continue
+			}
+			_ = os.RemoveAll(targetDir)
+		}
+		if err := os.Rename(sa.stageDir, targetDir); err != nil {
+			return nil, "", 0, err
+		}
+	}
+	if err := syncDirectory(activeRoot); err != nil {
+		return nil, "", 0, err
+	}
+
+	// Atomically swap staged pack into <state>/packs/<regionID>.
+	targetPackDir := filepath.Join(packsRoot, regionID)
+	var backupPackDir string
+	if _, statErr := os.Lstat(targetPackDir); statErr == nil {
+		var rnd [4]byte
+		_, _ = rand.Read(rnd[:])
+		backupPackDir = filepath.Join(packsRoot, fmt.Sprintf(".prev-%s-%s", regionID, hex.EncodeToString(rnd[:])))
+		if err := os.Rename(targetPackDir, backupPackDir); err != nil {
+			return nil, "", 0, err
+		}
+	}
+	if err := os.Rename(stagedPackDir, targetPackDir); err != nil {
+		if backupPackDir != "" {
+			_ = os.Rename(backupPackDir, targetPackDir)
+		}
+		return nil, "", 0, err
+	}
+	if backupPackDir != "" {
+		_ = os.RemoveAll(backupPackDir)
+	}
+	if err := syncDirectory(packsRoot); err != nil {
+		return nil, "", 0, err
+	}
+
+	committed = true
+	importedIDs := make([]string, 0, len(verifiedEntries))
+	for _, item := range verifiedEntries {
+		importedIDs = append(importedIDs, item.ID)
+	}
+	return importedIDs, regionID, totalBytes, nil
+}
+
+// Huma v2 HTTP inputs & responses for regional acquisition and job control.
+
+type acquireCatalogRegionInput struct {
+	Authorization string `header:"Authorization" doc:"Bearer token matching TALUS_OPERATOR_TOKEN"`
+	OperatorToken string `header:"X-Talus-Operator-Token" doc:"Optional fallback header matching TALUS_OPERATOR_TOKEN"`
+	ID            string `path:"id" doc:"Allowlisted catalog region ID"`
+}
+
+type operatorJobIDInput struct {
+	Authorization string `header:"Authorization" doc:"Bearer token matching TALUS_OPERATOR_TOKEN"`
+	OperatorToken string `header:"X-Talus-Operator-Token" doc:"Optional fallback header matching TALUS_OPERATOR_TOKEN"`
+	ID            string `path:"id" doc:"Operator job ID"`
+}
+
+type AcquireJobEnvelope struct {
+	JobRecord
+	Job    JobRecord      `json:"job"`
+	Region *CatalogRegion `json:"region,omitempty"`
+}
+
+func makeAcquireJobEnvelope(job JobRecord, region *CatalogRegion) AcquireJobEnvelope {
+	normalizeJobRecord(&job)
+	return AcquireJobEnvelope{
+		JobRecord: job,
+		Job:       job,
+		Region:    region,
+	}
+}
+
+type acquireJobResponse struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         AcquireJobEnvelope
+}
+
+type operatorJobLogsResponse struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         struct {
+		ID        string   `json:"id"`
+		Status    string   `json:"status"`
+		Stage     string   `json:"stage"`
+		Progress  int      `json:"progress"`
+		Lines     []string `json:"lines"`
+		Truncated bool     `json:"truncated"`
+	}
+}
+
+func registerAcquireRoutes(api huma.API, opts serveOptions, acquirer *regionAcquirer) {
+	operatorSecurity := []map[string][]string{{"operatorBearer": {}}}
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "acquireCatalogRegion",
+		Method:        http.MethodPost,
+		Path:          "/api/operator/catalog/{id}/acquire",
+		Summary:       "Launch an allowlisted background regional acquisition job with live import",
+		DefaultStatus: http.StatusAccepted,
+		Security:      operatorSecurity,
+		Errors: []int{
+			http.StatusUnauthorized,
+			http.StatusForbidden,
+			http.StatusNotFound,
+			http.StatusServiceUnavailable,
+		},
+	}, func(_ context.Context, in *acquireCatalogRegionInput) (*acquireJobResponse, error) {
+		if err := authorizeOperator(opts.OperatorToken, in.Authorization, in.OperatorToken); err != nil {
+			return nil, err
+		}
+		region, ok := allowlistedCatalogRegion(acquirer.root, in.ID)
+		if !ok {
+			return nil, huma.Error404NotFound(fmt.Sprintf("catalog region %q not found", strings.TrimSpace(in.ID)))
+		}
+		job, err := acquirer.startAcquire(region, "operator-api")
+		if err != nil {
+			return nil, huma.Error503ServiceUnavailable("Unable to start regional acquisition job")
+		}
+		regionCopy := region
+		return &acquireJobResponse{
+			CacheControl: "no-store",
+			Body:         makeAcquireJobEnvelope(job, &regionCopy),
+		}, nil
+	})
+
+	huma.Get(api, "/api/operator/jobs/{id}/logs", func(_ context.Context, in *operatorJobIDInput) (*operatorJobLogsResponse, error) {
+		if err := authorizeOperator(opts.OperatorToken, in.Authorization, in.OperatorToken); err != nil {
+			return nil, err
+		}
+		jobID := strings.TrimSpace(in.ID)
+		if !jobIDPattern.MatchString(jobID) {
+			return nil, huma.Error404NotFound(fmt.Sprintf("job %q not found", jobID))
+		}
+		jobs, err := readJobRecords(acquirer.stateDir)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("Unable to read persistent job ledger")
+		}
+		acquirer.enrichJobList(jobs)
+		var matched *JobRecord
+		for i := range jobs {
+			if jobs[i].ID == jobID {
+				rec := jobs[i]
+				matched = &rec
+				break
+			}
+		}
+		if matched == nil {
+			return nil, huma.Error404NotFound(fmt.Sprintf("job %q not found", jobID))
+		}
+		lines, truncated, err := readJobLogLines(acquirer.stateDir, jobID)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("Unable to read job log")
+		}
+		resp := &operatorJobLogsResponse{CacheControl: "no-store"}
+		resp.Body.ID = matched.ID
+		resp.Body.Status = matched.Status
+		resp.Body.Stage = matched.Stage
+		resp.Body.Progress = matched.Progress
+		resp.Body.Lines = lines
+		resp.Body.Truncated = truncated
+		return resp, nil
+	}, func(op *huma.Operation) {
+		op.OperationID = "getOperatorJobLogs"
+		op.Summary = "Stream recent log output and progress for an operator job"
+		op.Security = operatorSecurity
+		op.Errors = []int{
+			http.StatusUnauthorized,
+			http.StatusForbidden,
+			http.StatusNotFound,
+			http.StatusInternalServerError,
+			http.StatusServiceUnavailable,
+		}
+	})
+
+	huma.Post(api, "/api/operator/jobs/{id}/cancel", func(_ context.Context, in *operatorJobIDInput) (*acquireJobResponse, error) {
+		if err := authorizeOperator(opts.OperatorToken, in.Authorization, in.OperatorToken); err != nil {
+			return nil, err
+		}
+		updated, err := acquirer.cancelJob(in.ID)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, huma.Error404NotFound(fmt.Sprintf("job %q not found", strings.TrimSpace(in.ID)))
+			}
+			if errors.Is(err, errJobAlreadyDone) {
+				return nil, huma.Error409Conflict("job is already in a terminal state")
+			}
+			return nil, huma.Error500InternalServerError("Unable to cancel job")
+		}
+		return &acquireJobResponse{
+			CacheControl: "no-store",
+			Body:         makeAcquireJobEnvelope(updated, nil),
+		}, nil
+	}, func(op *huma.Operation) {
+		op.OperationID = "cancelOperatorJob"
+		op.Summary = "Cancel a running or queued regional acquisition job"
+		op.Security = operatorSecurity
+		op.Errors = []int{
+			http.StatusUnauthorized,
+			http.StatusForbidden,
+			http.StatusNotFound,
+			http.StatusConflict,
+			http.StatusInternalServerError,
+			http.StatusServiceUnavailable,
+		}
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "retryOperatorJob",
+		Method:        http.MethodPost,
+		Path:          "/api/operator/jobs/{id}/retry",
+		Summary:       "Start a new regional acquisition job for a previously failed or canceled job",
+		DefaultStatus: http.StatusAccepted,
+		Security:      operatorSecurity,
+		Errors: []int{
+			http.StatusUnauthorized,
+			http.StatusForbidden,
+			http.StatusNotFound,
+			http.StatusConflict,
+			http.StatusUnprocessableEntity,
+			http.StatusServiceUnavailable,
+		},
+	}, func(_ context.Context, in *operatorJobIDInput) (*acquireJobResponse, error) {
+		if err := authorizeOperator(opts.OperatorToken, in.Authorization, in.OperatorToken); err != nil {
+			return nil, err
+		}
+		newJob, region, err := acquirer.retryJob(in.ID)
+		if err != nil {
+			switch {
+			case errors.Is(err, os.ErrNotExist):
+				return nil, huma.Error404NotFound(fmt.Sprintf("job or allowlisted region for %q not found", strings.TrimSpace(in.ID)))
+			case errors.Is(err, errJobStillRunning):
+				return nil, huma.Error409Conflict(err.Error())
+			case errors.Is(err, errNotAcquireJob):
+				return nil, huma.Error422UnprocessableEntity(err.Error())
+			default:
+				return nil, huma.Error503ServiceUnavailable("Unable to retry acquisition job")
+			}
+		}
+		regionCopy := region
+		return &acquireJobResponse{
+			CacheControl: "no-store",
+			Body:         makeAcquireJobEnvelope(newJob, &regionCopy),
+		}, nil
+	})
+}

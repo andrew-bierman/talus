@@ -20,6 +20,7 @@ type serveOptions struct {
 	ListenAddr    string
 	StateDir      string
 	OperatorToken string
+	AcquireScript string
 	MDNSEnabled   bool
 	MDNSResponder *mdnsResponder
 	HTTPClient    *http.Client
@@ -122,7 +123,11 @@ func extractOperatorToken(authHeader, fallbackHeader string) string {
 	return strings.TrimSpace(fallbackHeader)
 }
 
-func registerOperatorRoutes(api huma.API, root string, services map[string]string, opts serveOptions) {
+func registerOperatorRoutes(api huma.API, root string, services map[string]string, opts serveOptions, acquirers ...*regionAcquirer) {
+	var acquirer *regionAcquirer
+	if len(acquirers) > 0 {
+		acquirer = acquirers[0]
+	}
 	spec := api.OpenAPI()
 	if spec.Components == nil {
 		spec.Components = &huma.Components{}
@@ -239,6 +244,9 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 		jobs, err := readJobRecords(stateDir)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("Unable to read persistent job ledger")
+		}
+		if acquirer != nil {
+			acquirer.enrichJobList(jobs)
 		}
 		resp := &operatorJobsResponse{CacheControl: "no-store"}
 		resp.Body.StateDir = stateDir
