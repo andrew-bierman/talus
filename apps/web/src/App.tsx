@@ -3,7 +3,7 @@ import { probeGlyphs, useApplianceData } from "./app/useApplianceData";
 import { useGeolocation } from "./app/useGeolocation";
 import { FeatureInspector } from "./components/FeatureInspector";
 import { FieldHud } from "./components/FieldHud";
-import { RoutePanel, SearchOmnibox, type PickMode } from "./components/Cockpit";
+import { RegionQuickJump, RoutePanel, SearchOmnibox, type PickMode } from "./components/Cockpit";
 import { LayersPopover, Legend } from "./components/LayersPopover";
 import { LibraryView } from "./components/LibraryView";
 import { QrModal, type QRTarget } from "./components/QrModal";
@@ -13,12 +13,16 @@ import { TripsPanel, type SliceMode } from "./components/TripsPanel";
 import { cx } from "./components/ui";
 import { api, isAdvisoryExpired, type Bounds, type Capabilities, type Costing, type LibraryEntry, type LngLat, type RouteResponse, type SearchMatch, type Track, type Waypoint } from "./lib/api";
 import type { Glyphs, Theme } from "./lib/cartography";
-import { bboxPolygon, boundsMetrics, bufferBounds, contains, feature, featureCollection, formatAreaKm2, parseLngLat, pathKm } from "./lib/geo";
-import { buildGPX, parseGPX, type ParsedGPX } from "./lib/gpx";
+import {
+  bboxPolygon, boundsMetrics, bufferBounds, contains, deriveQuickRegions, feature, featureCollection,
+  formatBoxSummary, formatDistance, parseLngLat, pathKm, type QuickRegion, type Units,
+} from "./lib/geo";
+import { buildGPX, buildRouteGPX, parseGPX, type ParsedGPX } from "./lib/gpx";
 import type { FeatureInspection } from "./lib/inspector";
 import { MapEngine, type EngineEvents, type LayerControl, type ViewState } from "./map/engine";
 
 const THEME_KEY = "talus-theme";
+const UNITS_KEY = "talus-units";
 const OVERLAY_ROLES = new Set(["land-management", "mvum", "contours"]);
 const NO_STATUS = { text: "", error: false };
 const DEFAULT_DISCLAIMER = "OpenStreetMap routing does not enforce USFS MVUM designations, seasonal open dates, vehicle width or clearance classes, or emergency closures.";
@@ -28,6 +32,14 @@ function readTheme(): Theme {
     return localStorage.getItem(THEME_KEY) === "night" ? "night" : "day";
   } catch {
     return "day";
+  }
+}
+
+function readUnits(): Units {
+  try {
+    return localStorage.getItem(UNITS_KEY) === "metric" ? "metric" : "imperial";
+  } catch {
+    return "imperial";
   }
 }
 
@@ -44,6 +56,12 @@ function rigHealth(caps: Capabilities | null, libraryError: string): Health {
   return Object.values(caps).some(cap => cap.state === "unavailable" || cap.state === "degraded") ? "warn" : "ok";
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
 interface LoadedGPX extends ParsedGPX {
   xml: string;
   name: string;
@@ -56,11 +74,14 @@ export function App() {
   const { data, refreshLibrary, refreshPacks, refreshWaypoints, refreshTracks, refreshReference, refreshCatalog } = useApplianceData();
   const [view, setView] = useState<View>("map");
   const [theme, setTheme] = useState<Theme>(readTheme);
+  const [units, setUnits] = useState<Units>(readUnits);
   const [glyphs, setGlyphs] = useState<Glyphs | null | undefined>(undefined);
   const [qrTarget, setQRTarget] = useState<QRTarget | null>(null);
+  const [layersOpen, setLayersOpen] = useState(false);
 
   // Map
   const mapContainer = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const engineRef = useRef<MapEngine | null>(null);
   const [basemapID, setBasemapID] = useState<string | null>(null);
   const [overrides, setOverrides] = useState<Record<string, LayerControl>>({});
@@ -73,7 +94,8 @@ export function App() {
   const [preview, setPreview] = useState<{ bounds: Bounds; title: string } | null>(null);
   const [legendOpen, setLegendOpen] = useState(false);
 
-  // Field data
+  // Search & Field data
+  const [searchPackID, setSearchPackID] = useState("");
   const [gpx, setGPX] = useState<LoadedGPX | null>(null);
   const [gpxStatus, setGPXStatus] = useState<Status>(NO_STATUS);
   const gpxVersion = useRef(0);
@@ -130,7 +152,21 @@ export function App() {
   }, [entries, overlays, overrides]);
   const basemap = basemaps.find(entry => entry.id === basemapID) ?? null;
 
-  // Theme
+  const quickRegions = useMemo(() => deriveQuickRegions(basemaps, data.packs), [basemaps, data.packs]);
+  const activeRegionID = useMemo(() => {
+    if (basemapID && quickRegions.some(r => r.id === basemapID)) {
+      if (!viewState || contains(quickRegions.find(r => r.id === basemapID)!.bounds, viewState.center)) {
+        return basemapID;
+      }
+    }
+    if (viewState) {
+      const hit = quickRegions.find(region => contains(region.bounds, viewState.center));
+      if (hit) return hit.id;
+    }
+    return basemapID;
+  }, [basemapID, quickRegions, viewState]);
+
+  // Theme & Units persistence
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
     try {
@@ -141,11 +177,82 @@ export function App() {
     engineRef.current?.setTheme(theme);
   }, [theme]);
 
+  useLayoutEffect(() => {
+    document.documentElement.dataset.units = units;
+    try {
+      localStorage.setItem(UNITS_KEY, units);
+    } catch {
+      // Private browsing.
+    }
+    engineRef.current?.setUnits(units);
+  }, [units]);
+
   // Sync interactive BBox draw mode into MapEngine.
   const activeDraw = drawingBBox && (view === "map" || view === "trips");
   useLayoutEffect(() => {
     engineRef.current?.setDrawMode(activeDraw);
   }, [activeDraw]);
+
+  // Keyboard shortcuts: / search, L layers, D theme, 1-4 views, Esc dismiss.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        if (isEditableTarget(event.target)) {
+          (event.target as HTMLElement).blur();
+          return;
+        }
+        if (qrTarget) return setQRTarget(null);
+        if (view === "library" || view === "reference") return setView("map");
+        if (layersOpen) return setLayersOpen(false);
+        if (legendOpen) return setLegendOpen(false);
+        if (drawingBBox) return setDrawingBBox(false);
+        if (pickMode) return setPickMode("");
+        if (inspection) return setInspection(null);
+        if (routeOpen && view === "map") return setRouteOpen(false);
+        if (view !== "map") return setView("map");
+        return;
+      }
+
+      if (isEditableTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
+
+      switch (event.key) {
+        case "/":
+          event.preventDefault();
+          setView("map");
+          requestAnimationFrame(() => searchInputRef.current?.focus());
+          break;
+        case "l":
+        case "L":
+          event.preventDefault();
+          if (view !== "map" && view !== "trips") setView("map");
+          setLayersOpen(open => !open);
+          break;
+        case "d":
+        case "D":
+          event.preventDefault();
+          setTheme(current => (current === "day" ? "night" : "day"));
+          break;
+        case "1":
+          event.preventDefault();
+          setView("map");
+          break;
+        case "2":
+          event.preventDefault();
+          setView("trips");
+          break;
+        case "3":
+          event.preventDefault();
+          setView("library");
+          break;
+        case "4":
+          event.preventDefault();
+          setView("reference");
+          break;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [qrTarget, layersOpen, legendOpen, drawingBBox, pickMode, inspection, routeOpen, view]);
 
   // Engine lifecycle. Events read the latest handlers through a ref.
   const handlers = useRef<EngineEvents | null>(null);
@@ -213,11 +320,12 @@ export function App() {
         overlays: overlays.map(overlay => ({ entry: overlay, control: controls[overlay.id]! })),
         theme,
         glyphs: glyphs ?? null,
+        units,
       });
     } catch (error) {
       setMapMessage(errorText(error, "Could not open the map archive."));
     }
-  }, [controls, rasters, overlays, theme, glyphs]);
+  }, [controls, rasters, overlays, theme, glyphs, units]);
 
   const autoMounted = useRef(false);
   useEffect(() => {
@@ -227,6 +335,16 @@ export function App() {
     autoMounted.current = true;
     void mountBasemap(first);
   }, [data.library, glyphs, basemaps, mountBasemap]);
+
+  const handleRegionJump = useCallback((region: QuickRegion) => {
+    setSearchPackID(region.packId);
+    setPreview(null);
+    if (region.basemap.id !== basemapID) {
+      void mountBasemap(region.basemap);
+    } else {
+      engineRef.current?.flyToBounds(region.bounds, 13.5, 36);
+    }
+  }, [basemapID, mountBasemap]);
 
   // Reference and catalog data can change from other clients; refresh on open.
   useEffect(() => {
@@ -373,6 +491,21 @@ export function App() {
     }
   }
 
+  function exportRouteGPX(): string {
+    if (!route) return "";
+    const xml = buildRouteGPX(route, `Talus ${route.costing} route`);
+    const blob = new Blob([xml], { type: "application/gpx+xml" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `talus-${route.costing}-route.gpx`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return xml;
+  }
+
   function setRouteStop(stop: "start" | "end", lngLat: LngLat) {
     const text = `${lngLat[0].toFixed(5)}, ${lngLat[1].toFixed(5)}`;
     if (stop === "start") setRouteStart(text);
@@ -507,7 +640,7 @@ export function App() {
   // Recorder
   const recordedKm = pathKm(recorded);
   const recordStatus = recordNote ?? (geo.recording || geo.breadcrumbs.length
-    ? { text: `${geo.recording ? "Recording" : "Recorded"} · ${geo.breadcrumbs.length} pt${geo.breadcrumbs.length === 1 ? "" : "s"} · ${recordedKm.toFixed(2)} km`, error: false }
+    ? { text: `${geo.recording ? "Recording" : "Recorded"} · ${geo.breadcrumbs.length} pt${geo.breadcrumbs.length === 1 ? "" : "s"} · ${formatDistance(recordedKm, units)}`, error: false }
     : NO_STATUS);
 
   function toggleRecording() {
@@ -554,119 +687,139 @@ export function App() {
           className={cx("absolute inset-0", (pickMode || activeDraw) && "[&_canvas]:cursor-crosshair")}
         />
 
-        {view === "map" && (
-          <div className="absolute left-3 top-3 z-20 flex w-[min(392px,calc(100%-112px))] flex-col gap-2 max-sm:w-[calc(100%-24px)] max-sm:top-16">
-            <SearchOmnibox
-              capability={data.capabilities?.search}
-              packs={data.packs}
-              getViewBounds={() => viewState?.bounds ?? null}
-              onSelect={match => {
-                setSearchPin(match);
-                engineRef.current?.jumpTo([match.longitude, match.latitude], 13.2);
-              }}
-              onRouteStop={(stop, match) => setRouteStop(stop, [match.longitude, match.latitude])}
-              onPin={pinSearchResult}
-              routeOpen={routeOpen}
-              onToggleRoute={() => setRouteOpen(!routeOpen)}
-            />
-            {routeOpen && (
-              <RoutePanel
-                costing={costing}
-                onCosting={setCosting}
-                start={routeStart}
-                end={routeEnd}
-                onStart={setRouteStart}
-                onEnd={setRouteEnd}
-                pickMode={pickMode}
-                onPick={setPickMode}
-                onSubmit={submitRoute}
-                onSwap={() => {
-                  setRouteStart(routeEnd);
-                  setRouteEnd(routeStart);
-                }}
-                onClear={() => {
-                  routeVersion.current++;
-                  setRoute(null);
-                  setRouteBusy(false);
-                  setRouteStatus(NO_STATUS);
-                }}
-                onSlice={() => {
-                  setSliceMode(gpx || route ? "corridor" : "viewport");
-                  setView("trips");
-                }}
-                busy={routeBusy}
-                status={routeStatus ?? routeIdle}
-                route={route}
-                disclaimer={route?.disclaimer || routing?.disclaimer || DEFAULT_DISCLAIMER}
-              />
-            )}
-          </div>
-        )}
-
         {mapChrome && (
-          <div className="absolute right-3 top-3 z-20">
-            <LayersPopover
-              basemaps={basemaps}
-              rasters={rasters}
-              overlays={overlays}
-              activeBasemap={basemapID}
-              controls={controls}
-              onSelectBasemap={entry => void mountBasemap(entry)}
-              onControl={setControl}
-              emptyMessage={emptyMessage}
-            />
+          <div className="pointer-events-none absolute inset-x-3 top-3 z-20 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2 max-sm:inset-x-2.5 max-sm:top-2.5 lg:grid-cols-[minmax(320px,380px)_minmax(0,1fr)_auto]">
+            {view === "map" ? (
+              <div className="pointer-events-auto flex min-w-0 flex-col gap-2">
+                <SearchOmnibox
+                  capability={data.capabilities?.search}
+                  packs={data.packs}
+                  packID={searchPackID}
+                  onPackIDChange={setSearchPackID}
+                  inputRef={searchInputRef}
+                  getViewBounds={() => viewState?.bounds ?? null}
+                  onSelect={match => {
+                    setSearchPin(match);
+                    engineRef.current?.jumpTo([match.longitude, match.latitude], 13.2);
+                  }}
+                  onRouteStop={(stop, match) => setRouteStop(stop, [match.longitude, match.latitude])}
+                  onPin={pinSearchResult}
+                  routeOpen={routeOpen}
+                  onToggleRoute={() => setRouteOpen(!routeOpen)}
+                />
+                {routeOpen && (
+                  <RoutePanel
+                    costing={costing}
+                    onCosting={setCosting}
+                    units={units}
+                    start={routeStart}
+                    end={routeEnd}
+                    onStart={setRouteStart}
+                    onEnd={setRouteEnd}
+                    pickMode={pickMode}
+                    onPick={setPickMode}
+                    onSubmit={submitRoute}
+                    onSwap={() => {
+                      setRouteStart(routeEnd);
+                      setRouteEnd(routeStart);
+                    }}
+                    onClear={() => {
+                      routeVersion.current++;
+                      setRoute(null);
+                      setRouteBusy(false);
+                      setRouteStatus(NO_STATUS);
+                    }}
+                    onExportGPX={exportRouteGPX}
+                    onSlice={() => {
+                      setSliceMode(gpx || route ? "corridor" : "viewport");
+                      setView("trips");
+                    }}
+                    busy={routeBusy}
+                    status={routeStatus ?? routeIdle}
+                    route={route}
+                    disclaimer={route?.disclaimer || routing?.disclaimer || DEFAULT_DISCLAIMER}
+                  />
+                )}
+              </div>
+            ) : (
+              <div className="hidden lg:block lg:w-[388px]" aria-hidden="true" />
+            )}
+
+            <div className="flex min-w-0 max-w-full flex-col items-center gap-1.5 max-lg:col-span-2 max-lg:row-start-2 max-lg:items-start lg:justify-self-center">
+              {quickRegions.length > 0 && (
+                <RegionQuickJump regions={quickRegions} activeRegionID={activeRegionID} onSelect={handleRegionJump} />
+              )}
+              <p id="map-message" role="status" hidden={!(mapMessage || data.libraryError || emptyMessage)} className="float-panel pointer-events-auto m-0 px-3 py-1.5 text-[12px]">
+                {data.libraryError || mapMessage || emptyMessage}
+              </p>
+              {(activeDraw || drawnBounds) && (
+                <div id="bbox-draw-banner" role="status" className="float-panel pointer-events-auto flex max-w-full items-center gap-2 border-accent px-3 py-1.5 text-[12px]">
+                  <span className="num min-w-0 truncate">
+                    {activeDraw && !drawnArea
+                      ? "Drag on the map to draw a pack bounding box"
+                      : drawnArea
+                        ? <>Selected box · <strong className="font-semibold">{formatBoxSummary(drawnArea, units)}</strong></>
+                        : "Bounding box ready"}
+                  </span>
+                  {activeDraw ? (
+                    <button type="button" className="btn btn-sm" onClick={() => setDrawingBBox(false)}>Done</button>
+                  ) : (
+                    <>
+                      <button type="button" className="btn btn-sm" onClick={() => setDrawingBBox(true)}>Redraw</button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => {
+                          setDrawnBounds(null);
+                          setDrawingBBox(false);
+                        }}
+                      >
+                        Clear
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+              {preview && (
+                <div id="preview-banner" role="status" className="float-panel pointer-events-auto flex max-w-full items-center gap-2 border-accent px-3 py-1.5 text-[12px]">
+                  <span id="preview-banner-text" className="min-w-0 truncate"><strong className="font-semibold">{preview.title}</strong></span>
+                  <button id="preview-banner-dismiss" type="button" className="btn btn-sm" onClick={() => setPreview(null)}>Clear</button>
+                </div>
+              )}
+              <p id="coverage-banner" role="status" hidden={!outsideCoverage} className="float-panel pointer-events-auto m-0 border-warn px-3 py-1.5 text-[12px] font-medium text-warn">
+                Outside installed coverage. Local map tiles stop at the boundary.
+              </p>
+            </div>
+
+            <div className="pointer-events-auto relative justify-self-end max-lg:col-start-2 max-lg:row-start-1">
+              <LayersPopover
+                basemaps={basemaps}
+                rasters={rasters}
+                overlays={overlays}
+                activeBasemap={basemapID}
+                viewBounds={viewState?.bounds ?? null}
+                controls={controls}
+                open={layersOpen}
+                onOpenChange={setLayersOpen}
+                onSelectBasemap={entry => void mountBasemap(entry)}
+                onControl={setControl}
+                emptyMessage={emptyMessage}
+              />
+            </div>
           </div>
         )}
 
-        <div className={cx(
-          "pointer-events-none absolute top-3 z-10 flex w-[min(460px,calc(100%-24px))] -translate-x-1/2 flex-col items-center gap-2 max-sm:top-[118px] lg:w-[min(460px,calc(100%-860px))]",
-          view === "trips" ? "left-1/2 sm:left-[calc(50%+200px)]" : "left-1/2",
-        )}>
-          <p id="map-message" role="status" hidden={!(mapMessage || data.libraryError || emptyMessage)} className="float-panel pointer-events-auto m-0 px-3 py-2 text-[12.5px]">
-            {data.libraryError || mapMessage || emptyMessage}
-          </p>
-          {(activeDraw || drawnBounds) && (
-            <div id="bbox-draw-banner" role="status" className="float-panel pointer-events-auto flex items-center gap-2 border-warn px-3 py-1.5 text-[12px]">
-              <span className="num min-w-0 truncate">
-                {activeDraw && !drawnArea
-                  ? "Drag on the map to draw a pack bounding box"
-                  : drawnArea
-                    ? <>Selected box · <strong className="font-semibold">{formatAreaKm2(drawnArea.areaKm2)}</strong> ({drawnArea.widthKm.toFixed(1)} × {drawnArea.heightKm.toFixed(1)} km)</>
-                    : "Bounding box ready"}
-              </span>
-              {activeDraw ? (
-                <button type="button" className="btn btn-sm" onClick={() => setDrawingBBox(false)}>Done</button>
-              ) : (
-                <>
-                  <button type="button" className="btn btn-sm" onClick={() => setDrawingBBox(true)}>Redraw</button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost"
-                    onClick={() => {
-                      setDrawnBounds(null);
-                      setDrawingBBox(false);
-                    }}
-                  >
-                    Clear
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-          {preview && (
-            <div id="preview-banner" role="status" className="float-panel pointer-events-auto flex items-center gap-2 border-accent px-3 py-1.5 text-[12px]">
-              <span id="preview-banner-text" className="min-w-0 truncate"><strong className="font-semibold">{preview.title}</strong></span>
-              <button id="preview-banner-dismiss" type="button" className="btn btn-sm" onClick={() => setPreview(null)}>Clear</button>
-            </div>
-          )}
-          <p id="coverage-banner" role="status" hidden={!outsideCoverage} className="float-panel pointer-events-auto m-0 border-warn px-3 py-1.5 text-[12px] font-medium text-warn">
-            Outside installed coverage. Local map tiles stop at the boundary.
-          </p>
-        </div>
+        {!mapChrome && (
+          <div className="pointer-events-none sr-only" aria-hidden="true">
+            <p id="map-message" hidden />
+            <p id="coverage-banner" hidden />
+          </div>
+        )}
 
         {mapChrome && inspection && (
           <FeatureInspector
             inspection={inspection}
+            units={units}
             onClose={() => setInspection(null)}
             onRouteTo={lngLat => setRouteStop("end", lngLat)}
             onSaveWaypoint={saveInspectedWaypoint}
@@ -674,18 +827,18 @@ export function App() {
         )}
 
         {mapChrome && accessVisible && (
-          <div className="absolute bottom-[92px] left-3 z-10 flex flex-col items-start gap-2 sm:bottom-3">
+          <div className={cx("absolute bottom-9 left-3 z-10 flex flex-col items-start gap-1.5 max-sm:bottom-[92px]", inspection && "max-sm:hidden")}>
             {legendOpen && (
-              <div id="access-legend-card" className="float-panel w-[min(300px,calc(100vw-80px))] p-3">
+              <div id="access-legend-card" className="float-panel w-[min(292px,calc(100vw-80px))] p-3">
                 <Legend compact />
                 <p className="m-0 mt-2 border-t border-line pt-2 text-[11px] leading-snug text-fg-3">
                   Land status and MVUM are dated context, not legal-access guidance. Check current travel maps and closure orders.
                 </p>
               </div>
             )}
-            <button id="access-legend" type="button" aria-expanded={legendOpen} onClick={() => setLegendOpen(!legendOpen)} className="float-panel flex items-center gap-1.5 px-2.5 py-1.5 text-[11.5px] font-semibold text-fg-2">
+            <button id="access-legend" type="button" aria-expanded={legendOpen} onClick={() => setLegendOpen(!legendOpen)} className="float-panel flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-fg-2 hover:text-fg">
               <span className="flex -space-x-0.5">
-                {["#d49a2a", "#2d7d4c", "#b8331d"].map(color => <i key={color} className="h-2.5 w-2.5 rounded-full ring-2 ring-[var(--panel-solid)]" style={{ background: color }} />)}
+                {["#d49a2a", "#2d7d4c", "#b8331d"].map(color => <i key={color} className="h-2 w-2 rounded-full ring-1 ring-[var(--panel-solid)]" style={{ background: color }} />)}
               </span>
               Map key
             </button>
@@ -693,7 +846,7 @@ export function App() {
         )}
 
         {credit && (
-          <a id="credit" href={credit.href} title={credit.text} className="absolute bottom-1.5 right-2 z-10 max-w-[min(340px,28%)] truncate rounded-md bg-panel px-2 py-0.5 text-[10px] text-fg-3 hover:text-fg">
+          <a id="credit" href={credit.href} title={credit.text} className="absolute bottom-1.5 right-2.5 z-10 max-w-[min(320px,26%)] truncate rounded bg-panel px-2 py-0.5 text-[10px] text-fg-3 hover:text-fg max-sm:hidden">
             {credit.text}
           </a>
         )}
@@ -707,6 +860,8 @@ export function App() {
             zoom={viewState?.zoom ?? null}
             theme={theme}
             onTheme={setTheme}
+            units={units}
+            onUnits={setUnits}
             locate={{ pending: geo.pending, active: Boolean(geo.position), onLocate: geo.locate, onClear: geo.clear, status: geo.status, coverage: coverageNotice }}
             follow={{ active: geo.follow, onToggle: geo.toggleFollow }}
             recorder={{

@@ -5,7 +5,7 @@ import {
   basemapLayers, basemapPaint, fieldLayers, FIELD_SOURCES, glyphTemplateURL, overlayOpacityPaint, overlayStyle, overlayThemePaint,
   PALETTES, rasterLayerID, type BasemapLayerMeta, type BasemapStyle, type FieldSourceID, type Glyphs, type OverlaySource, type Theme,
 } from "../lib/cartography";
-import { featureCollection, normalizeBounds, type FeatureCollection } from "../lib/geo";
+import { featureCollection, normalizeBounds, type FeatureCollection, type Units } from "../lib/geo";
 import { buildFeatureInspection, type FeatureInspection } from "../lib/inspector";
 
 export interface LayerControl {
@@ -20,6 +20,7 @@ export interface MountOptions {
   overlays: { entry: LibraryEntry; control: LayerControl }[];
   theme: Theme;
   glyphs: Glyphs | null;
+  units?: Units;
 }
 
 export interface ViewState {
@@ -52,6 +53,9 @@ export class MapEngine {
   private overlayEntries: LibraryEntry[] = [];
   private cursorFrame = 0;
   private drawMode = false;
+  private theme: Theme = "day";
+  private units: Units = "imperial";
+  private scaleControl: maplibregl.ScaleControl | null = null;
   private suppressClickUntil = 0;
   private detachDrawListeners: (() => void) | null = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -66,6 +70,8 @@ export class MapEngine {
 
   async mount(options: MountOptions): Promise<void> {
     const generation = ++this.generation;
+    this.theme = options.theme;
+    if (options.units) this.units = options.units;
     const pm = window.pmtiles;
     if (!pm) throw new Error("Local mapping assets are missing. Run bun run assets.");
     if (!MapEngine.protocolRegistered) {
@@ -80,11 +86,15 @@ export class MapEngine {
     const vector = header.tileType === pm.TileType.Mvt;
     if (!vector && !RASTER_TILE_TYPES.has(header.tileType)) throw new Error("This tile encoding has no preview.");
 
+    const metadata = vector ? ((await archive.getMetadata()) as { vector_layers?: { id: string }[] }) : null;
+    const overlays = await Promise.all(options.overlays.map(({ entry, control }) => this.resolveOverlay(entry, control)));
+    if (generation !== this.generation) return;
+
+    const activeTheme = this.theme;
     const { visible, opacity } = options.basemapControl;
     let base: BasemapStyle;
     if (vector) {
-      const metadata = (await archive.getMetadata()) as { vector_layers?: { id: string }[] };
-      base = basemapLayers((metadata.vector_layers ?? []).map(layer => layer.id), options.theme, visible, opacity, options.glyphs);
+      base = basemapLayers((metadata?.vector_layers ?? []).map(layer => layer.id), activeTheme, visible, opacity, options.glyphs);
       if (base.underlay.length + base.overlay.length === 0) throw new Error("This vector archive has no layer metadata.");
     } else {
       base = {
@@ -94,8 +104,6 @@ export class MapEngine {
         meta: [{ id: "imagery", name: "imagery", kind: "raster" }],
       };
     }
-    const overlays = await Promise.all(options.overlays.map(({ entry, control }) => this.resolveOverlay(entry, control)));
-    if (generation !== this.generation) return;
 
     const sources: Record<string, SourceSpecification> = {
       archive: { type: vector ? "vector" : "raster", url: `pmtiles://${archiveURL}` },
@@ -117,7 +125,7 @@ export class MapEngine {
     this.overlayEntryByLayer.clear();
     this.overlayEntries = overlays.map(overlay => overlay.entry);
     overlays.forEach((overlay, index) => {
-      const style = overlayStyle(overlay, index, options.theme, options.glyphs);
+      const style = overlayStyle(overlay, index, activeTheme, options.glyphs);
       if (!style) return;
       sources[`overlay-${overlay.entry.id}`] = style.source;
       const ids = style.layers.map(layer => layer.id);
@@ -134,7 +142,7 @@ export class MapEngine {
       ...(options.glyphs ? { glyphs: glyphTemplateURL(location.origin) } : {}),
       sources,
       layers: [
-        { id: "ground", type: "background", paint: { "background-color": PALETTES[options.theme].ground } },
+        { id: "ground", type: "background", paint: { "background-color": PALETTES[activeTheme].ground } },
         ...base.underlay, ...imagery, ...terrain, ...contourLayers, ...accessLayers, ...base.overlay, ...fieldLayers(), ...base.labels,
       ],
     };
@@ -148,7 +156,11 @@ export class MapEngine {
       fitBoundsOptions: { padding: 28, maxZoom: header.maxZoom },
     });
     this.map = map;
+    if (options.units) this.units = options.units;
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), "bottom-right");
+    const scale = new maplibregl.ScaleControl({ maxWidth: 108, unit: this.units });
+    this.scaleControl = scale;
+    map.addControl(scale, "bottom-left");
     this.attachDrawHandlers(map);
     this.syncDrawInteraction();
 
@@ -364,6 +376,7 @@ export class MapEngine {
   }
 
   setTheme(theme: Theme) {
+    this.theme = theme;
     if (!this.map) return;
     this.paint("ground", "background-color", PALETTES[theme].ground);
     for (const meta of this.basemapMeta) {
@@ -376,8 +389,17 @@ export class MapEngine {
     }
   }
 
+  setUnits(units: Units) {
+    this.units = units;
+    this.scaleControl?.setUnit(units);
+  }
+
   fitBounds(bounds: Bounds, maxZoom = 14, padding = 48) {
     this.map?.fitBounds(bounds, { padding, maxZoom, duration: 0 });
+  }
+
+  flyToBounds(bounds: Bounds, maxZoom = 13.5, padding = 36) {
+    this.map?.fitBounds(bounds, { padding, maxZoom, duration: 320 });
   }
 
   jumpTo(center: LngLat, minZoom = 13) {
@@ -393,6 +415,7 @@ export class MapEngine {
     cancelAnimationFrame(this.cursorFrame);
     this.detachDrawListeners?.();
     this.detachDrawListeners = null;
+    this.scaleControl = null;
     this.map?.remove();
     this.map = null;
   }

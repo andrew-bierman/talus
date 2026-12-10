@@ -1,4 +1,6 @@
-import type { Bounds, ElevationPoint, LayerRole, LngLat } from "./api";
+import type { Bounds, ElevationPoint, LayerRole, LibraryEntry, LngLat, Pack } from "./api";
+
+export type Units = "imperial" | "metric";
 
 export interface Feature {
   type: "Feature";
@@ -26,6 +28,65 @@ export function bboxPolygon(bounds: Bounds, title = ""): Feature {
 
 export function contains(bounds: Bounds, [lon, lat]: LngLat): boolean {
   return lon >= bounds[0] && lon <= bounds[2] && lat >= bounds[1] && lat <= bounds[3];
+}
+
+export function intersectsBounds(a: Bounds, b: Bounds): boolean {
+  return a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1];
+}
+
+export function boundsCenter([w, s, e, n]: Bounds): LngLat {
+  return [(w + e) / 2, (s + n) / 2];
+}
+
+export interface QuickRegion {
+  id: string;
+  label: string;
+  basemap: LibraryEntry;
+  bounds: Bounds;
+  packId: string;
+}
+
+export function shortRegionLabel(title: string): string {
+  const cleaned = title
+    .replace(/\b(basemap|vector|map|archive|offline|pmtiles)\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[,·–-]+$/, "")
+    .trim();
+  if (/san\s+juan/i.test(cleaned)) return "San Juans";
+  if (/leadville/i.test(cleaned)) return "Leadville";
+  if (/moab/i.test(cleaned)) return "Moab";
+  const commaHead = cleaned.split(",")[0]?.split("&")[0]?.trim();
+  return commaHead || cleaned || "Region";
+}
+
+// Pairs each installed basemap with its best-matching regional search pack (deduplicated by region label).
+export function deriveQuickRegions(basemaps: LibraryEntry[], packs: Pack[] | null): QuickRegion[] {
+  const regionalPacks = (packs ?? []).filter(pack => pack.id !== "default");
+  const prioritized = [...basemaps].sort((a, b) => Number(b.role === "basemap") - Number(a.role === "basemap"));
+  const seenLabels = new Set<string>();
+  const uniqueBasemaps: LibraryEntry[] = [];
+  for (const basemap of prioritized) {
+    const key = shortRegionLabel(basemap.title).toLowerCase();
+    if (seenLabels.has(key)) continue;
+    seenLabels.add(key);
+    uniqueBasemaps.push(basemap);
+  }
+  return uniqueBasemaps.map(basemap => {
+    const center = boundsCenter(basemap.bounds);
+    const labelKey = shortRegionLabel(basemap.title).toLowerCase();
+    const matchedPack =
+      regionalPacks.find(pack => pack.id.toLowerCase().includes(labelKey) || pack.name.toLowerCase().includes(labelKey))
+      ?? regionalPacks.find(pack => contains(pack.bounds, center) || contains(basemap.bounds, boundsCenter(pack.bounds)))
+      ?? regionalPacks.find(pack => intersectsBounds(pack.bounds, basemap.bounds));
+    return {
+      id: basemap.id,
+      label: shortRegionLabel(basemap.title),
+      basemap,
+      bounds: basemap.bounds,
+      packId: matchedPack?.id ?? "",
+    };
+  });
 }
 
 export function extend(bounds: Bounds | null, [lon, lat]: LngLat): Bounds {
@@ -74,6 +135,25 @@ export function formatAreaKm2(areaKm2: number): string {
   if (areaKm2 < 1) return `${areaKm2.toFixed(2)} km²`;
   if (areaKm2 < 100) return `${areaKm2.toFixed(1)} km²`;
   return `${Math.round(areaKm2).toLocaleString()} km²`;
+}
+
+export function formatDistance(km: number, units: Units): string {
+  if (units === "imperial") {
+    const mi = km * 0.621371;
+    return `${mi < 10 ? mi.toFixed(2) : mi.toFixed(1)} mi`;
+  }
+  return `${km < 10 ? km.toFixed(2) : km.toFixed(1)} km`;
+}
+
+export function formatBoxSummary(metrics: { widthKm: number; heightKm: number; areaKm2: number }, units: Units): string {
+  if (units === "imperial") {
+    const areaMi2 = metrics.areaKm2 * 0.386102;
+    const wMi = metrics.widthKm * 0.621371;
+    const hMi = metrics.heightKm * 0.621371;
+    const areaStr = areaMi2 < 1 ? `${areaMi2.toFixed(2)} mi²` : areaMi2 < 100 ? `${areaMi2.toFixed(1)} mi²` : `${Math.round(areaMi2).toLocaleString()} mi²`;
+    return `${areaStr} (${wMi.toFixed(1)} × ${hMi.toFixed(1)} mi)`;
+  }
+  return `${formatAreaKm2(metrics.areaKm2)} (${metrics.widthKm.toFixed(1)} × ${metrics.heightKm.toFixed(1)} km)`;
 }
 
 // Expands a WGS84 box by a ground distance, clamped to valid coordinates.
