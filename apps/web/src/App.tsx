@@ -166,6 +166,28 @@ export function App() {
     }
     return basemapID;
   }, [basemapID, quickRegions, viewState]);
+  const activeRegion = useMemo(
+    () => quickRegions.find(region => region.id === activeRegionID) ?? null,
+    [quickRegions, activeRegionID],
+  );
+
+  const selectView = useCallback((next: View) => {
+    setLayersOpen(false);
+    if (next !== "map") setInspection(null);
+    if (next === "library" || next === "reference") {
+      setDrawingBBox(false);
+      setPickMode("");
+    }
+    setView(next);
+  }, []);
+
+  const handleLayersOpenChange = useCallback((next: boolean) => {
+    if (next) {
+      setInspection(null);
+      if (typeof window !== "undefined" && window.innerWidth < 768) setRouteOpen(false);
+    }
+    setLayersOpen(next);
+  }, []);
 
   // Theme & Units persistence
   useLayoutEffect(() => {
@@ -204,14 +226,14 @@ export function App() {
           return;
         }
         if (qrTarget) return setQRTarget(null);
-        if (view === "library" || view === "reference") return setView("map");
+        if (view === "library" || view === "reference") return selectView("map");
         if (layersOpen) return setLayersOpen(false);
         if (legendOpen) return setLegendOpen(false);
         if (drawingBBox) return setDrawingBBox(false);
         if (pickMode) return setPickMode("");
         if (inspection) return setInspection(null);
         if (routeOpen && view === "map") return setRouteOpen(false);
-        if (view !== "map") return setView("map");
+        if (view !== "map") return selectView("map");
         return;
       }
 
@@ -220,14 +242,17 @@ export function App() {
       switch (event.key) {
         case "/":
           event.preventDefault();
-          setView("map");
+          selectView("map");
           requestAnimationFrame(() => searchInputRef.current?.focus());
           break;
         case "l":
         case "L":
           event.preventDefault();
-          if (view !== "map" && view !== "trips") setView("map");
-          setLayersOpen(open => !open);
+          if (view !== "map" && view !== "trips") selectView("map");
+          setLayersOpen(open => {
+            if (!open) setInspection(null);
+            return !open;
+          });
           break;
         case "d":
         case "D":
@@ -236,25 +261,25 @@ export function App() {
           break;
         case "1":
           event.preventDefault();
-          setView("map");
+          selectView("map");
           break;
         case "2":
           event.preventDefault();
-          setView("trips");
+          selectView("trips");
           break;
         case "3":
           event.preventDefault();
-          setView("library");
+          selectView("library");
           break;
         case "4":
           event.preventDefault();
-          setView("reference");
+          selectView("reference");
           break;
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [qrTarget, layersOpen, legendOpen, drawingBBox, pickMode, inspection, routeOpen, view]);
+  }, [qrTarget, layersOpen, legendOpen, drawingBBox, pickMode, inspection, routeOpen, view, selectView]);
 
   // Engine lifecycle. Events read the latest handlers through a ref.
   const handlers = useRef<EngineEvents | null>(null);
@@ -280,6 +305,10 @@ export function App() {
         setWaypointStatus(NO_STATUS);
         setPickMode("");
         return;
+      }
+      if (inspected) {
+        setLayersOpen(false);
+        if (typeof window !== "undefined" && window.innerWidth < 768) setRouteOpen(false);
       }
       setInspection(inspected);
     },
@@ -330,6 +359,7 @@ export function App() {
   }, [controls, rasters, overlays, theme, glyphs, units]);
 
   const autoMounted = useRef(false);
+  const syncedBasemapPack = useRef<string | null>(null);
   useEffect(() => {
     if (autoMounted.current || glyphs === undefined || !data.library) return;
     const first = basemaps[0];
@@ -338,9 +368,18 @@ export function App() {
     void mountBasemap(first);
   }, [data.library, glyphs, basemaps, mountBasemap]);
 
+  useEffect(() => {
+    if (!basemapID || data.packs === null || syncedBasemapPack.current === basemapID) return;
+    syncedBasemapPack.current = basemapID;
+    const region = quickRegions.find(item => item.id === basemapID);
+    if (region) setSearchPackID(region.packId);
+  }, [basemapID, data.packs, quickRegions]);
+
   const handleRegionJump = useCallback((region: QuickRegion) => {
+    syncedBasemapPack.current = region.basemap.id;
     setSearchPackID(region.packId);
     setPreview(null);
+    setInspection(null);
     if (region.basemap.id !== basemapID) {
       void mountBasemap(region.basemap);
     } else {
@@ -512,8 +551,10 @@ export function App() {
     const text = `${lngLat[0].toFixed(5)}, ${lngLat[1].toFixed(5)}`;
     if (stop === "start") setRouteStart(text);
     else setRouteEnd(text);
+    setInspection(null);
+    setLayersOpen(false);
     setRouteOpen(true);
-    setView("map");
+    selectView("map");
   }
 
   const routing = data.capabilities?.routing;
@@ -678,9 +719,9 @@ export function App() {
   const drawnArea = useMemo(() => (drawnBounds ? boundsMetrics(drawnBounds) : null), [drawnBounds]);
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[var(--map-bg)]">
+    <div data-active-view={view} className="relative h-full w-full overflow-hidden bg-[var(--map-bg)]">
       <LiquidGlassDefs />
-      <Rail view={view} onView={setView} health={rigHealth(data.capabilities, data.libraryError)} expiredAdvisories={expiredAdvisories} />
+      <Rail view={view} onView={selectView} health={rigHealth(data.capabilities, data.libraryError)} expiredAdvisories={expiredAdvisories} />
       <main className="relative h-full w-full overflow-hidden bg-[var(--map-bg)]">
         <div
           id="map"
@@ -692,11 +733,12 @@ export function App() {
 
         {/* Floating Apple Maps Top-Left Search Capsule & Directions Sheet */}
         {view === "map" && (
-          <div className="pointer-events-auto absolute left-4 top-3.5 z-30 flex w-[min(348px,calc(100vw-84px))] flex-col gap-2.5 max-sm:left-3.5 max-sm:top-3">
+          <div className="pointer-events-auto absolute left-3 top-3 z-30 flex w-[calc(100vw-76px)] flex-col gap-2.5 sm:left-4 sm:top-3.5 sm:w-[336px] lg:w-[300px] xl:w-[348px]">
             <SearchOmnibox
               capability={data.capabilities?.search}
               packs={data.packs}
               packID={searchPackID}
+              activeRegionLabel={activeRegion?.label ?? null}
               onPackIDChange={setSearchPackID}
               inputRef={searchInputRef}
               getViewBounds={() => viewState?.bounds ?? null}
@@ -707,7 +749,14 @@ export function App() {
               onRouteStop={(stop, match) => setRouteStop(stop, [match.longitude, match.latitude])}
               onPin={pinSearchResult}
               routeOpen={routeOpen}
-              onToggleRoute={() => setRouteOpen(!routeOpen)}
+              onToggleRoute={() => {
+                const next = !routeOpen;
+                if (next && typeof window !== "undefined" && window.innerWidth < 768) {
+                  setLayersOpen(false);
+                  setInspection(null);
+                }
+                setRouteOpen(next);
+              }}
             />
             {routeOpen && (
               <RoutePanel
@@ -734,7 +783,7 @@ export function App() {
                 onExportGPX={exportRouteGPX}
                 onSlice={() => {
                   setSliceMode(gpx || route ? "corridor" : "viewport");
-                  setView("trips");
+                  selectView("trips");
                 }}
                 onClose={() => setRouteOpen(false)}
                 busy={routeBusy}
@@ -746,9 +795,9 @@ export function App() {
           </div>
         )}
 
-        {/* Right-Edge Apple Maps Vertical Glass Control Stack (aligned above MapLibre + / - / Compass at right-4) */}
+        {/* Top-Right Region Pill + Apple Maps Vertical Glass Tool Stack */}
         {mapChrome && (
-          <div className="pointer-events-auto absolute right-4 top-3.5 z-30 max-sm:right-3 max-sm:top-3">
+          <div className="pointer-events-auto absolute right-3 top-3 z-30 sm:right-4 sm:top-3.5">
             <LayersPopover
               basemaps={basemaps}
               rasters={rasters}
@@ -757,7 +806,8 @@ export function App() {
               viewBounds={viewState?.bounds ?? null}
               controls={controls}
               open={layersOpen}
-              onOpenChange={setLayersOpen}
+              onOpenChange={handleLayersOpenChange}
+              onDismissInspector={() => setInspection(null)}
               onSelectBasemap={entry => void mountBasemap(entry)}
               onControl={setControl}
               emptyMessage={emptyMessage}
@@ -817,7 +867,7 @@ export function App() {
                 <button id="preview-banner-dismiss" type="button" className="btn btn-sm" onClick={() => setPreview(null)}>Clear</button>
               </div>
             )}
-            <p id="coverage-banner" role="status" hidden={!outsideCoverage} className="glass-capsule pointer-events-auto m-0 px-3.5 py-1.5 text-[12px] font-medium text-warn">
+            <p id="coverage-banner" role="status" hidden={!outsideCoverage} className="glass-capsule pointer-events-auto m-0 px-3.5 py-1.5 text-[12px] font-medium text-warn-fg">
               Outside installed coverage · Local tiles stop at the boundary
             </p>
           </div>
@@ -839,7 +889,7 @@ export function App() {
         )}
 
         {credit && (
-          <a id="credit" href={credit.href} title={credit.text} className="absolute bottom-2 right-4 z-10 max-w-[min(320px,30%)] truncate rounded-full bg-panel px-2.5 py-0.5 text-[10px] text-fg-3 backdrop-blur-md hover:text-fg max-sm:hidden">
+          <a id="credit" href={credit.href} title={credit.text} className="absolute bottom-2 right-4 z-10 max-w-[min(340px,32%)] truncate rounded-full bg-panel-heavy px-2.5 py-0.5 text-[11px] text-fg-2 backdrop-blur-md hover:text-fg max-lg:hidden">
             {credit.text}
           </a>
         )}
@@ -879,7 +929,7 @@ export function App() {
           <TripsPanel
             onClose={() => {
               setDrawingBBox(false);
-              setView("map");
+              selectView("map");
             }}
             slicer={{
               mode: sliceMode,
@@ -983,11 +1033,11 @@ export function App() {
             activeCollection={data.collections?.active}
             catalog={data.catalog}
             onPreview={(bounds, title) => {
-              setView("map");
+              selectView("map");
               showPreview(bounds, title, true);
             }}
             onAcquired={handleCatalogAcquired}
-            onClose={() => setView("map")}
+            onClose={() => selectView("map")}
           />
         )}
 
@@ -998,7 +1048,7 @@ export function App() {
             discovery={data.discovery}
             capabilities={data.capabilities}
             onShowQR={setQRTarget}
-            onClose={() => setView("map")}
+            onClose={() => selectView("map")}
           />
         )}
 

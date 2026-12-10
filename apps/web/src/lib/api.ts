@@ -287,7 +287,9 @@ async function problem(response: Response, fallback: string): Promise<APIError> 
 async function request<T>(path: string, init: RequestInit = {}, fallback = "Request failed"): Promise<T> {
   const response = await fetch(path, {
     ...init,
-    headers: init.body ? { "Content-Type": "application/json", ...init.headers } : init.headers,
+    headers: init.body && !(init.body instanceof FormData)
+      ? { "Content-Type": "application/json", ...init.headers }
+      : init.headers,
   });
   if (!response.ok) throw await problem(response, fallback);
   if (response.status === 204) return undefined as T;
@@ -331,6 +333,14 @@ export const api = {
     request<Track>("/api/user/tracks", json(body), "Rig track store is unavailable."),
   deleteTrack: (id: string) =>
     request<void>(`/api/user/tracks/${encodeURIComponent(id)}`, { method: "DELETE" }, "Could not delete track."),
+  createAdvisory: (body: { title: string; source: string; body: string; expiresAt: string }) =>
+    request<Advisory>("/api/user/advisories", json(body), "Could not save field advisory."),
+  deleteAdvisory: (id: string) =>
+    request<void>(`/api/user/advisories/${encodeURIComponent(id)}`, { method: "DELETE" }, "Could not delete advisory."),
+  uploadDocument: (body: FormData) =>
+    request<UserDocument>("/api/user/documents", { method: "POST", body }, "Could not upload offline manual."),
+  deleteDocument: (id: string) =>
+    request<void>(`/api/user/documents/${encodeURIComponent(id)}`, { method: "DELETE" }, "Could not delete manual."),
   operatorJobs: async (token: string): Promise<OperatorJob[]> => {
     const body = await request<{ jobs?: unknown[] | null }>("/api/operator/jobs", { headers: bearer(token) }, "Operator jobs unavailable.");
     return (body.jobs ?? []).map(normalizeOperatorJob);

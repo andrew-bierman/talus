@@ -6,9 +6,9 @@ import {
   overlayOpacityPaint, overlayStyle, PALETTES,
 } from "./cartography";
 import {
-  bboxPolygon, boundsMetrics, bufferBounds, contains, deriveQuickRegions, elevationSparkline, extend,
-  formatAreaKm2, formatBounds, formatBoxSummary, formatBytes, formatDistance, formatDuration,
-  haversineKm, intersectsBounds, normalizeBounds, parseLngLat, pathKm, shortRegionLabel,
+  bboxPolygon, boundsMetrics, bufferBounds, canonicalRole, conciseLayerTitle, contains, deriveQuickRegions,
+  elevationSparkline, extend, formatAreaKm2, formatBounds, formatBoxSummary, formatBytes, formatDistance,
+  formatDuration, haversineKm, intersectsBounds, normalizeBounds, parseLngLat, pathKm, roleLabel, shortRegionLabel,
 } from "./geo";
 import { buildGPX, buildRouteGPX, parseGPX } from "./gpx";
 import { buildFeatureInspection, detectAgency, parseContourElevation } from "./inspector";
@@ -272,6 +272,15 @@ describe("geo, gpx, and api helpers", () => {
     expect(shortRegionLabel("Leadville, Colorado")).toBe("Leadville");
     expect(shortRegionLabel("San Juan Mountains & Alpine Loop, CO Basemap")).toBe("San Juans");
     expect(shortRegionLabel("Moab & Canyonlands Rim, UT Basemap")).toBe("Moab");
+    expect(canonicalRole("", "pmtiles")).toBe("basemap");
+    expect(canonicalRole("vector", "pmtiles")).toBe("basemap");
+    expect(canonicalRole(undefined, "geojson")).toBe("overlay");
+    expect(roleLabel("", "pmtiles")).toBe("Basemap");
+    expect(conciseLayerTitle({ title: "San Juan Mountains & Alpine Loop, CO USGS 3DEP Hillshade", role: "terrain" })).toBe("USGS 3DEP Hillshade");
+    expect(conciseLayerTitle({ title: "Leadville aerial imagery", role: "" })).toBe("Aerial imagery");
+    expect(conciseLayerTitle({ title: "Moab & Canyonlands Rim, UT — BLM Surface Management", role: "land-management" }, "Moab & Canyonlands Rim, UT")).toBe("BLM Surface Management");
+    expect(conciseLayerTitle({ title: "Leadville, Colorado", role: "basemap" }, "Leadville, Colorado")).toBe("Vector Basemap");
+    expect(canonicalRole("overlay", "pmtiles", "San Juan Mountains & Alpine Loop, CO Contours (20 m)")).toBe("contours");
 
     const leadvilleBounds: [number, number, number, number] = [-106.55, 39.13, -106.14, 39.4];
     const moabBounds: [number, number, number, number] = [-109.95, 38.3, -109.15, 38.9];

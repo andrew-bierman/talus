@@ -1,7 +1,7 @@
 import { ArrowUpDown, Crosshair, Download, Navigation, Route as RouteIcon, Scissors, Search, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { api, type Bounds, type Capability, type Costing, type Pack, type RouteResponse, type SearchMatch } from "../lib/api";
-import { elevationSparkline, formatDistance, formatDuration, type QuickRegion, type Units } from "../lib/geo";
+import { elevationSparkline, formatDistance, formatDuration, shortRegionLabel, type QuickRegion, type Units } from "../lib/geo";
 import { CloseButton, cx, Message, Segmented } from "./ui";
 
 export type PickMode = "" | "start" | "end" | "waypoint";
@@ -52,6 +52,7 @@ export function SearchOmnibox({
   capability,
   packs,
   packID,
+  activeRegionLabel,
   onPackIDChange,
   inputRef: externalInputRef,
   getViewBounds,
@@ -64,6 +65,7 @@ export function SearchOmnibox({
   capability: Capability | undefined;
   packs: Pack[] | null;
   packID: string;
+  activeRegionLabel?: string | null;
   onPackIDChange(packID: string): void;
   inputRef?: RefObject<HTMLInputElement | null>;
   getViewBounds(): Bounds | null;
@@ -133,10 +135,12 @@ export function SearchOmnibox({
 
   const expanded = Boolean(results || status.text || (focused && regionalPacks.length > 0));
   const placeholder = activePackObj
-    ? `Search ${activePackObj.name.split(",")[0]}…`
-    : !selectedPack && capability?.available
-      ? `Search ${capability.count ?? ""} places, trails…`.replace("  ", " ")
-      : "Search places, trails, peaks…";
+    ? `Search ${shortRegionLabel(activePackObj.name)}…`
+    : activeRegionLabel
+      ? `Search ${activeRegionLabel}…`
+      : capability?.available
+        ? "Search offline places, trails…"
+        : "Search places, trails, peaks…";
 
   return (
     <div className="flex flex-col gap-2">
@@ -178,7 +182,7 @@ export function SearchOmnibox({
         )}
 
         {!(results || status.text) && (
-          <kbd className="num hidden rounded-full bg-panel-2 px-2 py-0.5 text-[10.5px] font-medium text-fg-3 sm:inline-block" aria-hidden="true">/</kbd>
+          <kbd className="num hidden rounded-full bg-panel-2 px-2 py-0.5 text-[11px] font-medium text-fg-3 sm:inline-block" aria-hidden="true">/</kbd>
         )}
         {(results || status.text) && (
           <button
@@ -478,12 +482,12 @@ export function RoutePanel({
           {route.profileNote && <p id="route-profile-note" className="m-0 text-[11.5px] text-fg-2">{route.profileNote}</p>}
           <ElevationProfile route={route} units={units} />
           {route.coverageWarning && (
-            <p id="route-coverage-warning" className="m-0 rounded-[10px] bg-danger-soft px-3 py-1.5 text-[11.5px] text-danger">
+            <p id="route-coverage-warning" className="m-0 rounded-[10px] bg-danger-soft px-3 py-1.5 text-[11.5px] text-danger-fg">
               {route.coverageWarning}
             </p>
           )}
           {!route.withinMapBounds && !route.coverageWarning && (
-            <p id="route-coverage" className="m-0 text-[11.5px] font-medium text-warn">
+            <p id="route-coverage" className="m-0 text-[11.5px] font-medium text-warn-fg">
               Part of this route leaves the installed basemap bounds.
             </p>
           )}

@@ -204,8 +204,26 @@ export function formatDuration(seconds: number): string {
   return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`;
 }
 
-export function roleLabel(role: LayerRole | string | undefined, format?: string): string {
+export function canonicalRole(role: LayerRole | string | undefined, format?: string, title?: string): string {
   switch (role) {
+    case "terrain":
+    case "contours":
+    case "imagery":
+    case "land-management":
+    case "mvum":
+    case "search":
+    case "routing":
+      return role;
+    case "overlay":
+      return title && /\bcontours?\b/i.test(title) ? "contours" : "overlay";
+    default:
+      if (title && /\bcontours?\b/i.test(title)) return "contours";
+      return format === "geojson" ? "overlay" : "basemap";
+  }
+}
+
+export function roleLabel(role: LayerRole | string | undefined, format?: string, title?: string): string {
+  switch (canonicalRole(role, format, title)) {
     case "basemap": return "Basemap";
     case "terrain": return "Hillshade";
     case "contours": return "Contours";
@@ -214,8 +232,43 @@ export function roleLabel(role: LayerRole | string | undefined, format?: string)
     case "mvum": return "USFS MVUM";
     case "search": return "Place search";
     case "routing": return "Routing graph";
-    default: return format === "geojson" ? "Overlay" : "Map";
+    default: return "Overlay";
   }
+}
+
+// Strips repeated region prefixes (e.g. "San Juan Mountains & Alpine Loop, CO ") from layer titles
+// so narrow popovers and grouped region lists display the distinguishing layer name immediately.
+export function conciseLayerTitle(entry: Pick<LibraryEntry, "title" | "role" | "format">, groupTitle?: string): string {
+  let rest = entry.title.trim();
+  const candidates = [
+    groupTitle,
+    groupTitle?.split(",")[0],
+  ].filter((v): v is string => Boolean(v && v.trim().length >= 3));
+
+  for (const prefix of candidates) {
+    const escaped = prefix.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const stripped = rest
+      .replace(new RegExp(`^${escaped}(?:,\\s*(?:Colorado|Utah|California|Nevada|Arizona|Wyoming|Idaho|Montana|New\\s+Mexico|[A-Za-z]{2}))?\\b\\s*(?:[—–·:-]\\s*)?`, "i"), "")
+      .trim();
+    if (stripped.length < rest.length) {
+      rest = stripped;
+      break;
+    }
+  }
+
+  if (rest === entry.title.trim()) {
+    const generic = rest
+      .replace(/^(?:San\s+Juan\s+Mountains\s*&\s*Alpine\s+Loop|Moab\s*&\s*Canyonlands\s+Rim|Leadville(?:\s*&\s*Central\s+Rockies)?)(?:,\s*(?:Colorado|Utah|CO|UT))?\b\s*(?:[—–·:-]\s*)?/i, "")
+      .trim();
+    if (generic.length < rest.length) rest = generic;
+  }
+
+  const label = roleLabel(entry.role, entry.format, entry.title);
+  if (!rest || /^(?:co|ut|colorado|utah)$/i.test(rest)) {
+    return label === "Basemap" ? "Vector Basemap" : label;
+  }
+  if (/^basemap$/i.test(rest)) return "Vector Basemap";
+  return rest.charAt(0).toUpperCase() + rest.slice(1);
 }
 
 export interface ElevationSummary {

@@ -1,10 +1,10 @@
-import { ChevronRight, DownloadCloud, Search, X } from "lucide-react";
+import { ChevronRight, Download, Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   api, APIError, isJobActive, isJobCompleted, readOperatorToken, writeOperatorToken,
   type Bounds, type CatalogRegion, type CollectionSummary, type JobLogs, type LibraryEntry, type OperatorJob,
 } from "../lib/api";
-import { formatBounds, formatBytes, roleLabel } from "../lib/geo";
+import { canonicalRole, conciseLayerTitle, formatBounds, formatBytes, roleLabel } from "../lib/geo";
 import { CoverageMiniMap, groupArchivesByRegion } from "./CoverageMiniMap";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -189,7 +189,7 @@ export function LibraryView({ entries, unavailable, collections, activeCollectio
   const byRole = useMemo(() => {
     const map = new Map<string, { count: number; bytes: number }>();
     for (const entry of entries) {
-      const role = entry.role || (entry.format === "geojson" ? "overlay" : "basemap");
+      const role = canonicalRole(entry.role, entry.format, entry.title);
       const bucket = map.get(role) ?? { count: 0, bytes: 0 };
       map.set(role, { count: bucket.count + 1, bytes: bucket.bytes + entry.bytes });
     }
@@ -226,13 +226,13 @@ export function LibraryView({ entries, unavailable, collections, activeCollectio
 
   return (
     <section id="view-library" aria-label="Library and catalog" className="absolute inset-0 z-30 overflow-y-auto bg-bg">
-      <div className="mx-auto flex max-w-[1040px] flex-col gap-7 px-5 pb-14 pt-[72px] sm:px-8 sm:pt-[76px]">
-        <header className="relative flex flex-wrap items-end justify-between gap-4">
-          <div>
+      <div className="mx-auto flex max-w-[1040px] flex-col gap-6 px-4 pb-24 pt-6 sm:px-8 lg:gap-7 lg:pb-14 lg:pt-[76px]">
+        <header className="relative flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
             <h1 className="display-title">Library</h1>
             <p className="m-0 mt-1 text-[13.5px] text-fg-3">Offline topographic regions, terrain rasters, and public-land archives on this rig.</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2 pt-0.5">
             <Popover open={tokenOpen} onOpenChange={setTokenOpen}>
               <PopoverTrigger asChild>
                 <Button
@@ -300,7 +300,10 @@ export function LibraryView({ entries, unavailable, collections, activeCollectio
                 </form>
               </PopoverContent>
             </Popover>
-            <Button variant="primary" size="sm" onClick={onClose}>Done</Button>
+            <Button variant="secondary" size="sm" onClick={onClose} aria-label="Back to Map">
+              <ChevronRight size={14} className="rotate-180" />
+              <span>Map</span>
+            </Button>
           </div>
         </header>
 
@@ -425,36 +428,41 @@ export function LibraryView({ entries, unavailable, collections, activeCollectio
                           className="btn btn-sm shrink-0 text-accent"
                           onClick={() => onPreview(group.bounds, group.title)}
                         >
-                          Open on Map
+                          Show on Map
                         </button>
                       </div>
 
                       {isOpen && (
                         <ul className="m-0 list-none divide-y divide-line border-t border-line p-0">
-                          {group.entries.map(entry => (
-                            <li key={entry.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 pl-11 pr-4 max-sm:pl-4">
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-baseline gap-x-2">
-                                  <strong className="truncate text-[13.5px] font-medium tracking-[-0.01em] text-fg">{entry.title}</strong>
-                                  <span className="text-[12px] text-fg-2">{roleLabel(entry.role, entry.format)}</span>
+                          {group.entries.map(entry => {
+                            const layerTitle = conciseLayerTitle(entry, group.title);
+                            const rLabel = roleLabel(entry.role, entry.format, entry.title);
+                            const showRole = !layerTitle.toLowerCase().includes(rLabel.toLowerCase());
+                            return (
+                              <li key={entry.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 pl-11 pr-4 max-sm:pl-4">
+                                <div className="min-w-0 flex-1" title={entry.title}>
+                                  <div className="flex flex-wrap items-baseline gap-x-2">
+                                    <strong className="truncate text-[13.5px] font-medium tracking-[-0.01em] text-fg">{layerTitle}</strong>
+                                    {showRole && <span className="text-[12px] text-fg-2">{rLabel}</span>}
+                                  </div>
+                                  <p className="num m-0 mt-0.5 truncate text-[11.5px] text-fg-3">
+                                    {formatBytes(entry.bytes)}
+                                    {entry.maxZoom ? ` · z${entry.minZoom ?? 0}–${entry.maxZoom}` : ""}
+                                    {entry.vintage ? ` · ${entry.vintage}` : ""}
+                                    {` · ${formatBounds(entry.bounds)}`}
+                                    {entry.license ? ` · ${entry.license}` : ""}
+                                  </p>
                                 </div>
-                                <p className="num m-0 mt-0.5 truncate text-[11.5px] text-fg-3">
-                                  {formatBytes(entry.bytes)}
-                                  {entry.maxZoom ? ` · z${entry.minZoom ?? 0}–${entry.maxZoom}` : ""}
-                                  {entry.vintage ? ` · ${entry.vintage}` : ""}
-                                  {` · ${formatBounds(entry.bounds)}`}
-                                  {entry.license ? ` · ${entry.license}` : ""}
-                                </p>
-                              </div>
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-ghost shrink-0"
-                                onClick={() => onPreview(entry.bounds, entry.title)}
-                              >
-                                Bounds
-                              </button>
-                            </li>
-                          ))}
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-ghost shrink-0"
+                                  onClick={() => onPreview(entry.bounds, entry.title)}
+                                >
+                                  Show Bounds
+                                </button>
+                              </li>
+                            );
+                          })}
                         </ul>
                       )}
                     </div>
@@ -686,7 +694,7 @@ function RegionRow({ region, job, logs, logsOpen, busy, error, onPreview, onAcqu
 
       <div className="flex shrink-0 items-center justify-end gap-2 sm:pt-0.5">
         <button type="button" className="catalog-preview-btn btn btn-sm btn-subtle" onClick={() => onPreview(region.bounds, region.name)}>
-          Preview
+          Show on Map
         </button>
         <button
           type="button"
@@ -695,7 +703,7 @@ function RegionRow({ region, job, logs, logsOpen, busy, error, onPreview, onAcqu
           className={cx("catalog-acquire-btn btn btn-sm", !region.installed && "btn-primary")}
           onClick={onAcquire}
         >
-          {!region.installed && <DownloadCloud size={13.5} />}
+          {!region.installed && <Download size={13.5} />}
           {busy ? "Starting…" : active ? "Acquiring…" : region.installed ? "Update" : "Acquire"}
         </button>
       </div>

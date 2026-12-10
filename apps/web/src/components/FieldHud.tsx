@@ -1,4 +1,4 @@
-import { Circle, Disc, Trash } from "lucide-react";
+import { Trash } from "lucide-react";
 import { useRef } from "react";
 import type { LngLat } from "../lib/api";
 import { formatLngLat, type Units } from "../lib/geo";
@@ -52,9 +52,9 @@ export function FieldHud({
   return (
     <div
       className={cx(
-        "pointer-events-none absolute bottom-7 z-20 flex flex-col items-start gap-2 max-sm:bottom-6",
-        shifted ? "left-4 sm:left-[416px]" : "left-4 max-sm:left-3.5",
-        hidden && "max-sm:hidden",
+        "pointer-events-none absolute bottom-7 z-20 flex flex-col items-start gap-2 max-lg:bottom-[82px]",
+        shifted ? "left-3 sm:left-4 md:left-[420px]" : "left-3 sm:left-4",
+        hidden && "max-md:hidden",
       )}
     >
       {/* Expandable Map Key popover */}
@@ -77,7 +77,7 @@ export function FieldHud({
         hidden={!locateStatus.text && !coverageNotice}
       >
         <Message id="location-status" text={locateStatus.text} error={locateStatus.error} />
-        <Message id="field-coverage" text={coverageNotice} className="text-warn" />
+        <Message id="field-coverage" text={coverageNotice} className="text-warn-fg" />
       </div>
 
       {/* Active GPS breadcrumb recording bar */}
@@ -103,8 +103,8 @@ export function FieldHud({
       )}
 
       {/* Minimal Bottom-Left Liquid Glass Telemetry Capsule */}
-      <LiquidSurface variant="capsule" className="pointer-events-auto flex h-8 max-w-[calc(100vw-28px)] items-center gap-1.5 px-2.5">
-        <div id="hud-coords" className="num truncate px-1 text-[11.5px] font-medium text-fg-2 max-sm:hidden" aria-live="off">
+      <LiquidSurface variant="capsule" className="pointer-events-auto flex h-8 max-w-[calc(100vw-24px)] items-center gap-1.5 px-2.5">
+        <div id="hud-coords" className="num truncate px-1 text-[12px] font-medium text-fg-2 max-sm:hidden" aria-live="off">
           {coords ? formatLngLat(coords) : "—"}
           {zoom !== null && <span className="ml-1.5 text-fg-3">z{zoom.toFixed(1)}</span>}
         </div>
@@ -132,11 +132,11 @@ export function FieldHud({
           onClick={recorder.onToggle}
           title={recorder.recording ? "Stop recording" : "Record GPX breadcrumb"}
           className={cx(
-            "inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-[11.5px] font-medium transition-colors",
-            recorder.recording ? "bg-danger-soft font-semibold text-danger" : "text-fg-2 hover:bg-panel-2 hover:text-fg",
+            "inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-[12px] font-medium transition-colors",
+            recorder.recording ? "bg-danger-soft font-semibold text-danger-fg" : "text-fg-2 hover:bg-panel-2 hover:text-fg",
           )}
         >
-          {recorder.recording ? <Disc size={12} className="animate-pulse" /> : <Circle size={10} className="fill-danger text-danger" />}
+          <span className={cx("h-2 w-2 shrink-0 rounded-full bg-danger", recorder.recording && "animate-pulse")} aria-hidden="true" />
           <span>{recorder.recording ? "Stop" : "Rec"}</span>
         </button>
 
@@ -149,7 +149,7 @@ export function FieldHud({
               aria-expanded={legendOpen}
               onClick={onToggleLegend}
               className={cx(
-                "inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-[11.5px] font-medium transition-colors",
+                "inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-[12px] font-medium transition-colors",
                 legendOpen ? "bg-accent-soft text-accent" : "text-fg-2 hover:bg-panel-2 hover:text-fg",
               )}
             >

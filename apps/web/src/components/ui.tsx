@@ -63,8 +63,13 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
-// One-line Apple inset code pill that copies cleanly without nested border clutter.
-export function CopyChip({ text, className, label }: { text: string; className?: string; label?: string }) {
+// One-line Apple inset code pill (or compact action chip when shortLabel is set) without nested border clutter.
+export function CopyChip({ text, className, label, shortLabel }: {
+  text: string;
+  className?: string;
+  label?: string;
+  shortLabel?: string;
+}) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   useEffect(() => {
     if (state === "idle") return;
@@ -78,13 +83,20 @@ export function CopyChip({ text, className, label }: { text: string; className?:
       aria-label={label ?? `Copy ${text}`}
       onClick={async () => setState((await copyText(text)) ? "copied" : "failed")}
       className={cx(
-        "copy-chip group flex w-full min-w-0 items-center gap-2 overflow-hidden rounded-[10px] bg-panel-2 px-3 py-1.5 text-left transition-colors duration-180 hover:bg-panel-3",
+        "copy-chip group flex min-w-0 items-center gap-1.5 overflow-hidden bg-panel-2 text-left transition-colors duration-180 hover:bg-panel-3",
+        shortLabel ? "inline-flex rounded-full px-2.5 py-1" : "w-full rounded-[10px] px-3 py-1.5",
         className,
       )}
     >
-      <code className="num min-w-0 flex-1 truncate text-[11.5px] text-fg-2">{text}</code>
+      {shortLabel ? (
+        <span className="text-[11.5px] font-medium text-fg-2">
+          {state === "copied" ? "Copied" : state === "failed" ? "Select" : shortLabel}
+        </span>
+      ) : (
+        <code className="num min-w-0 flex-1 truncate text-[11.5px] text-fg-2">{text}</code>
+      )}
       <span className="shrink-0 text-[11px] font-semibold text-accent">
-        {state === "copied" ? <Check size={13} className="text-ok" /> : state === "failed" ? "Select" : <Copy size={13} />}
+        {state === "copied" ? <Check size={12.5} className="text-ok-fg" /> : state === "failed" ? "!" : <Copy size={12.5} />}
       </span>
     </button>
   );
@@ -98,9 +110,9 @@ export function Badge({ tone = "neutral", children, className, id, ...rest }: {
 } & DataAttributes) {
   const tones = {
     neutral: "bg-panel-2 text-fg-2",
-    ok: "bg-ok/14 text-ok",
-    warn: "bg-warn/15 text-warn",
-    danger: "bg-danger text-white",
+    ok: "bg-ok/15 text-ok-fg",
+    warn: "bg-warn/16 text-warn-fg",
+    danger: "bg-danger-badge text-white",
     accent: "bg-accent-soft text-accent",
   };
   return (
@@ -192,7 +204,7 @@ export function CloseButton({ onClick, label }: { onClick(): void; label: string
 
 export function Message({ id, text, error, className }: { id?: string; text: string; error?: boolean; className?: string }) {
   return (
-    <p id={id} role="status" hidden={!text} data-error={String(Boolean(error))} className={cx("m-0 text-[12.5px] leading-snug", error ? "text-danger" : "text-fg-2", className)}>
+    <p id={id} role="status" hidden={!text} data-error={String(Boolean(error))} className={cx("m-0 text-[12.5px] leading-snug", error ? "text-danger-fg" : "text-fg-2", className)}>
       {text}
     </p>
   );

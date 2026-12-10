@@ -57,7 +57,7 @@ export function FeatureInspector({ inspection, units, onClose, onRouteTo, onSave
       title="Map feature inspector"
       description={displayTitle}
       dataAttributes={{ "data-feature-kind": inspection.kind }}
-      desktopClassName="absolute bottom-8 right-16 z-20 flex w-[min(340px,calc(100%-32px))] flex-col gap-3 p-4 text-[12.5px]"
+      desktopClassName="absolute bottom-9 right-[68px] z-20 flex w-[min(340px,calc(100%-88px))] flex-col gap-3 p-4 text-[12.5px]"
       mobileClassName="gap-3 px-4 pb-6 pt-1 text-[13px]"
     >
       <div className="flex items-start justify-between gap-2.5">
@@ -74,7 +74,7 @@ export function FeatureInspector({ inspection, units, onClose, onRouteTo, onSave
             {inspection.seasonBadge && (
               <>
                 <span className="text-fg-3">·</span>
-                <span id="feature-season-badge" className={cx(inspection.seasonBadge.seasonal ? "text-warn" : "text-ok")}>
+                <span id="feature-season-badge" className={cx(inspection.seasonBadge.seasonal ? "text-warn-fg" : "text-ok-fg")}>
                   {inspection.seasonBadge.label}
                 </span>
               </>

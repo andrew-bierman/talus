@@ -1,4 +1,4 @@
-import { FileText, FileUp, QrCode, Trash, Wifi } from "lucide-react";
+import { ChevronRight, FileText, FileUp, QrCode, Trash, Wifi } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, documentURL, isAdvisoryExpired, type Advisory, type Capabilities, type Capability, type Discovery, type UserDocument } from "../lib/api";
 import { formatBytes } from "../lib/geo";
@@ -23,17 +23,7 @@ const stateLabel = (capability: Capability) =>
   capability.state === "ready" ? "Ready" : capability.state === "unavailable" ? "Offline" : capability.state === "degraded" ? "Degraded" : "Not configured";
 
 function defaultExpiryDate(daysAhead = 14): string {
-  const date = new Date(Date.now() + daysAhead * 86_400_000);
-  return date.toISOString().slice(0, 10);
-}
-
-async function readProblemDetail(response: Response, fallback: string): Promise<string> {
-  try {
-    const body = (await response.json()) as { detail?: string; title?: string };
-    return body.detail || body.title || fallback;
-  } catch {
-    return fallback;
-  }
+  return new Date(Date.now() + daysAhead * 86_400_000).toISOString().slice(0, 10);
 }
 
 // macOS System Settings / iPadOS 18 Inset Grouped Field & Rig workspace.
@@ -90,20 +80,7 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
     setAdvisoryBusy(true);
     setAdvisoryStatus({ text: "", error: false });
     try {
-      const response = await fetch("/api/user/advisories", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title,
-          source,
-          body,
-          expiresAt: parsedDate.toISOString(),
-        }),
-      });
-      if (!response.ok) {
-        throw new Error(await readProblemDetail(response, "Could not save field advisory."));
-      }
-      const created = (await response.json()) as Advisory;
+      const created = await api.createAdvisory({ title, source, body, expiresAt: parsedDate.toISOString() });
       setLocalAdvisories(prev => [created, ...(prev ?? []).filter(item => item.id !== created.id)]);
       const refreshed = await api.advisories();
       if (refreshed?.advisories) setLocalAdvisories(refreshed.advisories);
@@ -119,10 +96,7 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
 
   async function handleDeleteAdvisory(advisory: Advisory) {
     try {
-      const response = await fetch(`/api/user/advisories/${encodeURIComponent(advisory.id)}`, { method: "DELETE" });
-      if (!response.ok) {
-        throw new Error(await readProblemDetail(response, "Could not delete advisory."));
-      }
+      await api.deleteAdvisory(advisory.id);
       setLocalAdvisories(prev => (prev ? prev.filter(item => item.id !== advisory.id) : prev));
     } catch (error) {
       setAdvisoryStatus({ text: error instanceof Error ? error.message : "Could not delete advisory.", error: true });
@@ -142,15 +116,7 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
       const formData = new FormData();
       formData.append("file", docFile);
       if (docTitle.trim()) formData.append("title", docTitle.trim());
-
-      const response = await fetch("/api/user/documents", {
-        method: "POST",
-        body: formData,
-      });
-      if (!response.ok) {
-        throw new Error(await readProblemDetail(response, "Could not upload offline manual."));
-      }
-      const created = (await response.json()) as UserDocument;
+      const created = await api.uploadDocument(formData);
       setLocalDocuments(prev => [created, ...(prev ?? []).filter(item => item.id !== created.id)]);
       const refreshed = await api.documents();
       if (refreshed?.documents) setLocalDocuments(refreshed.documents);
@@ -168,10 +134,7 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
 
   async function handleDeleteDocument(doc: UserDocument) {
     try {
-      const response = await fetch(`/api/user/documents/${encodeURIComponent(doc.id)}`, { method: "DELETE" });
-      if (!response.ok) {
-        throw new Error(await readProblemDetail(response, "Could not delete manual."));
-      }
+      await api.deleteDocument(doc.id);
       setLocalDocuments(prev => (prev ? prev.filter(item => item.id !== doc.id) : prev));
     } catch (error) {
       setDocStatus({ text: error instanceof Error ? error.message : "Could not delete manual.", error: true });
@@ -188,17 +151,20 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
 
   return (
     <section id="view-reference" aria-label="Field reference and rig" className="absolute inset-0 z-30 overflow-y-auto bg-bg">
-      <div className="mx-auto flex max-w-[1040px] flex-col gap-7 px-5 pb-14 pt-[72px] sm:px-8 sm:pt-[76px]">
-        <header className="flex flex-wrap items-end justify-between gap-4">
-          <div>
+      <div className="mx-auto flex max-w-[1040px] flex-col gap-6 px-4 pb-24 pt-6 sm:px-8 lg:gap-7 lg:pb-14 lg:pt-[76px]">
+        <header className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
             <h1 className="display-title">Field &amp; Rig</h1>
             <p className="m-0 mt-1 text-[13.5px] text-fg-3">Cached advisories, offline manuals, local Wi-Fi pairing, and engine diagnostics.</p>
           </div>
-          <button type="button" className="btn btn-sm btn-primary" onClick={onClose}>Done</button>
+          <button type="button" className="btn btn-sm shrink-0 mt-0.5" onClick={onClose} aria-label="Back to Map">
+            <ChevronRight size={14} className="rotate-180" />
+            <span>Map</span>
+          </button>
         </header>
 
-        <div className="grid gap-7 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
-          <div className="flex flex-col gap-7">
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] lg:gap-7">
+          <div className="flex min-w-0 flex-col gap-6 lg:gap-7">
             {/* Field Advisories */}
             <div>
               <SectionHeader
@@ -301,8 +267,8 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
                             <span
                               data-expired={String(expired)}
                               className={cx(
-                                "advisory-badge shrink-0 rounded-full px-2 py-[2px] text-[10.5px] font-bold tracking-wide",
-                                expired ? "bg-danger text-white" : "bg-ok/15 text-ok",
+                                "advisory-badge shrink-0 rounded-full px-2 py-[2px] text-[11px] font-bold tracking-wide",
+                                expired ? "bg-danger-badge text-white" : "bg-ok/15 text-ok-fg",
                               )}
                             >
                               {expired ? "EXPIRED" : "ACTIVE"}
@@ -432,7 +398,7 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
             </div>
           </div>
 
-          <div className="flex flex-col gap-7">
+          <div className="flex min-w-0 flex-col gap-6 lg:gap-7">
             {/* Rig Pairing & Local Wi-Fi */}
             <div>
               <SectionHeader title="Rig Wi-Fi & Pairing" />
@@ -485,17 +451,17 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
             <div>
               <SectionHeader title="Engine Diagnostics" />
               <div className="inset-group">
-                <table className="w-full border-collapse text-[13px]">
+                <table className="w-full table-fixed border-collapse text-[13px]">
                   <tbody id="capability-matrix" className="divide-y divide-line">
                     {capabilities ? ENGINE_ROWS.map(({ key, label }) => {
                       const capability = capabilities[key];
                       return (
                         <tr key={key} data-capability-cell={key} data-state={capability.state}>
-                          <td className="w-40 py-2.5 pl-4 pr-2 font-medium text-fg">
-                            <span className="flex items-center gap-2.5"><StatusDot state={dotState(capability)} />{label}</span>
+                          <td className="w-[128px] py-2.5 pl-3.5 pr-1.5 font-medium text-fg sm:w-40 sm:pl-4 sm:pr-2">
+                            <span className="flex items-center gap-2"><StatusDot state={dotState(capability)} /><span className="truncate">{label}</span></span>
                           </td>
-                          <td className="w-28 px-2 py-2.5 text-[12.5px] text-fg-2">{stateLabel(capability)}</td>
-                          <td className="py-2.5 pl-2 pr-4 text-[11.5px] text-fg-3">{capability.detail}</td>
+                          <td className="w-[86px] px-1.5 py-2.5 text-[12px] text-fg-2 sm:w-28 sm:px-2 sm:text-[12.5px]">{stateLabel(capability)}</td>
+                          <td className="break-words py-2.5 pl-1.5 pr-3.5 text-[11.5px] leading-snug text-fg-3 sm:pl-2 sm:pr-4">{capability.detail}</td>
                         </tr>
                       );
                     }) : (
