@@ -6,10 +6,11 @@ import {
   overlayOpacityPaint, overlayStyle, PALETTES,
 } from "./cartography";
 import {
-  bboxPolygon, boundsMetrics, bufferBounds, contains, elevationSparkline, extend, formatAreaKm2,
-  formatBounds, formatBytes, formatDuration, haversineKm, normalizeBounds, parseLngLat, pathKm,
+  bboxPolygon, boundsMetrics, bufferBounds, contains, deriveQuickRegions, elevationSparkline, extend,
+  formatAreaKm2, formatBounds, formatBoxSummary, formatBytes, formatDistance, formatDuration,
+  haversineKm, intersectsBounds, normalizeBounds, parseLngLat, pathKm, shortRegionLabel,
 } from "./geo";
-import { buildGPX, parseGPX } from "./gpx";
+import { buildGPX, buildRouteGPX, parseGPX } from "./gpx";
 import { buildFeatureInspection, detectAgency, parseContourElevation } from "./inspector";
 import { encodeQR, qrSVGPath, type QRCodeMatrix } from "./qr";
 
@@ -113,7 +114,7 @@ describe("cartography", () => {
     }
 
     const nightGround = PALETTES.night.ground;
-    expect(nightGround).toBe("#121a17");
+    expect(nightGround).toBe("#0b0d10");
     const roadMeta = style.meta.find(meta => meta.role === "road-casing")!;
     expect(basemapPaint(roadMeta, "night")).toEqual({ "line-color": PALETTES.night.roadCasing });
   });
@@ -263,6 +264,56 @@ describe("geo, gpx, and api helpers", () => {
     expect(isJobCompleted(directDone.status)).toBe(true);
     expect(directDone.progress).toBe(100);
     expect(directDone.cancelable).toBe(false);
+  });
+
+  test("pairs quick-jump regions to search packs, filters viewport bounds, formats mi/km units, and exports route GPX 1.1", () => {
+    expect(shortRegionLabel("Leadville, Colorado")).toBe("Leadville");
+    expect(shortRegionLabel("San Juan Mountains & Alpine Loop, CO Basemap")).toBe("San Juans");
+    expect(shortRegionLabel("Moab & Canyonlands Rim, UT Basemap")).toBe("Moab");
+
+    const leadvilleBounds: [number, number, number, number] = [-106.55, 39.13, -106.14, 39.4];
+    const moabBounds: [number, number, number, number] = [-109.95, 38.3, -109.15, 38.9];
+    expect(intersectsBounds(leadvilleBounds, [-106.4, 39.2, -106.2, 39.3])).toBe(true);
+    expect(intersectsBounds(leadvilleBounds, moabBounds)).toBe(false);
+
+    const stubEntry = (id: string, title: string, bounds: [number, number, number, number]): LibraryEntry => ({
+      id, title, bounds, source: "https://example.org", attribution: "OSM", license: "ODbL-1.0", bytes: 1000, sha256: "0".repeat(64),
+    });
+    const regions = deriveQuickRegions(
+      [stubEntry("bm-lv", "Leadville, Colorado", leadvilleBounds), stubEntry("bm-ut", "Moab & Canyonlands Rim, UT", moabBounds)],
+      [
+        { id: "default", name: "Default", bounds: leadvilleBounds, bytes: 100, placeCount: 10, manifestUrl: "/trip-pack/manifest.json", createdAt: "", signed: false },
+        { id: "moab-se-utah", name: "Moab Trip Pack", bounds: moabBounds, bytes: 200, placeCount: 1493, manifestUrl: "/packs/moab-se-utah/manifest.json", createdAt: "", signed: false },
+      ],
+    );
+    expect(regions.map(r => [r.label, r.packId])).toEqual([["Leadville", ""], ["Moab", "moab-se-utah"]]);
+
+    expect(formatDistance(14.6, "imperial")).toBe("9.07 mi");
+    expect(formatDistance(14.6, "metric")).toBe("14.6 km");
+    expect(formatBoxSummary({ widthKm: 10, heightKm: 10, areaKm2: 100 }, "imperial")).toContain("mi²");
+    expect(formatBoxSummary({ widthKm: 10, heightKm: 10, areaKm2: 100 }, "metric")).toContain("km²");
+
+    const parser = miniDOMParser();
+    const routeXML = buildRouteGPX({
+      costing: "overland_4x4",
+      profileNote: "4x4 unpaved",
+      geometry: { type: "LineString", coordinates: [[-106.2925, 39.2508], [-106.245, 39.268], [-106.185, 39.2815]] },
+      bounds: [-106.2925, 39.2508, -106.185, 39.2815],
+      distanceKm: 14.6,
+      durationSeconds: 2340,
+      maneuvers: null,
+      elevationProfile: [
+        { distanceKm: 0, elevationM: 3094 },
+        { distanceKm: 7.3, elevationM: 3600 },
+        { distanceKm: 14.6, elevationM: 4018 },
+      ],
+      withinMapBounds: true,
+      disclaimer: "Verify MVUM.",
+    }, "Mosquito Pass 4x4");
+    expect(routeXML).toContain("Mosquito Pass 4x4");
+    expect(routeXML).toContain("<ele>4018.0</ele>");
+    const reparsed = parseGPX(routeXML, parser);
+    expect(reparsed.data.features.map(f => f.geometry.type)).toEqual(["LineString", "Point", "Point"]);
   });
 });
 
