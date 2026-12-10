@@ -2,6 +2,7 @@ import { FileUp, MapPin, Scissors, Search, Trash, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Bounds, LngLat, Pack, Track, Waypoint } from "../lib/api";
 import { boundsMetrics, formatAreaKm2, formatBounds, formatBytes } from "../lib/geo";
+import { LiquidSheet } from "./liquid";
 import { Badge, CloseButton, CopyChip, cx, Message, SectionHeader, Segmented, Slider } from "./ui";
 
 export type SliceMode = "viewport" | "corridor" | "bbox";
@@ -53,7 +54,7 @@ export interface TrackProps {
   onDelete(track: Track): void;
 }
 
-// Floating Apple Maps frosted sheet with iOS Inset Grouped cards inside.
+// Floating Apple Maps Liquid Glass sheet on desktop; Vaul iOS draggable bottom sheet on mobile.
 export function TripsPanel({ onClose, slicer, waypoints, tracks }: {
   onClose(): void;
   slicer: SlicerProps;
@@ -61,10 +62,18 @@ export function TripsPanel({ onClose, slicer, waypoints, tracks }: {
   tracks: TrackProps;
 }) {
   return (
-    <aside
+    <LiquidSheet
       id="panel-trips"
-      aria-label="Trips and packs"
-      className="float-panel absolute bottom-4 left-4 top-16 z-30 flex w-[min(392px,calc(100vw-32px))] flex-col overflow-hidden rounded-[20px] max-sm:bottom-20 max-sm:left-3 max-sm:right-3 max-sm:top-14 max-sm:w-auto"
+      open={true}
+      onOpenChange={next => {
+        if (!next) onClose();
+      }}
+      title="Trips and packs"
+      description="Slice offline packs, pins, and GPX tracks"
+      snapPoints={[0.58, 0.9]}
+      defaultSnap={0.58}
+      desktopClassName="absolute bottom-4 left-4 top-16 z-30 flex w-[min(392px,calc(100vw-32px))] flex-col overflow-hidden rounded-[20px]"
+      mobileClassName="pb-6"
     >
       <header className="flex items-center justify-between border-b border-line px-4 py-3.5">
         <div>
@@ -79,7 +88,7 @@ export function TripsPanel({ onClose, slicer, waypoints, tracks }: {
         <Waypoints {...waypoints} />
         <Tracks {...tracks} />
       </div>
-    </aside>
+    </LiquidSheet>
   );
 }
 

@@ -20,6 +20,8 @@ client:
   The Noto Project Authors (prepared offline via @fontsource/noto-sans and
   opentype.js MIT). Full text: licenses/Noto-Sans-OFL-1.1.txt
 - React & React DOM (MIT) — Copyright (c) Meta Platforms, Inc. and affiliates.
+- Motion (`motion`, MIT) — Copyright (c) Matt Perry and Motion Division contributors.
+- Vaul (`vaul`, MIT) — Copyright (c) Emil Kowalski.
 - Lucide Icons (`lucide-react`, ISC) — Copyright (c) Lucide Contributors.
 - Tailwind CSS v4 (MIT) — Copyright (c) Tailwind Labs, Inc.
 

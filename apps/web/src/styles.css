@@ -1,63 +1,69 @@
 @import "tailwindcss" source(none);
 @source "./";
 
-/* Apple Maps + macOS Sonoma / iOS 18 Human Interface Guidelines tokens.
-   Light: frosted vibrancy glass over Apple Maps Topo relief, #F2F2F7 inset grouped canvas, #007AFF Blue & #34C759 Green.
-   Dark (Night Cabin): #000000 OLED grouped canvas, #1C1C1E elevated groups, rgba(28,28,30,0.78) dark vibrancy glass. */
+/* Apple iOS 26 Liquid Glass + macOS Sonoma / iOS 18 Human Interface Guidelines tokens.
+   Light: refractive Liquid Glass over Apple Maps Topo relief, #F2F2F7 inset grouped canvas, #007AFF Blue & #34C759 Green.
+   Dark (Night Cabin): #000000 OLED grouped canvas, #1C1C1E elevated groups, rgba(26,26,30,0.74) dark Liquid Glass. */
 :root,
 :root[data-theme="day"] {
   color-scheme: light;
   --bg: #f2f2f7;
-  --panel: rgb(255 255 255 / 0.78);
-  --panel-heavy: rgb(255 255 255 / 0.88);
+  --panel: rgb(255 255 255 / 0.74);
+  --panel-heavy: rgb(255 255 255 / 0.86);
   --panel-solid: #ffffff;
   --panel-2: rgb(120 120 128 / 0.12);
   --panel-3: rgb(118 118 128 / 0.18);
   --line: rgb(60 60 67 / 0.13);
   --line-strong: rgb(60 60 67 / 0.24);
   --fg: #1d1d1f;
-  --fg-2: rgb(60 60 67 / 0.72);
+  --fg-2: rgb(60 60 67 / 0.74);
   --fg-3: rgb(60 60 67 / 0.56);
   --accent: #007aff;
   --accent-fg: #ffffff;
-  --accent-soft: rgb(0 122 255 / 0.12);
+  --accent-soft: rgb(0 122 255 / 0.13);
   --ok: #34c759;
   --warn: #ff9500;
   --danger: #ff3b30;
   --danger-soft: rgb(255 59 48 / 0.12);
   --map-bg: #f5f5f2;
-  --shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.85), 0 0 0 0.5px rgb(0 0 0 / 0.08), 0 10px 30px rgb(0 0 0 / 0.12), 0 1px 3px rgb(0 0 0 / 0.06);
+  --liquid-rim: inset 0 1px 0.5px rgb(255 255 255 / 0.92), inset 0 -0.5px 0.5px rgb(255 255 255 / 0.42), inset 0 0 0 0.5px rgb(255 255 255 / 0.55);
+  --shadow: var(--liquid-rim), 0 0 0 0.5px rgb(0 0 0 / 0.08), 0 12px 32px rgb(0 0 0 / 0.13), 0 2px 6px rgb(0 0 0 / 0.06);
+  --liquid-sheen: rgb(255 255 255 / 0.34);
   --grouped-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.06), 0 1px 3px rgb(0 0 0 / 0.03);
-  --seg-active-bg: #ffffff;
-  --seg-active-shadow: 0 1px 3px rgb(0 0 0 / 0.12), 0 0 0 0.5px rgb(0 0 0 / 0.04);
+  --seg-active-bg: rgb(255 255 255 / 0.96);
+  --seg-active-shadow: inset 0 1px 0.5px rgb(255 255 255 / 0.95), 0 1px 4px rgb(0 0 0 / 0.12), 0 0 0 0.5px rgb(0 0 0 / 0.04);
+  --grabber-bg: rgb(60 60 67 / 0.28);
   --apple-ease: cubic-bezier(0.25, 1, 0.5, 1);
 }
 
 :root[data-theme="night"] {
   color-scheme: dark;
   --bg: #000000;
-  --panel: rgb(28 28 30 / 0.78);
-  --panel-heavy: rgb(28 28 30 / 0.88);
+  --panel: rgb(26 26 30 / 0.74);
+  --panel-heavy: rgb(28 28 32 / 0.86);
   --panel-solid: #1c1c1e;
-  --panel-2: #2c2c2e;
-  --panel-3: #3a3a3c;
+  --panel-2: rgb(118 118 128 / 0.24);
+  --panel-3: rgb(118 118 128 / 0.34);
   --line: rgb(84 84 88 / 0.45);
   --line-strong: rgb(84 84 88 / 0.68);
   --fg: #f5f5f7;
-  --fg-2: rgb(235 235 245 / 0.72);
-  --fg-3: rgb(235 235 245 / 0.52);
+  --fg-2: rgb(235 235 245 / 0.74);
+  --fg-3: rgb(235 235 245 / 0.54);
   --accent: #0a84ff;
   --accent-fg: #ffffff;
-  --accent-soft: rgb(10 132 255 / 0.2);
+  --accent-soft: rgb(10 132 255 / 0.22);
   --ok: #30d158;
   --warn: #ff9f0a;
   --danger: #ff453a;
   --danger-soft: rgb(255 69 58 / 0.2);
   --map-bg: #08090c;
-  --shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.12), 0 0 0 0.5px rgb(255 255 255 / 0.1), 0 12px 36px rgb(0 0 0 / 0.48), 0 2px 6px rgb(0 0 0 / 0.28);
+  --liquid-rim: inset 0 1px 0.5px rgb(255 255 255 / 0.22), inset 0 -0.5px 0.5px rgb(255 255 255 / 0.07), inset 0 0 0 0.5px rgb(255 255 255 / 0.12);
+  --shadow: var(--liquid-rim), 0 0 0 0.5px rgb(0 0 0 / 0.45), 0 14px 40px rgb(0 0 0 / 0.52), 0 2px 8px rgb(0 0 0 / 0.3);
+  --liquid-sheen: rgb(255 255 255 / 0.11);
   --grouped-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.1);
-  --seg-active-bg: #3a3a3c;
-  --seg-active-shadow: 0 1px 4px rgb(0 0 0 / 0.36), inset 0 0.5px 0 rgb(255 255 255 / 0.12);
+  --seg-active-bg: rgb(72 72 78 / 0.92);
+  --seg-active-shadow: inset 0 1px 0.5px rgb(255 255 255 / 0.18), 0 2px 5px rgb(0 0 0 / 0.38);
+  --grabber-bg: rgb(235 235 245 / 0.32);
 }
 
 @theme inline {
@@ -114,33 +120,80 @@
 }
 
 @layer components {
+  /* Liquid Glass surfaces: SVG <feDisplacementMap> edge refraction + saturate(200%) blur(26px) + specular caustic rim */
   .float-panel {
+    position: relative;
     background: var(--panel);
     border: none;
-    border-radius: 16px;
+    border-radius: 18px;
     box-shadow: var(--shadow);
-    backdrop-filter: saturate(180%) blur(24px);
-    -webkit-backdrop-filter: saturate(180%) blur(24px);
+    -webkit-backdrop-filter: saturate(200%) blur(26px);
+    backdrop-filter: url(#talus-liquid-refract-panel) saturate(200%) blur(26px);
     transition: opacity 200ms var(--apple-ease), transform 200ms var(--apple-ease), background-color 200ms var(--apple-ease);
   }
   .glass-capsule {
+    position: relative;
     background: var(--panel);
     border: none;
     border-radius: 9999px;
     box-shadow: var(--shadow);
-    backdrop-filter: saturate(180%) blur(24px);
-    -webkit-backdrop-filter: saturate(180%) blur(24px);
+    -webkit-backdrop-filter: saturate(200%) blur(26px);
+    backdrop-filter: url(#talus-liquid-refract-capsule) saturate(200%) blur(26px);
     transition: background-color 200ms var(--apple-ease), transform 200ms var(--apple-ease), box-shadow 200ms var(--apple-ease);
   }
   .glass-stack {
+    position: relative;
     width: 40px;
     background: var(--panel);
     border: none;
-    border-radius: 14px;
+    border-radius: 15px;
     box-shadow: var(--shadow);
-    backdrop-filter: saturate(180%) blur(24px);
-    -webkit-backdrop-filter: saturate(180%) blur(24px);
+    -webkit-backdrop-filter: saturate(200%) blur(26px);
+    backdrop-filter: url(#talus-liquid-refract-panel) saturate(200%) blur(26px);
     overflow: hidden;
+  }
+  .liquid-solid-capsule {
+    position: relative;
+    background: var(--panel-solid);
+    border-radius: 9999px;
+    box-shadow: var(--liquid-rim), 0 1px 3px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.08), 0 0 0 0.5px rgb(0 0 0 / 0.08);
+  }
+  /* Pointer-reactive radial specular sheen across LiquidSurface containers */
+  .liquid-surface {
+    background-image: radial-gradient(
+      220px circle at var(--mx, 50%) var(--my, 12%),
+      var(--liquid-sheen),
+      transparent 68%
+    );
+  }
+  /* Vaul iOS 26 draggable Liquid Glass bottom sheet */
+  .liquid-vaul-sheet {
+    background: var(--panel-heavy);
+    background-image: radial-gradient(280px circle at 50% 0%, var(--liquid-sheen), transparent 72%);
+    box-shadow: var(--shadow);
+    -webkit-backdrop-filter: saturate(200%) blur(28px);
+    backdrop-filter: url(#talus-liquid-refract-sheet) saturate(200%) blur(28px);
+  }
+  .liquid-sheet-grabber {
+    width: 38px;
+    height: 5px;
+    border-radius: 9999px;
+    background: var(--grabber-bg);
+    box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.45);
+  }
+  /* Spring-morphing LiquidTabBar droplet indicator */
+  .liquid-tab-pill {
+    background: var(--seg-active-bg);
+    box-shadow: var(--seg-active-shadow);
+    transform-origin: center center;
+    will-change: transform, width;
+  }
+  /* LiquidSwitch pearl droplet thumb */
+  .liquid-switch-thumb {
+    background: linear-gradient(180deg, #ffffff 0%, #f4f5f8 100%);
+    box-shadow: inset 0 1px 0.5px #ffffff, 0 2px 6px rgb(0 0 0 / 0.24), 0 0.5px 1.5px rgb(0 0 0 / 0.14);
+    transform-origin: center center;
+    will-change: transform, width;
   }
   .glass-stack-btn {
     display: flex;
@@ -218,11 +271,12 @@
     transition: background-color 180ms var(--apple-ease), color 180ms var(--apple-ease), transform 140ms var(--apple-ease);
   }
   .btn:hover:not(:disabled) { background: var(--panel-3); }
-  .btn:active:not(:disabled) { transform: scale(0.98); }
+  .btn:active:not(:disabled) { transform: scale(0.97); }
   .btn-primary {
     background: var(--accent);
     color: var(--accent-fg);
     font-weight: 600;
+    box-shadow: inset 0 1px 0.5px rgb(255 255 255 / 0.35);
   }
   .btn-primary:hover:not(:disabled) {
     background: var(--accent);
@@ -243,40 +297,48 @@
   }
   .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: -0.015em; }
 
+  /* LiquidSlider continuous track + refractive liquid-capsule droplet thumb */
   .slider {
     -webkit-appearance: none;
     appearance: none;
     width: 100%;
-    height: 20px;
+    height: 22px;
     background: transparent;
     cursor: pointer;
   }
   .slider::-webkit-slider-runnable-track {
-    height: 4px;
+    height: 4.5px;
     border-radius: 9999px;
     background: linear-gradient(to right, var(--accent) var(--fill, 50%), var(--panel-3) var(--fill, 50%));
   }
-  .slider::-moz-range-track { height: 4px; border-radius: 9999px; background: var(--panel-3); }
-  .slider::-moz-range-progress { height: 4px; border-radius: 9999px; background: var(--accent); }
+  .slider::-moz-range-track { height: 4.5px; border-radius: 9999px; background: var(--panel-3); }
+  .slider::-moz-range-progress { height: 4.5px; border-radius: 9999px; background: var(--accent); }
   .slider::-webkit-slider-thumb {
     -webkit-appearance: none;
-    width: 18px;
-    height: 18px;
-    margin-top: -7px;
-    border-radius: 50%;
-    background: #ffffff;
-    border: 0.5px solid rgb(0 0 0 / 0.08);
-    box-shadow: 0 2px 6px rgb(0 0 0 / 0.2), 0 0.5px 1px rgb(0 0 0 / 0.12);
-    transition: transform 140ms var(--apple-ease);
+    width: 22px;
+    height: 15px;
+    margin-top: -5.25px;
+    border-radius: 9999px;
+    background: linear-gradient(180deg, #ffffff 0%, #f3f5f8 100%);
+    border: 0.5px solid rgb(255 255 255 / 0.9);
+    box-shadow: inset 0 1px 0.5px #ffffff, 0 2px 6px rgb(0 0 0 / 0.22), 0 0 0 0.5px rgb(0 0 0 / 0.08);
+    transition: transform 160ms var(--apple-ease), background-color 160ms var(--apple-ease), box-shadow 160ms var(--apple-ease);
   }
-  .slider::-webkit-slider-thumb:hover { transform: scale(1.06); }
+  .slider:hover::-webkit-slider-thumb {
+    transform: scale(1.06);
+  }
+  .slider.is-dragging::-webkit-slider-thumb {
+    transform: scale(1.22, 1.15);
+    background: rgb(255 255 255 / 0.82);
+    box-shadow: inset 0 1px 1px #ffffff, 0 4px 12px rgb(0 122 255 / 0.28), 0 0 0 1px rgb(255 255 255 / 0.95);
+  }
   .slider::-moz-range-thumb {
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
+    width: 22px;
+    height: 15px;
+    border-radius: 9999px;
     background: #ffffff;
     border: 0.5px solid rgb(0 0 0 / 0.08);
-    box-shadow: 0 2px 6px rgb(0 0 0 / 0.2);
+    box-shadow: inset 0 1px 0.5px #ffffff, 0 2px 6px rgb(0 0 0 / 0.22);
   }
 }
 
@@ -288,7 +350,7 @@
   height: 100%;
 }
 
-/* MapLibre + / - / Compass integrated natively into the Right-Edge Apple Maps Vertical Glass Control Stack. */
+/* MapLibre + / - / Compass integrated natively into the Right-Edge Liquid Glass Control Stack. */
 .maplibregl-ctrl-bottom-right {
   top: 256px;
   right: 16px;
@@ -300,10 +362,11 @@
 .maplibregl-ctrl.maplibregl-ctrl-group {
   width: 40px;
   background: var(--panel);
-  backdrop-filter: saturate(180%) blur(24px);
-  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  background-image: radial-gradient(120px circle at 50% 0%, var(--liquid-sheen), transparent 75%);
+  -webkit-backdrop-filter: saturate(200%) blur(26px);
+  backdrop-filter: url(#talus-liquid-refract-panel) saturate(200%) blur(26px);
   border: none;
-  border-radius: 14px;
+  border-radius: 15px;
   box-shadow: var(--shadow);
   overflow: hidden;
 }
@@ -327,7 +390,7 @@
   opacity: 0.88;
 }
 
-/* Minimal Apple Maps bottom-left scale bar aligned directly under the glass telemetry capsule. */
+/* Minimal Apple Maps bottom-left scale bar aligned directly under the Liquid Glass telemetry capsule. */
 .maplibregl-ctrl-bottom-left {
   bottom: 10px;
   left: 16px;

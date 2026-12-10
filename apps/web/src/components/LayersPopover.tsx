@@ -5,6 +5,7 @@ import { AGENCY_COLORS, MVUM_COLORS, overlaySwatch, type Theme } from "../lib/ca
 import { formatBounds, formatBytes, intersectsBounds, roleLabel, type QuickRegion } from "../lib/geo";
 import type { LayerControl } from "../map/engine";
 import { RegionQuickJump } from "./Cockpit";
+import { LiquidSheet, LiquidSurface } from "./liquid";
 import { CloseButton, cx, InfoToggle, Segmented, Slider, Switch } from "./ui";
 
 export const LEGEND_AGENCIES = [
@@ -93,7 +94,7 @@ export function LayersPopover({
   return (
     <div className="relative flex flex-col items-end gap-2.5">
       {/* Capsule 1: Map Layers + Region Jump */}
-      <div className="glass-stack">
+      <LiquidSurface variant="stack">
         <button
           id="layers-toggle"
           type="button"
@@ -118,10 +119,10 @@ export function LayersPopover({
         >
           <Compass size={17} strokeWidth={1.9} />
         </button>
-      </div>
+      </LiquidSurface>
 
       {/* Capsule 2: Locate / Follow GPS + Light / Dark */}
-      <div className="glass-stack">
+      <LiquidSurface variant="stack">
         <button
           id="locate"
           type="button"
@@ -168,7 +169,7 @@ export function LayersPopover({
         >
           {theme === "day" ? <Moon size={16.5} strokeWidth={1.9} /> : <Sun size={17} strokeWidth={1.9} />}
         </button>
-      </div>
+      </LiquidSurface>
 
       {/* Accessible radio mirror so programmatic #theme-toggle [data-value="day"|"night"] selectors stay 100% compatible */}
       <div id="theme-toggle" role="radiogroup" aria-label="Display theme" className="sr-only">
@@ -200,11 +201,18 @@ export function LayersPopover({
         )}
       </div>
 
-      {/* Apple Maps Frosted Layers Sheet with Apple Green (#34C759) Switches */}
-      <div
+      {/* Apple Maps Liquid Glass Layers Sheet (floating refractive popover on desktop, Vaul swipeable iOS sheet on mobile) */}
+      <LiquidSheet
         id="layers-panel"
-        hidden={!open}
-        className="float-panel absolute right-[50px] top-0 z-30 flex max-h-[calc(100vh-116px)] w-[min(344px,calc(100vw-76px))] flex-col overflow-hidden"
+        open={open}
+        onOpenChange={onOpenChange}
+        title="Map Layers"
+        description="Toggle offline basemaps, terrain hillshade, orthoimagery, BLM public lands, and USFS MVUM roads"
+        keepMountedOnDesktop
+        snapPoints={[0.62, 0.9]}
+        defaultSnap={0.62}
+        desktopClassName="absolute right-[50px] top-0 z-30 flex max-h-[calc(100vh-116px)] w-[min(348px,calc(100vw-76px))] flex-col overflow-hidden"
+        mobileClassName="pb-6"
       >
         <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
           <span className="text-[15px] font-semibold tracking-[-0.015em] text-fg">Map Layers</span>
@@ -308,7 +316,7 @@ export function LayersPopover({
             </div>
           )}
         </div>
-      </div>
+      </LiquidSheet>
     </div>
   );
 }

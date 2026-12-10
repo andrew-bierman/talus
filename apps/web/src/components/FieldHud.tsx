@@ -3,6 +3,7 @@ import { useRef } from "react";
 import type { LngLat } from "../lib/api";
 import { formatLngLat, type Units } from "../lib/geo";
 import { Legend } from "./LayersPopover";
+import { LiquidSurface } from "./liquid";
 import { CloseButton, cx, Message, Segmented } from "./ui";
 
 export interface RecorderView {
@@ -101,8 +102,8 @@ export function FieldHud({
         </div>
       )}
 
-      {/* Minimal Bottom-Left Glass Telemetry Capsule */}
-      <div className="glass-capsule pointer-events-auto flex h-8 max-w-[calc(100vw-28px)] items-center gap-1.5 px-2.5">
+      {/* Minimal Bottom-Left Liquid Glass Telemetry Capsule */}
+      <LiquidSurface variant="capsule" className="pointer-events-auto flex h-8 max-w-[calc(100vw-28px)] items-center gap-1.5 px-2.5">
         <div id="hud-coords" className="num truncate px-1 text-[11.5px] font-medium text-fg-2 max-sm:hidden" aria-live="off">
           {coords ? formatLngLat(coords) : "—"}
           {zoom !== null && <span className="ml-1.5 text-fg-3">z{zoom.toFixed(1)}</span>}
@@ -161,7 +162,7 @@ export function FieldHud({
             </button>
           </>
         )}
-      </div>
+      </LiquidSurface>
     </div>
   );
 }

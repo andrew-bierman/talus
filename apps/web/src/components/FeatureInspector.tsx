@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { LngLat } from "../lib/api";
 import { formatLngLat, type Units } from "../lib/geo";
 import type { FeatureInspection } from "../lib/inspector";
+import { LiquidSheet } from "./liquid";
 import { CloseButton, cx } from "./ui";
 
 const KIND_LABEL: Record<FeatureInspection["kind"], string> = {
@@ -47,11 +48,17 @@ export function FeatureInspector({ inspection, units, onClose, onRouteTo, onSave
     : inspection.title;
 
   return (
-    <aside
+    <LiquidSheet
       id="feature-card"
-      data-feature-kind={inspection.kind}
-      aria-label="Map feature inspector"
-      className="float-panel absolute bottom-8 right-16 z-20 flex w-[min(336px,calc(100%-32px))] flex-col gap-3 p-4 text-[12.5px] max-sm:bottom-24 max-sm:left-3.5 max-sm:right-16 max-sm:w-auto"
+      open={true}
+      onOpenChange={next => {
+        if (!next) onClose();
+      }}
+      title="Map feature inspector"
+      description={displayTitle}
+      dataAttributes={{ "data-feature-kind": inspection.kind }}
+      desktopClassName="absolute bottom-8 right-16 z-20 flex w-[min(340px,calc(100%-32px))] flex-col gap-3 p-4 text-[12.5px]"
+      mobileClassName="gap-3 px-4 pb-6 pt-1 text-[13px]"
     >
       <div className="flex items-start justify-between gap-2.5">
         <div className="min-w-0 flex-1">
@@ -131,6 +138,6 @@ export function FeatureInspector({ inspection, units, onClose, onRouteTo, onSave
           </button>
         )}
       </div>
-    </aside>
+    </LiquidSheet>
   );
 }
