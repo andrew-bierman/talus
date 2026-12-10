@@ -359,6 +359,252 @@ class PackStoreTest {
         assertTrue(hits.all { manifest.bounds.contains(it.longitude, it.latitude) })
     }
 
+    @Test
+    fun multiPackManagerInstallsListsSwitchesPersistsAndDeletesCleanly() = runBlocking {
+        val searchBytes = createSearchDatabase(temporary.newFile("multipack.sqlite"))
+        val leadvilleMap = "pmtiles-leadville-pack".encodeToByteArray()
+        val sanJuansMap = "pmtiles-san-juans-alpine-loop-pack".encodeToByteArray()
+        val moabMap = "pmtiles-moab-slickrock-pack".encodeToByteArray()
+
+        val leadvilleManifest = manifestJson("Leadville, Colorado", leadvilleMap, searchBytes).encodeToByteArray()
+        val sanJuansManifest = manifestJson("San Juan Mountains, CO", sanJuansMap, searchBytes).encodeToByteArray()
+        val moabManifest = manifestJson("Moab, Utah", moabMap, searchBytes).encodeToByteArray()
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        fun mountPack(prefix: String, manifest: ByteArray, map: ByteArray) {
+            server.createContext("$prefix/manifest.json") { ex ->
+                ex.sendResponseHeaders(200, manifest.size.toLong())
+                ex.responseBody.use { it.write(manifest) }
+            }
+            server.createContext("$prefix/map.pmtiles") { ex ->
+                ex.responseHeaders.add("ETag", "\"${digest(map)}\"")
+                ex.sendResponseHeaders(200, map.size.toLong())
+                ex.responseBody.use { it.write(map) }
+            }
+            server.createContext("$prefix/search.sqlite") { ex ->
+                ex.responseHeaders.add("ETag", "\"${digest(searchBytes)}\"")
+                ex.sendResponseHeaders(200, searchBytes.size.toLong())
+                ex.responseBody.use { it.write(searchBytes) }
+            }
+        }
+        mountPack("/packs/leadville", leadvilleManifest, leadvilleMap)
+        mountPack("/packs/san-juans", sanJuansManifest, sanJuansMap)
+        mountPack("/packs/moab", moabManifest, moabMap)
+        server.createContext("/health") { ex ->
+            val body = """{"status":"ready"}""".encodeToByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/api/packs") { ex ->
+            val body = """
+                {
+                  "packs": [
+                    {"id":"leadville","name":"Leadville, Colorado","bounds":[-106.55,39.13,-106.14,39.40],"bytes":${leadvilleMap.size + searchBytes.size},"placeCount":4,"manifestUrl":"/packs/leadville/manifest.json","signed":true},
+                    {"id":"san-juans","name":"San Juan Mountains, CO","bounds":[-107.90,37.75,-107.35,38.10],"bytes":${sanJuansMap.size + searchBytes.size},"placeCount":4,"manifestUrl":"/packs/san-juans/manifest.json","signed":false},
+                    {"id":"moab","name":"Moab, Utah","bounds":[-109.75,38.45,-109.35,38.75],"bytes":${moabMap.size + searchBytes.size},"placeCount":4,"manifestUrl":"/packs/moab/manifest.json","signed":false}
+                  ]
+                }
+            """.trimIndent().encodeToByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            val root = temporary.newFolder("multi-packs")
+            val store = PackStore(root)
+
+            val preview = store.inspect("http://127.0.0.1:$port/packs/leadville/manifest.json")
+            assertEquals(3, preview.availableRigPacks.size)
+            assertEquals("San Juan Mountains, CO", preview.availableRigPacks[1].name)
+
+            val pLeadville = store.fetch("http://127.0.0.1:$port/packs/leadville/manifest.json") {}
+            val pSanJuans = store.fetch("http://127.0.0.1:$port/packs/san-juans/manifest.json") {}
+            val pMoab = store.fetch("http://127.0.0.1:$port/packs/moab/manifest.json") {}
+
+            val installed = store.listInstalled()
+            assertEquals(3, installed.size)
+            assertEquals(pMoab.id, installed.first().id)
+            assertTrue(installed.first().isActive)
+            assertTrue(installed.all { it.verified && it.diskBytes > searchBytes.size })
+
+            // Switch active pack back to Leadville and confirm cold-start PackStore retains selection
+            val switched = store.activate(pLeadville.id)
+            assertEquals("Leadville, Colorado", switched.manifest.title)
+            assertTrue(switched.isActive)
+            assertEquals("Leadville, Colorado", PackStore(root).installed()?.manifest?.title)
+
+            // Reject unsafe pack IDs
+            assertThrows(IllegalArgumentException::class.java) { store.activate("../escape") }
+            assertThrows(IllegalArgumentException::class.java) { store.delete("../escape") }
+            assertThrows(IllegalArgumentException::class.java) { store.activate("active") }
+
+            // Tampering with an inactive pack blocks activation via SHA-256 check
+            val moabMapFile = File(pMoab.directory, MAP_FILE)
+            val validMoabBytes = moabMapFile.readBytes()
+            moabMapFile.writeBytes("TAMPERED-MOAB-PACK-BYTES!!".encodeToByteArray())
+            assertThrows(IllegalArgumentException::class.java) { store.activate(pMoab.id) }
+            moabMapFile.writeBytes(validMoabBytes)
+
+            // Deleting active pack promotes next verified pack automatically
+            val fallbackAfterDelete = store.delete(pLeadville.id)
+            assertNotNull(fallbackAfterDelete)
+            assertFalse(pLeadville.directory.exists())
+            assertEquals(2, store.listInstalled().size)
+            assertTrue(fallbackAfterDelete!!.id in setOf(pSanJuans.id, pMoab.id))
+            assertEquals(fallbackAfterDelete.id, PackStore(root).installed()?.id)
+
+            // Deleting remaining packs clears active pointer cleanly
+            store.delete(pSanJuans.id)
+            val afterLast = store.delete(pMoab.id)
+            assertNull(afterLast)
+            assertNull(store.installed())
+            assertTrue(store.listInstalled().isEmpty())
+            assertFalse(File(root, "active").exists())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun trackRecorderSerializesValidGpx11ComputesHaversineAndReloadsOffline() {
+        val tracksDir = temporary.newFolder("gpx-tracks")
+        val recorder = TrackRecorder(tracksDir)
+        assertFalse(recorder.isRecording)
+
+        recorder.start("Leadville & Mosquito Pass")
+        assertTrue(recorder.isRecording)
+
+        val fixes = listOf(
+            GpsFix(39.2508, -106.2925, elevationMeters = 3094.0, timeEpochMs = 1_764_500_000_000L),
+            GpsFix(39.2508, -106.2925, elevationMeters = 3094.0, timeEpochMs = 1_764_500_002_000L), // duplicate coord ignored
+            GpsFix(39.2540, -106.2990, elevationMeters = 3105.5, timeEpochMs = 1_764_500_030_000L),
+            GpsFix(39.2575, -106.3065, elevationMeters = 3118.0, timeEpochMs = 1_764_500_060_000L),
+            GpsFix(39.2610, -106.3140, elevationMeters = 3132.2, timeEpochMs = 1_764_500_090_000L),
+        )
+        for (fix in fixes) {
+            recorder.recordFix(fix)
+        }
+
+        assertEquals(4, recorder.currentPoints.size)
+        val distance = recorder.currentDistanceMeters
+        // 39.2508,-106.2925 -> 39.2610,-106.3140 is ~2.18 km
+        assertTrue("Expected ~2.18 km trail distance, got $distance m", distance in 2_100.0..2_260.0)
+        assertTrue(formatDistance(distance).contains("km"))
+        assertTrue(formatDistance(distance).contains("mi"))
+
+        val saved = recorder.stopAndSave(now = java.time.Instant.parse("2026-12-09T21:00:00Z"))
+        assertFalse(recorder.isRecording)
+        assertTrue(saved.file.isFile)
+        assertEquals(4, saved.pointCount)
+
+        val xml = saved.file.readText()
+        assertTrue(xml.startsWith("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"))
+        assertTrue(xml.contains("xmlns=\"http://www.topografix.com/GPX/1/1\""))
+        assertTrue(xml.contains("version=\"1.1\""))
+        assertTrue(xml.contains("<name>Leadville &amp; Mosquito Pass</name>"))
+        assertTrue(xml.contains("<ele>3094.0</ele>"))
+        assertTrue(xml.contains("<trkpt lat=\"39.261000\" lon=\"-106.314000\">"))
+
+        // Cold-restart reload from disk
+        val reloaded = TrackRecorder(tracksDir).listSavedTracks()
+        assertEquals(1, reloaded.size)
+        val restored = reloaded.single()
+        assertEquals("Leadville & Mosquito Pass", restored.name)
+        assertEquals(4, restored.pointCount)
+        assertEquals(39.2508, restored.points.first().latitude, 1e-6)
+        assertEquals(-106.3140, restored.points.last().longitude, 1e-6)
+        assertEquals(3132.2, restored.points.last().elevationMeters ?: 0.0, 0.1)
+        assertEquals(distance, restored.distanceMeters, 0.5)
+
+        // XXE / DOCTYPE and invalid GPX rejection
+        assertThrows(IllegalArgumentException::class.java) {
+            parseGpx11Xml("<?xml version=\"1.0\"?><!DOCTYPE gpx [<!ENTITY xxe \"boom\">]><gpx version=\"1.1\"/>")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            parseGpx11Xml("<gpx xmlns=\"http://www.topografix.com/GPX/1/1\" version=\"1.1\"><trk><trkseg/></trk></gpx>")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            recorder.deleteTrack("../escape")
+        }
+
+        assertTrue(recorder.deleteTrack(restored.id))
+        assertTrue(TrackRecorder(tracksDir).listSavedTracks().isEmpty())
+    }
+
+    @Test
+    fun localOverlayDiscoveryAndNightCabinMapStyleWireSourcesAndVisibility() {
+        val packDir = temporary.newFolder("overlay-pack")
+        val sharedOverlays = temporary.newFolder("shared-overlays")
+        val basemap = File(packDir, MAP_FILE).apply { writeBytes(syntheticPmtilesHeader(tileType = 1)) }
+
+        // Create raster PMTiles v3 header for hillshade (tileType = 2 = PNG) + GeoJSON overlays
+        File(packDir, "hillshade.pmtiles").writeBytes(syntheticPmtilesHeader(tileType = 2))
+        File(packDir, "mvum.geojson").writeText("""{"type":"FeatureCollection","features":[]}""")
+        File(sharedOverlays, "blm.geojson").writeText("""{"type":"FeatureCollection","features":[]}""")
+        File(sharedOverlays, "contours.geojson").writeText("""{"type":"FeatureCollection","features":[]}""")
+
+        val overlays = discoverLocalOverlays(packDir, sharedOverlays)
+        assertEquals(
+            setOf(OverlayRole.HILLSHADE, OverlayRole.PUBLIC_LANDS, OverlayRole.MVUM_ROADS, OverlayRole.CONTOURS),
+            overlays.map { it.role }.toSet(),
+        )
+        assertTrue(overlays.first { it.role == OverlayRole.HILLSHADE }.isRasterPmtiles)
+        assertTrue(overlays.first { it.role == OverlayRole.MVUM_ROADS }.isGeoJson)
+
+        val fix = GpsFix(39.2508, -106.2925, elevationMeters = 3094.0)
+        val trail = listOf(
+            TrackPoint(39.2508, -106.2925, 3094.0),
+            TrackPoint(39.2540, -106.2990, 3105.0),
+        )
+        val nightSettings = MapLayerSettings(
+            theme = MapTheme.NIGHT_CABIN,
+            showBasemap = false,
+            showGpsAndTracks = true,
+            enabledOverlays = setOf(OverlayRole.HILLSHADE, OverlayRole.MVUM_ROADS),
+        )
+        val styleDoc = JSONObject(
+            mapStyle(
+                file = basemap,
+                settings = nightSettings,
+                overlays = overlays,
+                selectedPlace = Place("Leadville", "town", -106.2925, 39.2508),
+                gpsFix = fix,
+                activeTrackPoints = trail,
+                savedTrackPoints = trail,
+            ),
+        )
+        assertEquals(8, styleDoc.getInt("version"))
+        val sources = styleDoc.getJSONObject("sources")
+        assertTrue(sources.has("overlay-hillshade"))
+        assertTrue(sources.has("overlay-public-lands"))
+        assertTrue(sources.has("overlay-mvum"))
+        assertTrue(sources.has(GPS_LOCATION_SOURCE))
+        assertTrue(sources.has(ACTIVE_TRACK_SOURCE))
+        assertTrue(sources.has(SAVED_TRACK_SOURCE))
+
+        val layers = styleDoc.getJSONArray("layers")
+        val layerById = (0 until layers.length())
+            .map { layers.getJSONObject(it) }
+            .associateBy { it.getString("id") }
+
+        assertEquals("#111916", layerById.getValue("ground").getJSONObject("paint").getString("background-color"))
+        assertEquals("none", layerById.getValue("roads-line").getJSONObject("layout").getString("visibility"))
+        assertEquals("visible", layerById.getValue("overlay-hillshade-raster").getJSONObject("layout").getString("visibility"))
+        assertEquals("none", layerById.getValue("overlay-public-lands-fill").getJSONObject("layout").getString("visibility"))
+        assertEquals("visible", layerById.getValue("overlay-mvum-line").getJSONObject("layout").getString("visibility"))
+        assertEquals("visible", layerById.getValue("gps-blue-dot").getJSONObject("layout").getString("visibility"))
+        assertEquals("visible", layerById.getValue("saved-track-line").getJSONObject("layout").getString("visibility"))
+    }
+
+    private fun syntheticPmtilesHeader(tileType: Int): ByteArray {
+        val header = ByteArray(127)
+        "PMTiles".encodeToByteArray().copyInto(header, 0)
+        header[7] = 3 // PMTiles v3
+        header[99] = tileType.toByte()
+        return header
+    }
+
     private fun createSearchDatabase(target: File): ByteArray {
         if (target.exists()) target.delete()
         BundledSQLiteDriver().open(target.absolutePath).use { conn ->
