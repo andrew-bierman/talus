@@ -1,4 +1,4 @@
-import { ChevronRight, FileText, FileUp, QrCode, Trash, Wifi } from "lucide-react";
+import { ChevronRight, Download, FileText, QrCode, Trash, Wifi } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, documentURL, isAdvisoryExpired, type Advisory, type Capabilities, type Capability, type Discovery, type UserDocument } from "../lib/api";
 import { formatBytes } from "../lib/geo";
@@ -198,7 +198,7 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
                     id="advisory-title-input"
                     name="title"
                     className="field-input"
-                    placeholder="Advisory title, e.g. Mosquito Pass snowdrift closure"
+                    placeholder="Advisory title, e.g. High-pass snowdrift closure"
                     maxLength={200}
                     autoComplete="off"
                     aria-label="Advisory title"
@@ -208,7 +208,7 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
                       id="advisory-source-input"
                       name="source"
                       className="field-input"
-                      placeholder="Source, e.g. USFS Leadville Ranger District"
+                      placeholder="Source, e.g. Local ranger district or avalanche center"
                       maxLength={300}
                       autoComplete="off"
                       aria-label="Advisory source"
@@ -326,7 +326,7 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
                 >
                   <div className="flex flex-wrap items-center gap-2.5">
                     <label className="btn btn-sm cursor-pointer">
-                      <FileUp size={13.5} /> Choose File
+                      <Download size={13.5} className="rotate-180" /> Choose File
                       <input
                         id="document-file-input"
                         ref={docFileInputRef}

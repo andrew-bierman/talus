@@ -1,4 +1,4 @@
-import { FileUp, MapPin, Scissors, Search, Trash, X } from "lucide-react";
+import { Download, MapPin, Scissors, Search, Trash, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Bounds, LngLat, Pack, Track, Waypoint } from "../lib/api";
 import { boundsMetrics, formatAreaKm2, formatBounds, formatBytes } from "../lib/geo";
@@ -456,7 +456,7 @@ function Tracks(props: TrackProps) {
         className={open ? "mb-2" : "mb-0"}
         action={(
           <label className="btn btn-sm btn-ghost cursor-pointer px-2.5 text-[12px]">
-            <FileUp size={13} /> Import GPX
+            <Download size={13} className="rotate-180" /> Import GPX
             <input
               id="gpx-file"
               ref={fileRef}

@@ -1,78 +1,89 @@
 import { clsx, type ClassValue } from "clsx";
-import { createTailwindMerge } from "tailwind-merge";
 
-// Lean Tailwind CSS v4 class-group merger keeping the single-file embedded
-// ui/app.js bundle well within the 512 KiB repo-hygiene ceiling while resolving
-// Tailwind utility conflicts across shadcn / Liquid Glass components.
-const twMerge = createTailwindMerge(() => ({
-  cacheSize: 256,
-  prefix: "",
-  separator: ":",
-  experimentalParseClassName: ({ className, parseClassName }) => parseClassName(className),
-  theme: {},
-  classGroups: {
-    display: ["block", "inline-block", "inline", "flex", "inline-flex", "grid", "inline-grid", "contents", "hidden", "sr-only", "not-sr-only"],
-    position: ["static", "fixed", "absolute", "relative", "sticky"],
-    inset: [{ inset: [() => true], "inset-x": [() => true], "inset-y": [() => true] }],
-    top: [{ top: [() => true] }],
-    right: [{ right: [() => true] }],
-    bottom: [{ bottom: [() => true] }],
-    left: [{ left: [() => true] }],
-    z: [{ z: [() => true] }],
-    flexDir: ["flex-row", "flex-row-reverse", "flex-col", "flex-col-reverse"],
-    flexWrap: ["flex-wrap", "flex-wrap-reverse", "flex-nowrap"],
-    items: [{ items: ["start", "end", "center", "baseline", "stretch"] }],
-    justify: [{ justify: ["normal", "start", "end", "center", "between", "around", "evenly", "stretch"] }],
-    gap: [{ gap: [() => true] }],
-    gapX: [{ "gap-x": [() => true] }],
-    gapY: [{ "gap-y": [() => true] }],
-    p: [{ p: [() => true] }],
-    px: [{ px: [() => true] }],
-    py: [{ py: [() => true] }],
-    pt: [{ pt: [() => true] }],
-    pr: [{ pr: [() => true] }],
-    pb: [{ pb: [() => true] }],
-    pl: [{ pl: [() => true] }],
-    m: [{ m: [() => true] }],
-    mx: [{ mx: [() => true] }],
-    my: [{ my: [() => true] }],
-    mt: [{ mt: [() => true] }],
-    mr: [{ mr: [() => true] }],
-    mb: [{ mb: [() => true] }],
-    ml: [{ ml: [() => true] }],
-    w: [{ w: [() => true] }],
-    minW: [{ "min-w": [() => true] }],
-    maxW: [{ "max-w": [() => true] }],
-    h: [{ h: [() => true] }],
-    minH: [{ "min-h": [() => true] }],
-    maxH: [{ "max-h": [() => true] }],
-    rounded: [{ rounded: [() => true] }],
-    borderW: ["border", "border-0", "border-2", "border-4", "border-8"],
-    borderColor: [{ border: [(v: string) => !/^(0|2|4|8|t|r|b|l|x|y|solid|dashed|dotted|none|collapse|separate)$/.test(v)] }],
-    bg: [{ bg: [() => true] }],
-    fontSize: [{ text: [(v: string) => /^(\[.*(px|rem|em)\]|xs|sm|base|lg|xl|\d+xl)$/.test(v)] }],
-    textAlign: ["text-left", "text-center", "text-right", "text-justify", "text-start", "text-end"],
-    textColor: [{ text: [(v: string) => !/^(\[.*(px|rem|em)\]|xs|sm|base|lg|xl|\d+xl|left|center|right|justify|start|end|wrap|nowrap|balance|pretty)$/.test(v)] }],
-    fontWeight: [{ font: ["thin", "extralight", "light", "normal", "medium", "semibold", "bold", "extrabold", "black"] }],
-    shadow: [{ shadow: [() => true] }],
-    opacity: [{ opacity: [() => true] }],
-    overflow: [{ overflow: ["auto", "hidden", "clip", "visible", "scroll"] }],
-    pointerEvents: ["pointer-events-none", "pointer-events-auto"],
-  },
-  conflictingClassGroups: {
-    inset: ["top", "right", "bottom", "left"],
-    gap: ["gapX", "gapY"],
-    p: ["px", "py", "pt", "pr", "pb", "pl"],
-    px: ["pl", "pr"],
-    py: ["pt", "pb"],
-    m: ["mx", "my", "mt", "mr", "mb", "ml"],
-    mx: ["ml", "mr"],
-    my: ["mt", "mb"],
-  },
-  conflictingClassGroupModifiers: {},
-  orderSensitiveModifiers: [],
-}));
+// Compact Tailwind CSS v4 class-group conflict resolver keeping the single-file
+// embedded ui/app.js bundle well within the 512 KiB repo-hygiene ceiling.
+const SUPERSEDES: Record<string, readonly string[]> = {
+  p: ["px", "py", "pt", "pr", "pb", "pl"],
+  px: ["pl", "pr"],
+  py: ["pt", "pb"],
+  m: ["mx", "my", "mt", "mr", "mb", "ml"],
+  mx: ["ml", "mr"],
+  my: ["mt", "mb"],
+  inset: ["ix", "iy", "top", "right", "bottom", "left"],
+  ix: ["left", "right"],
+  iy: ["top", "bottom"],
+  gap: ["gx", "gy"],
+};
+
+const PREFIX_GROUPS: readonly [string, string][] = [
+  ["inset-x-", "ix"], ["inset-y-", "iy"], ["inset-", "inset"],
+  ["top-", "top"], ["right-", "right"], ["bottom-", "bottom"], ["left-", "left"],
+  ["gap-x-", "gx"], ["gap-y-", "gy"], ["gap-", "gap"],
+  ["px-", "px"], ["py-", "py"], ["pt-", "pt"], ["pr-", "pr"], ["pb-", "pb"], ["pl-", "pl"], ["p-", "p"],
+  ["mx-", "mx"], ["my-", "my"], ["mt-", "mt"], ["mr-", "mr"], ["mb-", "mb"], ["ml-", "ml"], ["m-", "m"],
+  ["min-w-", "minw"], ["max-w-", "maxw"], ["w-", "w"],
+  ["min-h-", "minh"], ["max-h-", "maxh"], ["h-", "h"],
+  ["bg-", "bg"], ["z-", "z"], ["items-", "items"], ["justify-", "justify"],
+  ["opacity-", "opacity"], ["overflow-", "ovf"], ["ring-", "ring"],
+];
+
+function splitModifier(token: string): [string, string] {
+  let depth = 0;
+  let splitAt = -1;
+  for (let i = 0; i < token.length; i++) {
+    const ch = token[i];
+    if (ch === "[") depth++;
+    else if (ch === "]") depth = Math.max(0, depth - 1);
+    else if (ch === ":" && depth === 0) splitAt = i;
+  }
+  return splitAt === -1 ? ["", token] : [token.slice(0, splitAt + 1), token.slice(splitAt + 1)];
+}
+
+function classifyGroup(rawBase: string): string | null {
+  const base = rawBase.startsWith("-") ? rawBase.slice(1) : rawBase;
+  if (/^(?:block|inline-block|inline|flex|inline-flex|grid|inline-grid|contents|hidden|sr-only|not-sr-only)$/.test(base)) return "disp";
+  if (/^(?:static|fixed|absolute|relative|sticky)$/.test(base)) return "pos";
+  if (/^flex-(?:row|col)(?:-reverse)?$/.test(base)) return "fdir";
+  if (/^flex-(?:wrap|wrap-reverse|nowrap)$/.test(base)) return "fwrap";
+  if (/^pointer-events-(?:none|auto)$/.test(base)) return "pe";
+  if (/^text-(?:left|center|right|justify|start|end)$/.test(base)) return "ta";
+  if (/^font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)$/.test(base)) return "fw";
+  if (/^font-(?:sans|serif|mono)$/.test(base)) return "ff";
+  if (/^rounded(?:-|$)/.test(base)) return "rnd";
+  if (/^shadow(?:-|$)/.test(base)) return "shd";
+  if (/^border(?:-[0248])?$/.test(base)) return "bw";
+  if (base.startsWith("text-")) {
+    return /^text-(?:\[.*(?:px|rem|em)\]|xs|sm|base|lg|xl|\d+xl)$/.test(base) ? "fs" : "tc";
+  }
+  if (base.startsWith("border-")) {
+    if (/^border-(?:solid|dashed|dotted|none|collapse|separate)$/.test(base)) return "bs";
+    return /^border-[trblxy](?:-[0248])?$/.test(base) ? base.slice(0, 8) : "bc";
+  }
+  for (const [prefix, group] of PREFIX_GROUPS) {
+    if (base.startsWith(prefix)) return group;
+  }
+  return null;
+}
 
 export function cn(...inputs: ClassValue[]): string {
-  return twMerge(clsx(inputs));
+  const joined = clsx(inputs);
+  if (!joined) return "";
+  const tokens = joined.trim().split(/\s+/);
+  if (tokens.length <= 1) return tokens[0] ?? "";
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const token = tokens[i]!;
+    const [mod, base] = splitModifier(token);
+    const group = classifyGroup(base);
+    const key = group ? `${mod}${group}` : `raw:${token}`;
+    if (seen.has(key)) continue;
+    kept.push(token);
+    seen.add(key);
+    if (group && SUPERSEDES[group]) {
+      for (const sub of SUPERSEDES[group]!) seen.add(`${mod}${sub}`);
+    }
+  }
+  kept.reverse();
+  return kept.join(" ");
 }
