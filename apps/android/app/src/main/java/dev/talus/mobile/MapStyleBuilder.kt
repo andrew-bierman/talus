@@ -58,7 +58,7 @@ internal fun mapStyle(
         )
 
     val layers = JSONArray()
-    val groundColor = if (night) "#0B0D10" else "#F4F5F7"
+    val groundColor = if (night) "#0B0E13" else "#F5F5F2"
     layers.put(
         JSONObject()
             .put("id", "ground")
@@ -99,13 +99,13 @@ internal fun mapStyle(
     }
 
     if (night) {
-        addBasemapFill("earth-fill", "earth", "#0E1116")
-        addBasemapFill("landcover-fill", "landcover", "#131B1A", 0.75)
-        addBasemapFill("landuse-fill", "landuse", "#12161C", 0.65)
+        addBasemapFill("earth-fill", "earth", "#11151C")
+        addBasemapFill("landcover-fill", "landcover", "#13221A", 0.72)
+        addBasemapFill("landuse-fill", "landuse", "#151A22", 0.65)
     } else {
-        addBasemapFill("earth-fill", "earth", "#F8F9FA")
-        addBasemapFill("landcover-fill", "landcover", "#E3ECE6", 0.68)
-        addBasemapFill("landuse-fill", "landuse", "#EDF0F3", 0.65)
+        addBasemapFill("earth-fill", "earth", "#F7F7F4")
+        addBasemapFill("landcover-fill", "landcover", "#D8ECD4", 0.68)
+        addBasemapFill("landuse-fill", "landuse", "#ECECE7", 0.62)
     }
 
     // Optional raster overlays (Aerial imagery & 3DEP hillshade) sit above land/earth and below water/roads.
@@ -185,21 +185,21 @@ internal fun mapStyle(
     }
 
     if (night) {
-        addBasemapFill("water-fill", "water", "#12283B")
-        addBasemapLine("water-line", "water", "#1D3E5A", 1.3)
-        addBasemapFill("buildings-fill", "buildings", "#171C24", 0.88)
-        addBasemapLine("boundaries-line", "boundaries", "#2D3748", 1.0)
-        addBasemapLine("roads-casing", "roads", "#080A0D", 3.2)
-        addBasemapLine("roads-line", "roads", "#475569", 1.6)
-        addBasemapLine("transport-line", "transportation", "#475569", 1.6)
+        addBasemapFill("water-fill", "water", "#0E2942")
+        addBasemapLine("water-line", "water", "#173E63", 1.3)
+        addBasemapFill("buildings-fill", "buildings", "#1B2028", 0.88)
+        addBasemapLine("boundaries-line", "boundaries", "#2C3340", 1.0)
+        addBasemapLine("roads-casing", "roads", "#07090C", 3.8)
+        addBasemapLine("roads-line", "roads", "#2C3442", 2.1)
+        addBasemapLine("transport-line", "transportation", "#2C3442", 2.1)
     } else {
-        addBasemapFill("water-fill", "water", "#B6D4E8")
-        addBasemapLine("water-line", "water", "#8CB7D4", 1.3)
-        addBasemapFill("buildings-fill", "buildings", "#E2E7EE", 0.88)
-        addBasemapLine("boundaries-line", "boundaries", "#94A3B8", 1.0)
-        addBasemapLine("roads-casing", "roads", "#FFFFFF", 3.3)
-        addBasemapLine("roads-line", "roads", "#64748B", 1.6)
-        addBasemapLine("transport-line", "transportation", "#64748B", 1.6)
+        addBasemapFill("water-fill", "water", "#A8D5F0")
+        addBasemapLine("water-line", "water", "#81BCE0", 1.3)
+        addBasemapFill("buildings-fill", "buildings", "#E7E5DF", 0.84)
+        addBasemapLine("boundaries-line", "boundaries", "#B8B7B0", 1.0)
+        addBasemapLine("roads-casing", "roads", "#C9C8C0", 3.8)
+        addBasemapLine("roads-line", "roads", "#FFFFFF", 2.1)
+        addBasemapLine("transport-line", "transportation", "#FFFFFF", 2.1)
     }
 
     // Optional USFS MVUM Motorized Roads overlay sits prominently over standard roads.
@@ -240,16 +240,18 @@ internal fun mapStyle(
                 .put(
                     "paint",
                     JSONObject()
-                        .put("circle-radius", 2.2)
-                        .put("circle-color", if (night) "#64748B" else "#64748B")
-                        .put("circle-opacity", 0.55),
+                        .put("circle-radius", 2.0)
+                        .put("circle-color", "#8E8E93")
+                        .put("circle-opacity", 0.50),
                 ),
         )
     }
 
     val gpsVis = JSONObject().put("visibility", if (settings.showGpsAndTracks) "visible" else "none")
+    val appleBlue = if (night) "#0A84FF" else "#007AFF"
+    val appleRed = if (night) "#FF453A" else "#FF3B30"
 
-    // Saved GPX track polyline + vertices (high-contrast casing + alpine cobalt).
+    // Saved GPX track polyline + vertices (white/dark halo casing + Apple Blue).
     layers.put(
         JSONObject()
             .put("id", "saved-track-casing")
@@ -257,7 +259,7 @@ internal fun mapStyle(
             .put("source", SAVED_TRACK_SOURCE)
             .put("filter", JSONArray("""["==",["geometry-type"],"LineString"]"""))
             .put("layout", gpsVis)
-            .put("paint", JSONObject().put("line-color", if (night) "#0B0D10" else "#FFFFFF").put("line-width", 6.2)),
+            .put("paint", JSONObject().put("line-color", if (night) "#0B0E13" else "#FFFFFF").put("line-width", 6.8)),
     )
     layers.put(
         JSONObject()
@@ -266,7 +268,7 @@ internal fun mapStyle(
             .put("source", SAVED_TRACK_SOURCE)
             .put("filter", JSONArray("""["==",["geometry-type"],"LineString"]"""))
             .put("layout", gpsVis)
-            .put("paint", JSONObject().put("line-color", if (night) "#60A5FA" else "#2563EB").put("line-width", 3.6)),
+            .put("paint", JSONObject().put("line-color", appleBlue).put("line-width", 4.0)),
     )
     layers.put(
         JSONObject()
@@ -279,13 +281,13 @@ internal fun mapStyle(
                 "paint",
                 JSONObject()
                     .put("circle-radius", 3.8)
-                    .put("circle-color", if (night) "#60A5FA" else "#2563EB")
-                    .put("circle-stroke-width", 1.8)
-                    .put("circle-stroke-color", if (night) "#0B0D10" else "#FFFFFF"),
+                    .put("circle-color", appleBlue)
+                    .put("circle-stroke-width", 2.0)
+                    .put("circle-stroke-color", if (night) "#0B0E13" else "#FFFFFF"),
             ),
     )
 
-    // Active recording breadcrumb track (high-contrast casing + crimson recording stroke).
+    // Active recording breadcrumb track (halo casing + Apple Red).
     layers.put(
         JSONObject()
             .put("id", "active-track-casing")
@@ -293,7 +295,7 @@ internal fun mapStyle(
             .put("source", ACTIVE_TRACK_SOURCE)
             .put("filter", JSONArray("""["==",["geometry-type"],"LineString"]"""))
             .put("layout", gpsVis)
-            .put("paint", JSONObject().put("line-color", if (night) "#0B0D10" else "#FFFFFF").put("line-width", 6.4)),
+            .put("paint", JSONObject().put("line-color", if (night) "#0B0E13" else "#FFFFFF").put("line-width", 6.8)),
     )
     layers.put(
         JSONObject()
@@ -302,7 +304,7 @@ internal fun mapStyle(
             .put("source", ACTIVE_TRACK_SOURCE)
             .put("filter", JSONArray("""["==",["geometry-type"],"LineString"]"""))
             .put("layout", gpsVis)
-            .put("paint", JSONObject().put("line-color", "#DC2626").put("line-width", 3.8)),
+            .put("paint", JSONObject().put("line-color", appleRed).put("line-width", 4.0)),
     )
     layers.put(
         JSONObject()
@@ -315,13 +317,13 @@ internal fun mapStyle(
                 "paint",
                 JSONObject()
                     .put("circle-radius", 3.8)
-                    .put("circle-color", "#DC2626")
-                    .put("circle-stroke-width", 1.6)
+                    .put("circle-color", appleRed)
+                    .put("circle-stroke-width", 1.8)
                     .put("circle-stroke-color", "#FFFFFF"),
             ),
     )
 
-    // Selected search place pin (crisp trail vermilion accent).
+    // Selected search place pin (Apple Maps Red pin with crisp white collar).
     layers.put(
         JSONObject()
             .put("id", "selected-place-halo")
@@ -330,9 +332,9 @@ internal fun mapStyle(
             .put(
                 "paint",
                 JSONObject()
-                    .put("circle-radius", 11.0)
-                    .put("circle-color", "#DC4C1E")
-                    .put("circle-opacity", 0.22),
+                    .put("circle-radius", 13.0)
+                    .put("circle-color", appleRed)
+                    .put("circle-opacity", 0.18),
             ),
     )
     layers.put(
@@ -343,14 +345,14 @@ internal fun mapStyle(
             .put(
                 "paint",
                 JSONObject()
-                    .put("circle-radius", 6.2)
-                    .put("circle-color", "#DC4C1E")
-                    .put("circle-stroke-width", 2.4)
+                    .put("circle-radius", 7.0)
+                    .put("circle-color", appleRed)
+                    .put("circle-stroke-width", 2.6)
                     .put("circle-stroke-color", "#FFFFFF"),
             ),
     )
 
-    // Live GPS blue-dot indicator (topmost layer).
+    // Live GPS Apple Maps blue puck (accuracy halo + subtle puck shadow + white-ringed Apple Blue dot).
     layers.put(
         JSONObject()
             .put("id", "gps-accuracy-halo")
@@ -360,9 +362,23 @@ internal fun mapStyle(
             .put(
                 "paint",
                 JSONObject()
-                    .put("circle-radius", 14.0)
-                    .put("circle-color", "#3B82F6")
-                    .put("circle-opacity", 0.24),
+                    .put("circle-radius", 17.0)
+                    .put("circle-color", appleBlue)
+                    .put("circle-opacity", 0.18),
+            ),
+    )
+    layers.put(
+        JSONObject()
+            .put("id", "gps-puck-shadow")
+            .put("type", "circle")
+            .put("source", GPS_LOCATION_SOURCE)
+            .put("layout", gpsVis)
+            .put(
+                "paint",
+                JSONObject()
+                    .put("circle-radius", 10.6)
+                    .put("circle-color", "#000000")
+                    .put("circle-opacity", 0.14),
             ),
     )
     layers.put(
@@ -374,9 +390,9 @@ internal fun mapStyle(
             .put(
                 "paint",
                 JSONObject()
-                    .put("circle-radius", 7.0)
-                    .put("circle-color", "#2563EB")
-                    .put("circle-stroke-width", 2.8)
+                    .put("circle-radius", 7.2)
+                    .put("circle-color", appleBlue)
+                    .put("circle-stroke-width", 3.2)
                     .put("circle-stroke-color", "#FFFFFF"),
             ),
     )
