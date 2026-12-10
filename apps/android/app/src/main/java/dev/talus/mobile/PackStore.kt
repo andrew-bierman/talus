@@ -33,7 +33,26 @@ internal const val MAX_MANIFEST_BYTES = 64 * 1024
 private const val MAX_PMTILES_METADATA_BYTES = 512 * 1024
 
 private val sha256Pattern = Regex("[0-9a-f]{64}")
+private val packIdPattern = Regex("[a-z0-9][a-z0-9._-]{0,79}")
 private val searchWord = Regex("[\\p{L}\\p{N}\\p{M}]+")
+
+internal enum class OverlayRole(val label: String, val defaultEnabled: Boolean) {
+    HILLSHADE("3DEP hillshade", true),
+    IMAGERY("Aerial imagery", false),
+    PUBLIC_LANDS("BLM / Public lands", true),
+    MVUM_ROADS("USFS MVUM roads", true),
+    CONTOURS("Topo contours", true),
+}
+
+internal data class LocalOverlayLayer(
+    val role: OverlayRole,
+    val file: File,
+    val isVectorPmtiles: Boolean,
+    val isRasterPmtiles: Boolean,
+    val sourceLayer: String? = null,
+) {
+    val isGeoJson: Boolean get() = !isVectorPmtiles && !isRasterPmtiles
+}
 
 internal data class GeoBounds(
     val west: Double,
@@ -161,23 +180,30 @@ internal data class TripManifest(
     }
 }
 
-internal data class InstalledPack(val directory: File, val manifest: TripManifest)
+internal data class InstalledPack(
+    val directory: File,
+    val manifest: TripManifest,
+    val id: String = directory.name,
+    val diskBytes: Long = directoryDiskBytes(directory),
+    val verified: Boolean = true,
+    val isActive: Boolean = false,
+    val overlays: List<LocalOverlayLayer> = emptyList(),
+)
+
 internal data class Place(val name: String, val category: String, val longitude: Double, val latitude: Double)
 internal data class TransferProgress(val bytes: Long, val total: Long, val currentAsset: String = "")
 
 internal class PackStore(
     private val directory: File,
     private val apiClient: TalusApiClient = TalusApiClient(),
+    private val sharedOverlaysDirectory: File? = null,
     private val connectTimeoutMs: Int = 15_000,
     private val readTimeoutMs: Int = 30_000,
 ) {
     private val transfers = Mutex()
 
     fun installed(): InstalledPack? {
-        val active = File(directory, "active")
-        if (!active.isFile) return null
-        val version = active.readText().trim()
-        require(sha256Pattern.matches(version)) { "Invalid active trip pack." }
+        val version = readActiveId() ?: return null
         val location = File(directory, version)
         val manifestFile = File(location, MANIFEST_FILE)
         require(manifestFile.isFile) { "Active trip pack manifest is missing." }
@@ -190,7 +216,104 @@ internal class PackStore(
                 file.isFile && file.length() == asset.bytes
             },
         ) { "Active trip pack is incomplete." }
-        return InstalledPack(location, manifest)
+        val overlays = discoverLocalOverlays(location, sharedOverlaysDirectory)
+        return InstalledPack(
+            directory = location,
+            manifest = manifest,
+            id = version,
+            diskBytes = directoryDiskBytes(location),
+            verified = true,
+            isActive = true,
+            overlays = overlays,
+        )
+    }
+
+    fun listInstalled(): List<InstalledPack> {
+        if (!directory.isDirectory) return emptyList()
+        val activeId = runCatching { readActiveId() }.getOrNull()
+        val entries = directory.listFiles().orEmpty()
+            .filter { dir ->
+                dir.isDirectory &&
+                    isValidPackId(dir.name) &&
+                    File(dir, MANIFEST_FILE).isFile
+            }
+            .mapNotNull { dir ->
+                runCatching {
+                    val manifest = File(dir, MANIFEST_FILE).inputStream().use {
+                        TripManifest.decode(it.readLimited(MAX_MANIFEST_BYTES))
+                    }
+                    val sizeComplete = manifest.assets.all { asset ->
+                        val f = File(dir, asset.name)
+                        f.isFile && f.length() == asset.bytes
+                    }
+                    if (!sizeComplete) return@runCatching null
+                    val shaVerified = manifest.assets.all { asset -> File(dir, asset.name).matches(asset) }
+                    InstalledPack(
+                        directory = dir,
+                        manifest = manifest,
+                        id = dir.name,
+                        diskBytes = directoryDiskBytes(dir),
+                        verified = shaVerified,
+                        isActive = dir.name == activeId,
+                        overlays = discoverLocalOverlays(dir, sharedOverlaysDirectory),
+                    )
+                }.getOrNull()
+            }
+        return entries.sortedWith(
+            compareByDescending<InstalledPack> { it.isActive }
+                .thenBy { it.manifest.title.lowercase(Locale.US) }
+                .thenBy { it.id },
+        )
+    }
+
+    fun activate(packId: String): InstalledPack {
+        val cleanId = packId.trim()
+        require(isValidPackId(cleanId)) { "Invalid trip pack identifier." }
+        val targetDir = File(directory, cleanId)
+        require(targetDir.isDirectory) { "Trip pack is not installed ($cleanId)." }
+        val manifestFile = File(targetDir, MANIFEST_FILE)
+        require(manifestFile.isFile) { "Trip pack manifest is missing ($cleanId)." }
+        val manifest = manifestFile.inputStream().use {
+            TripManifest.decode(it.readLimited(MAX_MANIFEST_BYTES))
+        }
+        for (asset in manifest.assets) {
+            require(File(targetDir, asset.name).matches(asset)) {
+                "Trip pack failed SHA-256 verification (${asset.name})."
+            }
+        }
+        writeActivePointer(cleanId)
+        return InstalledPack(
+            directory = targetDir,
+            manifest = manifest,
+            id = cleanId,
+            diskBytes = directoryDiskBytes(targetDir),
+            verified = true,
+            isActive = true,
+            overlays = discoverLocalOverlays(targetDir, sharedOverlaysDirectory),
+        )
+    }
+
+    fun delete(packId: String): InstalledPack? {
+        val cleanId = packId.trim()
+        require(isValidPackId(cleanId)) { "Invalid trip pack identifier." }
+        val targetDir = File(directory, cleanId)
+        require(targetDir.isDirectory) { "Trip pack is not installed ($cleanId)." }
+        val wasActive = runCatching { readActiveId() }.getOrNull() == cleanId
+
+        check(targetDir.deleteRecursively()) { "Could not delete trip pack ($cleanId)." }
+        File(directory, "$cleanId.partial").takeIf { it.exists() }?.deleteRecursively()
+
+        if (!wasActive) {
+            return installed()
+        }
+        val fallback = listInstalled().firstOrNull { it.verified }
+        return if (fallback != null) {
+            writeActivePointer(fallback.id)
+            fallback.copy(isActive = true)
+        } else {
+            File(directory, "active").delete()
+            null
+        }
     }
 
     fun verify(pack: InstalledPack): Boolean =
@@ -242,12 +365,33 @@ internal class PackStore(
                         }
                     }
                 }
-                val activeStage = File(directory, "active.staging")
-                activeStage.writeSynced(version.encodeToByteArray())
-                Files.move(activeStage.toPath(), File(directory, "active").toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
-                InstalledPack(destination, manifest)
+                writeActivePointer(version)
+                InstalledPack(
+                    directory = destination,
+                    manifest = manifest,
+                    id = version,
+                    diskBytes = directoryDiskBytes(destination),
+                    verified = true,
+                    isActive = true,
+                    overlays = discoverLocalOverlays(destination, sharedOverlaysDirectory),
+                )
             }
         }
+
+    private fun readActiveId(): String? {
+        val active = File(directory, "active")
+        if (!active.isFile) return null
+        val version = active.readText().trim()
+        require(isValidPackId(version)) { "Invalid active trip pack." }
+        return version
+    }
+
+    private fun writeActivePointer(packId: String) {
+        check(directory.mkdirs() || directory.isDirectory) { "Could not create packs root." }
+        val activeStage = File(directory, "active.staging")
+        activeStage.writeSynced(packId.encodeToByteArray())
+        Files.move(activeStage.toPath(), File(directory, "active").toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+    }
 
     private suspend fun download(uri: URI, path: File, asset: Asset, report: (Long) -> Unit) {
         val existing = if (path.isFile) path.length() else 0L
@@ -383,7 +527,70 @@ internal class PackStore(
             connection.disconnect()
         }
     }
+
+    companion object {
+        fun isValidPackId(id: String): Boolean =
+            packIdPattern.matches(id) &&
+                !id.endsWith(".partial") &&
+                id !in setOf("active", "active.staging", "overlays")
+    }
 }
+
+internal fun discoverLocalOverlays(packDir: File, sharedOverlaysDir: File? = null): List<LocalOverlayLayer> {
+    val searchRoots = listOfNotNull(
+        packDir.takeIf { it.isDirectory },
+        File(packDir, "overlays").takeIf { it.isDirectory },
+        sharedOverlaysDir?.takeIf { it.isDirectory },
+    )
+    val candidatesByRole = listOf(
+        OverlayRole.HILLSHADE to listOf("hillshade.pmtiles", "terrain.pmtiles"),
+        OverlayRole.IMAGERY to listOf("aerial.pmtiles", "imagery.pmtiles", "ortho.pmtiles"),
+        OverlayRole.PUBLIC_LANDS to listOf("blm.pmtiles", "land.pmtiles", "blm.geojson", "land.geojson"),
+        OverlayRole.MVUM_ROADS to listOf("mvum.pmtiles", "mvum.geojson"),
+        OverlayRole.CONTOURS to listOf("contours.pmtiles", "contours.geojson"),
+    )
+
+    return buildList {
+        for ((role, filenames) in candidatesByRole) {
+            val found = searchRoots.firstNotNullOfOrNull { root ->
+                filenames.map { File(root, it) }.firstOrNull { it.isFile && it.length() > 0L }
+            } ?: continue
+            if (found.name.endsWith(".pmtiles", ignoreCase = true)) {
+                val tileType = pmtilesTileType(found)
+                val vectorLayers = if (tileType == 1) pmtilesVectorLayers(found) else emptySet()
+                add(
+                    LocalOverlayLayer(
+                        role = role,
+                        file = found,
+                        isVectorPmtiles = tileType == 1,
+                        isRasterPmtiles = tileType in 2..5,
+                        sourceLayer = vectorLayers.firstOrNull(),
+                    ),
+                )
+            } else {
+                add(
+                    LocalOverlayLayer(
+                        role = role,
+                        file = found,
+                        isVectorPmtiles = false,
+                        isRasterPmtiles = false,
+                        sourceLayer = null,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+internal fun pmtilesTileType(file: File): Int = runCatching {
+    RandomAccessFile(file, "r").use { raf ->
+        if (raf.length() < 127) return@use 0
+        val header = ByteArray(127)
+        raf.readFully(header)
+        if (header.copyOfRange(0, 7).decodeToString() != "PMTiles" || header[7].toInt() != 3) return@use 0
+        header[99].toInt() and 0xff
+    }
+}.getOrDefault(0)
 
 internal fun pmtilesVectorLayers(file: File): Set<String> = runCatching {
     RandomAccessFile(file, "r").use { raf ->
@@ -419,6 +626,10 @@ internal fun pmtilesVectorLayers(file: File): Set<String> = runCatching {
     }
 }.getOrDefault(emptySet())
 
+internal fun directoryDiskBytes(dir: File): Long =
+    if (!dir.exists()) 0L
+    else dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
 internal fun formatBytes(bytes: Long): String = when {
     bytes >= 1_000_000L -> String.format(Locale.US, "%.2f MB", bytes / 1_000_000.0)
     bytes >= 1_000L -> String.format(Locale.US, "%.0f KB", bytes / 1_000.0)
@@ -441,7 +652,7 @@ private fun File.matches(asset: Asset): Boolean {
 
 private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 
-private fun File.writeSynced(bytes: ByteArray) = FileOutputStream(this).use {
+internal fun File.writeSynced(bytes: ByteArray) = FileOutputStream(this).use {
     it.write(bytes)
     it.fd.sync()
 }

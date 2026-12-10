@@ -33,15 +33,26 @@ internal data class LibraryInventory(
     val services: Map<String, String>,
 )
 
+internal data class RemoteRigPack(
+    val id: String,
+    val name: String,
+    val bounds: GeoBounds,
+    val bytes: Long,
+    val placeCount: Int,
+    val manifestUri: URI,
+    val signed: Boolean,
+)
+
 internal data class RemotePackPreview(
     val manifestUri: URI,
     val manifest: TripManifest,
     val rigReady: Boolean? = null,
+    val availableRigPacks: List<RemoteRigPack> = emptyList(),
 )
 
 /**
- * Typed client matching Talus's OpenAPI 3.1 contract (`/health`, `/api/library`)
- * plus trip-pack manifest resolution (`/trip-pack/manifest.json`).
+ * Typed client matching Talus's OpenAPI 3.1 contract (`/health`, `/api/library`, `/api/packs`)
+ * plus trip-pack manifest resolution (`/trip-pack/manifest.json` or `/packs/{id}/manifest.json`).
  */
 internal class TalusApiClient(
     private val connectTimeoutMs: Int = 10_000,
@@ -66,6 +77,15 @@ internal class TalusApiClient(
         }
     }
 
+    suspend fun listRigPacks(rigRoot: URI): List<RemoteRigPack> = withContext(Dispatchers.IO) {
+        val base = validateHttpUri(rigRoot)
+        val uri = base.resolve("/api/packs")
+        httpGet(uri) { response ->
+            require(response.responseCode == 200) { "Rig pack catalog unavailable (HTTP ${response.responseCode})." }
+            decodeRigPacks(base, response.inputStream.use { it.readLimited(MAX_API_RESPONSE_BYTES) })
+        }
+    }
+
     suspend fun resolveManifestUri(address: String): URI = withContext(Dispatchers.IO) {
         val raw = parseUserAddress(address)
         val path = raw.path.orEmpty()
@@ -87,7 +107,13 @@ internal class TalusApiClient(
         val manifest = TripManifest.decode(manifestBytes)
         val rigOrigin = URI(manifestUri.scheme, null, manifestUri.host, manifestUri.port, "/", null, null)
         val ready = runCatching { getHealth(rigOrigin).isReady }.getOrNull()
-        RemotePackPreview(manifestUri = manifestUri, manifest = manifest, rigReady = ready)
+        val rigPacks = runCatching { listRigPacks(rigOrigin) }.getOrDefault(emptyList())
+        RemotePackPreview(
+            manifestUri = manifestUri,
+            manifest = manifest,
+            rigReady = ready,
+            availableRigPacks = rigPacks,
+        )
     }
 
     private fun <T> httpGet(uri: URI, block: (HttpURLConnection) -> T): T {
@@ -153,6 +179,24 @@ internal class TalusApiClient(
                 }
             }
             return LibraryInventory(entries = entries, unavailable = unavailable, services = services)
+        }
+
+        fun decodeRigPacks(rigOrigin: URI, bytes: ByteArray): List<RemoteRigPack> {
+            val root = JSONObject(bytes.decodeToString())
+            val packsJson = root.optJSONArray("packs") ?: JSONArray()
+            return List(packsJson.length()) { i ->
+                val item = packsJson.getJSONObject(i)
+                val manifestPath = item.getString("manifestUrl")
+                RemoteRigPack(
+                    id = item.getString("id"),
+                    name = item.getString("name"),
+                    bounds = GeoBounds.fromJson(item.getJSONArray("bounds")),
+                    bytes = item.getLong("bytes"),
+                    placeCount = item.getInt("placeCount"),
+                    manifestUri = validateHttpUri(rigOrigin.resolve(manifestPath)),
+                    signed = item.optBoolean("signed", false),
+                )
+            }
         }
     }
 }
