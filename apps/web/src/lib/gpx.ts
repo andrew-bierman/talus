@@ -1,4 +1,4 @@
-import type { Bounds, LngLat } from "./api";
+import type { Bounds, LngLat, RouteResponse } from "./api";
 import { extend, feature, featureCollection, type Feature, type FeatureCollection } from "./geo";
 
 export interface ParsedGPX {
@@ -72,6 +72,38 @@ export function buildGPX(name: string, points: Breadcrumb[]): string {
     `<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="Talus">`,
     `  <trk>`,
     `    <name>${escapeXML(name)}</name>`,
+    `    <trkseg>`,
+    trkpts,
+    `    </trkseg>`,
+    `  </trk>`,
+    `</gpx>`,
+  ].join("\n");
+}
+
+// Serializes a calculated route into a standalone GPX 1.1 file for offline GPS units.
+export function buildRouteGPX(route: RouteResponse, name = `Talus ${route.costing} route`): string {
+  const coords = route.geometry.coordinates;
+  const start = coords[0];
+  const end = coords[coords.length - 1];
+  const profile = route.elevationProfile ?? [];
+  const hasPerVertexEle = profile.length === coords.length;
+  const wpts: string[] = [];
+  if (start) wpts.push(`  <wpt lat="${start[1].toFixed(6)}" lon="${start[0].toFixed(6)}"><name>Start</name></wpt>`);
+  if (end && coords.length > 1) wpts.push(`  <wpt lat="${end[1].toFixed(6)}" lon="${end[0].toFixed(6)}"><name>Destination</name></wpt>`);
+  const trkpts = coords
+    .map(([lon, lat], idx) => {
+      const eleVal = hasPerVertexEle ? profile[idx]?.elevationM : undefined;
+      const ele = eleVal !== undefined && Number.isFinite(eleVal) ? `<ele>${eleVal.toFixed(1)}</ele>` : "";
+      return `      <trkpt lat="${lat.toFixed(6)}" lon="${lon.toFixed(6)}">${ele}</trkpt>`;
+    })
+    .join("\n");
+  return [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="Talus">`,
+    ...wpts,
+    `  <trk>`,
+    `    <name>${escapeXML(name)}</name>`,
+    `    <desc>${escapeXML(`${route.distanceKm.toFixed(1)} km · ${route.costing}`)}</desc>`,
     `    <trkseg>`,
     trkpts,
     `    </trkseg>`,

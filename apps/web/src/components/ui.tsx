@@ -1,4 +1,4 @@
-import { Check, Copy, Info, X } from "lucide-react";
+import { Check, ChevronRight, Copy, Info, X } from "lucide-react";
 import { useEffect, useId, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 
 export const cx = (...classes: (string | false | null | undefined)[]) => classes.filter(Boolean).join(" ");
@@ -81,7 +81,7 @@ export function Segmented<T extends string>({ value, options, onChange, label, i
   compact?: boolean;
 }) {
   return (
-    <div id={id} role="radiogroup" aria-label={label} className="inline-flex rounded-[9px] border border-line bg-panel-2 p-[2px]">
+    <div id={id} role="radiogroup" aria-label={label} className="inline-flex rounded-[7px] border border-line bg-panel-2 p-[2px]">
       {options.map(option => {
         const active = option.value === value;
         return (
@@ -94,9 +94,9 @@ export function Segmented<T extends string>({ value, options, onChange, label, i
             title={option.label}
             onClick={() => onChange(option.value)}
             className={cx(
-              "inline-flex items-center gap-1.5 rounded-[7px] font-semibold transition-colors",
-              compact ? "h-7 px-2 text-[11.5px]" : "h-7 px-2.5 text-[12px]",
-              active ? "bg-panel-solid text-fg shadow-sm ring-1 ring-line" : "text-fg-3 hover:text-fg",
+              "inline-flex items-center gap-1.5 rounded-[5px] font-medium transition-colors",
+              compact ? "h-6.5 px-2 text-[11.5px]" : "h-7 px-2.5 text-[12px]",
+              active ? "bg-panel-solid font-semibold text-fg shadow-xs ring-1 ring-line" : "text-fg-3 hover:text-fg",
             )}
           >
             {option.icon}
@@ -132,7 +132,7 @@ export function CopyChip({ text, className, label }: { text: string; className?:
       aria-label={label ?? `Copy ${text}`}
       onClick={async () => setState((await copyText(text)) ? "copied" : "failed")}
       className={cx(
-        "copy-chip group flex w-full min-w-0 items-center gap-2 overflow-hidden rounded-lg border border-line bg-panel-2 px-2.5 py-1.5 text-left hover:border-line-strong",
+        "copy-chip group flex w-full min-w-0 items-center gap-2 overflow-hidden rounded-[6px] border border-line bg-panel-2 px-2.5 py-1.5 text-left transition-colors hover:border-line-strong",
         className,
       )}
     >
@@ -152,13 +152,13 @@ export function Badge({ tone = "neutral", children, className, id, ...rest }: {
 } & DataAttributes) {
   const tones = {
     neutral: "border-line bg-panel-2 text-fg-2",
-    ok: "border-transparent bg-ok/15 text-ok",
-    warn: "border-transparent bg-warn/15 text-warn",
+    ok: "border-ok/25 bg-ok/10 text-ok",
+    warn: "border-warn/25 bg-warn/10 text-warn",
     danger: "border-transparent bg-danger text-white",
-    accent: "border-transparent bg-accent-soft text-accent",
+    accent: "border-accent/25 bg-accent-soft text-accent",
   };
   return (
-    <span id={id} className={cx("inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-[1px] text-[10.5px] font-semibold", tones[tone], className)} {...rest}>
+    <span id={id} className={cx("inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[5px] border px-1.5 py-[1px] text-[10.5px] font-medium", tones[tone], className)} {...rest}>
       {children}
     </span>
   );
@@ -185,14 +185,43 @@ export function InfoToggle({ open, onToggle, label }: { open: boolean; onToggle(
   );
 }
 
-export function SectionHeader({ title, count, action }: { title: string; count?: number | undefined; action?: ReactNode }) {
+export function SectionHeader({ title, count, showZeroCount, open, onToggle, action, className }: {
+  title: string;
+  count?: number | undefined;
+  showZeroCount?: boolean;
+  open?: boolean;
+  onToggle?(): void;
+  action?: ReactNode;
+  className?: string;
+}) {
+  const showCount = count !== undefined && (count > 0 || showZeroCount || Boolean(onToggle));
+  const label = (
+    <>
+      <span>{title}</span>
+      {showCount && <span className="num ml-1.5 text-[12px] font-normal text-fg-3">{count}</span>}
+    </>
+  );
   return (
-    <div className="mb-2 flex items-center justify-between gap-2">
-      <h3 className="eyebrow m-0">
-        {title}
-        {count !== undefined && count > 0 && <span className="num ml-1.5 font-normal text-fg-3">{count}</span>}
-      </h3>
-      {action}
+    <div className={cx("mb-2 flex items-center justify-between gap-2", className)}>
+      {onToggle ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={onToggle}
+          className="group -ml-1 inline-flex min-w-0 items-center gap-1 rounded-[5px] px-1 py-0.5 text-left text-[13px] font-semibold tracking-[-0.01em] text-fg transition-colors hover:bg-panel-2"
+        >
+          <ChevronRight
+            size={14}
+            className={cx("shrink-0 text-fg-3 transition-transform duration-150 group-hover:text-fg", open && "rotate-90")}
+          />
+          {label}
+        </button>
+      ) : (
+        <h3 className="m-0 text-[13px] font-semibold tracking-[-0.01em] text-fg">
+          {label}
+        </h3>
+      )}
+      {action && <div className=" flex shrink-0 items-center gap-1.5">{action}</div>}
     </div>
   );
 }

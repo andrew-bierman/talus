@@ -58,7 +58,7 @@ internal fun mapStyle(
         )
 
     val layers = JSONArray()
-    val groundColor = if (night) "#111916" else "#EDE7D6"
+    val groundColor = if (night) "#0B0D10" else "#F4F5F7"
     layers.put(
         JSONObject()
             .put("id", "ground")
@@ -99,13 +99,13 @@ internal fun mapStyle(
     }
 
     if (night) {
-        addBasemapFill("earth-fill", "earth", "#151F1B")
-        addBasemapFill("landcover-fill", "landcover", "#1D2E25", 0.78)
-        addBasemapFill("landuse-fill", "landuse", "#1A2821", 0.65)
+        addBasemapFill("earth-fill", "earth", "#0E1116")
+        addBasemapFill("landcover-fill", "landcover", "#131B1A", 0.75)
+        addBasemapFill("landuse-fill", "landuse", "#12161C", 0.65)
     } else {
-        addBasemapFill("earth-fill", "earth", "#EFEAD9")
-        addBasemapFill("landcover-fill", "landcover", "#C9D7B6", 0.75)
-        addBasemapFill("landuse-fill", "landuse", "#DCE4CB", 0.65)
+        addBasemapFill("earth-fill", "earth", "#F8F9FA")
+        addBasemapFill("landcover-fill", "landcover", "#E3ECE6", 0.68)
+        addBasemapFill("landuse-fill", "landuse", "#EDF0F3", 0.65)
     }
 
     // Optional raster overlays (Aerial imagery & 3DEP hillshade) sit above land/earth and below water/roads.
@@ -185,21 +185,21 @@ internal fun mapStyle(
     }
 
     if (night) {
-        addBasemapFill("water-fill", "water", "#1B4458")
-        addBasemapLine("water-line", "water", "#28617B", 1.4)
-        addBasemapFill("buildings-fill", "buildings", "#26332D", 0.85)
-        addBasemapLine("boundaries-line", "boundaries", "#4E5F56", 1.1)
-        addBasemapLine("roads-casing", "roads", "#0E1512", 3.2)
-        addBasemapLine("roads-line", "roads", "#C8956B", 1.8)
-        addBasemapLine("transport-line", "transportation", "#C8956B", 1.8)
+        addBasemapFill("water-fill", "water", "#12283B")
+        addBasemapLine("water-line", "water", "#1D3E5A", 1.3)
+        addBasemapFill("buildings-fill", "buildings", "#171C24", 0.88)
+        addBasemapLine("boundaries-line", "boundaries", "#2D3748", 1.0)
+        addBasemapLine("roads-casing", "roads", "#080A0D", 3.2)
+        addBasemapLine("roads-line", "roads", "#475569", 1.6)
+        addBasemapLine("transport-line", "transportation", "#475569", 1.6)
     } else {
-        addBasemapFill("water-fill", "water", "#86B5C8")
-        addBasemapLine("water-line", "water", "#6FA3B8", 1.4)
-        addBasemapFill("buildings-fill", "buildings", "#CBBBA3", 0.85)
-        addBasemapLine("boundaries-line", "boundaries", "#7C8274", 1.1)
-        addBasemapLine("roads-casing", "roads", "#FAF6EC", 3.2)
-        addBasemapLine("roads-line", "roads", "#84563C", 1.8)
-        addBasemapLine("transport-line", "transportation", "#84563C", 1.8)
+        addBasemapFill("water-fill", "water", "#B6D4E8")
+        addBasemapLine("water-line", "water", "#8CB7D4", 1.3)
+        addBasemapFill("buildings-fill", "buildings", "#E2E7EE", 0.88)
+        addBasemapLine("boundaries-line", "boundaries", "#94A3B8", 1.0)
+        addBasemapLine("roads-casing", "roads", "#FFFFFF", 3.3)
+        addBasemapLine("roads-line", "roads", "#64748B", 1.6)
+        addBasemapLine("transport-line", "transportation", "#64748B", 1.6)
     }
 
     // Optional USFS MVUM Motorized Roads overlay sits prominently over standard roads.
@@ -240,16 +240,16 @@ internal fun mapStyle(
                 .put(
                     "paint",
                     JSONObject()
-                        .put("circle-radius", 2.5)
-                        .put("circle-color", if (night) "#7CC9A3" else "#3E624E")
-                        .put("circle-opacity", 0.7),
+                        .put("circle-radius", 2.2)
+                        .put("circle-color", if (night) "#64748B" else "#64748B")
+                        .put("circle-opacity", 0.55),
                 ),
         )
     }
 
     val gpsVis = JSONObject().put("visibility", if (settings.showGpsAndTracks) "visible" else "none")
 
-    // Saved GPX track polyline + vertices (high-contrast casing + overland violet/magenta).
+    // Saved GPX track polyline + vertices (high-contrast casing + alpine cobalt).
     layers.put(
         JSONObject()
             .put("id", "saved-track-casing")
@@ -257,7 +257,7 @@ internal fun mapStyle(
             .put("source", SAVED_TRACK_SOURCE)
             .put("filter", JSONArray("""["==",["geometry-type"],"LineString"]"""))
             .put("layout", gpsVis)
-            .put("paint", JSONObject().put("line-color", if (night) "#0D1311" else "#FFFDF8").put("line-width", 6.5)),
+            .put("paint", JSONObject().put("line-color", if (night) "#0B0D10" else "#FFFFFF").put("line-width", 6.2)),
     )
     layers.put(
         JSONObject()
@@ -266,7 +266,7 @@ internal fun mapStyle(
             .put("source", SAVED_TRACK_SOURCE)
             .put("filter", JSONArray("""["==",["geometry-type"],"LineString"]"""))
             .put("layout", gpsVis)
-            .put("paint", JSONObject().put("line-color", if (night) "#C084FC" else "#7E22CE").put("line-width", 3.8)),
+            .put("paint", JSONObject().put("line-color", if (night) "#60A5FA" else "#2563EB").put("line-width", 3.6)),
     )
     layers.put(
         JSONObject()
@@ -278,14 +278,14 @@ internal fun mapStyle(
             .put(
                 "paint",
                 JSONObject()
-                    .put("circle-radius", 4.2)
-                    .put("circle-color", if (night) "#C084FC" else "#7E22CE")
+                    .put("circle-radius", 3.8)
+                    .put("circle-color", if (night) "#60A5FA" else "#2563EB")
                     .put("circle-stroke-width", 1.8)
-                    .put("circle-stroke-color", if (night) "#101714" else "#FFFDF8"),
+                    .put("circle-stroke-color", if (night) "#0B0D10" else "#FFFFFF"),
             ),
     )
 
-    // Active recording breadcrumb track (high-contrast casing + bright trail orange).
+    // Active recording breadcrumb track (high-contrast casing + crimson recording stroke).
     layers.put(
         JSONObject()
             .put("id", "active-track-casing")
@@ -293,7 +293,7 @@ internal fun mapStyle(
             .put("source", ACTIVE_TRACK_SOURCE)
             .put("filter", JSONArray("""["==",["geometry-type"],"LineString"]"""))
             .put("layout", gpsVis)
-            .put("paint", JSONObject().put("line-color", if (night) "#0D1311" else "#FFFDF8").put("line-width", 6.8)),
+            .put("paint", JSONObject().put("line-color", if (night) "#0B0D10" else "#FFFFFF").put("line-width", 6.4)),
     )
     layers.put(
         JSONObject()
@@ -302,7 +302,7 @@ internal fun mapStyle(
             .put("source", ACTIVE_TRACK_SOURCE)
             .put("filter", JSONArray("""["==",["geometry-type"],"LineString"]"""))
             .put("layout", gpsVis)
-            .put("paint", JSONObject().put("line-color", "#EA580C").put("line-width", 4.0)),
+            .put("paint", JSONObject().put("line-color", "#DC2626").put("line-width", 3.8)),
     )
     layers.put(
         JSONObject()
@@ -314,14 +314,14 @@ internal fun mapStyle(
             .put(
                 "paint",
                 JSONObject()
-                    .put("circle-radius", 4.0)
-                    .put("circle-color", "#EA580C")
-                    .put("circle-stroke-width", 1.5)
-                    .put("circle-stroke-color", "#FFFDF8"),
+                    .put("circle-radius", 3.8)
+                    .put("circle-color", "#DC2626")
+                    .put("circle-stroke-width", 1.6)
+                    .put("circle-stroke-color", "#FFFFFF"),
             ),
     )
 
-    // Selected search place pin.
+    // Selected search place pin (crisp trail vermilion accent).
     layers.put(
         JSONObject()
             .put("id", "selected-place-halo")
@@ -331,8 +331,8 @@ internal fun mapStyle(
                 "paint",
                 JSONObject()
                     .put("circle-radius", 11.0)
-                    .put("circle-color", "#B44931")
-                    .put("circle-opacity", 0.25),
+                    .put("circle-color", "#DC4C1E")
+                    .put("circle-opacity", 0.22),
             ),
     )
     layers.put(
@@ -343,10 +343,10 @@ internal fun mapStyle(
             .put(
                 "paint",
                 JSONObject()
-                    .put("circle-radius", 6.5)
-                    .put("circle-color", "#B44931")
-                    .put("circle-stroke-width", 2.5)
-                    .put("circle-stroke-color", "#FFFDF8"),
+                    .put("circle-radius", 6.2)
+                    .put("circle-color", "#DC4C1E")
+                    .put("circle-stroke-width", 2.4)
+                    .put("circle-stroke-color", "#FFFFFF"),
             ),
     )
 

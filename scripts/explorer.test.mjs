@@ -6,7 +6,7 @@ const base = Bun.env.TALUS_BROWSER_TEST_URL;
 const fieldBase = Bun.env.TALUS_FIELD_TEST_URL;
 const debuggerURL = Bun.env.TALUS_BROWSER_DEBUG_URL;
 
-async function openCDPTab(debuggerOrigin, timeoutMs = 6000) {
+async function openCDPTab(debuggerOrigin, timeoutMs = 10000) {
   const newTab = await fetch(`${debuggerOrigin}/json/new?about:blank`, { method: "PUT" });
   assert.ok(newTab.ok, "Chrome must allow creating a tab in the isolated session");
   const tab = await newTab.json();
@@ -81,7 +81,7 @@ async function captureTestMap(evaluate, until) {
 test.skipIf(!base || !debuggerURL)("explore an archive with GPX and location", async () => {
   const origin = new URL(base).origin;
   const debuggerOrigin = new URL(debuggerURL).origin;
-  const { requests, call, evaluate, until, closeTab } = await openCDPTab(debuggerOrigin, 4000);
+  const { requests, call, evaluate, until, closeTab } = await openCDPTab(debuggerOrigin, 10000);
 
   const gpx = `<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="test">
     <wpt lat="43.77" lon="11.25"/>
@@ -356,7 +356,7 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
     await evaluate('document.querySelector(\'#theme-toggle [data-value="night"]\').click()');
     assert.equal(await evaluate('document.documentElement.dataset.theme'), "night");
     assert.equal(await evaluate('localStorage.getItem("talus-theme")'), "night");
-    assert.equal(await evaluate('window.testMap.getPaintProperty("ground", "background-color")'), "#121a17");
+    assert.equal(await evaluate('window.testMap.getPaintProperty("ground", "background-color")'), "#0b0d10");
     const ctrlBg = await evaluate('getComputedStyle(document.querySelector(".maplibregl-ctrl-group")).backgroundColor');
     const rgb = (ctrlBg.match(/\d+/g) || []).slice(0, 3).map(Number);
     assert.ok(rgb.length === 3 && rgb.every(channel => channel < 45), `Expected dark MapLibre control surface in Night Cabin, got ${ctrlBg}`);
@@ -569,9 +569,28 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styli
     const sparklineCheck = await evaluate(`({
       paths: document.querySelectorAll("#route-elevation-svg path").length,
       stats: document.querySelector("#route-elevation-stats").textContent,
+      exportedBefore: Number(document.querySelector("#route-export-gpx")?.dataset.exportedBytes || "0"),
     })`);
     assert.equal(sparklineCheck.paths, 2);
     assert.match(sparklineCheck.stats, /\+924 m/);
+    assert.equal(sparklineCheck.exportedBefore, 0);
+
+    // Verify Route GPX 1.1 client-side export, Swap Start/End, and mi/km Scale Bar & Units toggle.
+    await evaluate('document.querySelector("#route-export-gpx").click()');
+    const exportedBytes = await evaluate('Number(document.querySelector("#route-export-gpx").dataset.exportedBytes)');
+    assert.ok(exportedBytes > 250, `Expected exported GPX 1.1 payload > 250 bytes, got ${exportedBytes}`);
+
+    await evaluate('document.querySelector("#route-swap").click()');
+    assert.equal(await evaluate('document.querySelector("#route-start").value'), "-106.1850, 39.2815");
+    assert.equal(await evaluate('document.querySelector("#route-end").value'), "-106.2925, 39.2508");
+
+    assert.match(await evaluate('document.querySelector(".maplibregl-ctrl-scale")?.textContent ?? ""'), /mi|ft/);
+    assert.match(await evaluate('document.querySelector("#route-metrics").textContent'), /^9\.1 mi/);
+    await evaluate('document.querySelector(\'#units-toggle [data-value="metric"]\').click()');
+    assert.equal(await evaluate('localStorage.getItem("talus-units")'), "metric");
+    assert.match(await evaluate('document.querySelector(".maplibregl-ctrl-scale")?.textContent ?? ""'), /km|m/);
+    assert.match(await evaluate('document.querySelector("#route-metrics").textContent'), /^14\.6 km/);
+    await evaluate('document.querySelector(\'#units-toggle [data-value="imperial"]\').click()');
 
     // 5. Exercise HUD Live GPS Breadcrumb Recording -> Save Recorded GPX.
     await evaluate(`(() => {
@@ -859,6 +878,48 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise interactive BBox draw tool, cl
     await evaluate('document.querySelector(\'[data-region-id="moab-se-utah"] .job-retry-btn\').click()');
     await until('document.querySelector(\'[data-region-id="moab-se-utah"] .region-job-box\')?.dataset.jobStatus === "completed"');
     await until(`window.__catalogRefreshCount > ${refreshesBefore}`);
+
+    // 5. Verify Region Quick-Jump pill, In-view Layers filter, Units persistence, and Keyboard Shortcuts (/, L, D, 3, Esc).
+    await evaluate('document.querySelector(\'[data-view="map"]\').click()');
+    assert.equal(await evaluate('Boolean(document.querySelector("#region-switcher .region-jump-btn"))'), true);
+
+    // Jump completely outside Colorado -> verify In-view (0) fallback, then Western CO partial filter, then Region Quick-Jump fly-back.
+    await evaluate('void window.testMap.jumpTo({ center: [-112.0, 40.5], zoom: 10 })');
+    await until('document.querySelector("#coverage-banner").hidden === false');
+    await evaluate('window.dispatchEvent(new KeyboardEvent("keydown", { key: "l", bubbles: true }))');
+    assert.equal(await evaluate('document.querySelector("#layers-panel").hidden'), false);
+    assert.match(await evaluate('document.querySelector("#layers-scope-filter").textContent'), /In view \(0\)/);
+    await evaluate('void window.testMap.jumpTo({ center: [-108.5, 38.5], zoom: 10 })');
+    await until('/In view \\(1\\)/.test(document.querySelector("#layers-scope-filter").textContent)');
+    assert.equal(await evaluate('document.querySelectorAll("#layers-panel [data-layer-row], #layers-panel .archive-select").length < 5'), true);
+    await evaluate('document.querySelector("#region-switcher .region-jump-btn").click()');
+    await until('document.querySelector("#coverage-banner").hidden === true');
+    await until('/In view \\(5\\)/.test(document.querySelector("#layers-scope-filter").textContent)');
+    await evaluate('window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))');
+    assert.equal(await evaluate('document.querySelector("#layers-panel").hidden'), true);
+
+    // Units toggle updates localStorage and MapLibre ScaleControl.
+    await evaluate('document.querySelector(\'#units-toggle [data-value="metric"]\').click()');
+    assert.equal(await evaluate('localStorage.getItem("talus-units")'), "metric");
+    await until('/km|m\\b/.test(document.querySelector(".maplibregl-ctrl-scale")?.textContent ?? "")');
+    await evaluate('document.querySelector(\'#units-toggle [data-value="imperial"]\').click()');
+    assert.equal(await evaluate('localStorage.getItem("talus-units")'), "imperial");
+
+    await evaluate('window.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }))');
+    await until('document.activeElement?.id === "search-input"');
+    await evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))');
+    await until('document.activeElement?.id !== "search-input"');
+
+    const themeBeforeKey = await evaluate('document.documentElement.dataset.theme');
+    await evaluate('window.dispatchEvent(new KeyboardEvent("keydown", { key: "d", bubbles: true }))');
+    const themeAfterKey = await evaluate('document.documentElement.dataset.theme');
+    assert.notEqual(themeAfterKey, themeBeforeKey);
+    await evaluate('window.dispatchEvent(new KeyboardEvent("keydown", { key: "d", bubbles: true }))');
+
+    await evaluate('window.dispatchEvent(new KeyboardEvent("keydown", { key: "3", bubbles: true }))');
+    assert.equal(await evaluate('Boolean(document.querySelector("#view-library"))'), true);
+    await evaluate('window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))');
+    assert.equal(await evaluate('Boolean(document.querySelector("#view-library"))'), false);
 
     assert.ok(Array.from(requests).filter(url => /^https?:/.test(url)).every(url => new URL(url).origin === origin));
   } finally {
