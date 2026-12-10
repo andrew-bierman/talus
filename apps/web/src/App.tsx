@@ -5,6 +5,7 @@ import { FeatureInspector } from "./components/FeatureInspector";
 import { FieldHud } from "./components/FieldHud";
 import { RoutePanel, SearchOmnibox, type PickMode } from "./components/Cockpit";
 import { LayersPopover } from "./components/LayersPopover";
+import { LiquidGlassDefs } from "./components/liquid";
 import { LibraryView } from "./components/LibraryView";
 import { QrModal, type QRTarget } from "./components/QrModal";
 import { Rail, type Health, type View } from "./components/Rail";
@@ -677,6 +678,7 @@ export function App() {
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[var(--map-bg)]">
+      <LiquidGlassDefs />
       <Rail view={view} onView={setView} health={rigHealth(data.capabilities, data.libraryError)} expiredAdvisories={expiredAdvisories} />
       <main className="relative h-full w-full overflow-hidden bg-[var(--map-bg)]">
         <div

@@ -402,12 +402,19 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
     assert.match(await evaluate('document.querySelector("#discovery-primary-url").textContent'), /^http:\/\//);
     assert.equal(await evaluate('document.querySelectorAll("#capability-matrix tr[data-capability-cell]").length'), 9);
 
-    // Return to Map view and verify full-bleed responsive cabin viewport (390x844).
+    // Return to Map view and verify full-bleed responsive cabin viewport (390x844) + Vaul iOS draggable Liquid Glass sheet + SVG refraction defs.
     await evaluate('document.querySelector(\'[data-view="map"]\').click()');
+    assert.equal(await evaluate('document.querySelectorAll("#talus-liquid-glass-defs filter").length'), 3);
+    assert.equal(await evaluate('Boolean(document.querySelector(\'[data-layout-id="workspace-nav-pill"]\'))'), true);
     await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-    await Bun.sleep(150);
+    await Bun.sleep(180);
     const mobileMapHeight = await evaluate('document.querySelector("#map").getBoundingClientRect().height');
     assert.ok(mobileMapHeight >= 700, `Expected full-height map on narrow cabin viewport, got ${mobileMapHeight}`);
+    await evaluate('document.querySelector("#layers-toggle").click()');
+    await until('document.querySelector("#layers-panel")?.dataset?.liquidSheet === "vaul"');
+    assert.equal(await evaluate('Boolean(document.querySelector("#layers-panel .liquid-sheet-grabber"))'), true);
+    assert.equal(await evaluate('document.querySelectorAll(\'#layers-panel [data-liquid-switch="true"]\').length >= 3'), true);
+    await evaluate('document.querySelector(\'#layers-panel [aria-label="Close layers"]\').click()');
 
     await evaluate('document.querySelector(\'#theme-toggle [data-value="day"]\').click()');
     assert.equal(await evaluate('document.documentElement.dataset.theme'), "day");

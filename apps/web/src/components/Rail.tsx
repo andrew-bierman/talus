@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { LiquidSurface, LiquidTabBar } from "./liquid";
 import { cx } from "./ui";
 
 export type View = "map" | "trips" | "library" | "reference";
@@ -25,7 +26,7 @@ const HEALTH_LABEL: Record<Health, string> = {
   error: "Basemap or library unavailable",
 };
 
-// Floating top-center Apple Maps / iPadOS 18 frosted-glass capsule navigation.
+// Floating top-center iOS 26 Liquid Glass capsule navigation with Motion spring pill morphing.
 export function Rail({ view, onView, health, expiredAdvisories }: {
   view: View;
   onView(view: View): void;
@@ -60,13 +61,9 @@ export function Rail({ view, onView, health, expiredAdvisories }: {
       aria-label="Workspace"
       className="pointer-events-none absolute inset-x-0 top-3.5 z-40 flex justify-center px-3 max-sm:bottom-11 max-sm:top-auto"
     >
-      <div
-        className={cx(
-          "pointer-events-auto flex h-10 items-center gap-1 rounded-full px-1.5",
-          overSolidSheet
-            ? "bg-panel-solid shadow-[0_1px_3px_rgba(0,0,0,0.08),0_8px_24px_rgba(0,0,0,0.08),0_0_0_0.5px_rgba(0,0,0,0.08)]"
-            : "glass-capsule",
-        )}
+      <LiquidSurface
+        variant={overSolidSheet ? "solid" : "capsule"}
+        className="pointer-events-auto flex h-10 items-center gap-1 px-1.5"
       >
         <a
           href="/"
@@ -81,38 +78,27 @@ export function Rail({ view, onView, health, expiredAdvisories }: {
           <img src="/talus.svg" alt="" width={21} height={21} className="rounded-full" />
         </a>
 
-        <div className="flex items-center rounded-full bg-panel-2 p-[2.5px]">
-          {ITEMS.map(item => {
-            const active = view === item.view;
-            return (
-              <button
-                key={item.view}
-                type="button"
-                data-view={item.view}
-                aria-pressed={active}
-                aria-label={item.fullLabel}
-                title={`${item.fullLabel} (${item.shortcut})`}
-                onClick={() => onView(active && item.view !== "map" ? "map" : item.view)}
-                className={cx(
-                  "relative inline-flex h-[29px] items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium tracking-[-0.01em] transition-colors duration-150 ease-out max-sm:px-2.5 max-sm:text-[12px]",
-                  active
-                    ? "bg-seg-active font-semibold text-fg shadow-xs"
-                    : "text-fg-2 hover:text-fg",
-                )}
+        <LiquidTabBar<View>
+          layoutId="workspace-nav-pill"
+          ariaLabel="Workspace views"
+          value={view}
+          onChange={next => onView(next === view && next !== "map" ? "map" : next)}
+          items={ITEMS.map(item => ({
+            value: item.view,
+            label: item.label,
+            ariaLabel: item.fullLabel,
+            title: `${item.fullLabel} (${item.shortcut})`,
+            dataView: item.view,
+            badge: item.view === "reference" && expiredAdvisories > 0 ? (
+              <span
+                id="rail-alert-count"
+                className="num inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-bold text-white"
               >
-                <span>{item.label}</span>
-                {item.view === "reference" && expiredAdvisories > 0 && (
-                  <span
-                    id="rail-alert-count"
-                    className="num inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-bold text-white"
-                  >
-                    {expiredAdvisories}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
+                {expiredAdvisories}
+              </span>
+            ) : undefined,
+          }))}
+        />
 
         <span className="mx-0.5 h-4 w-[0.5px] bg-line max-sm:hidden" aria-hidden="true" />
 
@@ -137,7 +123,7 @@ export function Rail({ view, onView, health, expiredAdvisories }: {
               id="rail-shortcuts-popover"
               role="dialog"
               aria-label="Keyboard shortcuts"
-              className="float-panel absolute right-0 top-[42px] z-50 w-[236px] p-3.5"
+              className="float-panel liquid-surface absolute right-0 top-[42px] z-50 w-[236px] p-3.5"
             >
               <div className="mb-2 flex items-center justify-between">
                 <span className="text-[13px] font-semibold tracking-[-0.01em] text-fg">Shortcuts</span>
@@ -176,7 +162,7 @@ export function Rail({ view, onView, health, expiredAdvisories }: {
             }[health])}
           />
         </button>
-      </div>
+      </LiquidSurface>
     </nav>
   );
 }

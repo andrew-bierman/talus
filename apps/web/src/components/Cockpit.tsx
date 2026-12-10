@@ -140,13 +140,13 @@ export function SearchOmnibox({
 
   return (
     <div className="flex flex-col gap-2">
-      {/* Pure Apple Maps floating frosted capsule search bar */}
+      {/* Pure Apple Maps floating Liquid Glass capsule search bar */}
       <form
         id="search-form"
         role="search"
         onSubmit={submit}
         noValidate
-        className="glass-capsule flex h-10 items-center gap-1.5 pl-3.5 pr-1.5"
+        className="glass-capsule liquid-surface flex h-10 items-center gap-1.5 pl-3.5 pr-1.5"
       >
         <Search size={15.5} className="shrink-0 text-fg-3" aria-hidden="true" />
         <input
@@ -222,9 +222,9 @@ export function SearchOmnibox({
         </button>
       </form>
 
-      {/* Frosted glass results & regional pack pill sheet — appears only when active */}
+      {/* Frosted Liquid Glass results & regional pack pill sheet — appears only when active */}
       {expanded && (
-        <div className="float-panel overflow-hidden">
+        <div className="float-panel liquid-surface overflow-hidden">
           {regionalPacks.length > 0 && (
             <div className="flex flex-wrap items-center gap-1 border-b border-line px-3 py-2">
               <span className="mr-1 text-[11.5px] font-medium text-fg-3">Index</span>
@@ -351,7 +351,7 @@ export function RoutePanel({
   return (
     <form
       id="route-form"
-      className="float-panel flex max-h-[calc(100vh-124px)] flex-col gap-3 overflow-y-auto p-4"
+      className="float-panel liquid-surface flex max-h-[calc(100vh-124px)] flex-col gap-3 overflow-y-auto p-4"
       noValidate
       onSubmit={event => {
         event.preventDefault();
