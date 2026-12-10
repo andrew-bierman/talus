@@ -42,7 +42,8 @@ Options:
   --bbox <w,s,e,n>            Override or supply WGS84 bounding box (west,south,east,north)
   --out <dir>                 Output directory (default: .local-tmp/regions/<region>)
   --title <name>              Override human-readable display title
-  --osm-pbf <path>            Optional local Geofabrik .osm.pbf extract for offline Osmium POI indexing
+  --osm-pbf <path>            Optional local Geofabrik .osm.pbf extract for offline Osmium POI/routing prep
+  --with-routing-pbf          Also export a padded Osmium .osm.pbf crop (routing/<region>.osm.pbf) for Valhalla
   --contour-interval <m>      Contour interval in meters (default: 20, index every 100 m; ~65 ft / 328 ft)
   --skip-aerial               Omit USGS aerial orthoimagery acquisition (faster low-bandwidth prep)
   --synthetic                 Build deterministic offline synthetic regional fixtures for automated tests
@@ -57,6 +58,7 @@ BBOX_OVERRIDE=""
 OUT_DIR=""
 TITLE_OVERRIDE=""
 OSM_PBF_OVERRIDE=""
+WITH_ROUTING_PBF=0
 CONTOUR_INTERVAL_M="20"
 SKIP_AERIAL=0
 SYNTHETIC_MODE="${TALUS_PREP_SYNTHETIC:-0}"
@@ -103,6 +105,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --osm-pbf=*)
       OSM_PBF_OVERRIDE="${1#*=}"
+      shift
+      ;;
+    --with-routing-pbf)
+      WITH_ROUTING_PBF=1
       shift
       ;;
     --contour-interval)
@@ -176,7 +182,7 @@ if [ "$SELF_TEST" -eq 1 ]; then
   "$TALUS_TEST_BIN" pack verify "$OUT_CUSTOM/trip-pack"
   "$TALUS_TEST_BIN" pack find "$OUT_CUSTOM/trip-pack" "Summit" | jq -e 'length == 1 and .[0].name == "High Summit Pass"' >/dev/null
   jq -e '.schemaVersion == 1 and .title == "Uncompahgre Plateau" and (.artifacts | length) >= 12' "$OUT_CUSTOM/collection/collection.json" >/dev/null
-  jq -e '.featureCounts.indexedPlaces == 2 and (.artifactBytes | length) == 6' "$OUT_CUSTOM/prep-metrics.json" >/dev/null
+  jq -e '.featureCounts.indexedPlaces == 2 and (.artifactBytes | length) == 6 and .peakScratchBytes > 0' "$OUT_CUSTOM/prep-metrics.json" >/dev/null
 
   ! bash "$SELF_SCRIPT" --region moab-se-utah --synthetic --out "$OUT_CUSTOM" >/dev/null 2>&1 || { echo "FAIL: overwrote existing output dir" >&2; exit 1; }
   [ -z "$(find "$SCRATCH" -maxdepth 1 -name '.prep-*' -print -quit)" ]
@@ -193,6 +199,7 @@ fi
 PRESET_BBOX=""
 PRESET_TITLE=""
 BLM_MODE="national"
+OSM_STATE=""
 GEOFABRIK_PAGE="https://download.geofabrik.de/north-america/us.html"
 
 case "$REGION_ID" in
@@ -200,30 +207,35 @@ case "$REGION_ID" in
     PRESET_BBOX="-106.65,38.80,-105.95,39.55"
     PRESET_TITLE="Leadville & Central Rockies, CO"
     BLM_MODE="colorado"
+    OSM_STATE="colorado"
     GEOFABRIK_PAGE="https://download.geofabrik.de/north-america/us/colorado.html"
     ;;
   san-juans-alpine-loop)
     PRESET_BBOX="-107.95,37.75,-107.25,38.15"
     PRESET_TITLE="San Juan Mountains & Alpine Loop, CO"
     BLM_MODE="colorado"
+    OSM_STATE="colorado"
     GEOFABRIK_PAGE="https://download.geofabrik.de/north-america/us/colorado.html"
     ;;
   moab-se-utah)
     PRESET_BBOX="-109.95,38.30,-109.15,38.90"
     PRESET_TITLE="Moab & Canyonlands Rim, UT"
     BLM_MODE="national"
+    OSM_STATE="utah"
     GEOFABRIK_PAGE="https://download.geofabrik.de/north-america/us/utah.html"
     ;;
   colorado-statewide)
     PRESET_BBOX="-109.06,36.99,-102.04,41.00"
     PRESET_TITLE="Colorado Statewide Backcountry"
     BLM_MODE="colorado"
+    OSM_STATE="colorado"
     GEOFABRIK_PAGE="https://download.geofabrik.de/north-america/us/colorado.html"
     ;;
   utah-statewide)
     PRESET_BBOX="-114.05,36.99,-109.04,42.00"
     PRESET_TITLE="Utah Statewide Backcountry"
     BLM_MODE="national"
+    OSM_STATE="utah"
     GEOFABRIK_PAGE="https://download.geofabrik.de/north-america/us/utah.html"
     ;;
   custom)
@@ -246,7 +258,7 @@ if [ -z "$OUT_DIR" ]; then
 fi
 
 # Validate WGS84 bounding box and compute derived coordinates / intersecting 1x1-degree 3DEP DEM URLs.
-PARSED_META="$(python3 - "$BBOX" "$BLM_MODE" "$REGION_ID" <<'PY'
+PARSED_META="$(python3 - "$BBOX" "$BLM_MODE" "$REGION_ID" "$OSM_STATE" <<'PY'
 import json, math, re, sys
 
 raw_bbox, blm_mode, region_id = sys.argv[1:4]
@@ -261,8 +273,16 @@ except ValueError:
 if not (all(math.isfinite(v) for v in (w, s, e, n)) and -180.0 <= w < e <= 180.0 and -90.0 <= s < n <= 90.0):
     raise SystemExit(f"Error: invalid WGS84 --bbox {raw_bbox}.")
 
-if region_id == "custom" and -109.06 <= w and e <= -102.04 and 36.99 <= s and n <= 41.01:
-    blm_mode = "colorado"
+if region_id == "custom":
+    if -109.06 <= w and e <= -102.04 and 36.99 <= s and n <= 41.01:
+        blm_mode = "colorado"
+        osm_state = "colorado"
+    elif -114.05 <= w and e <= -109.04 and 36.99 <= s and n <= 42.01:
+        osm_state = "utah"
+    else:
+        osm_state = ""
+else:
+    osm_state = sys.argv[4]
 
 lat_start = math.floor(s)
 lat_end = math.ceil(n) - 1
@@ -286,7 +306,9 @@ print(json.dumps({
     "bboxComma": f"{w},{s},{e},{n}",
     "bboxSpace": f"{w} {s} {e} {n}",
     "blmMode": blm_mode,
+    "osmState": osm_state,
     "collectionId": col_id,
+    "routingBbox": f"{max(-180.0, round(w - 0.08, 5))},{max(-90.0, round(s - 0.08, 5))},{min(180.0, round(e + 0.08, 5))},{min(90.0, round(n + 0.08, 5))}",
     "demUrls": dem_urls,
 }))
 PY
@@ -298,6 +320,8 @@ EAST="$(printf '%s' "$PARSED_META" | jq -r '.east')"
 NORTH="$(printf '%s' "$PARSED_META" | jq -r '.north')"
 BBOX="$(printf '%s' "$PARSED_META" | jq -r '.bboxComma')"
 BLM_MODE="$(printf '%s' "$PARSED_META" | jq -r '.blmMode')"
+OSM_STATE="$(printf '%s' "$PARSED_META" | jq -r '.osmState')"
+ROUTING_BBOX="$(printf '%s' "$PARSED_META" | jq -r '.routingBbox')"
 COLLECTION_ID="$(printf '%s' "$PARSED_META" | jq -r '.collectionId')"
 
 # Ensure a writable short-path TMPDIR (>= 1 GiB free for regional GDAL/Tippecanoe scratch).
@@ -423,9 +447,22 @@ TALUS_BIN="$WORK_TMP/talus-prep"
 CGO_ENABLED=0 go build -trimpath -o "$TALUS_BIN" .
 
 OSM_PBF_SOURCE="$OSM_PBF_OVERRIDE"
-if [ -z "$OSM_PBF_SOURCE" ] && [ "$BLM_MODE" = "colorado" ]; then
-  OSM_PBF_SOURCE="$(find_shared_path ".local-tmp/pilot/inputs/colorado.osm.pbf" || true)"
+if [ -z "$OSM_PBF_SOURCE" ] && [ "$OSM_STATE" = "colorado" ]; then
+  OSM_PBF_SOURCE="$(find_shared_path ".local-tmp/pilot/inputs/colorado.osm.pbf" || find_shared_path ".local-tmp/pilot/inputs/colorado-latest.osm.pbf" || true)"
+elif [ -z "$OSM_PBF_SOURCE" ] && [ "$OSM_STATE" = "utah" ]; then
+  OSM_PBF_SOURCE="$(find_shared_path ".local-tmp/pilot/inputs/utah.osm.pbf" || find_shared_path ".local-tmp/pilot/inputs/utah-latest.osm.pbf" || true)"
 fi
+
+PEAK_SCRATCH_BYTES=0
+record_peak_scratch() {
+  local stage_b work_b cur_b
+  stage_b="$(dir_bytes "$STAGE_DIR")"
+  work_b="$(dir_bytes "$WORK_TMP")"
+  cur_b=$(( stage_b + work_b ))
+  if [ "$cur_b" -gt "$PEAK_SCRATCH_BYTES" ]; then
+    PEAK_SCRATCH_BYTES="$cur_b"
+  fi
+}
 
 VINTAGE_DATE="$(date -u '+%Y-%m-%d')"
 COLLECTION_VERSION="$(date -u '+%Y.%m.%d')"
@@ -547,17 +584,25 @@ else
   MVUM_URL="https://apps.fs.usda.gov/arcx/rest/services/EDW/EDW_MVUM_02/MapServer/1"
 
   printf '==> [Stage 2] Acquiring intersecting BLM surface management & USFS MVUM roads\n'
-  python3 - "$BLM_URL" "$MVUM_URL" "$BBOX" "$STAGE_DIR/raw" <<'PY'
-import json, os, sys, urllib.parse, urllib.request
+  python3 - "$BLM_URL" "$MVUM_URL" "$BBOX" "$STAGE_DIR/raw" "$BLM_MODE" <<'PY'
+import json, os, sys, time, urllib.error, urllib.parse, urllib.request
 
-blm_url, mvum_url, bbox, raw_dir = sys.argv[1:5]
-headers = {"User-Agent": "Talus-Regional-Prep/0.2"}
+blm_url, mvum_url, bbox, raw_dir, blm_mode = sys.argv[1:6]
+headers = {"User-Agent": "Talus-Regional-Prep/0.3"}
 
-def fetch_json(url, params):
-    full = f"{url}?{urllib.parse.urlencode(params)}"
-    req = urllib.request.Request(full, headers=headers)
-    with urllib.request.urlopen(req, timeout=45) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+def fetch_json(url, params, retries=3):
+    data = urllib.parse.urlencode(params).encode("utf-8")
+    last_err = None
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, data=data, headers=headers)
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            last_err = exc
+            if attempt + 1 < retries:
+                time.sleep(1.5 * (attempt + 1))
+    raise RuntimeError(f"Failed request to {url}: {last_err}")
 
 def normalize_agency(props):
     raw = str(
@@ -574,6 +619,7 @@ def normalize_agency(props):
         "FS": "USFS",
         "NPS": "NPS",
         "USFWS": "USFWS",
+        "USFW": "USFWS",
         "FWS": "USFWS",
         "USBR": "USBR",
         "BOR": "USBR",
@@ -581,19 +627,51 @@ def normalize_agency(props):
         "BIA": "TRIBAL",
         "TRIBAL": "TRIBAL",
         "STATE": "STATE",
+        "ST": "STATE",
         "STA": "STATE",
         "STB": "STATE",
         "SLB": "STATE",
         "SITLA": "STATE",
         "LG": "LOCAL",
+        "LOC": "LOCAL",
         "LOCAL": "LOCAL",
+        "OTHFE": "FEDERAL",
+        "OTHER FEDERAL": "FEDERAL",
         "PRI": "PRIVATE",
         "PVT": "PRIVATE",
         "PRIVATE": "PRIVATE",
     }
     return mapping.get(raw, raw or "OTHER")
 
-def acquire_arcgis_geojson(service_url, out_path, enrich_agency=False):
+AGENCY_LABELS = {
+    "BLM": "Bureau of Land Management",
+    "USFS": "U.S. Forest Service",
+    "NPS": "National Park Service",
+    "USFWS": "U.S. Fish & Wildlife Service",
+    "USBR": "Bureau of Reclamation",
+    "DOD": "Department of Defense",
+    "TRIBAL": "Tribal / BIA Lands",
+    "STATE": "State Trust Lands",
+    "LOCAL": "Local / County Open Space",
+    "FEDERAL": "Other Federal Lands",
+    "PRIVATE": "Private Land",
+}
+
+def fetch_feature_batch(service_url, batch):
+    fc = fetch_json(f"{service_url}/query", {
+        "objectIds": ",".join(str(x) for x in batch),
+        "outSR": "4326",
+        "outFields": "*",
+        "f": "geojson",
+    })
+    if fc.get("type") == "FeatureCollection" and fc.get("exceededTransferLimit") is not True:
+        return fc.get("features") or []
+    if len(batch) <= 1:
+        raise RuntimeError(f"Truncated or invalid single-object response from {service_url}: {batch}")
+    mid = len(batch) // 2
+    return fetch_feature_batch(service_url, batch[:mid]) + fetch_feature_batch(service_url, batch[mid:])
+
+def acquire_arcgis_geojson(service_url, out_path, enrich_agency=False, initial_batch=200):
     ids_payload = fetch_json(f"{service_url}/query", {
         "where": "1=1",
         "geometry": bbox,
@@ -609,24 +687,20 @@ def acquire_arcgis_geojson(service_url, out_path, enrich_agency=False):
         raise RuntimeError(f"No intersecting features returned from {service_url} for bbox {bbox}")
 
     features = []
-    batch_size = 200
-    for idx in range(0, len(obj_ids), batch_size):
-        batch = obj_ids[idx:idx + batch_size]
-        fc = fetch_json(f"{service_url}/query", {
-            "objectIds": ",".join(str(x) for x in batch),
-            "outSR": "4326",
-            "outFields": "*",
-            "f": "geojson",
-        })
-        if fc.get("type") != "FeatureCollection" or fc.get("exceededTransferLimit") is True:
-            raise RuntimeError(f"Truncated or invalid batch from {service_url} at offset {idx}")
-        for feat in fc.get("features") or []:
+    for idx in range(0, len(obj_ids), initial_batch):
+        batch = obj_ids[idx:idx + initial_batch]
+        for feat in fetch_feature_batch(service_url, batch):
             if not feat.get("geometry"):
                 continue
             props = feat.setdefault("properties", {})
             if enrich_agency:
-                props["agency"] = normalize_agency(props)
-                props.setdefault("adm_manage", props["agency"])
+                agency = normalize_agency(props)
+                props["agency"] = agency
+                props["adm_manage"] = agency
+                if not str(props.get("ADMIN_UNIT_NAME") or "").strip():
+                    st = str(props.get("ADMIN_ST") or "").strip().upper()
+                    base_label = AGENCY_LABELS.get(agency, agency)
+                    props["ADMIN_UNIT_NAME"] = f"{base_label} ({st})" if (st and agency != "PRIVATE") else base_label
             features.append(feat)
 
     got_ids = sorted(f["properties"][id_field] for f in features if id_field in f.get("properties", {}))
@@ -638,11 +712,40 @@ def acquire_arcgis_geojson(service_url, out_path, enrich_agency=False):
         json.dump({"type": "FeatureCollection", "features": features}, fh, separators=(",", ":"))
     return len(features)
 
-blm_n = acquire_arcgis_geojson(blm_url, os.path.join(raw_dir, "land.geojson"), enrich_agency=True)
-mvum_n = acquire_arcgis_geojson(mvum_url, os.path.join(raw_dir, "mvum.geojson"), enrich_agency=False)
+blm_batch = 25 if blm_mode != "colorado" else 200
+blm_n = acquire_arcgis_geojson(blm_url, os.path.join(raw_dir, "land.geojson"), enrich_agency=True, initial_batch=blm_batch)
+mvum_n = acquire_arcgis_geojson(mvum_url, os.path.join(raw_dir, "mvum.geojson"), enrich_agency=False, initial_batch=200)
 with open(os.path.join(raw_dir, "overlay-counts.json"), "w") as fh:
     json.dump({"blmFeatures": blm_n, "mvumFeatures": mvum_n}, fh)
 PY
+
+  # National BLM SMA dissolves ownership into statewide MultiPolygons; clip & explode to the regional bbox
+  # so parcel counts, GeoJSON fallbacks, and vector tile headers reflect the target corridor rather than the entire state.
+  if [ "$BLM_MODE" != "colorado" ] && has_gis_tool ogr2ogr; then
+    run_gis ogr2ogr -f GeoJSON "$STAGE_DIR/raw/land-clipped.geojson" "$STAGE_DIR/raw/land.geojson" \
+      -spat "$WEST" "$SOUTH" "$EAST" "$NORTH" \
+      -clipsrc "$WEST" "$SOUTH" "$EAST" "$NORTH" \
+      -explodecollections -skipfailures >/dev/null 2>&1
+    python3 - "$STAGE_DIR/raw/land-clipped.geojson" "$STAGE_DIR/raw/land.geojson" "$STAGE_DIR/raw/overlay-counts.json" <<'PY'
+import json, sys
+clipped_path, dst_path, counts_path = sys.argv[1:4]
+doc = json.load(open(clipped_path, encoding="utf-8"))
+polys = [
+    f for f in (doc.get("features") or [])
+    if (f.get("geometry") or {}).get("type") in ("Polygon", "MultiPolygon")
+    and (f.get("geometry") or {}).get("coordinates")
+]
+if polys:
+    with open(dst_path, "w", encoding="utf-8") as fh:
+        json.dump({"type": "FeatureCollection", "features": polys}, fh, separators=(",", ":"))
+    counts = json.load(open(counts_path, encoding="utf-8"))
+    counts["blmRawMultiPolygons"] = counts.get("blmFeatures", len(polys))
+    counts["blmFeatures"] = len(polys)
+    with open(counts_path, "w", encoding="utf-8") as fh:
+        json.dump(counts, fh)
+PY
+    rm -f "$STAGE_DIR/raw/land-clipped.geojson"
+  fi
 
   BLM_FEATURE_COUNT="$(jq -r '.blmFeatures' "$STAGE_DIR/raw/overlay-counts.json")"
   MVUM_FEATURE_COUNT="$(jq -r '.mvumFeatures' "$STAGE_DIR/raw/overlay-counts.json")"
@@ -658,6 +761,7 @@ PY
     if has_gis_tool tippecanoe; then
       local tip_flags=(
         -f
+        -n "$REGION_TITLE ($layer_name)"
         -l "$layer_name"
         "--minimum-zoom=$min_z"
         "--maximum-zoom=$max_z"
@@ -820,13 +924,14 @@ XML
     run_gis pmtiles verify "$AERIAL_FILE"
   fi
 
+  record_peak_scratch
   # Remove transient GeoTIFFs / MBTiles / raw GeoJSON scratch before stage 4 packaging.
   rm -f "$STAGE_DIR/raw/"*.mbtiles "$STAGE_DIR/raw/hillshade.tif" "$STAGE_DIR/raw/elevation-wgs84.tif" \
         "$STAGE_DIR/raw/contours-raw.geojson" "$STAGE_DIR/raw/imagery.xml"
   STAGE3_MS=$(( $(now_ms) - S3_T0 ))
 
   # ===========================================================================
-  # Stage 4a — Regional POI Extraction (`pois.geojson`)
+  # Stage 4a — Regional POI Extraction (`pois.geojson`) & Optional Routing Crop
   # ===========================================================================
   POIS_FILE="$STAGE_DIR/raw/pois.geojson"
   if [ -n "$OSM_PBF_SOURCE" ] && [ -f "$OSM_PBF_SOURCE" ] && has_gis_tool osmium; then
@@ -838,29 +943,49 @@ XML
       -o "$STAGE_DIR/raw/pois.osm.pbf"
     run_gis osmium export --overwrite --geometry-types=point "$STAGE_DIR/raw/pois.osm.pbf" -o "$POIS_FILE"
     rm -f "$STAGE_DIR/raw/pois.osm.pbf"
+    if [ "$WITH_ROUTING_PBF" -eq 1 ]; then
+      mkdir -p "$STAGE_DIR/routing"
+      run_gis osmium extract --overwrite --bbox="$ROUTING_BBOX" "$OSM_PBF_SOURCE" \
+        -o "$STAGE_DIR/routing/${COLLECTION_ID}.osm.pbf"
+    fi
   else
     printf '==> [Stage 4] Querying regional named POIs via Overpass API\n'
     POI_SOURCE_MODE="overpass-api"
     python3 - "$SOUTH" "$WEST" "$NORTH" "$EAST" "$POIS_FILE" <<'PY'
-import json, sys, urllib.parse, urllib.request
+import json, sys, time, urllib.error, urllib.parse, urllib.request
 s, w, n, e, out_path = sys.argv[1:6]
 ql = f"""[out:json][timeout:60];
 (
   node["name"]["place"]({s},{w},{n},{e});
-  node["name"]["natural"~"peak|saddle|spring|hot_spring"]({s},{w},{n},{e});
+  node["name"]["natural"~"peak|saddle|spring|hot_spring|arch|cliff|rock|cape|gorge"]({s},{w},{n},{e});
   node["name"]["tourism"]({s},{w},{n},{e});
   node["name"]["amenity"]({s},{w},{n},{e});
+  node["name"]["shop"]({s},{w},{n},{e});
   node["name"]["information"]({s},{w},{n},{e});
   node["name"]["leisure"]({s},{w},{n},{e});
 );
 out body;"""
-req = urllib.request.Request(
+endpoints = [
     "https://overpass-api.de/api/interpreter",
-    data=urllib.parse.urlencode({"data": ql}).encode("utf-8"),
-    headers={"User-Agent": "Talus-Regional-Prep/0.2"},
-)
-with urllib.request.urlopen(req, timeout=65) as resp:
-    payload = json.loads(resp.read().decode("utf-8"))
+    "https://overpass.kumi.systems/api/interpreter",
+]
+payload = None
+last_err = None
+for ep in endpoints:
+    try:
+        req = urllib.request.Request(
+            ep,
+            data=urllib.parse.urlencode({"data": ql}).encode("utf-8"),
+            headers={"User-Agent": "Talus-Regional-Prep/0.3"},
+        )
+        with urllib.request.urlopen(req, timeout=70) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+            break
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        last_err = exc
+        time.sleep(1.5)
+if payload is None:
+    raise RuntimeError(f"Overpass query failed across mirrors: {last_err}")
 features = []
 for el in payload.get("elements") or []:
     if el.get("type") == "node" and "lon" in el and "lat" in el:
@@ -976,6 +1101,7 @@ fi
   -attribution "© OpenStreetMap contributors · Protomaps · USGS 3DEP · BLM · USFS" \
   -out "$STAGE_DIR/collection" >/dev/null
 
+record_peak_scratch
 # Remove raw GeoJSON / intermediate DEM duplicates now that verified library + collection + pack exist.
 rm -rf "$STAGE_DIR/raw"
 
@@ -984,14 +1110,14 @@ TOTAL_MS=$(( $(now_ms) - PREP_START_MS ))
 
 python3 - "$STAGE_DIR" "$REGION_ID" "$REGION_TITLE" "$BBOX" "$VECTOR_ENCODER" "$POI_SOURCE_MODE" \
   "$BLM_FEATURE_COUNT" "$MVUM_FEATURE_COUNT" "$CONTOUR_FEATURE_COUNT" \
-  "$STAGE1_MS" "$STAGE2_MS" "$STAGE3_MS" "$STAGE4_MS" "$TOTAL_MS" <<'PY'
+  "$STAGE1_MS" "$STAGE2_MS" "$STAGE3_MS" "$STAGE4_MS" "$TOTAL_MS" "$PEAK_SCRATCH_BYTES" <<'PY'
 import json, os, sys
 
 (
     stage, region_id, title, bbox_str, vec_enc, poi_mode,
     blm_cnt, mvum_cnt, contour_cnt,
-    s1_ms, s2_ms, s3_ms, s4_ms, total_ms,
-) = sys.argv[1:15]
+    s1_ms, s2_ms, s3_ms, s4_ms, total_ms, peak_scratch,
+) = sys.argv[1:16]
 
 art_dir = os.path.join(stage, "artifacts")
 artifact_sizes = {
@@ -1017,6 +1143,7 @@ metrics = {
     "artifactBytes": artifact_sizes,
     "tripPackBytes": sum(f["bytes"] for f in pack_manifest["files"]),
     "collectionTotalBytes": col_manifest["totalBytes"],
+    "peakScratchBytes": int(peak_scratch),
     "collectionKey": f"{col_manifest['id']}@{col_manifest['version']}",
     "timingsMs": {
         "stage1BasemapMs": int(s1_ms),
