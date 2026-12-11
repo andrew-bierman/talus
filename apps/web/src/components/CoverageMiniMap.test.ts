@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Bounds, CatalogRegion, LibraryEntry } from "../lib/api";
 import { computeMiniMapFrame, CoverageMiniMap, formatHemisphereCoord, groupArchivesByRegion } from "./CoverageMiniMap";
 import { LibraryView } from "./LibraryView";
+import { TripsPanel } from "./TripsPanel";
 
 const GLOBAL_CATALOG: CatalogRegion[] = [
   {
@@ -188,10 +191,18 @@ describe("CoverageMiniMap across all four hemispheres", () => {
     }
   });
 
-  test("renders Offline Region Catalog and pre-fills Acquire Custom Region from drawn map BBox", () => {
+  test("renders Offline Region Catalog, Build routing graph toggle, and archive/pack delete controls", () => {
+    const sampleSHA = "a".repeat(64);
     const html = renderToStaticMarkup(
       createElement(LibraryView, {
-        entries: [],
+        entries: [
+          makeEntry({
+            id: sampleSHA,
+            sha256: sampleSHA,
+            title: "Queenstown & Southern Alps, NZ Basemap",
+            bounds: [168.35, -45.25, 169.10, -44.80],
+          }),
+        ],
         unavailable: 0,
         collections: null,
         activeCollection: undefined,
@@ -205,8 +216,109 @@ describe("CoverageMiniMap across all four hemispheres", () => {
     );
     expect(html).toContain("Offline Region Catalog");
     expect(html).toContain('id="custom-acquire-form"');
+    expect(html).toContain('id="custom-region-routing"');
+    expect(html).toContain(`data-delete-archive="${sampleSHA}"`);
     expect(html).toContain("168.3500, -45.2500, 169.1000, -44.8000");
     expect(html).toContain(">45.0°S<");
     expect(html).toContain(">168.7°E<");
+
+    const tripsHtml = renderToStaticMarkup(
+      createElement(TripsPanel, {
+        onClose: () => {},
+        slicer: {
+          mode: "viewport",
+          onMode: () => {},
+          bufferKm: 5,
+          onBuffer: () => {},
+          drawingBBox: false,
+          drawnBounds: null,
+          onToggleDraw: () => {},
+          onClearDraw: () => {},
+          target: [168.35, -45.25, 169.10, -44.80],
+          targetHint: "",
+          onPreview: () => {},
+          onSlice: () => {},
+          busy: false,
+          status: { text: "", error: false },
+          packs: [
+            {
+              id: "default",
+              name: "Default Pack",
+              bounds: [168.35, -45.25, 169.10, -44.80],
+              bytes: 1_000_000,
+              placeCount: 100,
+              manifestUrl: "/trip-pack/manifest.json",
+              createdAt: "",
+              signed: true,
+            },
+            {
+              id: "queenstown-slice",
+              name: "Queenstown Weekend",
+              bounds: [168.35, -45.25, 169.10, -44.80],
+              bytes: 2_400_000,
+              placeCount: 310,
+              manifestUrl: "/packs/queenstown-slice/manifest.json",
+              createdAt: "",
+              signed: false,
+            },
+          ],
+          onShowPack: () => {},
+          onShowPackQR: () => {},
+          onDeletePack: async () => ({ deleted: "queenstown-slice", freedBytes: 2_400_000 }),
+        },
+        waypoints: {
+          waypoints: [],
+          picked: null,
+          picking: false,
+          onPick: () => {},
+          onCreate: async () => true,
+          onFly: () => {},
+          onRouteTo: () => {},
+          onDelete: () => {},
+          status: { text: "", error: false },
+        },
+        tracks: {
+          gpxName: null,
+          gpxStatus: { text: "", error: false },
+          onFile: () => {},
+          onFocus: () => {},
+          onClear: () => {},
+          saveName: "",
+          onSaveName: () => {},
+          onSave: () => {},
+          saveStatus: { text: "", error: false },
+          tracks: [],
+          onLoad: () => {},
+          onDelete: () => {},
+        },
+      }),
+    );
+    expect(tripsHtml).toContain('data-delete-pack="queenstown-slice"');
+    expect(tripsHtml).not.toContain('data-delete-pack="default"');
+  });
+
+  test("validates offline PWA manifest and zero-external-URL service worker", () => {
+    const uiDir = join(import.meta.dir, "..", "..", "..", "..", "ui");
+    const manifest = JSON.parse(readFileSync(join(uiDir, "manifest.webmanifest"), "utf8")) as {
+      name: string;
+      short_name: string;
+      display: string;
+      theme_color: string;
+      icons: Array<{ src: string; type: string }>;
+    };
+    expect(manifest.name).toContain("Talus");
+    expect(manifest.display).toBe("standalone");
+    expect(manifest.theme_color).toBe("#0b0d10");
+    expect(manifest.icons.some(icon => icon.src === "/talus.svg")).toBe(true);
+    expect(manifest.icons.some(icon => icon.src.startsWith("data:image/svg+xml"))).toBe(true);
+
+    const sw = readFileSync(join(uiDir, "sw.js"), "utf8");
+    expect(sw).not.toMatch(/https?:\/\//i);
+    expect(sw).toContain('"/manifest.webmanifest"');
+    expect(sw).toContain('"/chunks/"');
+    expect(sw).toContain('"/api/"');
+    expect(sw).toContain('"/archives/"');
+    expect(sw).toContain('"/packs/"');
+    expect(sw).toContain('"/trip-pack/"');
   });
 });

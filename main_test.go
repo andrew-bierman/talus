@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -274,5 +276,79 @@ func TestPackBuildRejectsCorruptArchiveAndAllowsRetry(t *testing.T) {
 	}
 	if err := run([]string{"pack", "verify", destination}); err != nil {
 		t.Fatalf("verification after retry: %v", err)
+	}
+}
+
+func TestBundledPWAManifestServiceWorkerAndChunks(t *testing.T) {
+	srv := handler(t.TempDir(), "", nil)
+
+	manifestRec := httptest.NewRecorder()
+	srv.ServeHTTP(manifestRec, httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil))
+	if manifestRec.Code != http.StatusOK {
+		t.Fatalf("GET /manifest.webmanifest status = %d", manifestRec.Code)
+	}
+	if ct := manifestRec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/manifest+json") {
+		t.Fatalf("GET /manifest.webmanifest Content-Type = %q", ct)
+	}
+	if csp := manifestRec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "manifest-src 'self'") {
+		t.Fatalf("CSP missing manifest-src 'self': %q", csp)
+	}
+	var manifest struct {
+		Name       string `json:"name"`
+		Display    string `json:"display"`
+		ThemeColor string `json:"theme_color"`
+		Icons      []struct {
+			Src string `json:"src"`
+		} `json:"icons"`
+	}
+	if err := json.Unmarshal(manifestRec.Body.Bytes(), &manifest); err != nil {
+		t.Fatalf("invalid manifest JSON: %v", err)
+	}
+	if manifest.Name == "" || manifest.Display != "standalone" || manifest.ThemeColor != "#0b0d10" || len(manifest.Icons) == 0 {
+		t.Fatalf("unexpected manifest payload: %+v", manifest)
+	}
+
+	swRec := httptest.NewRecorder()
+	srv.ServeHTTP(swRec, httptest.NewRequest(http.MethodGet, "/sw.js", nil))
+	if swRec.Code != http.StatusOK {
+		t.Fatalf("GET /sw.js status = %d", swRec.Code)
+	}
+	if ct := swRec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/javascript") {
+		t.Fatalf("GET /sw.js Content-Type = %q", ct)
+	}
+	if cc := swRec.Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("GET /sw.js Cache-Control = %q", cc)
+	}
+	swBody := swRec.Body.String()
+	if strings.Contains(swBody, "http://") || strings.Contains(swBody, "https://") {
+		t.Fatalf("service worker must contain zero external URLs")
+	}
+
+	chunks, err := fs.ReadDir(bundledUI, "ui/chunks")
+	if err != nil || len(chunks) == 0 {
+		t.Fatalf("expected embedded code-split chunks in ui/chunks: %v, %v", chunks, err)
+	}
+	var testedChunk bool
+	for _, item := range chunks {
+		if item.IsDir() || !strings.HasSuffix(item.Name(), ".js") {
+			continue
+		}
+		testedChunk = true
+		chunkRec := httptest.NewRecorder()
+		srv.ServeHTTP(chunkRec, httptest.NewRequest(http.MethodGet, "/chunks/"+item.Name(), nil))
+		if chunkRec.Code != http.StatusOK || !strings.HasPrefix(chunkRec.Header().Get("Content-Type"), "text/javascript") || chunkRec.Body.Len() == 0 {
+			t.Fatalf("GET /chunks/%s = %d, %q, len=%d", item.Name(), chunkRec.Code, chunkRec.Header().Get("Content-Type"), chunkRec.Body.Len())
+		}
+	}
+	if !testedChunk {
+		t.Fatal("expected at least one .js chunk in ui/chunks")
+	}
+
+	for _, bad := range []string{"/chunks/..%2Fapp.js", "/chunks/readme.txt"} {
+		badRec := httptest.NewRecorder()
+		srv.ServeHTTP(badRec, httptest.NewRequest(http.MethodGet, bad, nil))
+		if badRec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s status = %d, want 404", bad, badRec.Code)
+		}
 	}
 }

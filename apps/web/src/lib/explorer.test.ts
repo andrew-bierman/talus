@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { documentURL, isAdvisoryExpired, isJobActive, isJobCompleted, normalizeOperatorJob, type LibraryEntry } from "./api";
+import { api, documentURL, isAdvisoryExpired, isJobActive, isJobCompleted, normalizeOperatorJob, type LibraryEntry } from "./api";
 import {
   AGENCY_COLORS, agencyColor, agencyFillOpacity, basemapLayers, basemapPaint, fieldLayers,
   GLYPH_STACKS, glyphTemplateURL, MVUM_COLORS, MVUM_SEASONAL_FILTER, MVUM_YEARLONG_FILTER,
@@ -278,6 +278,58 @@ describe("geo, gpx, and api helpers", () => {
     expect(isJobCompleted(directDone.status)).toBe(true);
     expect(directDone.progress).toBe(100);
     expect(directDone.cancelable).toBe(false);
+  });
+
+  test("wires deleteLibraryArchive, deletePack, and buildRouting operator API requests with Bearer tokens", async () => {
+    const calls: Array<{ url: string; method: string; auth: string; body: string }> = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url,
+        method: init?.method ?? "GET",
+        auth: headers.get("Authorization") ?? "",
+        body: typeof init?.body === "string" ? init.body : "",
+      });
+      if (url.startsWith("/api/operator/library/") || url.startsWith("/api/operator/packs/")) {
+        return new Response(JSON.stringify({ deleted: "ok", freedBytes: 4_194_304 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ id: "job-9", status: "queued", regionId: "queenstown" }), {
+        status: 202,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const sha = "f".repeat(64);
+      const delLib = await api.deleteLibraryArchive(sha, "rig-token-1");
+      expect(delLib.freedBytes).toBe(4_194_304);
+
+      const delPack = await api.deletePack("queenstown-pack", "rig-token-1");
+      expect(delPack.deleted).toBe("ok");
+
+      await api.acquireCustomRegion(
+        { id: "queenstown", title: "Queenstown", bbox: [168.35, -45.25, 169.1, -44.8], buildRouting: true },
+        "rig-token-1",
+      );
+
+      expect(calls).toEqual([
+        { url: `/api/operator/library/${sha}`, method: "DELETE", auth: "Bearer rig-token-1", body: "" },
+        { url: "/api/operator/packs/queenstown-pack", method: "DELETE", auth: "Bearer rig-token-1", body: "" },
+        {
+          url: "/api/operator/regions/acquire",
+          method: "POST",
+          auth: "Bearer rig-token-1",
+          body: JSON.stringify({ id: "queenstown", title: "Queenstown", bbox: [168.35, -45.25, 169.1, -44.8], buildRouting: true }),
+        },
+      ]);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 
   test("pairs quick-jump regions to search packs across all four hemispheres, strips generic prefixes, and exports route GPX 1.1", () => {

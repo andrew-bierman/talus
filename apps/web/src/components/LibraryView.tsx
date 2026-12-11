@@ -1,4 +1,4 @@
-import { ChevronRight, Download, Search, X } from "lucide-react";
+import { ChevronRight, Download, Search, Trash, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   api, APIError, isJobActive, isJobCompleted, readOperatorToken, writeOperatorToken,
@@ -51,14 +51,20 @@ export function LibraryView({
   const [tokenDraft, setTokenDraft] = useState<string>(token);
   const [tokenHint, setTokenHint] = useState<{ text: string; error: boolean }>({ text: "", error: false });
   const [pendingRegion, setPendingRegion] = useState<string | null>(null);
-  const [pendingCustom, setPendingCustom] = useState<{ id?: string; title: string; bbox: Bounds } | null>(null);
+  const [pendingCustom, setPendingCustom] = useState<{ id?: string; title: string; bbox: Bounds; buildRouting?: boolean } | null>(null);
+  const [pendingDeleteSHA, setPendingDeleteSHA] = useState<string | null>(null);
 
   const [customOpen, setCustomOpen] = useState<boolean>(Boolean(drawnBounds));
   const [customTitle, setCustomTitle] = useState("");
   const [customBBox, setCustomBBox] = useState<string>(() => (drawnBounds ? drawnBounds.map(n => n.toFixed(4)).join(", ") : ""));
+  const [customBuildRouting, setCustomBuildRouting] = useState(false);
   const [customBusy, setCustomBusy] = useState(false);
   const [customError, setCustomError] = useState("");
   const [lastCustomJobID, setLastCustomJobID] = useState<string | null>(null);
+
+  const [confirmArchiveSHA, setConfirmArchiveSHA] = useState<string | null>(null);
+  const [deletingArchiveSHA, setDeletingArchiveSHA] = useState<string | null>(null);
+  const [storageStatus, setStorageStatus] = useState<{ text: string; error: boolean }>({ text: "", error: false });
 
   useEffect(() => {
     if (drawnBounds) {
@@ -157,7 +163,7 @@ export function LibraryView({
     }
   }, [token, mergeJobs, onAcquired]);
 
-  const startCustomAcquire = useCallback(async (payload: { id?: string; title: string; bbox: Bounds }, authToken = token) => {
+  const startCustomAcquire = useCallback(async (payload: { id?: string; title: string; bbox: Bounds; buildRouting?: boolean }, authToken = token) => {
     const trimmed = authToken.trim();
     if (!trimmed) {
       setPendingCustom(payload);
@@ -209,8 +215,44 @@ export function LibraryView({
     }
     setCustomError("");
     const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 46).replace(/-+$/, "");
-    void startCustomAcquire({ ...(slug.length >= 3 ? { id: slug } : {}), title, bbox });
+    void startCustomAcquire({
+      ...(slug.length >= 3 ? { id: slug } : {}),
+      title,
+      bbox,
+      ...(customBuildRouting ? { buildRouting: true } : {}),
+    });
   }
+
+  const executeDeleteArchive = useCallback(async (sha256: string, authToken = token) => {
+    const trimmed = authToken.trim();
+    if (!trimmed) {
+      setPendingDeleteSHA(sha256);
+      setTokenOpen(true);
+      setTokenHint({ text: "Enter TALUS_OPERATOR_TOKEN to delete archives from rig storage.", error: false });
+      setTimeout(() => tokenInputRef.current?.focus(), 20);
+      return;
+    }
+    setDeletingArchiveSHA(sha256);
+    setStorageStatus({ text: "", error: false });
+    try {
+      const res = await api.deleteLibraryArchive(sha256, trimmed);
+      setConfirmArchiveSHA(null);
+      setStorageStatus({ text: `Deleted archive · freed ${formatBytes(res.freedBytes)}`, error: false });
+      onAcquired();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not delete archive.";
+      if (error instanceof APIError && (error.status === 401 || error.status === 403)) {
+        setPendingDeleteSHA(sha256);
+        setTokenOpen(true);
+        setTokenHint({ text: message, error: true });
+      } else {
+        setConfirmArchiveSHA(null);
+        setStorageStatus({ text: message, error: true });
+      }
+    } finally {
+      setDeletingArchiveSHA(current => (current === sha256 ? null : current));
+    }
+  }, [token, onAcquired]);
 
   function saveToken(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -228,6 +270,10 @@ export function LibraryView({
       const custom = pendingCustom;
       setPendingCustom(null);
       void startCustomAcquire(custom, formValue);
+    } else if (formValue && pendingDeleteSHA) {
+      const targetSHA = pendingDeleteSHA;
+      setPendingDeleteSHA(null);
+      void executeDeleteArchive(targetSHA, formValue);
     }
   }
 
@@ -447,6 +493,7 @@ export function LibraryView({
               </div>
             )}
           </div>
+          <Message id="storage-delete-status" text={storageStatus.text} error={storageStatus.error} className="px-1" />
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="relative min-w-[230px] flex-1 sm:max-w-[340px]">
@@ -543,8 +590,11 @@ export function LibraryView({
                             const layerTitle = conciseLayerTitle(entry, group.title);
                             const rLabel = roleLabel(entry.role, entry.format, entry.title);
                             const showRole = !layerTitle.toLowerCase().includes(rLabel.toLowerCase());
+                            const sha = entry.sha256 || entry.id;
+                            const confirming = confirmArchiveSHA === sha;
+                            const deleting = deletingArchiveSHA === sha;
                             return (
-                              <li key={entry.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 pl-11 pr-4 max-sm:pl-4">
+                              <li key={entry.id} data-archive-sha={sha} className="flex flex-wrap items-center justify-between gap-3 py-2.5 pl-11 pr-4 max-sm:pl-4">
                                 <div className="min-w-0 flex-1" title={entry.title}>
                                   <div className="flex flex-wrap items-baseline gap-x-2">
                                     <strong className="truncate text-[13.5px] font-medium tracking-[-0.01em] text-fg">{layerTitle}</strong>
@@ -558,13 +608,50 @@ export function LibraryView({
                                     {entry.license ? ` · ${entry.license}` : ""}
                                   </p>
                                 </div>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm btn-ghost shrink-0"
-                                  onClick={() => onPreview(entry.bounds, entry.title)}
-                                >
-                                  Show Bounds
-                                </button>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-ghost shrink-0"
+                                    onClick={() => onPreview(entry.bounds, entry.title)}
+                                  >
+                                    Show Bounds
+                                  </button>
+                                  {confirming ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        data-confirm-delete-archive={sha}
+                                        disabled={deleting}
+                                        onClick={() => void executeDeleteArchive(sha)}
+                                        className="archive-delete-confirm btn btn-sm bg-danger-badge px-2.5 text-[11.5px] font-semibold text-white hover:brightness-105"
+                                      >
+                                        {deleting ? "Deleting…" : "Confirm"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={deleting}
+                                        onClick={() => setConfirmArchiveSHA(null)}
+                                        className="btn btn-sm btn-subtle px-2 text-[11.5px]"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      data-delete-archive={sha}
+                                      aria-label={`Delete ${entry.title}`}
+                                      title="Delete archive from rig storage"
+                                      onClick={() => {
+                                        setConfirmArchiveSHA(sha);
+                                        setStorageStatus({ text: "", error: false });
+                                      }}
+                                      className="archive-delete-btn btn btn-sm btn-subtle btn-icon h-7 w-7 text-fg-3 hover:text-danger-fg"
+                                    >
+                                      <Trash size={13} />
+                                    </button>
+                                  )}
+                                </div>
                               </li>
                             );
                           })}
@@ -711,6 +798,17 @@ export function LibraryView({
                   </button>
                 </div>
               </div>
+
+              <label className="inline-flex cursor-pointer items-center gap-2 text-[12.5px] text-fg-2 select-none">
+                <input
+                  id="custom-region-routing"
+                  type="checkbox"
+                  checked={customBuildRouting}
+                  onChange={event => setCustomBuildRouting(event.currentTarget.checked)}
+                  className="h-3.5 w-3.5 rounded accent-[var(--accent)]"
+                />
+                <span>Build routing graph (offline Valhalla tiles when available)</span>
+              </label>
 
               {customError && <p id="custom-region-error" role="status" className="m-0 text-[12px] text-danger-fg">{customError}</p>}
 

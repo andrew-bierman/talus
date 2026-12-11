@@ -1,0 +1,27 @@
+{
+  "id": "/",
+  "name": "Talus",
+  "short_name": "Talus",
+  "description": "Self-hosted offline topographic maps, terrain hillshade, public-land boundaries, and backcountry trip packs.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b0d10",
+  "theme_color": "#0b0d10",
+  "categories": ["navigation", "travel", "utilities"],
+  "icons": [
+    {
+      "src": "/talus.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect x='1' y='1' width='38' height='38' rx='8.5' fill='%23173529' stroke='%23356852' stroke-width='1.25'/%3E%3Cpath fill='%239fc29d' d='M6.5 25.5 13.5 14l5 6.2L14 25.5H6.5Z'/%3E%3Cpath fill='%23f5f3e9' d='M13.5 25.5 23.5 8.5 33.5 25.5H23l-3.8-6.4-5.7 6.4Z'/%3E%3Cpath fill='%23cbd9c4' d='M23.5 8.5 20.8 19.1 23 25.5h10.5L23.5 8.5Z'/%3E%3C/svg%3E",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

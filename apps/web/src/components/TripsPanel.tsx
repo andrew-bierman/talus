@@ -1,6 +1,6 @@
 import { Download, MapPin, Scissors, Search, Trash, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import type { Bounds, LngLat, Pack, Track, Waypoint } from "../lib/api";
+import { APIError, readOperatorToken, writeOperatorToken, type Bounds, type LngLat, type Pack, type Track, type Waypoint } from "../lib/api";
 import { boundsMetrics, formatAreaKm2, formatBounds, formatBytes } from "../lib/geo";
 import { LiquidSheet } from "./liquid";
 import { Badge, CloseButton, CopyChip, cx, Message, SectionHeader, Segmented, Slider } from "./ui";
@@ -25,6 +25,7 @@ export interface SlicerProps {
   packs: Pack[] | null;
   onShowPack(pack: Pack): void;
   onShowPackQR(pack: Pack, manifestURL: string): void;
+  onDeletePack?(pack: Pack, token: string): Promise<{ deleted: string | boolean; freedBytes: number }>;
 }
 
 export interface WaypointProps {
@@ -190,6 +191,48 @@ function Slicer(props: SlicerProps) {
 
 function SavedPacks(props: SlicerProps) {
   const [open, setOpen] = useState(true);
+  const [confirmPackID, setConfirmPackID] = useState<string | null>(null);
+  const [deletingPackID, setDeletingPackID] = useState<string | null>(null);
+  const [pendingTokenPack, setPendingTokenPack] = useState<Pack | null>(null);
+  const [tokenDraft, setTokenDraft] = useState<string>(readOperatorToken);
+  const [deleteStatus, setDeleteStatus] = useState<{ text: string; error: boolean }>({ text: "", error: false });
+
+  async function runDelete(pack: Pack, authToken = readOperatorToken()) {
+    if (!props.onDeletePack) return;
+    const trimmed = authToken.trim();
+    if (!trimmed) {
+      setPendingTokenPack(pack);
+      setDeleteStatus({ text: "Enter TALUS_OPERATOR_TOKEN to delete saved packs.", error: false });
+      return;
+    }
+    setDeletingPackID(pack.id);
+    setDeleteStatus({ text: "", error: false });
+    try {
+      const res = await props.onDeletePack(pack, trimmed);
+      setConfirmPackID(null);
+      setPendingTokenPack(null);
+      setDeleteStatus({ text: `Deleted “${pack.name || pack.id}” · freed ${formatBytes(res.freedBytes)}`, error: false });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not delete pack.";
+      if (error instanceof APIError && (error.status === 401 || error.status === 403)) {
+        setPendingTokenPack(pack);
+        setDeleteStatus({ text: message, error: true });
+      } else {
+        setConfirmPackID(null);
+        setDeleteStatus({ text: message, error: true });
+      }
+    } finally {
+      setDeletingPackID(cur => (cur === pack.id ? null : cur));
+    }
+  }
+
+  function submitTokenAndDelete(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const tok = tokenDraft.trim();
+    if (!tok || !pendingTokenPack) return;
+    writeOperatorToken(tok);
+    void runDelete(pendingTokenPack, tok);
+  }
 
   return (
     <section aria-label="Saved packs">
@@ -201,6 +244,38 @@ function SavedPacks(props: SlicerProps) {
         className={open ? "mb-2" : "mb-0"}
       />
       <div hidden={!open}>
+        {pendingTokenPack && (
+          <form id="trips-operator-token-form" onSubmit={submitTokenAndDelete} noValidate className="inset-group mb-2 flex flex-col gap-2 p-3">
+            <span className="text-[12.5px] font-semibold text-fg">Operator Token Required</span>
+            <div className="flex gap-1.5">
+              <input
+                id="trips-operator-token-input"
+                type="password"
+                value={tokenDraft}
+                onChange={event => setTokenDraft(event.currentTarget.value)}
+                placeholder="TALUS_OPERATOR_TOKEN"
+                autoComplete="off"
+                aria-label="Operator bearer token for pack deletion"
+                className="field-input num"
+              />
+              <button id="trips-operator-token-submit" type="submit" className="btn btn-sm btn-primary shrink-0">
+                Authorize
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-subtle shrink-0"
+                onClick={() => {
+                  setPendingTokenPack(null);
+                  setConfirmPackID(null);
+                  setDeleteStatus({ text: "", error: false });
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+        <Message id="pack-delete-status" text={deleteStatus.text} error={deleteStatus.error} className="mb-1.5 px-1" />
         {props.packs === null ? (
           <p className="m-0 px-1 text-[12.5px] text-fg-3">Pack sharing is not enabled on this rig.</p>
         ) : props.packs.length === 0 ? (
@@ -208,9 +283,13 @@ function SavedPacks(props: SlicerProps) {
         ) : (
           <ul id="sliced-pack-list" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
             {props.packs.map(pack => {
-              const manifest = new URL(pack.manifestUrl || `/packs/${encodeURIComponent(pack.id)}/manifest.json`, location.origin).href;
+              const baseOrigin = typeof location !== "undefined" ? location.origin : "http://talus.local";
+              const manifest = new URL(pack.manifestUrl || `/packs/${encodeURIComponent(pack.id)}/manifest.json`, baseOrigin).href;
+              const canDelete = Boolean(props.onDeletePack && pack.id !== "default");
+              const confirming = confirmPackID === pack.id;
+              const deleting = deletingPackID === pack.id;
               return (
-                <li key={pack.id} className="pack-item flex flex-col gap-1.5 px-3.5 py-2.5">
+                <li key={pack.id} data-pack-id={pack.id} className="pack-item flex flex-col gap-1.5 px-3.5 py-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex min-w-0 flex-1 items-center gap-1.5">
                       <strong className="truncate text-[13.5px] font-semibold leading-tight tracking-[-0.01em] text-fg">{pack.name || pack.id}</strong>
@@ -222,13 +301,50 @@ function SavedPacks(props: SlicerProps) {
                         QR
                       </button>
                       <a className="pack-manifest-link btn btn-sm btn-ghost px-2 text-[11.5px]" href={manifest}>Manifest</a>
+                      {canDelete && !confirming && (
+                        <button
+                          type="button"
+                          data-delete-pack={pack.id}
+                          aria-label={`Delete ${pack.name || pack.id}`}
+                          title="Delete saved pack"
+                          onClick={() => {
+                            setConfirmPackID(pack.id);
+                            setDeleteStatus({ text: "", error: false });
+                          }}
+                          className="pack-delete-btn btn btn-sm btn-subtle btn-icon h-6 w-6 text-fg-3 hover:text-danger-fg"
+                        >
+                          <Trash size={12.5} />
+                        </button>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <p className="num m-0 min-w-0 truncate text-[11.5px] text-fg-3" title={formatBounds(pack.bounds)}>
                       {formatBytes(pack.bytes)} · {pack.placeCount.toLocaleString()} places
                     </p>
-                    <CopyChip text={manifest} shortLabel="Copy URL" label={`Copy manifest URL for ${pack.name}`} className="copy-pack-url shrink-0" />
+                    {canDelete && confirming ? (
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          data-confirm-delete-pack={pack.id}
+                          disabled={deleting}
+                          onClick={() => void runDelete(pack)}
+                          className="pack-delete-confirm btn btn-sm bg-danger-badge px-2.5 text-[11.5px] font-semibold text-white hover:brightness-105"
+                        >
+                          {deleting ? "Deleting…" : "Confirm Delete"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deleting}
+                          onClick={() => setConfirmPackID(null)}
+                          className="btn btn-sm btn-subtle px-2 text-[11.5px]"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <CopyChip text={manifest} shortLabel="Copy URL" label={`Copy manifest URL for ${pack.name}`} className="copy-pack-url shrink-0" />
+                    )}
                   </div>
                 </li>
               );
