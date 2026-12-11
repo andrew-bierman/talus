@@ -187,10 +187,15 @@ func TestCatalogGlobalPresetsSouthernEasternAndPacificNorthwest(t *testing.T) {
 	if queenstown.Bounds != ([4]float64{168.35, -45.25, 169.10, -44.80}) {
 		t.Fatalf("unexpected queenstown SE-hemisphere bounds: %v", queenstown.Bounds)
 	}
+	var qRoles []string
 	for _, ds := range queenstown.Datasets {
 		if ds.Role == "land-management" || ds.Role == "mvum" || ds.Role == "imagery" {
 			t.Fatalf("non-US preset queenstown-southern-alps-nz should not list US-only dataset %+v", ds)
 		}
+		qRoles = append(qRoles, ds.Role)
+	}
+	if !slices.Contains(qRoles, "basemap") || !slices.Contains(qRoles, "terrain") || !slices.Contains(qRoles, "contours") {
+		t.Fatalf("expected queenstown-southern-alps-nz to advertise basemap + Terrarium terrain + contours, got %v", qRoles)
 	}
 
 	// Verify SE-hemisphere (+lon, -lat) coverage activates Queenstown without false-matching Northern/Western regions.

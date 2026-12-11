@@ -1026,3 +1026,140 @@ finally:
 		}
 	}
 }
+
+func TestAcquireBuildRoutingValhallaPresentAndAbsent(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(t.TempDir(), "state")
+	const token = "routing-acquire-token"
+
+	nzBounds := [4]float64{168.35, -45.25, 169.10, -44.80}
+	nzFixture := buildCustomHemisphereFixtureBundle(
+		t,
+		"queenstown-southern-alps-nz",
+		"Queenstown & Southern Alps, NZ",
+		"The Remarkables",
+		nzBounds,
+		168.8130,
+		-45.0540,
+	)
+
+	argvLog := filepath.Join(t.TempDir(), "routing-argv.log")
+	scriptPath := filepath.Join(t.TempDir(), "routing-prep.sh")
+	scriptBody := `#!/usr/bin/env python3
+import os, shutil, sys
+argv = sys.argv[1:]
+with open(` + fmt.Sprintf("%q", argvLog) + `, "a") as fh:
+    fh.write(" ".join(argv) + "\n")
+out = argv[argv.index("--out") + 1]
+shutil.copytree(` + fmt.Sprintf("%q", nzFixture) + `, out)
+if "--with-routing-pbf" in argv:
+    os.makedirs(os.path.join(out, "routing"), exist_ok=True)
+    with open(os.path.join(out, "routing", "region.osm.pbf"), "wb") as pbf:
+        pbf.write(b"MOCK-OSM-PBF-HIGHWAYS")
+print("==> Completed routing-capable bundle", flush=True)
+`
+	if err := os.WriteFile(scriptPath, []byte(scriptBody), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := handlerWithOptions(root, "", nil, serveOptions{
+		StateDir:      stateDir,
+		OperatorToken: token,
+		AcquireScript: scriptPath,
+	})
+
+	// Case 1: valhalla_build_tiles unavailable -> non-fatal skip notice in job logs, job still completes cleanly!
+	t.Setenv("TALUS_VALHALLA_BUILD_TILES_BIN", "")
+	catReq := httptest.NewRequest(http.MethodPost, "/api/operator/catalog/queenstown-southern-alps-nz/acquire", strings.NewReader(`{"buildRouting":true}`))
+	catReq.Header.Set("Content-Type", "application/json")
+	catReq.Header.Set("Authorization", "Bearer "+token)
+	catRec := httptest.NewRecorder()
+	srv.ServeHTTP(catRec, catReq)
+	if catRec.Code != http.StatusAccepted {
+		t.Fatalf("catalog acquire with buildRouting = %d: %s", catRec.Code, catRec.Body.String())
+	}
+	var catJob AcquireJobEnvelope
+	if err := json.Unmarshal(catRec.Body.Bytes(), &catJob); err != nil {
+		t.Fatal(err)
+	}
+	if !catJob.BuildRouting {
+		t.Fatalf("expected buildRouting=true on job record, got %+v", catJob)
+	}
+	catDone := waitForOperatorJob(t, srv, token, catJob.ID, func(j JobRecord) bool {
+		return isTerminalJobStatus(j.Status)
+	})
+	if catDone.Status != "completed" {
+		t.Fatalf("expected completed job when valhalla_build_tiles is absent, got %+v", catDone)
+	}
+	logReq1 := httptest.NewRequest(http.MethodGet, "/api/operator/jobs/"+catJob.ID+"/logs", nil)
+	logReq1.Header.Set("Authorization", "Bearer "+token)
+	logRec1 := httptest.NewRecorder()
+	srv.ServeHTTP(logRec1, logReq1)
+	if !strings.Contains(logRec1.Body.String(), "valhalla_build_tiles is not available") {
+		t.Fatalf("expected non-fatal Valhalla skip notice in job logs, got %s", logRec1.Body.String())
+	}
+
+	// Case 2: valhalla_build_tiles available -> builds Valhalla tiles into <state>/routing/valhalla_tiles!
+	mockValhallaBin := filepath.Join(t.TempDir(), "mock-valhalla-build-tiles")
+	mockValhallaBody := `#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+cfg_path = args[args.index("-c") + 1]
+pbf_path = args[-1]
+assert os.path.isfile(pbf_path), pbf_path
+cfg = json.load(open(cfg_path))
+tile_dir = cfg["mjolnir"]["tile_dir"]
+out_tile = os.path.join(tile_dir, "0", "000", "000.gph")
+os.makedirs(os.path.dirname(out_tile), exist_ok=True)
+with open(out_tile, "wb") as fh:
+    fh.write(b"VALHALLA-GRAPH-TILE")
+print("Built 1 routing graph tile", flush=True)
+`
+	if err := os.WriteFile(mockValhallaBin, []byte(mockValhallaBody), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TALUS_VALHALLA_BUILD_TILES_BIN", mockValhallaBin)
+
+	custReq := httptest.NewRequest(http.MethodPost, "/api/operator/regions/acquire", strings.NewReader(`{
+		"id": "queenstown-4x4-corridor",
+		"title": "Queenstown 4x4 Corridor",
+		"bbox": [168.35, -45.25, 169.10, -44.80],
+		"buildRouting": true
+	}`))
+	custReq.Header.Set("Content-Type", "application/json")
+	custReq.Header.Set("Authorization", "Bearer "+token)
+	custRec := httptest.NewRecorder()
+	srv.ServeHTTP(custRec, custReq)
+	if custRec.Code != http.StatusAccepted {
+		t.Fatalf("custom acquire with buildRouting = %d: %s", custRec.Code, custRec.Body.String())
+	}
+	var custJob AcquireJobEnvelope
+	if err := json.Unmarshal(custRec.Body.Bytes(), &custJob); err != nil {
+		t.Fatal(err)
+	}
+	custDone := waitForOperatorJob(t, srv, token, custJob.ID, func(j JobRecord) bool {
+		return isTerminalJobStatus(j.Status)
+	})
+	if custDone.Status != "completed" || !custDone.BuildRouting {
+		t.Fatalf("expected completed custom job with buildRouting=true, got %+v", custDone)
+	}
+
+	if _, err := os.Stat(filepath.Join(stateDir, "routing", "valhalla_tiles", "0", "000", "000.gph")); err != nil {
+		t.Fatalf("expected built Valhalla graph tile in <state>/routing/valhalla_tiles: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "routing", "queenstown-4x4-corridor.osm.pbf")); err != nil {
+		t.Fatalf("expected saved routing PBF in <state>/routing/: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "routing", "valhalla.json")); err != nil {
+		t.Fatalf("expected valhalla.json in <state>/routing/: %v", err)
+	}
+
+	argvData, err := os.ReadFile(argvLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(argvData)), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], "--with-routing-pbf") || !strings.Contains(lines[1], "--with-routing-pbf") {
+		t.Fatalf("expected --with-routing-pbf on both catalog and custom invocations, got %v", lines)
+	}
+}

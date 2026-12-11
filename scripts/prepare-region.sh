@@ -72,6 +72,255 @@ NO_US_OVERLAYS=0
 SYNTHETIC_MODE="${TALUS_PREP_SYNTHETIC:-0}"
 SELF_TEST=0
 LIST_PRESETS=0
+TEST_TERRARIUM_BBOX=""
+TEST_TERRARIUM_DIR=""
+
+decode_terrarium_tiles_to_ehdr() {
+  local bbox_csv="$1"
+  local raw_dir="$2"
+  local base_url="${TALUS_TERRARIUM_URL:-https://s3.amazonaws.com/elevation-tiles-prod/terrarium}"
+  python3 - "$bbox_csv" "$raw_dir" "$base_url" <<'PY'
+import array, concurrent.futures, json, math, os, struct, sys, time, urllib.error, urllib.request, zlib
+
+bbox_csv, raw_dir, base_url = sys.argv[1:4]
+base_url = base_url.rstrip("/")
+w, s, e, n = [float(v.strip()) for v in bbox_csv.split(",")]
+headers = {"User-Agent": "Talus-Regional-Prep/0.5"}
+
+def lonlat_to_tile(lon, lat, z):
+    nt = 1 << z
+    tx = int(math.floor((lon + 180.0) / 360.0 * nt))
+    tx = max(0, min(nt - 1, tx))
+    lat_c = max(-85.05112878, min(85.05112878, lat))
+    lat_r = math.radians(lat_c)
+    ty = int(math.floor((1.0 - math.asinh(math.tan(lat_r)) / math.pi) / 2.0 * nt))
+    ty = max(0, min(nt - 1, ty))
+    return tx, ty
+
+chosen_z = 7
+tx_min = tx_max = ty_min = ty_max = 0
+for cand_z in (11, 10, 9, 8, 7):
+    x0, y0 = lonlat_to_tile(w, n, cand_z)
+    x1, y1 = lonlat_to_tile(e, s, cand_z)
+    if x1 < x0:
+        x0, x1 = x1, x0
+    if y1 < y0:
+        y0, y1 = y1, y0
+    if (x1 - x0 + 1) * (y1 - y0 + 1) <= 64 or cand_z == 7:
+        chosen_z, tx_min, tx_max, ty_min, ty_max = cand_z, x0, x1, y0, y1
+        break
+
+def decode_png_terrarium(data):
+    if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("invalid PNG header")
+    pos = 8
+    pw = ph = depth = ctype = interlace = 0
+    palette = None
+    idat = bytearray()
+    while pos + 8 <= len(data):
+        length, tag = struct.unpack(">I4s", data[pos:pos + 8])
+        chunk = data[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if tag == b"IHDR":
+            pw, ph, depth, ctype, _, _, interlace = struct.unpack(">IIBBBBB", chunk)
+        elif tag == b"PLTE":
+            palette = chunk
+        elif tag == b"IDAT":
+            idat.extend(chunk)
+        elif tag == b"IEND":
+            break
+    if pw != 256 or ph != 256 or depth != 8 or interlace != 0 or ctype not in (0, 2, 3, 6):
+        raise ValueError(f"unsupported PNG layout {pw}x{ph} depth={depth} color={ctype} interlace={interlace}")
+    bpp = {0: 1, 2: 3, 3: 1, 6: 4}[ctype]
+    stride = pw * bpp
+    raw = zlib.decompress(bytes(idat))
+    prev = bytearray(stride)
+    cur = bytearray(stride)
+    rows = []
+    off = 0
+    for _ in range(ph):
+        ft = raw[off]
+        off += 1
+        line = raw[off:off + stride]
+        off += stride
+        if ft == 0:
+            cur[:] = line
+        elif ft == 1:
+            for i in range(stride):
+                a = cur[i - bpp] if i >= bpp else 0
+                cur[i] = (line[i] + a) & 0xff
+        elif ft == 2:
+            for i in range(stride):
+                cur[i] = (line[i] + prev[i]) & 0xff
+        elif ft == 3:
+            for i in range(stride):
+                a = cur[i - bpp] if i >= bpp else 0
+                cur[i] = (line[i] + ((a + prev[i]) >> 1)) & 0xff
+        elif ft == 4:
+            for i in range(stride):
+                a = cur[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa = abs(p - a)
+                pb = abs(p - b)
+                pc = abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                cur[i] = (line[i] + pr) & 0xff
+        else:
+            raise ValueError(f"unknown PNG filter {ft}")
+        prev[:] = cur
+        row_arr = array.array("f")
+        if ctype == 2:
+            for idx in range(0, stride, 3):
+                val = (cur[idx] * 256.0 + cur[idx + 1] + cur[idx + 2] / 256.0) - 32768.0
+                row_arr.append(0.0 if val < -11000.0 else val)
+        elif ctype == 6:
+            for idx in range(0, stride, 4):
+                val = (cur[idx] * 256.0 + cur[idx + 1] + cur[idx + 2] / 256.0) - 32768.0
+                row_arr.append(0.0 if val < -11000.0 else val)
+        elif ctype == 3 and palette is not None:
+            for idx in range(stride):
+                p = cur[idx] * 3
+                val = (palette[p] * 256.0 + palette[p + 1] + palette[p + 2] / 256.0) - 32768.0
+                row_arr.append(0.0 if val < -11000.0 else val)
+        else:
+            for idx in range(stride):
+                v = cur[idx]
+                val = (v * 256.0 + v + v / 256.0) - 32768.0
+                row_arr.append(0.0 if val < -11000.0 else val)
+        rows.append(row_arr)
+    return rows
+
+def fetch_tile(coord):
+    tx, ty = coord
+    url = f"{base_url}/{chosen_z}/{tx}/{ty}.png"
+    last_exc = None
+    for attempt in range(2):
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"HTTP {resp.status}")
+                body = resp.read()
+            return coord, decode_png_terrarium(body)
+        except Exception as exc:
+            last_exc = exc
+            if attempt == 0:
+                time.sleep(0.4)
+    raise RuntimeError(f"{url}: {last_exc}")
+
+coords = [(tx, ty) for ty in range(ty_min, ty_max + 1) for tx in range(tx_min, tx_max + 1)]
+meta_path = os.path.join(raw_dir, "terrarium-meta.json")
+
+try:
+    first_coord, first_rows = fetch_tile(coords[0])
+    tiles = {first_coord: first_rows}
+    if len(coords) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            for coord, rows in pool.map(fetch_tile, coords[1:]):
+                tiles[coord] = rows
+except Exception as exc:
+    print(f"==> [Stage 3] Global Terrarium DEM unavailable ({exc}); skipping hillshade & contours cleanly.")
+    with open(meta_path, "w", encoding="utf-8") as fh:
+        json.dump({"ok": False, "reason": str(exc)}, fh)
+    raise SystemExit(0)
+
+ntx = tx_max - tx_min + 1
+nty = ty_max - ty_min + 1
+total_cols = ntx * 256
+total_rows = nty * 256
+min_elev = float("inf")
+max_elev = float("-inf")
+
+ORIGIN = 20037508.342789244
+SPAN = 2.0 * ORIGIN
+n_tiles = float(1 << chosen_z)
+ulx = -ORIGIN + (tx_min / n_tiles) * SPAN
+lrx = -ORIGIN + ((tx_max + 1) / n_tiles) * SPAN
+uly = ORIGIN - (ty_min / n_tiles) * SPAN
+lry = ORIGIN - ((ty_max + 1) / n_tiles) * SPAN
+scale_x = (lrx - ulx) / float(total_cols)
+scale_y = (uly - lry) / float(total_rows)
+
+# Write a self-contained single-strip IEEE Float32 GeoTIFF (EPSG:3857) so GDAL needs zero sidecars.
+tif_path = os.path.join(raw_dir, "terrarium-dem.tif")
+pixel_bytes = total_rows * total_cols * 4
+num_tags = 13
+ifd_offset = 8
+extra_offset = ifd_offset + 2 + (num_tags * 12) + 4
+pixel_scale_blob = struct.pack("<3d", scale_x, scale_y, 0.0)
+tiepoint_blob = struct.pack("<6d", 0.0, 0.0, 0.0, ulx, uly, 0.0)
+geokeys_blob = struct.pack(
+    "<16H",
+    1, 1, 0, 3,
+    1024, 0, 1, 1,     # GTModelTypeGeoKey = Projected
+    1025, 0, 1, 1,     # GTRasterTypeGeoKey = PixelIsArea
+    3072, 0, 1, 3857,  # ProjectedCSTypeGeoKey = EPSG:3857
+)
+scale_off = extra_offset
+tie_off = scale_off + len(pixel_scale_blob)
+geokey_off = tie_off + len(tiepoint_blob)
+data_off = geokey_off + len(geokeys_blob)
+
+def ifd_entry(tag, typ, cnt, val_or_off):
+    if typ == 3 and cnt == 1:
+        return struct.pack("<HHII", tag, typ, cnt, val_or_off & 0xffff)
+    return struct.pack("<HHII", tag, typ, cnt, val_or_off)
+
+entries = b"".join([
+    ifd_entry(256, 4, 1, total_cols),
+    ifd_entry(257, 4, 1, total_rows),
+    ifd_entry(258, 3, 1, 32),
+    ifd_entry(259, 3, 1, 1),
+    ifd_entry(262, 3, 1, 1),
+    ifd_entry(273, 4, 1, data_off),
+    ifd_entry(277, 3, 1, 1),
+    ifd_entry(278, 4, 1, total_rows),
+    ifd_entry(279, 4, 1, pixel_bytes),
+    ifd_entry(339, 3, 1, 3),
+    ifd_entry(33550, 12, 3, scale_off),
+    ifd_entry(33922, 12, 6, tie_off),
+    ifd_entry(34735, 3, 16, geokey_off),
+])
+
+with open(tif_path, "wb") as tif_fh:
+    tif_fh.write(b"II" + struct.pack("<HI", 42, ifd_offset))
+    tif_fh.write(struct.pack("<H", num_tags) + entries + struct.pack("<I", 0))
+    tif_fh.write(pixel_scale_blob + tiepoint_blob + geokeys_blob)
+    for ty in range(ty_min, ty_max + 1):
+        for py in range(256):
+            scan = array.array("f")
+            for tx in range(tx_min, tx_max + 1):
+                r_slice = tiles[(tx, ty)][py]
+                r_min = min(r_slice)
+                r_max = max(r_slice)
+                if r_min < min_elev:
+                    min_elev = r_min
+                if r_max > max_elev:
+                    max_elev = r_max
+                scan.extend(r_slice)
+            if sys.byteorder != "little":
+                scan.byteswap()
+            scan.tofile(tif_fh)
+
+with open(meta_path, "w", encoding="utf-8") as fh:
+    json.dump({
+        "ok": True,
+        "zoom": chosen_z,
+        "tileCount": len(coords),
+        "cols": total_cols,
+        "rows": total_rows,
+        "ulx": ulx,
+        "uly": uly,
+        "lrx": lrx,
+        "lry": lry,
+        "minElevM": round(float(min_elev), 2),
+        "maxElevM": round(float(max_elev), 2),
+        "sourceUrl": f"{base_url}/{chosen_z}/{tx_min}/{ty_min}.png",
+    }, fh)
+PY
+}
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -151,6 +400,11 @@ while [ "$#" -gt 0 ]; do
       LIST_PRESETS=1
       shift
       ;;
+    --test-terrarium-decode)
+      TEST_TERRARIUM_BBOX="${2:-}"
+      TEST_TERRARIUM_DIR="${3:-}"
+      shift 3
+      ;;
     -h|--help)
       usage
       exit 0
@@ -178,12 +432,19 @@ JSON
   exit 0
 fi
 
+if [ -n "$TEST_TERRARIUM_BBOX" ] && [ -n "$TEST_TERRARIUM_DIR" ]; then
+  mkdir -p "$TEST_TERRARIUM_DIR"
+  decode_terrarium_tiles_to_ehdr "$TEST_TERRARIUM_BBOX" "$TEST_TERRARIUM_DIR"
+  exit 0
+fi
+
 if [ "$SELF_TEST" -eq 1 ]; then
   TMP_BASE="${XDG_CACHE_HOME:-$HOME/.cache}"
   mkdir -p "$TMP_BASE"
   SCRATCH="$(mktemp -d "$TMP_BASE/talus-prep-selftest.XXXXXX")"
   trap 'rm -rf "$SCRATCH"' EXIT
   SELF_SCRIPT="${BASH_SOURCE[0]}"
+  export SELF_SCRIPT_PATH="$SELF_SCRIPT"
 
   PRESET_IDS="$(bash "$SELF_SCRIPT" --list-presets | jq -r '.[].id' | paste -sd, -)"
   EXPECTED_IDS="leadville-central-rockies,san-juans-alpine-loop,moab-se-utah,colorado-statewide,utah-statewide,olympic-peninsula-wa,queenstown-southern-alps-nz"
@@ -199,24 +460,25 @@ if [ "$SELF_TEST" -eq 1 ]; then
   TALUS_TEST_BIN="$SCRATCH/talus"
   CGO_ENABLED=0 go build -trimpath -o "$TALUS_TEST_BIN" .
 
-  # NW Hemisphere (US): builds full 6-layer US bundle.
+  # NW Hemisphere (US): builds full 6-layer US bundle + optional routing PBF extract.
   OUT_CUSTOM="$SCRATCH/uncompahgre"
   bash "$SELF_SCRIPT" --region custom --bbox "-108.50,38.40,-108.10,38.70" \
-    --title "Uncompahgre Plateau" --synthetic --out "$OUT_CUSTOM" >/dev/null
+    --title "Uncompahgre Plateau" --with-routing-pbf --synthetic --out "$OUT_CUSTOM" >/dev/null
   "$TALUS_TEST_BIN" verify -library "$OUT_CUSTOM/library" >/dev/null
   "$TALUS_TEST_BIN" pack verify "$OUT_CUSTOM/trip-pack"
   "$TALUS_TEST_BIN" pack find "$OUT_CUSTOM/trip-pack" "Summit" | jq -e 'length == 1 and .[0].name == "High Summit Pass"' >/dev/null
+  [ -s "$OUT_CUSTOM/routing/uncompahgre-plateau.osm.pbf" ] || { echo "FAIL: missing synthetic routing PBF" >&2; exit 1; }
   jq -e '.schemaVersion == 1 and .title == "Uncompahgre Plateau" and (.artifacts | length) >= 12' "$OUT_CUSTOM/collection/collection.json" >/dev/null
-  jq -e '.usOverlaysIncluded == true and .featureCounts.indexedPlaces == 2 and (.artifactBytes | length) == 6 and .peakScratchBytes > 0' "$OUT_CUSTOM/prep-metrics.json" >/dev/null
+  jq -e '.usOverlaysIncluded == true and .demSource == "usgs-3dep" and .featureCounts.indexedPlaces == 2 and (.artifactBytes | length) == 6 and .peakScratchBytes > 0' "$OUT_CUSTOM/prep-metrics.json" >/dev/null
 
-  # NW Hemisphere with --no-us-overlays: skips US-only layers cleanly.
+  # NW Hemisphere with --no-us-overlays: skips US-only layers cleanly while retaining global Terrarium hillshade & 20m contours.
   OUT_NO_US="$SCRATCH/olympic-no-us"
   bash "$SELF_SCRIPT" --region olympic-peninsula-wa --no-us-overlays --synthetic --out "$OUT_NO_US" >/dev/null
   "$TALUS_TEST_BIN" verify -library "$OUT_NO_US/library" >/dev/null
   "$TALUS_TEST_BIN" pack verify "$OUT_NO_US/trip-pack"
-  jq -e '.usOverlaysIncluded == false and (.artifactBytes | length) == 1' "$OUT_NO_US/prep-metrics.json" >/dev/null
+  jq -e '.usOverlaysIncluded == false and .demSource == "terrarium" and (.artifactBytes | keys) == ["basemap.pmtiles","contours.pmtiles","hillshade.pmtiles"]' "$OUT_NO_US/prep-metrics.json" >/dev/null
 
-  # NE (Chamonix), SW (El Chaltén), and SE (Queenstown NZ) Hemispheres: auto-detects non-US bounds and builds verified OSM basemap + pack + collection.
+  # NE (Chamonix), SW (El Chaltén), and SE (Queenstown NZ) Hemispheres: auto-detects non-US bounds and builds verified OSM basemap + Terrarium terrain/contours + pack + collection.
   for spec in \
     "ne-chamonix|custom|6.70,45.80,7.05,46.05|Chamonix Mont-Blanc" \
     "sw-el-chalten|custom|-73.15,-49.45,-72.75,-49.15|El Chalten Fitz Roy" \
@@ -230,8 +492,77 @@ if [ "$SELF_TEST" -eq 1 ]; then
     fi
     "$TALUS_TEST_BIN" verify -library "$out_h/library" >/dev/null
     "$TALUS_TEST_BIN" pack verify "$out_h/trip-pack"
-    jq -e '.usOverlaysIncluded == false and .featureCounts.blmPolygons == 0 and .featureCounts.mvumRoads == 0 and (.artifactBytes | length) == 1' "$out_h/prep-metrics.json" >/dev/null
+    jq -e '.usOverlaysIncluded == false and .demSource == "terrarium" and .featureCounts.blmPolygons == 0 and .featureCounts.mvumRoads == 0 and (.artifactBytes | keys) == ["basemap.pmtiles","contours.pmtiles","hillshade.pmtiles"]' "$out_h/prep-metrics.json" >/dev/null
   done
+
+  # Verify real Terrarium PNG -> Float32 DEM decoding math ((R*256 + G + B/256) - 32768) & graceful offline fallback.
+  TERR_TEST_DIR="$SCRATCH/terrarium-unit"
+  mkdir -p "$TERR_TEST_DIR"
+  python3 - "$TERR_TEST_DIR" <<'PY'
+import http.server, json, os, socketserver, struct, subprocess, sys, threading, zlib
+
+work = sys.argv[1]
+
+def make_terrarium_png(w=256, h=256):
+    def chunk(ctype, body):
+        return struct.pack(">I4s", len(body), ctype) + body + struct.pack(">I", zlib.crc32(ctype + body) & 0xffffffff)
+    rows = bytearray()
+    for y in range(h):
+        rows.append(0)  # filter type None
+        for x in range(w):
+            elev = 310.0 + (x / 255.0) * 1200.0 + (y / 255.0) * 800.0  # 310m .. 2310m
+            shifted = elev + 32768.0
+            r = int(shifted // 256.0) & 0xff
+            rem = shifted - (r * 256.0)
+            g = int(rem) & 0xff
+            b = int(round((rem - g) * 256.0)) & 0xff
+            rows.extend((r, g, b))
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(rows), 1)) + chunk(b"IEND", b"")
+
+tile_png = make_terrarium_png()
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.endswith(".png"):
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(tile_png)))
+            self.end_headers()
+            self.wfile.write(tile_png)
+        else:
+            self.send_response(404)
+            self.end_headers()
+    def log_message(self, *_):
+        pass
+
+with socketserver.TCPServer(("127.0.0.1", 0), Handler) as httpd:
+    port = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    env = dict(os.environ, TALUS_TERRARIUM_URL=f"http://127.0.0.1:{port}/terrarium")
+    subprocess.check_call(
+        ["bash", os.environ["SELF_SCRIPT_PATH"], "--test-terrarium-decode", "168.60,-45.10,168.80,-44.95", work],
+        env=env,
+        stdout=subprocess.DEVNULL,
+    )
+    meta = json.load(open(os.path.join(work, "terrarium-meta.json")))
+    assert meta["ok"] is True and meta["tileCount"] >= 1, meta
+    assert 309.0 <= meta["minElevM"] <= 311.5 and 2308.5 <= meta["maxElevM"] <= 2311.5, meta
+    httpd.shutdown()
+
+# Also verify offline/unreachable Terrarium endpoint skips gracefully with ok=false and exit 0.
+offline_dir = os.path.join(work, "offline")
+os.makedirs(offline_dir, exist_ok=True)
+env_off = dict(os.environ, TALUS_TERRARIUM_URL="http://127.0.0.1:1/unreachable-terrarium")
+subprocess.check_call(
+    ["bash", os.environ["SELF_SCRIPT_PATH"], "--test-terrarium-decode", "168.60,-45.10,168.80,-44.95", offline_dir],
+    env=env_off,
+    stdout=subprocess.DEVNULL,
+)
+meta_off = json.load(open(os.path.join(offline_dir, "terrarium-meta.json")))
+assert meta_off["ok"] is False, meta_off
+PY
 
   ! bash "$SELF_SCRIPT" --region moab-se-utah --synthetic --out "$OUT_CUSTOM" >/dev/null 2>&1 || { echo "FAIL: overwrote existing output dir" >&2; exit 1; }
   [ -z "$(find "$SCRATCH" -maxdepth 1 -name '.prep-*' -print -quit)" ]
@@ -605,14 +936,15 @@ def write_pmtiles(path, tile_type, tile_bytes, meta_obj):
 art = os.path.join(stage, "artifacts")
 write_pmtiles(os.path.join(art, "basemap.pmtiles"), 1, mvt_layer("earth") + mvt_layer("roads") + mvt_layer("places"),
               {"vector_layers": [{"id": "earth"}, {"id": "roads"}, {"id": "places"}]})
+write_pmtiles(os.path.join(art, "contours.pmtiles"), 1, mvt_layer("contours"),
+              {"name": f"Topographic Contours ({interval}m)", "vector_layers": [{"id": "contours", "fields": {"ele": "Number", "elev_ft": "Number", "index": "Number"}}]})
+write_pmtiles(os.path.join(art, "hillshade.pmtiles"), 2, png_1x1,
+              {"name": "USGS 3DEP Hillshade" if use_us else "AWS Mapzen Terrarium Hillshade", "type": "overlay"})
 if use_us:
     write_pmtiles(os.path.join(art, "blm.pmtiles"), 1, mvt_layer("land"),
                   {"name": "BLM Surface Management", "vector_layers": [{"id": "land", "fields": {"agency": "String", "adm_manage": "String"}}]})
     write_pmtiles(os.path.join(art, "mvum.pmtiles"), 1, mvt_layer("mvum"),
                   {"name": "USFS MVUM Roads", "vector_layers": [{"id": "mvum", "fields": {"id": "String", "seasonal": "String"}}]})
-    write_pmtiles(os.path.join(art, "contours.pmtiles"), 1, mvt_layer("contours"),
-                  {"name": f"Topographic Contours ({interval}m)", "vector_layers": [{"id": "contours", "fields": {"ele": "Number", "elev_ft": "Number", "index": "Number"}}]})
-    write_pmtiles(os.path.join(art, "hillshade.pmtiles"), 2, png_1x1, {"name": "USGS 3DEP Hillshade", "type": "overlay"})
     write_pmtiles(os.path.join(art, "aerial.pmtiles"), 2, png_1x1, {"name": "USGS Aerial Imagery", "type": "baselayer"})
 
 with open(os.path.join(stage, "raw", "pois.geojson"), "w") as fh:
@@ -628,20 +960,28 @@ PY
   PROTOMAPS_SOURCE_URL="https://build.protomaps.com/20261130.pmtiles"
   BLM_URL="https://gis.blm.gov/arcgis/rest/services/lands/BLM_Natl_SMA_Cached_without_PriUnk/MapServer/1"
   MVUM_URL="https://apps.fs.usda.gov/arcx/rest/services/EDW/EDW_MVUM_02/MapServer/1"
-  DEM_PRIMARY_URL="$(printf '%s' "$PARSED_META" | jq -r '.demUrls[0] // empty')"
   IMAGERY_URL="https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer"
 
   BASEMAP_FILE="$STAGE_DIR/artifacts/basemap.pmtiles"
+  CONTOURS_FILE="$STAGE_DIR/artifacts/contours.pmtiles"
+  HILLSHADE_FILE="$STAGE_DIR/artifacts/hillshade.pmtiles"
   POIS_FILE="$STAGE_DIR/raw/pois.geojson"
   POI_SOURCE_MODE="synthetic"
+  VECTOR_ENCODER="synthetic-pmtiles-v3"
   STAGE1_MS=10
+  if [ "$WITH_ROUTING_PBF" -eq 1 ]; then
+    mkdir -p "$STAGE_DIR/routing"
+    printf 'SYNTHETIC-OSM-PBF-%s\n' "$COLLECTION_ID" > "$STAGE_DIR/routing/${COLLECTION_ID}.osm.pbf"
+  fi
   if [ "$USE_US_OVERLAYS" -eq 1 ]; then
+    DEM_SOURCE_KIND="usgs-3dep"
+    DEM_PRIMARY_URL="$(printf '%s' "$PARSED_META" | jq -r '.demUrls[0] // empty')"
+    DEM_TITLE_SUFFIX="USGS 3DEP Hillshade"
+    DEM_LICENSE="Public Domain"
+    DEM_ATTRIBUTION="USGS 3DEP"
     BLM_FILE="$STAGE_DIR/artifacts/blm.pmtiles"
     MVUM_FILE="$STAGE_DIR/artifacts/mvum.pmtiles"
-    CONTOURS_FILE="$STAGE_DIR/artifacts/contours.pmtiles"
-    HILLSHADE_FILE="$STAGE_DIR/artifacts/hillshade.pmtiles"
     AERIAL_FILE="$STAGE_DIR/artifacts/aerial.pmtiles"
-    VECTOR_ENCODER="synthetic-pmtiles-v3"
     BLM_FEATURE_COUNT=1
     MVUM_FEATURE_COUNT=1
     CONTOUR_FEATURE_COUNT=1
@@ -649,18 +989,20 @@ PY
     STAGE3_MS=10
   else
     printf '==> [Stage 2] Skipping US federal BLM SMA & USFS MVUM overlays (outside US coverage or --no-us-overlays)\n'
-    printf '==> [Stage 3] Skipping USGS 3DEP terrain & USGS aerial imagery (outside US coverage or --no-us-overlays)\n'
+    printf '==> [Stage 3] Building global AWS Mapzen Terrarium hillshade and %s m topographic contours\n' "$CONTOUR_INTERVAL_M"
+    DEM_SOURCE_KIND="terrarium"
+    DEM_PRIMARY_URL="https://registry.opendata.aws/terrain-tiles/"
+    DEM_TITLE_SUFFIX="Terrarium Hillshade"
+    DEM_LICENSE="ODbL-1.0 / Public Domain"
+    DEM_ATTRIBUTION="AWS Mapzen Terrarium · OpenStreetMap · LINZ / SRTM / GMTED"
     BLM_FILE=""
     MVUM_FILE=""
-    CONTOURS_FILE=""
-    HILLSHADE_FILE=""
     AERIAL_FILE=""
-    VECTOR_ENCODER="none"
     BLM_FEATURE_COUNT=0
     MVUM_FEATURE_COUNT=0
-    CONTOUR_FEATURE_COUNT=0
+    CONTOUR_FEATURE_COUNT=1
     STAGE2_MS=0
-    STAGE3_MS=0
+    STAGE3_MS=10
   fi
 else
   # ===========================================================================
@@ -693,12 +1035,155 @@ else
   VECTOR_ENCODER="none"
   BLM_URL="https://gis.blm.gov/arcgis/rest/services/lands/BLM_Natl_SMA_Cached_without_PriUnk/MapServer/1"
   MVUM_URL="https://apps.fs.usda.gov/arcx/rest/services/EDW/EDW_MVUM_02/MapServer/1"
+  DEM_SOURCE_KIND="none"
   DEM_PRIMARY_URL=""
+  DEM_TITLE_SUFFIX="Hillshade"
+  DEM_LICENSE="Public Domain"
+  DEM_ATTRIBUTION="USGS 3DEP"
   IMAGERY_URL="https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer"
+
+  encode_vector_pmtiles() {
+    local src_geojson="$1"
+    local dst_pmtiles="$2"
+    local layer_name="$3"
+    local min_z="$4"
+    local max_z="$5"
+    local extra_mode="$6"
+
+    if has_gis_tool tippecanoe; then
+      local tip_flags=(
+        -f
+        -n "$REGION_TITLE ($layer_name)"
+        -l "$layer_name"
+        "--minimum-zoom=$min_z"
+        "--maximum-zoom=$max_z"
+        "--clip-bounding-box=$BBOX"
+      )
+      if [ "$extra_mode" = "polygons" ]; then
+        tip_flags+=(--coalesce-densest-as-needed --extend-zooms-if-still-dropping)
+      else
+        tip_flags+=(--drop-densest-as-needed --extend-zooms-if-still-dropping)
+      fi
+      run_gis tippecanoe "${tip_flags[@]}" -o "$dst_pmtiles" "$src_geojson" >/dev/null 2>&1
+      run_gis pmtiles verify "$dst_pmtiles" >/dev/null
+      VECTOR_ENCODER="tippecanoe"
+      return 0
+    fi
+
+    if has_gis_tool ogr2ogr && has_gis_tool pmtiles; then
+      local tmp_mbt="$WORK_TMP/${layer_name}.mbtiles"
+      rm -f "$tmp_mbt"
+      run_gis ogr2ogr -f MBTiles "$tmp_mbt" "$src_geojson" \
+        -nln "$layer_name" -dsco "MINZOOM=$min_z" -dsco "MAXZOOM=$max_z" \
+        -spat "$WEST" "$SOUTH" "$EAST" "$NORTH" -clipsrc "$WEST" "$SOUTH" "$EAST" "$NORTH" >/dev/null 2>&1
+      run_gis pmtiles convert "$tmp_mbt" "$dst_pmtiles" --tmpdir="$WORK_TMP" >/dev/null
+      run_gis pmtiles verify "$dst_pmtiles" >/dev/null
+      rm -f "$tmp_mbt"
+      VECTOR_ENCODER="ogr2ogr-mvt+pmtiles"
+      return 0
+    fi
+
+    return 1
+  }
+
+  build_hillshade_and_contours_from_dem() {
+    local dem_3857_tif="$1"
+    run_gis gdaldem hillshade -q -multidirectional -compute_edges \
+      "$dem_3857_tif" "$STAGE_DIR/raw/hillshade.tif"
+
+    local zoom12_res="38.21851414258813"
+    run_gis gdalwarp -q \
+      -te "$WEST" "$SOUTH" "$EAST" "$NORTH" -te_srs EPSG:4326 \
+      -t_srs EPSG:3857 -tr "$zoom12_res" "$zoom12_res" -r bilinear \
+      -of MBTiles -co "NAME=$REGION_TITLE hillshade" -co TILE_FORMAT=PNG \
+      "$STAGE_DIR/raw/hillshade.tif" "$STAGE_DIR/raw/hillshade.mbtiles"
+    run_gis gdaladdo -q -r average "$STAGE_DIR/raw/hillshade.mbtiles" 2 4 8
+
+    HILLSHADE_FILE="$STAGE_DIR/artifacts/hillshade.pmtiles"
+    run_gis pmtiles convert "$STAGE_DIR/raw/hillshade.mbtiles" "$HILLSHADE_FILE" --tmpdir="$WORK_TMP"
+    run_gis pmtiles verify "$HILLSHADE_FILE"
+
+    run_gis gdalwarp -q \
+      -te "$WEST" "$SOUTH" "$EAST" "$NORTH" -te_srs EPSG:4326 \
+      -t_srs EPSG:4326 -r bilinear -ot Float32 -co COMPRESS=DEFLATE \
+      "$dem_3857_tif" "$STAGE_DIR/raw/elevation-wgs84.tif"
+
+    run_gis gdal_contour -q \
+      -a elev_m -i "$CONTOUR_INTERVAL_M" -f GeoJSON \
+      "$STAGE_DIR/raw/elevation-wgs84.tif" "$STAGE_DIR/raw/contours-raw.geojson"
+
+    CONTOUR_FEATURE_COUNT="$(python3 - "$STAGE_DIR/raw/contours-raw.geojson" "$STAGE_DIR/raw/contours.geojson" "$CONTOUR_INTERVAL_M" <<'PY'
+import json, sys
+
+src_path, dst_path, interval_s = sys.argv[1:4]
+index_step = int(interval_s) * 5
+doc = json.load(open(src_path, encoding="utf-8"))
+features = doc.get("features") or []
+for feat in features:
+    props = feat.setdefault("properties", {})
+    elev_m = int(round(float(props.get("elev_m", 0.0))))
+    elev_ft = int(round(elev_m * 3.280839895))
+    is_index = 1 if (elev_m % index_step == 0) else 0
+    props["elev_m"] = elev_m
+    props["ele"] = elev_m
+    props["elev_ft"] = elev_ft
+    props["index"] = is_index
+    props["nth_line"] = 5 if is_index else 1
+    props["label"] = f"{elev_ft:,} ft ({elev_m:,} m)"
+
+with open(dst_path, "w", encoding="utf-8") as fh:
+    json.dump({"type": "FeatureCollection", "features": features}, fh, separators=(",", ":"))
+print(len(features))
+PY
+)"
+
+    if [ "$CONTOUR_FEATURE_COUNT" -gt 0 ]; then
+      if encode_vector_pmtiles "$STAGE_DIR/raw/contours.geojson" "$STAGE_DIR/artifacts/contours.pmtiles" "contours" 9 14 "lines"; then
+        CONTOURS_FILE="$STAGE_DIR/artifacts/contours.pmtiles"
+      else
+        cp "$STAGE_DIR/raw/contours.geojson" "$STAGE_DIR/artifacts/contours.geojson"
+        CONTOURS_FILE="$STAGE_DIR/artifacts/contours.geojson"
+      fi
+    fi
+  }
+
+  run_terrarium_terrain_stage() {
+    if ! has_gis_tool gdalwarp || ! has_gis_tool gdaldem || ! has_gis_tool gdal_contour; then
+      printf '==> [Stage 3] Skipping global Terrarium hillshade & contours (GDAL raster tools unavailable)\n'
+      return 0
+    fi
+    decode_terrarium_tiles_to_ehdr "$BBOX" "$STAGE_DIR/raw"
+    if [ ! -f "$STAGE_DIR/raw/terrarium-meta.json" ] || [ "$(jq -r '.ok' "$STAGE_DIR/raw/terrarium-meta.json")" != "true" ]; then
+      return 0
+    fi
+    local t_zoom t_tiles
+    t_zoom="$(jq -r '.zoom' "$STAGE_DIR/raw/terrarium-meta.json")"
+    t_tiles="$(jq -r '.tileCount' "$STAGE_DIR/raw/terrarium-meta.json")"
+    printf '==> [Stage 3] Building global AWS Mapzen Terrarium hillshade and %s m topographic contours (%s z%s DEM tiles)\n' "$CONTOUR_INTERVAL_M" "$t_tiles" "$t_zoom"
+
+    run_gis gdalwarp -q \
+      -te "$WEST" "$SOUTH" "$EAST" "$NORTH" -te_srs EPSG:4326 \
+      -t_srs EPSG:3857 -tr 30 30 -r cubicspline \
+      -ot Float32 -co COMPRESS=DEFLATE -co PREDICTOR=3 \
+      "$STAGE_DIR/raw/terrarium-dem.tif" "$STAGE_DIR/raw/elevation-30m.tif"
+    rm -f "$STAGE_DIR/raw/terrarium-dem.tif"
+
+    DEM_SOURCE_KIND="terrarium"
+    DEM_PRIMARY_URL="https://registry.opendata.aws/terrain-tiles/"
+    DEM_TITLE_SUFFIX="Terrarium Hillshade"
+    DEM_LICENSE="ODbL-1.0 / Public Domain"
+    DEM_ATTRIBUTION="AWS Mapzen Terrarium · OpenStreetMap · LINZ / SRTM / GMTED"
+    build_hillshade_and_contours_from_dem "$STAGE_DIR/raw/elevation-30m.tif"
+  }
 
   if [ "$USE_US_OVERLAYS" -eq 0 ]; then
     printf '==> [Stage 2] Skipping US federal BLM SMA & USFS MVUM overlays (outside US coverage or --no-us-overlays)\n'
-    printf '==> [Stage 3] Skipping USGS 3DEP terrain & USGS aerial imagery (outside US coverage or --no-us-overlays)\n'
+    S3_T0="$(now_ms)"
+    run_terrarium_terrain_stage
+    record_peak_scratch
+    rm -f "$STAGE_DIR/raw/"*.mbtiles "$STAGE_DIR/raw/hillshade.tif" "$STAGE_DIR/raw/elevation-wgs84.tif" \
+          "$STAGE_DIR/raw/contours-raw.geojson"
+    STAGE3_MS=$(( $(now_ms) - S3_T0 ))
   else
     # ===========================================================================
     # Stage 2 — BLM Surface Management & USFS MVUM -> Vector PMTiles (Tippecanoe)
@@ -887,50 +1372,6 @@ PY
     BLM_FEATURE_COUNT="$(jq -r '.blmFeatures' "$STAGE_DIR/raw/overlay-counts.json")"
     MVUM_FEATURE_COUNT="$(jq -r '.mvumFeatures' "$STAGE_DIR/raw/overlay-counts.json")"
 
-    encode_vector_pmtiles() {
-      local src_geojson="$1"
-      local dst_pmtiles="$2"
-      local layer_name="$3"
-      local min_z="$4"
-      local max_z="$5"
-      local extra_mode="$6"
-
-      if has_gis_tool tippecanoe; then
-        local tip_flags=(
-          -f
-          -n "$REGION_TITLE ($layer_name)"
-          -l "$layer_name"
-          "--minimum-zoom=$min_z"
-          "--maximum-zoom=$max_z"
-          "--clip-bounding-box=$BBOX"
-        )
-        if [ "$extra_mode" = "polygons" ]; then
-          tip_flags+=(--coalesce-densest-as-needed --extend-zooms-if-still-dropping)
-        else
-          tip_flags+=(--drop-densest-as-needed --extend-zooms-if-still-dropping)
-        fi
-        run_gis tippecanoe "${tip_flags[@]}" -o "$dst_pmtiles" "$src_geojson" >/dev/null 2>&1
-        run_gis pmtiles verify "$dst_pmtiles" >/dev/null
-        VECTOR_ENCODER="tippecanoe"
-        return 0
-      fi
-
-      if has_gis_tool ogr2ogr && has_gis_tool pmtiles; then
-        local tmp_mbt="$WORK_TMP/${layer_name}.mbtiles"
-        rm -f "$tmp_mbt"
-        run_gis ogr2ogr -f MBTiles "$tmp_mbt" "$src_geojson" \
-          -nln "$layer_name" -dsco "MINZOOM=$min_z" -dsco "MAXZOOM=$max_z" \
-          -spat "$WEST" "$SOUTH" "$EAST" "$NORTH" -clipsrc "$WEST" "$SOUTH" "$EAST" "$NORTH" >/dev/null 2>&1
-        run_gis pmtiles convert "$tmp_mbt" "$dst_pmtiles" --tmpdir="$WORK_TMP" >/dev/null
-        run_gis pmtiles verify "$dst_pmtiles" >/dev/null
-        rm -f "$tmp_mbt"
-        VECTOR_ENCODER="ogr2ogr-mvt+pmtiles"
-        return 0
-      fi
-
-      return 1
-    }
-
     VECTOR_ENCODER="geojson-fallback"
     if [ -f "$STAGE_DIR/raw/land.geojson" ] && [ "$BLM_FEATURE_COUNT" -gt 0 ]; then
       if encode_vector_pmtiles "$STAGE_DIR/raw/land.geojson" "$STAGE_DIR/artifacts/blm.pmtiles" "land" 5 14 "polygons"; then
@@ -973,7 +1414,11 @@ PY
     DEM_COUNT="$(printf '%s' "$AVAILABLE_DEM_URLS" | jq 'length')"
     if [ "$DEM_COUNT" -gt 0 ]; then
       printf '==> [Stage 3] Building USGS 3DEP hillshade and %s m topographic contours (%s DEM tiles)\n' "$CONTOUR_INTERVAL_M" "$DEM_COUNT"
+      DEM_SOURCE_KIND="usgs-3dep"
       DEM_PRIMARY_URL="$(printf '%s' "$AVAILABLE_DEM_URLS" | jq -r '.[0]')"
+      DEM_TITLE_SUFFIX="USGS 3DEP Hillshade"
+      DEM_LICENSE="Public Domain"
+      DEM_ATTRIBUTION="USGS 3DEP"
       mapfile -t DEM_VSICURLS < <(printf '%s' "$AVAILABLE_DEM_URLS" | jq -r '.[] | "/vsicurl/" + .')
 
       run_gis gdalwarp -q \
@@ -982,65 +1427,10 @@ PY
         -ot Float32 -co COMPRESS=DEFLATE -co PREDICTOR=3 \
         "${DEM_VSICURLS[@]}" "$STAGE_DIR/raw/elevation-30m.tif"
 
-      run_gis gdaldem hillshade -q -multidirectional -compute_edges \
-        "$STAGE_DIR/raw/elevation-30m.tif" "$STAGE_DIR/raw/hillshade.tif"
-
-      ZOOM12_RES="38.21851414258813"
-      run_gis gdalwarp -q \
-        -te "$WEST" "$SOUTH" "$EAST" "$NORTH" -te_srs EPSG:4326 \
-        -t_srs EPSG:3857 -tr "$ZOOM12_RES" "$ZOOM12_RES" -r bilinear \
-        -of MBTiles -co "NAME=$REGION_TITLE hillshade" -co TILE_FORMAT=PNG \
-        "$STAGE_DIR/raw/hillshade.tif" "$STAGE_DIR/raw/hillshade.mbtiles"
-      run_gis gdaladdo -q -r average "$STAGE_DIR/raw/hillshade.mbtiles" 2 4 8
-
-      HILLSHADE_FILE="$STAGE_DIR/artifacts/hillshade.pmtiles"
-      run_gis pmtiles convert "$STAGE_DIR/raw/hillshade.mbtiles" "$HILLSHADE_FILE" --tmpdir="$WORK_TMP"
-      run_gis pmtiles verify "$HILLSHADE_FILE"
-
-      run_gis gdalwarp -q \
-        -te "$WEST" "$SOUTH" "$EAST" "$NORTH" -te_srs EPSG:4326 \
-        -t_srs EPSG:4326 -r bilinear -ot Float32 -co COMPRESS=DEFLATE \
-        "$STAGE_DIR/raw/elevation-30m.tif" "$STAGE_DIR/raw/elevation-wgs84.tif"
-
-      run_gis gdal_contour -q \
-        -a elev_m -i "$CONTOUR_INTERVAL_M" -f GeoJSON \
-        "$STAGE_DIR/raw/elevation-wgs84.tif" "$STAGE_DIR/raw/contours-raw.geojson"
-
-      CONTOUR_FEATURE_COUNT="$(python3 - "$STAGE_DIR/raw/contours-raw.geojson" "$STAGE_DIR/raw/contours.geojson" "$CONTOUR_INTERVAL_M" <<'PY'
-import json, sys
-
-src_path, dst_path, interval_s = sys.argv[1:4]
-index_step = int(interval_s) * 5
-doc = json.load(open(src_path, encoding="utf-8"))
-features = doc.get("features") or []
-for feat in features:
-    props = feat.setdefault("properties", {})
-    elev_m = int(round(float(props.get("elev_m", 0.0))))
-    elev_ft = int(round(elev_m * 3.280839895))
-    is_index = 1 if (elev_m % index_step == 0) else 0
-    props["elev_m"] = elev_m
-    props["ele"] = elev_m
-    props["elev_ft"] = elev_ft
-    props["index"] = is_index
-    props["nth_line"] = 5 if is_index else 1
-    props["label"] = f"{elev_ft:,} ft ({elev_m:,} m)"
-
-with open(dst_path, "w", encoding="utf-8") as fh:
-    json.dump({"type": "FeatureCollection", "features": features}, fh, separators=(",", ":"))
-print(len(features))
-PY
-)"
-
-      if [ "$CONTOUR_FEATURE_COUNT" -gt 0 ]; then
-        if encode_vector_pmtiles "$STAGE_DIR/raw/contours.geojson" "$STAGE_DIR/artifacts/contours.pmtiles" "contours" 9 14 "lines"; then
-          CONTOURS_FILE="$STAGE_DIR/artifacts/contours.pmtiles"
-        else
-          cp "$STAGE_DIR/raw/contours.geojson" "$STAGE_DIR/artifacts/contours.geojson"
-          CONTOURS_FILE="$STAGE_DIR/artifacts/contours.geojson"
-        fi
-      fi
+      build_hillshade_and_contours_from_dem "$STAGE_DIR/raw/elevation-30m.tif"
     else
-      printf '==> [Stage 3] Skipping USGS 3DEP hillshade & contours (zero published 1-arc-second DEM tiles for bbox)\n'
+      printf '==> [Stage 3] No published USGS 1-arc-second DEM tiles for bbox; falling back to global AWS Mapzen Terrarium DEM\n'
+      run_terrarium_terrain_stage
     fi
 
     if [ "$SKIP_AERIAL" -eq 0 ]; then
@@ -1160,6 +1550,45 @@ if not features:
 with open(out_path, "w", encoding="utf-8") as fh:
     json.dump({"type": "FeatureCollection", "features": features}, fh)
 PY
+    if [ "$WITH_ROUTING_PBF" -eq 1 ]; then
+      if has_gis_tool osmium && python3 - "$ROUTING_BBOX" "$STAGE_DIR/raw/routing.osm" <<'PY'
+import sys, urllib.error, urllib.parse, urllib.request
+w, s, e, n = [float(x) for x in sys.argv[1].split(",")]
+out_osm = sys.argv[2]
+if (e - w) * (n - s) > 1.5:
+    raise SystemExit(1)
+ql = f'[out:xml][timeout:60];(way["highway"]({s},{w},{n},{e});>;);out meta;'
+for ep in ("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"):
+    try:
+        req = urllib.request.Request(
+            ep,
+            data=urllib.parse.urlencode({"data": ql}).encode("utf-8"),
+            headers={"User-Agent": "Talus-Regional-Prep/0.5"},
+        )
+        with urllib.request.urlopen(req, timeout=65) as resp:
+            xml_bytes = resp.read()
+        if b"<osm" in xml_bytes and b"<way" in xml_bytes:
+            with open(out_osm, "wb") as fh:
+                fh.write(xml_bytes)
+            raise SystemExit(0)
+    except Exception:
+        continue
+raise SystemExit(1)
+PY
+      then
+        mkdir -p "$STAGE_DIR/routing"
+        if run_gis osmium sort --overwrite "$STAGE_DIR/raw/routing.osm" -o "$STAGE_DIR/routing/${COLLECTION_ID}.osm.pbf" >/dev/null 2>&1 || \
+           run_gis osmium cat --overwrite "$STAGE_DIR/raw/routing.osm" -o "$STAGE_DIR/routing/${COLLECTION_ID}.osm.pbf" >/dev/null 2>&1; then
+          printf '==> [Stage 4] Exported Overpass highway routing graph -> routing/%s.osm.pbf\n' "$COLLECTION_ID"
+        else
+          rm -rf "$STAGE_DIR/routing"
+          printf '==> [Stage 4] Note: osmium routing PBF conversion skipped (map & search unaffected)\n'
+        fi
+        rm -f "$STAGE_DIR/raw/routing.osm"
+      else
+        printf '==> [Stage 4] Note: --with-routing-pbf skipped (supply --osm-pbf <extract> for large-area offline routing prep)\n'
+      fi
+    fi
   fi
 fi
 
@@ -1203,12 +1632,12 @@ fi
 
 if [ -n "${HILLSHADE_FILE:-}" ] && [ -f "$HILLSHADE_FILE" ]; then
   "$TALUS_BIN" import -library "$STAGE_DIR/library" \
-    -title "$REGION_TITLE USGS 3DEP Hillshade" \
+    -title "$REGION_TITLE ${DEM_TITLE_SUFFIX:-Hillshade}" \
     -role terrain \
     -vintage "$VINTAGE_DATE" \
-    -source "$DEM_PRIMARY_URL" \
-    -license "Public Domain" \
-    -attribution "USGS 3DEP" \
+    -source "${DEM_PRIMARY_URL:-https://registry.opendata.aws/terrain-tiles/}" \
+    -license "${DEM_LICENSE:-Public Domain}" \
+    -attribution "${DEM_ATTRIBUTION:-AWS Mapzen Terrarium}" \
     "$HILLSHADE_FILE" >/dev/null
 fi
 
@@ -1218,17 +1647,17 @@ if [ -n "${CONTOURS_FILE:-}" ] && [ -f "$CONTOURS_FILE" ]; then
     -title "$REGION_TITLE Contours (${CONTOUR_INTERVAL_M} m)" \
     -role contours \
     -vintage "$VINTAGE_DATE" \
-    -source "$DEM_PRIMARY_URL" \
-    -license "Public Domain" \
-    -attribution "USGS 3DEP" \
+    -source "${DEM_PRIMARY_URL:-https://registry.opendata.aws/terrain-tiles/}" \
+    -license "${DEM_LICENSE:-Public Domain}" \
+    -attribution "${DEM_ATTRIBUTION:-AWS Mapzen Terrarium}" \
     "$CONTOURS_FILE" >/dev/null 2>&1; then
     "$TALUS_BIN" import -library "$STAGE_DIR/library" \
       -title "$REGION_TITLE Contours (${CONTOUR_INTERVAL_M} m)" \
       -role overlay \
       -vintage "$VINTAGE_DATE" \
-      -source "$DEM_PRIMARY_URL" \
-      -license "Public Domain" \
-      -attribution "USGS 3DEP" \
+      -source "${DEM_PRIMARY_URL:-https://registry.opendata.aws/terrain-tiles/}" \
+      -license "${DEM_LICENSE:-Public Domain}" \
+      -attribution "${DEM_ATTRIBUTION:-AWS Mapzen Terrarium}" \
       "$CONTOURS_FILE" >/dev/null
   fi
 fi
@@ -1259,6 +1688,9 @@ fi
 if [ "$USE_US_OVERLAYS" -eq 1 ]; then
   COL_LICENSE="ODbL-1.0 / Public Domain"
   COL_ATTRIBUTION="© OpenStreetMap contributors · Protomaps · USGS 3DEP · BLM · USFS"
+elif [ "${DEM_SOURCE_KIND:-none}" = "terrarium" ]; then
+  COL_LICENSE="ODbL-1.0 / Public Domain"
+  COL_ATTRIBUTION="© OpenStreetMap contributors · Protomaps · AWS Mapzen Terrarium"
 else
   COL_LICENSE="ODbL-1.0"
   COL_ATTRIBUTION="© OpenStreetMap contributors · Protomaps"
@@ -1285,14 +1717,14 @@ TOTAL_MS=$(( $(now_ms) - PREP_START_MS ))
 
 python3 - "$STAGE_DIR" "$REGION_ID" "$REGION_TITLE" "$BBOX" "$VECTOR_ENCODER" "$POI_SOURCE_MODE" \
   "$BLM_FEATURE_COUNT" "$MVUM_FEATURE_COUNT" "$CONTOUR_FEATURE_COUNT" \
-  "$STAGE1_MS" "$STAGE2_MS" "$STAGE3_MS" "$STAGE4_MS" "$TOTAL_MS" "$PEAK_SCRATCH_BYTES" "$USE_US_OVERLAYS" <<'PY'
+  "$STAGE1_MS" "$STAGE2_MS" "$STAGE3_MS" "$STAGE4_MS" "$TOTAL_MS" "$PEAK_SCRATCH_BYTES" "$USE_US_OVERLAYS" "${DEM_SOURCE_KIND:-none}" <<'PY'
 import json, os, sys
 
 (
     stage, region_id, title, bbox_str, vec_enc, poi_mode,
     blm_cnt, mvum_cnt, contour_cnt,
-    s1_ms, s2_ms, s3_ms, s4_ms, total_ms, peak_scratch, use_us_s,
-) = sys.argv[1:17]
+    s1_ms, s2_ms, s3_ms, s4_ms, total_ms, peak_scratch, use_us_s, dem_source,
+) = sys.argv[1:18]
 
 art_dir = os.path.join(stage, "artifacts")
 artifact_sizes = {
@@ -1308,6 +1740,7 @@ metrics = {
     "title": title,
     "bbox": [float(x) for x in bbox_str.split(",")],
     "usOverlaysIncluded": use_us_s == "1",
+    "demSource": dem_source,
     "vectorEncoder": vec_enc,
     "poiSourceMode": poi_mode,
     "featureCounts": {
