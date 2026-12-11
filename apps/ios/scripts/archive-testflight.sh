@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Reproducible App Store Connect / TestFlight archive & IPA export script for Talus iOS.
+# Reproducible App Store Connect / TestFlight archive & IPA export script for Talus iOS
+# (bundle identifier: com.biermancollective.talus.app).
 # Requires macOS with Xcode 26.5+ / 27.2+, XcodeGen, and DEVELOPMENT_TEAM set in the environment.
 # Zero signing identities, team IDs, or API keys are stored in the repository.
 
@@ -13,6 +14,7 @@ usage() {
 Usage: DEVELOPMENT_TEAM=<APPLE_TEAM_ID> ./scripts/archive-testflight.sh [options]
 
 Options:
+  --archive-only Build signed Release .xcarchive without running -exportArchive
   --upload       Export and upload directly to App Store Connect / TestFlight
   --dry-run      Validate prerequisites and print planned commands without archiving
   -h, --help     Show this help text
@@ -29,10 +31,15 @@ Environment variables:
 EOF
 }
 
+ARCHIVE_ONLY=0
 UPLOAD_MODE=0
 DRY_RUN=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --archive-only)
+      ARCHIVE_ONLY=1
+      shift
+      ;;
     --upload)
       UPLOAD_MODE=1
       shift
@@ -73,10 +80,11 @@ DERIVED_DATA="${CACHE_BASE}/DerivedData"
 
 if [[ "${DRY_RUN}" -eq 1 ]]; then
   echo "Dry-run validated:"
+  echo "  BUNDLE_ID=com.biermancollective.talus.app"
   echo "  IOS_DIR=${IOS_DIR}"
   echo "  ARCHIVE_PATH=${ARCHIVE_PATH}"
   echo "  EXPORT_DIR=${EXPORT_DIR}"
-  echo "  DESTINATION=$([[ "${UPLOAD_MODE}" -eq 1 ]] && echo upload || echo export)"
+  echo "  MODE=$([[ "${ARCHIVE_ONLY}" -eq 1 ]] && echo archive-only || ([[ "${UPLOAD_MODE}" -eq 1 ]] && echo upload || echo export))"
   echo "  TALUS_IOS_MAPLIBRE=${TALUS_IOS_MAPLIBRE:-1}"
   exit 0
 fi
@@ -146,6 +154,11 @@ nice -n 10 xcodebuild archive \
   CODE_SIGN_STYLE=Automatic \
   "${VERSION_ARGS[@]}" \
   "${AUTH_ARGS[@]}"
+
+if [[ "${ARCHIVE_ONLY}" -eq 1 ]]; then
+  echo "==> Done (archive-only). Signed Release archive: ${ARCHIVE_PATH}"
+  exit 0
+fi
 
 echo "==> Exporting App Store Connect / TestFlight payload (${DEST_MODE})..."
 nice -n 10 xcodebuild -exportArchive \
