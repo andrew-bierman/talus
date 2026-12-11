@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -61,9 +62,10 @@ var (
 )
 
 type acquireJobSpec struct {
-	Region     CatalogRegion
-	IsCustom   bool
-	SkipAerial bool
+	Region       CatalogRegion
+	IsCustom     bool
+	SkipAerial   bool
+	BuildRouting bool
 }
 
 type runningAcquireJob struct {
@@ -148,7 +150,7 @@ func slugifyCustomRegionID(title string) string {
 	return slug
 }
 
-func validateCustomRegionRequest(rawID, rawTitle string, rawBBox []float64, skipAerial bool) (acquireJobSpec, error) {
+func validateCustomRegionRequest(rawID, rawTitle string, rawBBox []float64, skipAerial, buildRouting bool) (acquireJobSpec, error) {
 	title := strings.TrimSpace(rawTitle)
 	if title == "" {
 		return acquireJobSpec{}, errValidation{"region title is required"}
@@ -204,6 +206,9 @@ func validateCustomRegionRequest(rawID, rawTitle string, rawBBox []float64, skip
 	if skipAerial {
 		recipe += " --skip-aerial"
 	}
+	if buildRouting {
+		recipe += " --with-routing-pbf"
+	}
 
 	region := CatalogRegion{
 		ID:              slug,
@@ -216,17 +221,32 @@ func validateCustomRegionRequest(rawID, rawTitle string, rawBBox []float64, skip
 			{
 				Role:           "basemap",
 				Title:          "Protomaps OpenStreetMap Vector Basemap (z0–z14)",
-				EstimatedBytes: estBytes,
+				EstimatedBytes: estBytes / 2,
 				Source:         "https://docs.protomaps.com/basemaps/downloads",
 				License:        "ODbL-1.0",
+			},
+			{
+				Role:           "terrain",
+				Title:          "USGS 3DEP / AWS Mapzen Terrarium Multidirectional Hillshade",
+				EstimatedBytes: estBytes / 4,
+				Source:         "https://registry.opendata.aws/terrain-tiles/",
+				License:        "ODbL-1.0 / Public Domain",
+			},
+			{
+				Role:           "contours",
+				Title:          "20 m Topographic Vector Contour Lines",
+				EstimatedBytes: estBytes - (estBytes / 2) - (estBytes / 4),
+				Source:         "https://registry.opendata.aws/terrain-tiles/",
+				License:        "ODbL-1.0 / Public Domain",
 			},
 		},
 		RecipeCommand: recipe,
 	}
 	return acquireJobSpec{
-		Region:     region,
-		IsCustom:   true,
-		SkipAerial: skipAerial,
+		Region:       region,
+		IsCustom:     true,
+		SkipAerial:   skipAerial,
+		BuildRouting: buildRouting,
 	}, nil
 }
 
@@ -274,11 +294,11 @@ func (a *regionAcquirer) resolveScriptPath() string {
 	return defaultAcquireScript
 }
 
-func (a *regionAcquirer) startAcquire(region CatalogRegion, trigger string) (JobRecord, error) {
+func (a *regionAcquirer) startAcquire(region CatalogRegion, buildRouting bool, trigger string) (JobRecord, error) {
 	if !curatedRegionIDAllow[region.ID] {
 		return JobRecord{}, fmt.Errorf("region %q is not allowlisted", region.ID)
 	}
-	return a.startAcquireSpec(acquireJobSpec{Region: region, IsCustom: false}, trigger)
+	return a.startAcquireSpec(acquireJobSpec{Region: region, IsCustom: false, BuildRouting: buildRouting}, trigger)
 }
 
 func (a *regionAcquirer) startAcquireSpec(spec acquireJobSpec, trigger string) (JobRecord, error) {
@@ -303,6 +323,7 @@ func (a *regionAcquirer) startAcquireSpec(spec acquireJobSpec, trigger string) (
 		BBox:           &boundsCopy,
 		Custom:         spec.IsCustom,
 		SkipAerial:     spec.SkipAerial,
+		BuildRouting:   spec.BuildRouting,
 		Target:         spec.Region.ID,
 		Trigger:        trigger,
 		Status:         "queued",
@@ -425,7 +446,7 @@ func (a *regionAcquirer) retryJob(jobID string) (JobRecord, CatalogRegion, error
 			return JobRecord{}, CatalogRegion{}, errValidation{"custom acquisition job is missing stored bbox"}
 		}
 		b := *found.BBox
-		spec, vErr := validateCustomRegionRequest(regionID, found.Title, []float64{b[0], b[1], b[2], b[3]}, found.SkipAerial)
+		spec, vErr := validateCustomRegionRequest(regionID, found.Title, []float64{b[0], b[1], b[2], b[3]}, found.SkipAerial, found.BuildRouting)
 		if vErr != nil {
 			return JobRecord{}, CatalogRegion{}, vErr
 		}
@@ -440,7 +461,7 @@ func (a *regionAcquirer) retryJob(jobID string) (JobRecord, CatalogRegion, error
 	if !ok {
 		return JobRecord{}, CatalogRegion{}, os.ErrNotExist
 	}
-	newJob, err := a.startAcquire(region, "operator-retry")
+	newJob, err := a.startAcquire(region, found.BuildRouting, "operator-retry")
 	if err != nil {
 		return JobRecord{}, CatalogRegion{}, err
 	}
@@ -448,18 +469,23 @@ func (a *regionAcquirer) retryJob(jobID string) (JobRecord, CatalogRegion, error
 }
 
 func buildAcquireScriptArgs(spec acquireJobSpec, outDir string) []string {
+	var args []string
 	if !spec.IsCustom {
-		return []string{"--region", spec.Region.ID, "--out", outDir}
+		args = []string{"--region", spec.Region.ID, "--out", outDir}
+	} else {
+		args = []string{
+			"--region", "custom",
+			"--id", spec.Region.ID,
+			"--bbox", formatCustomBBoxArg(spec.Region.Bounds),
+			"--title", spec.Region.Name,
+			"--out", outDir,
+		}
+		if spec.SkipAerial {
+			args = append(args, "--skip-aerial")
+		}
 	}
-	args := []string{
-		"--region", "custom",
-		"--id", spec.Region.ID,
-		"--bbox", formatCustomBBoxArg(spec.Region.Bounds),
-		"--title", spec.Region.Name,
-		"--out", outDir,
-	}
-	if spec.SkipAerial {
-		args = append(args, "--skip-aerial")
+	if spec.BuildRouting {
+		args = append(args, "--with-routing-pbf")
 	}
 	return args
 }
@@ -645,6 +671,27 @@ func (a *regionAcquirer) runAcquireWorker(ctx context.Context, handle *runningAc
 		_ = logWriter.WriteLine("[talus] ERROR: verification/import failed: " + impErr.Error())
 		a.failJob(jobID, startedAt, impErr.Error())
 		return
+	}
+
+	if spec.BuildRouting {
+		if handle.isCanceled() || ctx.Err() != nil {
+			return
+		}
+		_, _ = mutateJobRecord(a.stateDir, jobID, func(rec *JobRecord) error {
+			if isTerminalJobStatus(rec.Status) {
+				return nil
+			}
+			rec.Status = "running"
+			rec.Stage = "building-routing"
+			rec.Progress = 97
+			rec.Cancelable = true
+			rec.Detail = fmt.Sprintf("building Valhalla routing graph for %s", region.ID)
+			return nil
+		})
+		a.maybeBuildValhallaRoutingTiles(ctx, handle, logWriter, jobID, region.ID, outDir)
+		if handle.isCanceled() || ctx.Err() != nil {
+			return
+		}
 	}
 
 	_ = logWriter.WriteLine(fmt.Sprintf("[talus] Completed live import for %s: %d archives, pack %s (%d bytes).", region.ID, len(importedIDs), packID, importedBytes))
@@ -1083,22 +1130,199 @@ func importAcquiredRegionOutput(root, stateDir, regionID, outDir string, isCance
 	return importedIDs, regionID, totalBytes, nil
 }
 
+func resolveValhallaBuildTilesBin() (string, bool) {
+	if override, ok := os.LookupEnv("TALUS_VALHALLA_BUILD_TILES_BIN"); ok {
+		trimmed := strings.TrimSpace(override)
+		if trimmed == "" {
+			return "", false
+		}
+		if info, err := os.Stat(trimmed); err == nil && !info.IsDir() && info.Mode()&0111 != 0 {
+			return trimmed, true
+		}
+		return "", false
+	}
+	found, err := exec.LookPath("valhalla_build_tiles")
+	if err != nil {
+		return "", false
+	}
+	return found, true
+}
+
+func (a *regionAcquirer) maybeBuildValhallaRoutingTiles(ctx context.Context, handle *runningAcquireJob, logWriter *cappedJobLog, jobID, regionID, outDir string) {
+	valhallaBin, ok := resolveValhallaBuildTilesBin()
+	if !ok {
+		_ = logWriter.WriteLine("[talus] Routing tile build skipped: valhalla_build_tiles is not available on this rig (map & search layers imported normally).")
+		return
+	}
+
+	routingSrcDir := filepath.Join(outDir, "routing")
+	entries, err := os.ReadDir(routingSrcDir)
+	if err != nil {
+		_ = logWriter.WriteLine("[talus] Routing tile build skipped: no routing .osm.pbf extract produced for region (map & search layers imported normally).")
+		return
+	}
+	var srcPBF string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".osm.pbf") {
+			candidate := filepath.Join(routingSrcDir, e.Name())
+			if info, statErr := os.Stat(candidate); statErr == nil && info.Mode().IsRegular() && info.Size() > 0 {
+				srcPBF = candidate
+				break
+			}
+		}
+	}
+	if srcPBF == "" {
+		_ = logWriter.WriteLine("[talus] Routing tile build skipped: no non-empty .osm.pbf extract found in region output (map & search layers imported normally).")
+		return
+	}
+
+	routingRoot := filepath.Join(filepath.Clean(a.stateDir), "routing")
+	if err := os.MkdirAll(routingRoot, 0755); err != nil {
+		_ = logWriter.WriteLine(fmt.Sprintf("[talus] WARNING: prepare routing dir failed (%v); skipping Valhalla tile build.", err))
+		return
+	}
+	workDir, err := os.MkdirTemp(routingRoot, ".valhalla-"+regionID+"-")
+	if err != nil {
+		_ = logWriter.WriteLine(fmt.Sprintf("[talus] WARNING: create routing staging dir failed (%v); skipping Valhalla tile build.", err))
+		return
+	}
+	defer os.RemoveAll(workDir)
+
+	stagedPBF := filepath.Join(workDir, regionID+".osm.pbf")
+	if _, _, err := copyAndSyncFile(srcPBF, stagedPBF); err != nil {
+		_ = logWriter.WriteLine(fmt.Sprintf("[talus] WARNING: stage routing PBF failed (%v); skipping Valhalla tile build.", err))
+		return
+	}
+
+	stagedTileDir := filepath.Join(workDir, "valhalla_tiles")
+	if err := os.MkdirAll(stagedTileDir, 0755); err != nil {
+		_ = logWriter.WriteLine(fmt.Sprintf("[talus] WARNING: create Valhalla tile dir failed (%v); skipping Valhalla tile build.", err))
+		return
+	}
+	stagedCfgPath := filepath.Join(workDir, "valhalla.json")
+	cfgPayload := map[string]any{
+		"mjolnir": map[string]any{
+			"tile_dir":     stagedTileDir,
+			"tile_extract": filepath.Join(routingRoot, "valhalla_tiles.tar"),
+			"concurrency":  2,
+			"admin":        "",
+			"timezone":     "",
+		},
+		"additional_data": map[string]any{
+			"elevation": "",
+		},
+	}
+	cfgBytes, _ := json.MarshalIndent(cfgPayload, "", "  ")
+	if err := os.WriteFile(stagedCfgPath, append(cfgBytes, '\n'), 0644); err != nil {
+		_ = logWriter.WriteLine(fmt.Sprintf("[talus] WARNING: write Valhalla config failed (%v); skipping Valhalla tile build.", err))
+		return
+	}
+
+	_ = logWriter.WriteLine(fmt.Sprintf("[talus] Building Valhalla routing tiles for %s into %s...", regionID, routingRoot))
+	cmd := exec.CommandContext(ctx, valhallaBin, "-c", stagedCfgPath, stagedPBF)
+	cmd.Env = buildAcquireCommandEnv(a.stateDir)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
+	cmd.WaitDelay = 500 * time.Millisecond
+
+	pr, pw := io.Pipe()
+	cmd.Stdout = pw
+	cmd.Stderr = pw
+	if startErr := cmd.Start(); startErr != nil {
+		_ = pw.Close()
+		_ = pr.Close()
+		_ = logWriter.WriteLine(fmt.Sprintf("[talus] Routing tile build skipped: start valhalla_build_tiles failed (%v).", startErr))
+		return
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		scanner := bufio.NewScanner(pr)
+		for scanner.Scan() {
+			_ = logWriter.WriteLine("[valhalla] " + scanner.Text())
+		}
+	}()
+
+	waitErr := cmd.Wait()
+	_ = pw.Close()
+	<-done
+	_ = pr.Close()
+
+	if handle.isCanceled() || ctx.Err() != nil {
+		return
+	}
+	if waitErr != nil {
+		_ = logWriter.WriteLine(fmt.Sprintf("[talus] Routing tile build skipped: valhalla_build_tiles exited with %v (map & search layers remain active).", waitErr))
+		return
+	}
+
+	finalTileDir := filepath.Join(routingRoot, "valhalla_tiles")
+	var prevTileDir string
+	if _, statErr := os.Lstat(finalTileDir); statErr == nil {
+		prevTileDir = filepath.Join(routingRoot, ".prev-valhalla-"+jobID)
+		_ = os.RemoveAll(prevTileDir)
+		if err := os.Rename(finalTileDir, prevTileDir); err != nil {
+			_ = logWriter.WriteLine(fmt.Sprintf("[talus] WARNING: rotate existing valhalla_tiles failed (%v).", err))
+			return
+		}
+	}
+	if err := os.Rename(stagedTileDir, finalTileDir); err != nil {
+		if prevTileDir != "" {
+			_ = os.Rename(prevTileDir, finalTileDir)
+		}
+		_ = logWriter.WriteLine(fmt.Sprintf("[talus] WARNING: promote valhalla_tiles failed (%v).", err))
+		return
+	}
+	if prevTileDir != "" {
+		_ = os.RemoveAll(prevTileDir)
+	}
+
+	finalPBF := filepath.Join(routingRoot, regionID+".osm.pbf")
+	_ = os.Remove(finalPBF)
+	_ = os.Rename(stagedPBF, finalPBF)
+
+	finalCfgPayload := map[string]any{
+		"mjolnir": map[string]any{
+			"tile_dir":     finalTileDir,
+			"tile_extract": filepath.Join(routingRoot, "valhalla_tiles.tar"),
+			"concurrency":  2,
+		},
+	}
+	finalCfgBytes, _ := json.MarshalIndent(finalCfgPayload, "", "  ")
+	_ = os.WriteFile(filepath.Join(routingRoot, "valhalla.json"), append(finalCfgBytes, '\n'), 0644)
+	_ = syncDirectory(routingRoot)
+	_ = logWriter.WriteLine(fmt.Sprintf("[talus] Built Valhalla routing tiles in %s.", finalTileDir))
+}
+
 // Huma v2 HTTP inputs & responses for regional acquisition and job control.
 
+type acquireCatalogRegionBody struct {
+	BuildRouting bool `json:"buildRouting,omitempty" doc:"Export routing OSM PBF and build Valhalla routing tiles into <state>/routing/ when valhalla_build_tiles is available"`
+}
+
 type acquireCatalogRegionInput struct {
-	Authorization string `header:"Authorization" doc:"Bearer token matching TALUS_OPERATOR_TOKEN"`
-	OperatorToken string `header:"X-Talus-Operator-Token" doc:"Optional fallback header matching TALUS_OPERATOR_TOKEN"`
-	ID            string `path:"id" doc:"Allowlisted catalog region ID"`
+	Authorization string                    `header:"Authorization" doc:"Bearer token matching TALUS_OPERATOR_TOKEN"`
+	OperatorToken string                    `header:"X-Talus-Operator-Token" doc:"Optional fallback header matching TALUS_OPERATOR_TOKEN"`
+	ID            string                    `path:"id" doc:"Allowlisted catalog region ID"`
+	BuildRouting  bool                      `query:"buildRouting" doc:"Optional query toggle to build Valhalla routing tiles"`
+	Body          *acquireCatalogRegionBody `doc:"Optional JSON acquisition options"`
 }
 
 type acquireCustomRegionInput struct {
 	Authorization string `header:"Authorization" doc:"Bearer token matching TALUS_OPERATOR_TOKEN"`
 	OperatorToken string `header:"X-Talus-Operator-Token" doc:"Optional fallback header matching TALUS_OPERATOR_TOKEN"`
 	Body          struct {
-		ID         string    `json:"id,omitempty" doc:"Optional region/pack slug (a-z0-9._-); derived from title when omitted"`
-		Title      string    `json:"title" doc:"Human-readable display title for the custom region"`
-		BBox       []float64 `json:"bbox" doc:"Target [west, south, east, north] bounds in WGS84 (-180..180, -85..85, <= 6x6 deg)"`
-		SkipAerial bool      `json:"skipAerial,omitempty" doc:"Skip USGS aerial orthoimagery when acquiring a US region"`
+		ID           string    `json:"id,omitempty" doc:"Optional region/pack slug (a-z0-9._-); derived from title when omitted"`
+		Title        string    `json:"title" doc:"Human-readable display title for the custom region"`
+		BBox         []float64 `json:"bbox" doc:"Target [west, south, east, north] bounds in WGS84 (-180..180, -85..85, <= 6x6 deg)"`
+		SkipAerial   bool      `json:"skipAerial,omitempty" doc:"Skip USGS aerial orthoimagery when acquiring a US region"`
+		BuildRouting bool      `json:"buildRouting,omitempty" doc:"Export routing OSM PBF and build Valhalla routing tiles into <state>/routing/ when valhalla_build_tiles is available"`
 	}
 }
 
@@ -1154,17 +1378,19 @@ func registerAcquireRoutes(api huma.API, opts serveOptions, acquirer *regionAcqu
 			http.StatusUnauthorized,
 			http.StatusForbidden,
 			http.StatusNotFound,
+			http.StatusUnprocessableEntity,
 			http.StatusServiceUnavailable,
 		},
 	}, func(_ context.Context, in *acquireCatalogRegionInput) (*acquireJobResponse, error) {
 		if err := authorizeOperator(opts.OperatorToken, in.Authorization, in.OperatorToken); err != nil {
 			return nil, err
 		}
+		buildRouting := in.BuildRouting || (in.Body != nil && in.Body.BuildRouting)
 		region, ok := allowlistedCatalogRegion(acquirer.root, in.ID)
 		if !ok {
 			return nil, huma.Error404NotFound(fmt.Sprintf("catalog region %q not found", strings.TrimSpace(in.ID)))
 		}
-		job, err := acquirer.startAcquire(region, "operator-api")
+		job, err := acquirer.startAcquire(region, buildRouting, "operator-api")
 		if err != nil {
 			return nil, huma.Error503ServiceUnavailable("Unable to start regional acquisition job")
 		}
@@ -1192,7 +1418,7 @@ func registerAcquireRoutes(api huma.API, opts serveOptions, acquirer *regionAcqu
 		if err := authorizeOperator(opts.OperatorToken, in.Authorization, in.OperatorToken); err != nil {
 			return nil, err
 		}
-		spec, err := validateCustomRegionRequest(in.Body.ID, in.Body.Title, in.Body.BBox, in.Body.SkipAerial)
+		spec, err := validateCustomRegionRequest(in.Body.ID, in.Body.Title, in.Body.BBox, in.Body.SkipAerial, in.Body.BuildRouting)
 		if err != nil {
 			var vErr errValidation
 			if errors.As(err, &vErr) {

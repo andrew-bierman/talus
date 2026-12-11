@@ -313,6 +313,8 @@ func TestOpenAPIAndZeroDockerSocketExposure(t *testing.T) {
 		"rollbackOperatorCollection",
 		"listOperatorJobs",
 		"getOperatorServicesHealth",
+		"deleteOperatorLibraryArchive",
+		"deleteOperatorPack",
 		"listCollections",
 		"getDiscovery",
 		"operatorBearer",
@@ -342,5 +344,239 @@ func TestOpenAPIAndZeroDockerSocketExposure(t *testing.T) {
 				t.Fatalf("security violation: %s references host Docker socket", name)
 			}
 		}
+	}
+}
+
+func TestOperatorStorageDeleteLibraryArchiveAndPack(t *testing.T) {
+	const opToken = "storage-delete-operator-secret"
+	missingSHA := strings.Repeat("a", 64)
+
+	// Part A — Active collection protection (409 Conflict) + Auth (503 / 401 / 403) + Validation (400 / 404).
+	srcActive, activeBasemap, _ := createTestFlatLibrary(t, "Active Rig v1", -1061_000_000)
+	bundleActive := filepath.Join(t.TempDir(), "active-v1")
+	if _, err := buildCollectionFromLibrary(buildCollectionInput{
+		FromLibrary: srcActive,
+		OutDir:      bundleActive,
+		ID:          "queenstown",
+		Version:     "1.0.0",
+		Title:       "Queenstown Active v1",
+		Vintage:     "2026-12-10",
+		Source:      "https://example.org/queenstown",
+		License:     "ODbL-1.0",
+		Attribution: "OSM",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	colRoot := t.TempDir()
+	colState := filepath.Join(t.TempDir(), "col-state")
+	if _, err := stageCollection(colRoot, colState, bundleActive, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := activateCollection(colRoot, colState, "queenstown@1.0.0", "cli"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Unset token -> 503 on both storage delete endpoints.
+	disabledSrv := handlerWithOptions(colRoot, "", nil, serveOptions{
+		StateDir:      colState,
+		OperatorToken: "  ",
+	})
+	for _, path := range []string{
+		"/api/operator/library/" + activeBasemap.ID,
+		"/api/operator/packs/sliced-pack-1",
+	} {
+		req := httptest.NewRequest(http.MethodDelete, path, nil)
+		req.Header.Set("Authorization", "Bearer anything")
+		rec := httptest.NewRecorder()
+		disabledSrv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("unset token DELETE %s = %d, want 503", path, rec.Code)
+		}
+	}
+
+	colSrv := handlerWithOptions(colRoot, "", nil, serveOptions{
+		StateDir:      colState,
+		OperatorToken: opToken,
+	})
+
+	// 2. Missing token -> 401; wrong token -> 403.
+	for _, path := range []string{
+		"/api/operator/library/" + activeBasemap.ID,
+		"/api/operator/packs/sliced-pack-1",
+	} {
+		rec401 := httptest.NewRecorder()
+		colSrv.ServeHTTP(rec401, httptest.NewRequest(http.MethodDelete, path, nil))
+		if rec401.Code != http.StatusUnauthorized {
+			t.Fatalf("missing token DELETE %s = %d, want 401", path, rec401.Code)
+		}
+
+		req403 := httptest.NewRequest(http.MethodDelete, path, nil)
+		req403.Header.Set("Authorization", "Bearer wrong-token")
+		rec403 := httptest.NewRecorder()
+		colSrv.ServeHTTP(rec403, req403)
+		if rec403.Code != http.StatusForbidden {
+			t.Fatalf("wrong token DELETE %s = %d, want 403", path, rec403.Code)
+		}
+	}
+
+	// 3. Invalid SHA-256 format -> 400; "default" or invalid pack slug -> 400.
+	for _, badSHA := range []string{
+		"not-a-sha256",
+		strings.Repeat("a", 63),
+		strings.Repeat("A", 64),
+		strings.Repeat("g", 64),
+	} {
+		req := httptest.NewRequest(http.MethodDelete, "/api/operator/library/"+badSHA, nil)
+		req.Header.Set("Authorization", "Bearer "+opToken)
+		rec := httptest.NewRecorder()
+		colSrv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad sha %q = %d (%s), want 400", badSHA, rec.Code, rec.Body.String())
+		}
+	}
+	for _, badPack := range []string{"default", "_bad_slug", "UPPERCASE"} {
+		req := httptest.NewRequest(http.MethodDelete, "/api/operator/packs/"+badPack, nil)
+		req.Header.Set("Authorization", "Bearer "+opToken)
+		rec := httptest.NewRecorder()
+		colSrv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad pack id %q = %d (%s), want 400", badPack, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 4. Deleting an archive referenced by the active collection MUST return 409 Conflict and preserve disk bytes.
+	conflictReq := httptest.NewRequest(http.MethodDelete, "/api/operator/library/"+activeBasemap.ID, nil)
+	conflictReq.Header.Set("Authorization", "Bearer "+opToken)
+	conflictRec := httptest.NewRecorder()
+	colSrv.ServeHTTP(conflictRec, conflictReq)
+	if conflictRec.Code != http.StatusConflict {
+		t.Fatalf("active collection archive delete = %d (%s), want 409", conflictRec.Code, conflictRec.Body.String())
+	}
+	activeLibDir, err := resolveActiveLibrary(colRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(activeLibDir, activeBasemap.ID, "archive.pmtiles")); err != nil {
+		t.Fatalf("409 conflict deleted active archive file: %v", err)
+	}
+
+	// 5. Missing archive / missing pack -> 404 Not Found.
+	notFoundLib := httptest.NewRequest(http.MethodDelete, "/api/operator/library/"+missingSHA, nil)
+	notFoundLib.Header.Set("Authorization", "Bearer "+opToken)
+	notFoundLibRec := httptest.NewRecorder()
+	colSrv.ServeHTTP(notFoundLibRec, notFoundLib)
+	if notFoundLibRec.Code != http.StatusNotFound {
+		t.Fatalf("missing archive delete = %d, want 404", notFoundLibRec.Code)
+	}
+
+	notFoundPack := httptest.NewRequest(http.MethodDelete, "/api/operator/packs/nonexistent-pack", nil)
+	notFoundPack.Header.Set("Authorization", "Bearer "+opToken)
+	notFoundPackRec := httptest.NewRecorder()
+	colSrv.ServeHTTP(notFoundPackRec, notFoundPack)
+	if notFoundPackRec.Code != http.StatusNotFound {
+		t.Fatalf("missing pack delete = %d, want 404", notFoundPackRec.Code)
+	}
+
+	// Part B — Flat library archive deletion & sliced pack deletion (200 OK + freedBytes + jobs.json + disappearance).
+	flatRoot, defaultShare, _ := setupPilotStyleLibraryAndPack(t)
+	flatState := filepath.Join(t.TempDir(), "flat-state")
+	flatSrv := handlerWithOptions(flatRoot, "", nil, serveOptions{
+		StateDir:      flatState,
+		OperatorToken: opToken,
+	}, withPackShare(defaultShare))
+
+	// Slice a custom pack so <state>/packs/<id> exists alongside "default".
+	sliceReq := httptest.NewRequest(http.MethodPost, "/api/packs/slice", strings.NewReader(`{
+		"name": "Wakatipu Corridor",
+		"bbox": [-106.40, 39.18, -106.20, 39.32]
+	}`))
+	sliceReq.Header.Set("Content-Type", "application/json")
+	sliceReq.Header.Set("Authorization", "Bearer "+opToken)
+	sliceRec := httptest.NewRecorder()
+	flatSrv.ServeHTTP(sliceRec, sliceReq)
+	if sliceRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/packs/slice = %d: %s", sliceRec.Code, sliceRec.Body.String())
+	}
+	var createdPack PackSummary
+	if err := json.Unmarshal(sliceRec.Body.Bytes(), &createdPack); err != nil {
+		t.Fatal(err)
+	}
+
+	// Delete the sliced pack -> 200 OK, freedBytes > 0, disappears from /api/packs & /packs/<id>/manifest.json & disk, "default" stays intact.
+	delPackReq := httptest.NewRequest(http.MethodDelete, "/api/operator/packs/"+createdPack.ID, nil)
+	delPackReq.Header.Set("Authorization", "Bearer "+opToken)
+	delPackRec := httptest.NewRecorder()
+	flatSrv.ServeHTTP(delPackRec, delPackReq)
+	if delPackRec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/operator/packs/%s = %d: %s", createdPack.ID, delPackRec.Code, delPackRec.Body.String())
+	}
+	var packDelBody StorageDeleteResult
+	if err := json.Unmarshal(delPackRec.Body.Bytes(), &packDelBody); err != nil {
+		t.Fatal(err)
+	}
+	if !packDelBody.Deleted || packDelBody.ID != createdPack.ID || packDelBody.FreedBytes < createdPack.Bytes {
+		t.Fatalf("unexpected pack delete response: %+v (pack.Bytes=%d)", packDelBody, createdPack.Bytes)
+	}
+	if _, err := os.Stat(filepath.Join(flatState, packsSubdirName, createdPack.ID)); !os.IsNotExist(err) {
+		t.Fatalf("pack directory still exists on disk after delete: %v", err)
+	}
+	packManifestRec := httptest.NewRecorder()
+	flatSrv.ServeHTTP(packManifestRec, httptest.NewRequest(http.MethodGet, "/packs/"+createdPack.ID+"/manifest.json", nil))
+	if packManifestRec.Code != http.StatusNotFound {
+		t.Fatalf("deleted pack manifest still served: %d", packManifestRec.Code)
+	}
+	packsListRec := httptest.NewRecorder()
+	flatSrv.ServeHTTP(packsListRec, httptest.NewRequest(http.MethodGet, "/api/packs", nil))
+	if strings.Contains(packsListRec.Body.String(), createdPack.ID) || !strings.Contains(packsListRec.Body.String(), `"id":"default"`) {
+		t.Fatalf("unexpected /api/packs after pack delete: %s", packsListRec.Body.String())
+	}
+
+	// Delete one unreferenced archive from flat library -> 200 OK, freedBytes > 0, disappears from /api/library & disk, recorded in jobs.json.
+	beforeInv, err := scan(flatRoot)
+	if err != nil || len(beforeInv.Entries) < 2 {
+		t.Fatalf("expected >= 2 archives in flatRoot, got %d (%v)", len(beforeInv.Entries), err)
+	}
+	targetArchive := beforeInv.Entries[len(beforeInv.Entries)-1]
+
+	delArchReq := httptest.NewRequest(http.MethodDelete, "/api/operator/library/"+targetArchive.ID, nil)
+	delArchReq.Header.Set("Authorization", "Bearer "+opToken)
+	delArchRec := httptest.NewRecorder()
+	flatSrv.ServeHTTP(delArchRec, delArchReq)
+	if delArchRec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/operator/library/%s = %d: %s", targetArchive.ID, delArchRec.Code, delArchRec.Body.String())
+	}
+	var archDelBody StorageDeleteResult
+	if err := json.Unmarshal(delArchRec.Body.Bytes(), &archDelBody); err != nil {
+		t.Fatal(err)
+	}
+	if !archDelBody.Deleted || archDelBody.ID != targetArchive.ID || archDelBody.FreedBytes < targetArchive.Bytes {
+		t.Fatalf("unexpected archive delete response: %+v (archive.Bytes=%d)", archDelBody, targetArchive.Bytes)
+	}
+	if _, err := os.Stat(filepath.Join(flatRoot, targetArchive.ID)); !os.IsNotExist(err) {
+		t.Fatalf("archive directory still exists on disk after delete: %v", err)
+	}
+	libAfterRec := httptest.NewRecorder()
+	flatSrv.ServeHTTP(libAfterRec, httptest.NewRequest(http.MethodGet, "/api/library", nil))
+	if strings.Contains(libAfterRec.Body.String(), targetArchive.ID) {
+		t.Fatalf("deleted archive %s still listed in /api/library: %s", targetArchive.ID, libAfterRec.Body.String())
+	}
+
+	// Verify both delete-pack and delete-archive jobs were recorded in jobs.json!
+	jobs, err := readJobRecords(flatState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawDeletePack, sawDeleteArchive bool
+	for _, j := range jobs {
+		if j.Action == "delete-pack" && j.Target == createdPack.ID && j.Status == "succeeded" && j.BytesProcessed == packDelBody.FreedBytes {
+			sawDeletePack = true
+		}
+		if j.Action == "delete-archive" && j.Target == targetArchive.ID && j.Status == "succeeded" && j.BytesProcessed == archDelBody.FreedBytes {
+			sawDeleteArchive = true
+		}
+	}
+	if !sawDeletePack || !sawDeleteArchive {
+		t.Fatalf("expected delete-pack and delete-archive jobs in jobs.json, got %+v", jobs)
 	}
 }

@@ -6,9 +6,11 @@ import (
 	"crypto/subtle"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -96,6 +98,82 @@ type collectionsInventoryResponse struct {
 type discoveryResponse struct {
 	CacheControl string `header:"Cache-Control"`
 	Body         DiscoveryInfo
+}
+
+type deleteLibraryArchiveInput struct {
+	Authorization string `header:"Authorization" doc:"Bearer token matching TALUS_OPERATOR_TOKEN"`
+	OperatorToken string `header:"X-Talus-Operator-Token" doc:"Optional fallback header matching TALUS_OPERATOR_TOKEN"`
+	SHA256        string `path:"sha256" doc:"64-character lowercase hexadecimal SHA-256 archive digest"`
+}
+
+type deleteOperatorPackInput struct {
+	Authorization string `header:"Authorization" doc:"Bearer token matching TALUS_OPERATOR_TOKEN"`
+	OperatorToken string `header:"X-Talus-Operator-Token" doc:"Optional fallback header matching TALUS_OPERATOR_TOKEN"`
+	ID            string `path:"id" doc:"Saved trip pack slug under <state>/packs/<id> (cannot be 'default')"`
+}
+
+type StorageDeleteResult struct {
+	Deleted    bool   `json:"deleted"`
+	ID         string `json:"id,omitempty"`
+	FreedBytes int64  `json:"freedBytes"`
+}
+
+type storageDeleteResponse struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         StorageDeleteResult
+}
+
+func sumDirectoryBytes(dir string) (int64, error) {
+	var total int64
+	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total, err
+}
+
+func activeCollectionReferencesArchive(root, sha string) (string, bool) {
+	cleanRoot := filepath.Clean(root)
+	activeDir, err := resolveActiveLibrary(cleanRoot)
+	if err != nil {
+		return "", false
+	}
+	manifest, err := readCollectionManifest(activeDir)
+	if err != nil {
+		return "", false
+	}
+	key := collectionKey(manifest.ID, manifest.Version)
+	for _, art := range manifest.Artifacts {
+		if art.ID == sha || art.SHA256 == sha {
+			return key, true
+		}
+		cleanPath := filepath.ToSlash(filepath.Clean(art.Path))
+		if cleanPath == sha || strings.HasPrefix(cleanPath, sha+"/") {
+			return key, true
+		}
+	}
+	for _, dep := range manifest.Dependencies {
+		if dep.SHA256 == sha {
+			return key, true
+		}
+		cleanPath := filepath.ToSlash(filepath.Clean(dep.ArtifactPath))
+		if cleanPath == sha || strings.HasPrefix(cleanPath, sha+"/") {
+			return key, true
+		}
+	}
+	return "", false
 }
 
 func authorizeOperator(configuredToken string, authHeader, tokenHeader string) error {
@@ -324,6 +402,161 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 		op.Errors = []int{
 			http.StatusUnauthorized,
 			http.StatusForbidden,
+			http.StatusServiceUnavailable,
+		}
+	})
+
+	huma.Delete(api, "/api/operator/library/{sha256}", func(_ context.Context, input *deleteLibraryArchiveInput) (*storageDeleteResponse, error) {
+		if err := authorizeOperator(opts.OperatorToken, input.Authorization, input.OperatorToken); err != nil {
+			return nil, err
+		}
+		sha := strings.TrimSpace(input.SHA256)
+		if !digest.MatchString(sha) {
+			return nil, huma.Error400BadRequest("archive sha256 must be a strict 64-character lowercase hex SHA-256 digest")
+		}
+
+		mutationMu.Lock()
+		defer mutationMu.Unlock()
+		if acquirer != nil {
+			acquirer.importMu.Lock()
+			defer acquirer.importMu.Unlock()
+		}
+
+		if colKey, referenced := activeCollectionReferencesArchive(root, sha); referenced {
+			return nil, huma.Error409Conflict(fmt.Sprintf("archive %s is referenced by active collection %s", sha, colKey))
+		}
+
+		activeRoot, err := resolveActiveLibrary(root)
+		if err != nil {
+			return nil, huma.Error503ServiceUnavailable("Library unavailable")
+		}
+		cleanActiveRoot := filepath.Clean(activeRoot)
+		targetDir := filepath.Join(cleanActiveRoot, sha)
+		if filepath.Dir(targetDir) != cleanActiveRoot {
+			return nil, huma.Error400BadRequest("invalid archive path")
+		}
+		info, statErr := os.Lstat(targetDir)
+		if os.IsNotExist(statErr) {
+			return nil, huma.Error404NotFound(fmt.Sprintf("library archive %q not found", sha))
+		}
+		if statErr != nil {
+			return nil, huma.Error500InternalServerError("Unable to inspect library archive")
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, huma.Error400BadRequest("library archive entry is not a directory")
+		}
+
+		freedBytes, sumErr := sumDirectoryBytes(targetDir)
+		if sumErr != nil {
+			return nil, huma.Error500InternalServerError("Unable to measure archive size before deletion")
+		}
+
+		stateDir := resolveStateDir(root, opts.StateDir)
+		if err := runRecordedJob(stateDir, "delete-archive", sha, "operator-api", func() (int64, string, error) {
+			if err := os.RemoveAll(targetDir); err != nil {
+				return 0, "", err
+			}
+			_ = syncDirectory(cleanActiveRoot)
+			return freedBytes, fmt.Sprintf("deleted library archive %s (%d bytes freed)", sha, freedBytes), nil
+		}); err != nil {
+			return nil, huma.Error500InternalServerError("Unable to delete library archive")
+		}
+
+		return &storageDeleteResponse{
+			CacheControl: "no-store",
+			Body: StorageDeleteResult{
+				Deleted:    true,
+				ID:         sha,
+				FreedBytes: freedBytes,
+			},
+		}, nil
+	}, func(op *huma.Operation) {
+		op.OperationID = "deleteOperatorLibraryArchive"
+		op.Summary = "Delete a non-active content-addressed archive from the library volume"
+		op.Security = operatorSecurity
+		op.Errors = []int{
+			http.StatusBadRequest,
+			http.StatusUnauthorized,
+			http.StatusForbidden,
+			http.StatusNotFound,
+			http.StatusConflict,
+			http.StatusInternalServerError,
+			http.StatusServiceUnavailable,
+		}
+	})
+
+	huma.Delete(api, "/api/operator/packs/{id}", func(_ context.Context, input *deleteOperatorPackInput) (*storageDeleteResponse, error) {
+		if err := authorizeOperator(opts.OperatorToken, input.Authorization, input.OperatorToken); err != nil {
+			return nil, err
+		}
+		id := strings.TrimSpace(input.ID)
+		if id == "default" {
+			return nil, huma.Error400BadRequest("cannot delete the default mounted trip pack")
+		}
+		if !packIDSlugPattern.MatchString(id) || strings.Contains(id, "..") || strings.HasPrefix(id, ".") {
+			return nil, huma.Error400BadRequest("pack ID must match ^[a-z0-9][a-z0-9._-]{0,79}$ and cannot be 'default'")
+		}
+
+		mutationMu.Lock()
+		defer mutationMu.Unlock()
+		if acquirer != nil {
+			acquirer.importMu.Lock()
+			defer acquirer.importMu.Unlock()
+		}
+
+		stateDir := resolveStateDir(root, opts.StateDir)
+		if strings.TrimSpace(stateDir) == "" {
+			return nil, huma.Error503ServiceUnavailable("Operator state directory is not configured")
+		}
+		packsRoot := filepath.Join(filepath.Clean(stateDir), packsSubdirName)
+		targetDir := filepath.Join(packsRoot, id)
+		if filepath.Dir(targetDir) != packsRoot {
+			return nil, huma.Error400BadRequest("invalid pack path")
+		}
+		info, statErr := os.Lstat(targetDir)
+		if os.IsNotExist(statErr) {
+			return nil, huma.Error404NotFound(fmt.Sprintf("trip pack %q not found", id))
+		}
+		if statErr != nil {
+			return nil, huma.Error500InternalServerError("Unable to inspect trip pack")
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, huma.Error400BadRequest("trip pack entry is not a directory")
+		}
+
+		freedBytes, sumErr := sumDirectoryBytes(targetDir)
+		if sumErr != nil {
+			return nil, huma.Error500InternalServerError("Unable to measure pack size before deletion")
+		}
+
+		if err := runRecordedJob(stateDir, "delete-pack", id, "operator-api", func() (int64, string, error) {
+			if err := os.RemoveAll(targetDir); err != nil {
+				return 0, "", err
+			}
+			_ = syncDirectory(packsRoot)
+			return freedBytes, fmt.Sprintf("deleted trip pack %s (%d bytes freed)", id, freedBytes), nil
+		}); err != nil {
+			return nil, huma.Error500InternalServerError("Unable to delete trip pack")
+		}
+
+		return &storageDeleteResponse{
+			CacheControl: "no-store",
+			Body: StorageDeleteResult{
+				Deleted:    true,
+				ID:         id,
+				FreedBytes: freedBytes,
+			},
+		}, nil
+	}, func(op *huma.Operation) {
+		op.OperationID = "deleteOperatorPack"
+		op.Summary = "Delete a sliced or acquired trip pack from operator state storage"
+		op.Security = operatorSecurity
+		op.Errors = []int{
+			http.StatusBadRequest,
+			http.StatusUnauthorized,
+			http.StatusForbidden,
+			http.StatusNotFound,
+			http.StatusInternalServerError,
 			http.StatusServiceUnavailable,
 		}
 	})
