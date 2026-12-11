@@ -312,6 +312,10 @@ describe("CoverageMiniMap across all four hemispheres", () => {
     expect(manifest.icons.some(icon => icon.src === "/talus.svg")).toBe(true);
     expect(manifest.icons.some(icon => icon.src.startsWith("data:image/svg+xml"))).toBe(true);
 
+    const swSource = readFileSync(join(import.meta.dir, "..", "sw.ts"), "utf8");
+    expect(swSource).not.toMatch(/https?:\/\//i);
+    expect(swSource).not.toMatch(/\bany\b/);
+
     const sw = readFileSync(join(uiDir, "sw.js"), "utf8");
     expect(sw).not.toMatch(/https?:\/\//i);
     expect(sw).toContain('"/manifest.webmanifest"');

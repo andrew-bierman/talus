@@ -6,22 +6,70 @@ const base = Bun.env.TALUS_BROWSER_TEST_URL;
 const fieldBase = Bun.env.TALUS_FIELD_TEST_URL;
 const debuggerURL = Bun.env.TALUS_BROWSER_DEBUG_URL;
 
-async function openCDPTab(debuggerOrigin, timeoutMs = 10000) {
+interface CDPTabInfo {
+  id: string;
+  webSocketDebuggerUrl: string;
+}
+
+interface CDPMessage {
+  id?: number;
+  method?: string;
+  params?: {
+    request?: {
+      url?: string;
+    };
+  };
+  error?: {
+    message: string;
+  };
+  result?: unknown;
+}
+
+interface CDPRuntimeResult<T> {
+  exceptionDetails?: {
+    exception?: {
+      description?: string;
+    };
+  };
+  result: {
+    value: T;
+  };
+}
+
+interface PendingCDPCall {
+  resolve: (value: unknown) => void;
+  reject: (error: Error) => void;
+  timeout: ReturnType<typeof setTimeout>;
+}
+
+interface CDPTabSession {
+  tab: CDPTabInfo;
+  socket: WebSocket;
+  requests: Set<string>;
+  call: <R = unknown>(method: string, params?: Record<string, unknown>) => Promise<R>;
+  evaluate: <T = unknown>(expression: string) => Promise<T>;
+  until: <T = unknown>(expression: string, attempts?: number) => Promise<T>;
+  closeTab: () => Promise<void>;
+}
+
+async function openCDPTab(debuggerOrigin: string, timeoutMs = 10000): Promise<CDPTabSession> {
   const newTab = await fetch(`${debuggerOrigin}/json/new?about:blank`, { method: "PUT" });
   assert.ok(newTab.ok, "Chrome must allow creating a tab in the isolated session");
-  const tab = await newTab.json();
+  const tab = (await newTab.json()) as CDPTabInfo;
   const socket = new WebSocket(tab.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
+  await new Promise<Event>((resolve, reject) => {
     socket.addEventListener("open", resolve, { once: true });
     socket.addEventListener("error", reject, { once: true });
   });
 
   let nextID = 0;
-  const pending = new Map();
-  const requests = new Set();
-  socket.addEventListener("message", ({ data }) => {
-    const message = JSON.parse(data);
-    if (message.method === "Network.requestWillBeSent") requests.add(message.params.request.url);
+  const pending = new Map<number, PendingCDPCall>();
+  const requests = new Set<string>();
+  socket.addEventListener("message", ({ data }: MessageEvent) => {
+    const message = JSON.parse(String(data)) as CDPMessage;
+    if (message.method === "Network.requestWillBeSent" && message.params?.request?.url) {
+      requests.add(message.params.request.url);
+    }
     if (!message.id) return;
     const entry = pending.get(message.id);
     if (!entry) return;
@@ -31,34 +79,44 @@ async function openCDPTab(debuggerOrigin, timeoutMs = 10000) {
     else entry.resolve(message.result);
   });
 
-  function call(method, params = {}) {
+  function call<R = unknown>(method: string, params: Record<string, unknown> = {}): Promise<R> {
     const id = ++nextID;
-    return new Promise((resolve, reject) => {
+    return new Promise<R>((resolve, reject) => {
       const timeout = setTimeout(() => {
         pending.delete(id);
         reject(new Error(`${method} timed out`));
       }, timeoutMs);
-      pending.set(id, { resolve, reject, timeout });
+      pending.set(id, {
+        resolve: value => resolve(value as R),
+        reject,
+        timeout,
+      });
       socket.send(JSON.stringify({ id, method, params }));
     });
   }
 
-  async function evaluate(expression) {
-    const result = await call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? expression);
+  async function evaluate<T = unknown>(expression: string): Promise<T> {
+    const result = await call<CDPRuntimeResult<T>>("Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (result.exceptionDetails) {
+      throw new Error(result.exceptionDetails.exception?.description ?? expression);
+    }
     return result.result.value;
   }
 
-  async function until(expression, attempts = 220) {
+  async function until<T = unknown>(expression: string, attempts = 220): Promise<T> {
     for (let attempt = 0; attempt < attempts; attempt++) {
-      const value = await evaluate(expression);
+      const value = await evaluate<T>(expression);
       if (value) return value;
       await Bun.sleep(100);
     }
     throw new Error(`Timed out waiting for ${expression}`);
   }
 
-  async function closeTab() {
+  async function closeTab(): Promise<void> {
     socket.close();
     await fetch(`${debuggerOrigin}/json/close/${tab.id}`);
   }
@@ -66,7 +124,10 @@ async function openCDPTab(debuggerOrigin, timeoutMs = 10000) {
   return { tab, socket, requests, call, evaluate, until, closeTab };
 }
 
-async function captureTestMap(evaluate, until) {
+async function captureTestMap(
+  evaluate: CDPTabSession["evaluate"],
+  until: CDPTabSession["until"],
+): Promise<void> {
   await evaluate(`import("/vendor/maplibre-gl.mjs").then(({ Map }) => {
     const addControl = Map.prototype.addControl;
     Map.prototype.addControl = function (...args) {
@@ -79,6 +140,7 @@ async function captureTestMap(evaluate, until) {
 }
 
 test.skipIf(!base || !debuggerURL)("explore an archive with GPX and location", async () => {
+  if (!base || !debuggerURL) return;
   const origin = new URL(base).origin;
   const debuggerOrigin = new URL(debuggerURL).origin;
   const { requests, call, evaluate, until, closeTab } = await openCDPTab(debuggerOrigin, 10000);
@@ -89,16 +151,16 @@ test.skipIf(!base || !debuggerURL)("explore an archive with GPX and location", a
     <trk><trkseg><trkpt lat="43.77" lon="11.25"/><trkpt lat="43.76" lon="11.25"/></trkseg>
     <trkseg><trkpt lat="43.79" lon="11.27"/></trkseg></trk>
   </gpx>`;
-  const status = selector => `(document.querySelector(${JSON.stringify(selector)})?.textContent ?? "")`;
-  const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
-  const setFile = (xml, name) => evaluate(`(() => {
+  const status = (selector: string): string => `(document.querySelector(${JSON.stringify(selector)})?.textContent ?? "")`;
+  const click = (selector: string): Promise<unknown> => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const setFile = (xml: string, name: string): Promise<unknown> => evaluate(`(() => {
     const transfer = new DataTransfer();
     transfer.items.add(new File([${JSON.stringify(xml)}], ${JSON.stringify(name)}, { type: "application/gpx+xml" }));
     const input = document.querySelector("#gpx-file");
     input.files = transfer.files;
     input.dispatchEvent(new Event("change", { bubbles: true }));
   })()`);
-  const geometries = source => evaluate(`window.testMap.getSource(${JSON.stringify(source)}).getData()
+  const geometries = (source: string): Promise<unknown[]> => evaluate<unknown[]>(`window.testMap.getSource(${JSON.stringify(source)}).getData()
     .then(data => data.features.map(feature => feature.geometry))`);
 
   try {
@@ -120,9 +182,9 @@ test.skipIf(!base || !debuggerURL)("explore an archive with GPX and location", a
       route,
       { type: "Point", coordinates: [11.25, 43.77] },
     ]);
-    assert.ok(Math.abs(await evaluate("testMap.getCenter().lng") - 11.255) < 0.001);
+    assert.ok(Math.abs((await evaluate<number>("testMap.getCenter().lng")) - 11.255) < 0.001);
     await until('testMap.queryRenderedFeatures({ layers: ["gpx-line"] }).length > 0');
-    assert.match(await evaluate(status("#field-coverage")), /outside the selected map/);
+    assert.match(await evaluate<string>(status("#field-coverage")), /outside the selected map/);
 
     await setFile('<gpx><wpt lat="90.1" lon="0"/></gpx>', "invalid.gpx");
     await until(`${status("#gpx-status")}.includes("invalid coordinate")`);
@@ -168,6 +230,7 @@ test.skipIf(!base || !debuggerURL)("explore an archive with GPX and location", a
 }, 45000);
 
 test.skipIf(!fieldBase || !debuggerURL)("explore multi-layer terrain, imagery, search, GPX, coverage edge, and unavailable routing", async () => {
+  if (!fieldBase || !debuggerURL) return;
   const origin = new URL(fieldBase).origin;
   const debuggerOrigin = new URL(debuggerURL).origin;
   const { requests, call, evaluate, until, closeTab } = await openCDPTab(debuggerOrigin, 6000);
@@ -182,7 +245,12 @@ test.skipIf(!fieldBase || !debuggerURL)("explore multi-layer terrain, imagery, s
 
     // Anti-slop cockpit invariants: full-bleed map, single rail health dot (no 9-pill top bar),
     // and zero expanded disclaimer blocks cluttering the layer list until ⓘ is clicked.
-    const cockpitLayout = await evaluate(`({
+    const cockpitLayout = await evaluate<{
+      capPills: number;
+      healthDot: string;
+      mapWidth: number;
+      defaultDisclaimers: number;
+    }>(`({
       capPills: document.querySelectorAll(".cap-pill").length,
       healthDot: document.querySelector("#health-dot")?.dataset.health ?? "",
       mapWidth: Math.round(document.querySelector("#map").getBoundingClientRect().width),
@@ -197,12 +265,12 @@ test.skipIf(!fieldBase || !debuggerURL)("explore multi-layer terrain, imagery, s
     await evaluate('document.querySelector("#layers-toggle").click()');
     assert.equal(await evaluate('document.querySelector("#layers-panel").hidden'), false);
     await evaluate('Array.from(document.querySelectorAll("#overlay-list .layer-info-btn")).forEach(btn => btn.click())');
-    const notesText = await evaluate('Array.from(document.querySelectorAll("#overlay-list .layer-info")).map(n => n.textContent).join(" | ")');
+    const notesText = await evaluate<string>('Array.from(document.querySelectorAll("#overlay-list .layer-info")).map(n => n.textContent).join(" | ")');
     assert.match(notesText, /MVUM/);
     assert.match(notesText, /Surface-management|Public Domain/);
 
     // Verify custom imagery Switch & terrain opacity Slider update MapLibre raster layers.
-    const rasterControls = await evaluate(`(() => {
+    const rasterControls = await evaluate<{ before: boolean; after: boolean; rasterCount: number }>(`(() => {
       const toggle = document.querySelector('[role="switch"][data-raster-role="imagery"]');
       const before = toggle.getAttribute("aria-checked") === "true";
       toggle.click();
@@ -228,7 +296,7 @@ test.skipIf(!fieldBase || !debuggerURL)("explore multi-layer terrain, imagery, s
       document.querySelector("#search-form").requestSubmit();
     })()`);
     await until('document.querySelectorAll("#search-results .search-hit").length > 0');
-    assert.match(await evaluate('document.querySelector("#search-credit").textContent'), /OpenStreetMap/);
+    assert.match(await evaluate<string>('document.querySelector("#search-credit").textContent'), /OpenStreetMap/);
     await evaluate('document.querySelector("#search-results .search-hit").click()');
     await until('Boolean(window.testMap.getSource("field-search"))');
     const searchFeatures = await evaluate('window.testMap.getSource("field-search").getData().then(d => d.features.length)');
@@ -262,13 +330,13 @@ test.skipIf(!fieldBase || !debuggerURL)("explore multi-layer terrain, imagery, s
       document.querySelector("#route-form").requestSubmit();
     })()`);
     await until('document.querySelector("#route-status").dataset.error === "true"');
-    assert.match(await evaluate('document.querySelector("#route-status").textContent'), /not configured|unavailable/i);
-    assert.match(await evaluate('document.querySelector("#route-disclaimer").textContent'), /MVUM/);
+    assert.match(await evaluate<string>('document.querySelector("#route-status").textContent'), /not configured|unavailable/i);
+    assert.match(await evaluate<string>('document.querySelector("#route-disclaimer").textContent'), /MVUM/);
 
     // Pan outside Leadville coverage bounds and verify coverage-edge feedback.
     await evaluate('void window.testMap.jumpTo({ center: [-107.25, 39.25], zoom: 11 })');
     await until('document.querySelector("#coverage-banner").hidden === false');
-    assert.match(await evaluate('document.querySelector("#coverage-banner").textContent'), /Outside installed coverage/);
+    assert.match(await evaluate<string>('document.querySelector("#coverage-banner").textContent'), /Outside installed coverage/);
 
     assert.ok(Array.from(requests).filter(url => /^https?:/.test(url)).every(url => new URL(url).origin === origin));
   } finally {
@@ -277,11 +345,12 @@ test.skipIf(!fieldBase || !debuggerURL)("explore multi-layer terrain, imagery, s
 }, 60000);
 
 test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night Cabin dark controls, Trips & Reference views, and cabin viewport", async () => {
+  if (!fieldBase || !debuggerURL) return;
   const origin = new URL(fieldBase).origin;
   const debuggerOrigin = new URL(debuggerURL).origin;
   const { requests, call, evaluate, until, closeTab } = await openCDPTab(debuggerOrigin, 6000);
 
-  const createdCleanupURLs = [];
+  const createdCleanupURLs: string[] = [];
   const sampleTrackGPX = `<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1">
     <trk><trkseg><trkpt lat="39.2508" lon="-106.2925"/><trkpt lat="39.1905" lon="-106.3820"/></trkseg></trk>
   </gpx>`;
@@ -296,7 +365,9 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
       body: JSON.stringify({ name: "Turquoise Lake Camp", lat: 39.2662, lon: -106.3725, notes: "Vault toilets, dry camp" }),
     });
     assert.ok(wpRes.ok, `POST /api/user/waypoints failed: ${wpRes.status}`);
-    const wpList = await (await fetch(`${origin}/api/user/waypoints`)).json();
+    const wpList = (await (await fetch(`${origin}/api/user/waypoints`)).json()) as {
+      waypoints?: Array<{ id: string; name: string }>;
+    };
     for (const item of wpList.waypoints ?? []) {
       if (item.name === "Turquoise Lake Camp") createdCleanupURLs.push(`${origin}/api/user/waypoints/${encodeURIComponent(item.id)}`);
     }
@@ -307,7 +378,9 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
       body: JSON.stringify({ name: "Hagerman Pass Approach", gpx: sampleTrackGPX }),
     });
     assert.ok(trkRes.ok, `POST /api/user/tracks failed: ${trkRes.status}`);
-    const trkList = await (await fetch(`${origin}/api/user/tracks`)).json();
+    const trkList = (await (await fetch(`${origin}/api/user/tracks`)).json()) as {
+      tracks?: Array<{ id: string; name: string }>;
+    };
     for (const item of trkList.tracks ?? []) {
       if (item.name === "Hagerman Pass Approach") createdCleanupURLs.push(`${origin}/api/user/tracks/${encodeURIComponent(item.id)}`);
     }
@@ -336,7 +409,9 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
     });
     assert.ok(actAdv.ok, `POST active advisory failed: ${actAdv.status}`);
 
-    const advList = await (await fetch(`${origin}/api/user/advisories`)).json();
+    const advList = (await (await fetch(`${origin}/api/user/advisories`)).json()) as {
+      advisories?: Array<{ id: string; title: string }>;
+    };
     for (const item of advList.advisories ?? []) {
       if (item.title === "FS Road 110 Seasonal Snow Drift" || item.title === "Stage 1 Campfire Restrictions") {
         createdCleanupURLs.push(`${origin}/api/user/advisories/${encodeURIComponent(item.id)}`);
@@ -358,7 +433,7 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
     assert.equal(await evaluate('localStorage.getItem("talus-theme")'), "night");
     assert.equal(await evaluate('window.testMap.getPaintProperty("ground", "background-color")'), "#08090c");
     assert.equal(await evaluate('Math.round(document.querySelector("#map").getBoundingClientRect().width) === window.innerWidth'), true);
-    const ctrlBg = await evaluate('getComputedStyle(document.querySelector(".maplibregl-ctrl-group")).backgroundColor');
+    const ctrlBg = await evaluate<string>('getComputedStyle(document.querySelector(".maplibregl-ctrl-group")).backgroundColor');
     const rgb = (ctrlBg.match(/\d+/g) || []).slice(0, 3).map(Number);
     assert.ok(rgb.length === 3 && rgb.every(channel => channel < 45), `Expected dark MapLibre control surface in Night Cabin, got ${ctrlBg}`);
 
@@ -375,13 +450,13 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
       document.querySelector("#waypoint-form").requestSubmit();
     })()`);
     await until('Array.from(document.querySelectorAll("#waypoint-list .waypoint-fly")).some(b => b.textContent.includes("Halfmoon Trailhead"))');
-    const wpNames = await evaluate('window.testMap.getSource("field-waypoints").getData().then(d => d.features.map(f => f.properties.name))');
+    const wpNames = await evaluate<string[]>('window.testMap.getSource("field-waypoints").getData().then(d => d.features.map(f => f.properties.name))');
     assert.ok(wpNames.includes("Halfmoon Trailhead"));
     assert.ok(wpNames.includes("Turquoise Lake Camp"));
 
     await until('document.querySelectorAll("#saved-track-list .track-load-btn").length >= 1');
     await evaluate('document.querySelector("#saved-track-list .track-load-btn").click()');
-    const trkFeats = await evaluate('window.testMap.getSource("field-gpx").getData().then(d => d.features.length)');
+    const trkFeats = await evaluate<number>('window.testMap.getSource("field-gpx").getData().then(d => d.features.length)');
     assert.ok(trkFeats >= 1);
 
     await evaluate(`(() => {
@@ -394,12 +469,12 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
     // Open Field reference & rig view: verify advisories, rig discovery, and 9-row engine health table.
     await evaluate('document.querySelector(\'[data-view="reference"]\').click()');
     await until('document.querySelectorAll("#advisory-list .advisory-item").length >= 2');
-    const badgeSummary = await evaluate(`Array.from(document.querySelectorAll("#advisory-list .advisory-badge"))
+    const badgeSummary = await evaluate<Array<{ text: string | null; expired?: string }>>(`Array.from(document.querySelectorAll("#advisory-list .advisory-badge"))
       .map(el => ({ text: el.textContent, expired: el.dataset.expired }))`);
     assert.ok(badgeSummary.some(b => b.text === "EXPIRED" && b.expired === "true"));
     assert.ok(badgeSummary.some(b => b.text === "ACTIVE" && b.expired === "false"));
     assert.equal(await evaluate('document.querySelector("#discovery-hostname").textContent'), "talus.local");
-    assert.match(await evaluate('document.querySelector("#discovery-primary-url").textContent'), /^http:\/\//);
+    assert.match(await evaluate<string>('document.querySelector("#discovery-primary-url").textContent'), /^http:\/\//);
     assert.equal(await evaluate('document.querySelectorAll("#capability-matrix tr[data-capability-cell]").length'), 9);
 
     // Return to Map view and verify full-bleed responsive cabin viewport (390x844) + Vaul iOS draggable Liquid Glass sheet + SVG refraction defs.
@@ -408,7 +483,15 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
     assert.equal(await evaluate('Boolean(document.querySelector(\'[data-layout-id="workspace-nav-pill"]\'))'), true);
     await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await Bun.sleep(180);
-    const mobileAudit = await evaluate(`(() => {
+    const mobileAudit = await evaluate<{
+      mapHeight: number;
+      scrollWidth: number;
+      railHudOverlap: boolean;
+      railScaleOverlap: boolean;
+      railZoomOverlap: boolean;
+      hudScaleOverlap: boolean;
+      searchRegionOverlap: boolean;
+    }>(`(() => {
       const box = el => {
         if (!el || el.hidden) return null;
         const r = el.getBoundingClientRect();
@@ -457,6 +540,7 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
 }, 60000);
 
 test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styling, Pack Slicer, Jellyfin Library & Catalog grid, overland_4x4 sparkline, and GPS track recording", async () => {
+  if (!fieldBase || !debuggerURL) return;
   const origin = new URL(fieldBase).origin;
   const debuggerOrigin = new URL(debuggerURL).origin;
   const { requests, call, evaluate, until, closeTab } = await openCDPTab(debuggerOrigin, 6000);
@@ -469,12 +553,19 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styli
     await until('document.querySelector("#credit")?.hidden === false');
     await captureTestMap(evaluate, until);
 
-    const glyphStyleURL = await evaluate('window.testMap.getStyle().glyphs || ""');
+    const glyphStyleURL = await evaluate<string>('window.testMap.getStyle().glyphs || ""');
     assert.ok(glyphStyleURL.includes("{fontstack}") && glyphStyleURL.includes("{range}"), `glyphs URL must preserve literal template braces: ${glyphStyleURL}`);
     assert.ok(!glyphStyleURL.includes("%7B") && !glyphStyleURL.includes("%7D"), `glyphs URL must not percent-encode template braces: ${glyphStyleURL}`);
 
     // 1. Verify agency-colored public lands legend + MVUM yearlong/seasonal layer styling + map-corner Map key.
-    const cartographyState = await evaluate(`(() => {
+    const cartographyState = await evaluate<{
+      swatches: Array<string | undefined>;
+      mvumKeys: Array<string | undefined>;
+      hasMapKeyButton: boolean;
+      hasAgencyExpression: boolean;
+      hasSeasonalDash: boolean;
+      hasMVUMCasing: boolean;
+    }>(`(() => {
       const swatches = Array.from(document.querySelectorAll("#cartography-legend [data-agency]")).map(el => el.dataset.agency);
       const mvumKeys = Array.from(document.querySelectorAll("#cartography-legend [data-mvum]")).map(el => el.dataset.mvum);
       const styleLayers = window.testMap.getStyle().layers;
@@ -540,7 +631,13 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styli
     // 2. Exercise full-width Jellyfin-style Library & Region Catalog grid + truncating CopyChip + Map BBox Preview.
     await evaluate('document.querySelector(\'[data-view="library"]\').click()');
     await until('document.querySelectorAll("#catalog-list .catalog-card").length >= 3');
-    const libraryAudit = await evaluate(`(() => {
+    const libraryAudit = await evaluate<{
+      archiveCards: number;
+      catalogCards: number;
+      statewideStatus: string;
+      overflowingView: boolean;
+      overflowingChips: boolean;
+    }>(`(() => {
       const view = document.querySelector("#view-library");
       const chips = Array.from(document.querySelectorAll("#catalog-list .recipe-chip"));
       return {
@@ -602,7 +699,11 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styli
       document.querySelector("#route-form").requestSubmit();
     })()`);
     await until('document.querySelector("#route-elevation")?.hidden === false');
-    const sparklineCheck = await evaluate(`({
+    const sparklineCheck = await evaluate<{
+      paths: number;
+      stats: string;
+      exportedBefore: number;
+    }>(`({
       paths: document.querySelectorAll("#route-elevation-svg path").length,
       stats: document.querySelector("#route-elevation-stats").textContent,
       exportedBefore: Number(document.querySelector("#route-export-gpx")?.dataset.exportedBytes || "0"),
@@ -613,19 +714,19 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styli
 
     // Verify Route GPX 1.1 client-side export, Swap Start/End, and mi/km Scale Bar & Units toggle.
     await evaluate('document.querySelector("#route-export-gpx").click()');
-    const exportedBytes = await evaluate('Number(document.querySelector("#route-export-gpx").dataset.exportedBytes)');
+    const exportedBytes = await evaluate<number>('Number(document.querySelector("#route-export-gpx").dataset.exportedBytes)');
     assert.ok(exportedBytes > 250, `Expected exported GPX 1.1 payload > 250 bytes, got ${exportedBytes}`);
 
     await evaluate('document.querySelector("#route-swap").click()');
     assert.equal(await evaluate('document.querySelector("#route-start").value'), "-106.1850, 39.2815");
     assert.equal(await evaluate('document.querySelector("#route-end").value'), "-106.2925, 39.2508");
 
-    assert.match(await evaluate('document.querySelector(".maplibregl-ctrl-scale")?.textContent ?? ""'), /mi|ft/);
-    assert.match(await evaluate('document.querySelector("#route-metrics").textContent'), /^9\.1 mi/);
+    assert.match(await evaluate<string>('document.querySelector(".maplibregl-ctrl-scale")?.textContent ?? ""'), /mi|ft/);
+    assert.match(await evaluate<string>('document.querySelector("#route-metrics").textContent'), /^9\.1 mi/);
     await evaluate('document.querySelector(\'#units-toggle [data-value="metric"]\').click()');
     assert.equal(await evaluate('localStorage.getItem("talus-units")'), "metric");
-    assert.match(await evaluate('document.querySelector(".maplibregl-ctrl-scale")?.textContent ?? ""'), /km|m/);
-    assert.match(await evaluate('document.querySelector("#route-metrics").textContent'), /^14\.6 km/);
+    assert.match(await evaluate<string>('document.querySelector(".maplibregl-ctrl-scale")?.textContent ?? ""'), /km|m/);
+    assert.match(await evaluate<string>('document.querySelector("#route-metrics").textContent'), /^14\.6 km/);
     await evaluate('document.querySelector(\'#units-toggle [data-value="imperial"]\').click()');
 
     // 5. Exercise HUD Live GPS Breadcrumb Recording -> Save Recorded GPX.
@@ -647,7 +748,7 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styli
     await evaluate('window.emitTestGPS(-106.3190, 39.2360, 3035)');
     await until('document.querySelector("#record-track-status")?.textContent.includes("3 pts")');
 
-    const recordedGeoms = await evaluate('window.testMap.getSource("field-recorded").getData().then(d => d.features.map(f => f.geometry.type))');
+    const recordedGeoms = await evaluate<string[]>('window.testMap.getSource("field-recorded").getData().then(d => d.features.map(f => f.geometry.type))');
     assert.ok(recordedGeoms.includes("LineString"));
 
     await evaluate('document.querySelector("#record-track-name").value = "Arkansas Valley Breadcrumb"');
@@ -658,7 +759,7 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styli
     // Clean up any persisted track if running against live /api/user/tracks.
     const trksResp = await fetch(`${origin}/api/user/tracks`).catch(() => null);
     if (trksResp?.ok) {
-      const trksJson = await trksResp.json();
+      const trksJson = (await trksResp.json()) as { tracks?: Array<{ id: string; name: string }> };
       for (const item of trksJson.tracks ?? []) {
         if (item.name === "Arkansas Valley Breadcrumb") {
           await fetch(`${origin}/api/user/tracks/${encodeURIComponent(item.id)}`, { method: "DELETE" }).catch(() => {});
@@ -673,6 +774,7 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise agency cartography, MVUM styli
 }, 60000);
 
 test.skipIf(!fieldBase || !debuggerURL)("exercise interactive BBox draw tool, clickable BLM/MVUM Feature Inspector, offline SVG QR modal, and live Catalog Acquisition UI", async () => {
+  if (!fieldBase || !debuggerURL) return;
   const origin = new URL(fieldBase).origin;
   const debuggerOrigin = new URL(debuggerURL).origin;
   const { requests, call, evaluate, until, closeTab } = await openCDPTab(debuggerOrigin, 6000);
@@ -706,7 +808,11 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise interactive BBox draw tool, cl
     })()`);
 
     await until('document.querySelector("#map").dataset.drawingBbox === "false"');
-    const bboxState = await evaluate(`window.testMap.getSource("field-bbox").getData().then(d => ({
+    const bboxState = await evaluate<{
+      featureTypes: string[];
+      areaText: string;
+      bannerText: string;
+    }>(`window.testMap.getSource("field-bbox").getData().then(d => ({
       featureTypes: d.features.map(f => f.geometry.type),
       areaText: document.querySelector("#slice-bbox-area")?.textContent ?? "",
       bannerText: document.querySelector("#bbox-draw-banner")?.textContent ?? "",
@@ -725,7 +831,7 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise interactive BBox draw tool, cl
     // 2. Offline Scannable SVG QR Codes on Pack row & Rig Discovery card (shadcn/Radix Dialog focus + Escape close).
     await evaluate('document.querySelector("#sliced-pack-list .pack-qr-btn").click()');
     await until('Boolean(document.querySelector("#qr-svg"))');
-    const packQR = await evaluate(`({
+    const packQR = await evaluate<{ slot: string; value: string; pathLen: number }>(`({
       slot: document.querySelector("#qr-modal")?.dataset?.slot ?? "",
       value: document.querySelector("#qr-svg").dataset.qrValue,
       pathLen: document.querySelector("#qr-svg path")?.getAttribute("d")?.length ?? 0,
@@ -746,7 +852,7 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise interactive BBox draw tool, cl
     await until('Boolean(document.querySelector("#discovery-qr-btn"))');
     await evaluate('document.querySelector("#discovery-qr-btn").click()');
     await until('Boolean(document.querySelector("#qr-svg"))');
-    assert.match(await evaluate('document.querySelector("#qr-svg").dataset.qrValue'), /^http:\/\//);
+    assert.match(await evaluate<string>('document.querySelector("#qr-svg").dataset.qrValue'), /^http:\/\//);
     await evaluate('document.querySelector(\'#qr-modal [aria-label="Close QR code"]\').click()');
     await until('!document.querySelector("#qr-modal")');
 
@@ -770,7 +876,12 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise interactive BBox draw tool, cl
       });
     })()`);
     await until('Boolean(document.querySelector("#feature-card"))');
-    const inspectorInfo = await evaluate(`({
+    const inspectorInfo = await evaluate<{
+      kind: string;
+      agency: string;
+      coords: string;
+      accessNote: string;
+    }>(`({
       kind: document.querySelector("#feature-card").dataset.featureKind,
       agency: document.querySelector("#feature-agency-badge")?.dataset.agencyCode ?? "",
       coords: document.querySelector("#feature-coords")?.textContent ?? "",
@@ -785,12 +896,14 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise interactive BBox draw tool, cl
     await until('document.querySelector("#feature-save-waypoint")?.textContent.includes("Saved")');
     await evaluate('document.querySelector("#feature-route-to").click()');
     await until('Boolean(document.querySelector("#route-form"))');
-    assert.match(await evaluate('document.querySelector("#route-end").value'), /-106\.35000, 39\.25000/);
+    assert.match(await evaluate<string>('document.querySelector("#route-end").value'), /-106\.35000, 39\.25000/);
 
     // Clean up waypoint created from Feature Inspector if persisted on live user store.
     const wpsResp = await fetch(`${origin}/api/user/waypoints`).catch(() => null);
     if (wpsResp?.ok) {
-      const wpsJson = await wpsResp.json();
+      const wpsJson = (await wpsResp.json()) as {
+        waypoints?: Array<{ id: string; lon: number; lat: number }>;
+      };
       for (const wp of wpsJson.waypoints ?? []) {
         if (Math.abs(wp.lon - (-106.35)) < 0.001 && Math.abs(wp.lat - 39.25) < 0.001) {
           await fetch(`${origin}/api/user/waypoints/${encodeURIComponent(wp.id)}`, { method: "DELETE" }).catch(() => {});
@@ -925,7 +1038,7 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise interactive BBox draw tool, cl
     await evaluate('document.querySelector(\'[data-region-id="moab-se-utah"] .job-cancel-btn\').click()');
     await until('document.querySelector(\'[data-region-id="moab-se-utah"] .region-job-box\')?.dataset.jobStatus === "canceled"');
 
-    const refreshesBefore = await evaluate("window.__catalogRefreshCount");
+    const refreshesBefore = await evaluate<number>("window.__catalogRefreshCount");
     await evaluate('document.querySelector(\'[data-region-id="moab-se-utah"] .job-retry-btn\').click()');
     await until('document.querySelector(\'[data-region-id="moab-se-utah"] .region-job-box\')?.dataset.jobStatus === "completed"');
     await until(`window.__catalogRefreshCount > ${refreshesBefore}`);
@@ -936,7 +1049,12 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise interactive BBox draw tool, cl
     await evaluate('document.querySelector("#archive-grid [data-confirm-delete-archive]").click()');
     await until('(document.querySelector("#storage-delete-status")?.textContent ?? "").includes("freed")');
 
-    const pwaProbe = await evaluate(`Promise.all([
+    const pwaProbe = await evaluate<
+      [
+        { status: number; type: string; body: { display: string } },
+        { status: number; type: string; len: number },
+      ]
+    >(`Promise.all([
       fetch("/manifest.webmanifest").then(async r => ({ status: r.status, type: r.headers.get("content-type"), body: await r.json() })),
       fetch("/sw.js").then(async r => ({ status: r.status, type: r.headers.get("content-type"), len: (await r.text()).length })),
     ])`);
@@ -963,7 +1081,7 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise interactive BBox draw tool, cl
     await until('document.querySelector("#coverage-banner").hidden === false');
     await evaluate('window.dispatchEvent(new KeyboardEvent("keydown", { key: "l", bubbles: true }))');
     assert.equal(await evaluate('document.querySelector("#layers-panel").hidden'), false);
-    assert.match(await evaluate('document.querySelector("#layers-scope-filter").textContent'), /In view \(0\)/);
+    assert.match(await evaluate<string>('document.querySelector("#layers-scope-filter").textContent'), /In view \(0\)/);
     await evaluate('void window.testMap.jumpTo({ center: [-108.5, 38.5], zoom: 10 })');
     await until('/In view \\(1\\)/.test(document.querySelector("#layers-scope-filter").textContent)');
     assert.equal(await evaluate('document.querySelectorAll("#layers-panel [data-layer-row], #layers-panel .archive-select").length < 5'), true);

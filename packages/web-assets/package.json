@@ -2,7 +2,7 @@
   "name": "@talus/web-assets",
   "private": true,
   "scripts": {
-    "assets": "bun assets.mjs",
+    "assets": "bun assets.ts",
     "test": "bun test"
   },
   "dependencies": {

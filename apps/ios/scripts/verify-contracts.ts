@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { Database } from "bun:sqlite";
@@ -8,15 +8,63 @@ import { Database } from "bun:sqlite";
 const iosRoot = resolve(import.meta.dir, "..");
 const repoRoot = resolve(iosRoot, "../..");
 
-function fail(message) {
+interface OpenAPIOperation {
+  operationId?: string;
+}
+
+interface OpenAPIPathItem {
+  get?: OpenAPIOperation;
+}
+
+interface OpenAPISchemaProperty {
+  enum?: string[];
+}
+
+interface OpenAPISchema {
+  required?: string[];
+  properties?: Record<string, OpenAPISchemaProperty | undefined>;
+}
+
+interface OpenAPIDocument {
+  openapi?: string;
+  paths?: Record<string, OpenAPIPathItem | undefined>;
+  components?: {
+    schemas?: Record<string, OpenAPISchema | undefined>;
+  };
+}
+
+interface PackManifestFile {
+  name: string;
+  bytes: number;
+  sha256: string;
+}
+
+interface PackManifest {
+  version: number;
+  files: PackManifestFile[];
+  map: {
+    bytes: number;
+    sha256: string;
+    bounds: [number, number, number, number];
+  };
+}
+
+interface Sha256Observation {
+  bytes: number;
+  sha256: string;
+  buffer: Buffer;
+}
+
+function fail(message: string): never {
   console.error(`FAIL: ${message}`);
   process.exit(1);
 }
 
-function parsePackPathArg() {
+function parsePackPathArg(): string | null {
   const idx = process.argv.indexOf("--pack");
-  if (idx !== -1 && process.argv[idx + 1]) {
-    return resolve(process.argv[idx + 1]);
+  const argPath = idx !== -1 ? process.argv[idx + 1] : undefined;
+  if (argPath) {
+    return resolve(argPath);
   }
   if (process.env.TALUS_LEADVILLE_PACK_DIR) {
     return resolve(process.env.TALUS_LEADVILLE_PACK_DIR);
@@ -28,19 +76,19 @@ function parsePackPathArg() {
   return null;
 }
 
-function sha256File(filePath) {
+function sha256File(filePath: string): Sha256Observation {
   const hash = createHash("sha256");
   const bytes = readFileSync(filePath);
   hash.update(bytes);
   return { bytes: bytes.byteLength, sha256: hash.digest("hex"), buffer: bytes };
 }
 
-function verifyOpenAPIContract() {
+function verifyOpenAPIContract(): void {
   const syncedSpecPath = join(iosRoot, "Sources/TalusPackCore/openapi.json");
   if (!existsSync(syncedSpecPath)) {
     fail(`Missing synced OpenAPI contract at ${syncedSpecPath}`);
   }
-  const syncedSpec = JSON.parse(readFileSync(syncedSpecPath, "utf8"));
+  const syncedSpec = JSON.parse(readFileSync(syncedSpecPath, "utf8")) as OpenAPIDocument;
 
   const liveRun = spawnSync("go", ["run", ".", "openapi"], {
     cwd: repoRoot,
@@ -49,14 +97,16 @@ function verifyOpenAPIContract() {
   if (liveRun.status !== 0) {
     fail(`go run . openapi failed: ${liveRun.stderr}`);
   }
-  const liveSpec = JSON.parse(liveRun.stdout);
+  const liveSpec = JSON.parse(liveRun.stdout) as OpenAPIDocument;
 
-  for (const [label, spec] of [
+  const specPairs: ReadonlyArray<readonly [label: string, spec: OpenAPIDocument]> = [
     ["synced openapi.json", syncedSpec],
     ["live talus openapi", liveSpec],
-  ]) {
+  ];
+
+  for (const [label, spec] of specPairs) {
     if (spec.openapi !== "3.1.0") {
-      fail(`${label}: expected openapi 3.1.0, got ${spec.openapi}`);
+      fail(`${label}: expected openapi 3.1.0, got ${String(spec.openapi)}`);
     }
     if (spec.paths?.["/api/library"]?.get?.operationId !== "getLibrary") {
       fail(`${label}: missing GET /api/library operationId getLibrary`);
@@ -85,7 +135,7 @@ function verifyOpenAPIContract() {
 
   const modelsSwift = readFileSync(
     join(iosRoot, "Sources/TalusPackCore/OpenAPI/TalusAPIModels.swift"),
-    "utf8"
+    "utf8",
   );
   for (const field of [
     "public let format: String?",
@@ -109,7 +159,7 @@ function verifyOpenAPIContract() {
 
   const clientSwift = readFileSync(
     join(iosRoot, "Sources/TalusPackCore/OpenAPI/TalusAPIClient.swift"),
-    "utf8"
+    "utf8",
   );
   for (const route of ['"/health"', '"/api/library"', '"/trip-pack/manifest.json"']) {
     if (!clientSwift.includes(route)) {
@@ -119,7 +169,7 @@ function verifyOpenAPIContract() {
   console.log("PASS: OpenAPI 3.1 contract parity verified against live `go run . openapi` and Swift models.");
 }
 
-function collectSwiftFiles(dir, acc = []) {
+function collectSwiftFiles(dir: string, acc: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.name === ".build" || entry.name === ".swiftpm") continue;
     const full = join(dir, entry.name);
@@ -132,7 +182,7 @@ function collectSwiftFiles(dir, acc = []) {
   return acc;
 }
 
-function verifySwiftSourceHygiene() {
+function verifySwiftSourceHygiene(): void {
   const swiftFiles = collectSwiftFiles(iosRoot);
   if (swiftFiles.length === 0) {
     fail("No Swift files found under apps/ios");
@@ -143,7 +193,7 @@ function verifySwiftSourceHygiene() {
     const lines = source.split("\n");
     let conditionalDepth = 0;
     for (let i = 0; i < lines.length; i++) {
-      const trimmed = lines[i].trim();
+      const trimmed = (lines[i] ?? "").trim();
       if (/^#if\b/.test(trimmed)) conditionalDepth++;
       if (/^#endif\b/.test(trimmed)) conditionalDepth--;
       if (conditionalDepth < 0) {
@@ -167,21 +217,25 @@ function verifySwiftSourceHygiene() {
   console.log(`PASS: Audited ${swiftFiles.length} Swift 6 files for platform guards and preprocessor balance.`);
 }
 
-function verifyLeadvillePackParity(packDir) {
+function verifyLeadvillePackParity(packDir: string): void {
   const manifestPath = join(packDir, "manifest.json");
   const rawBytes = readFileSync(manifestPath);
   if (rawBytes.byteLength > 64 * 1024) {
     fail("Leadville manifest exceeds 64 KiB cap");
   }
-  const manifest = JSON.parse(rawBytes.toString("utf8"));
+  const manifest = JSON.parse(rawBytes.toString("utf8")) as PackManifest;
   if (manifest.version !== 1) {
     fail(`Expected manifest version 1, got ${manifest.version}`);
   }
+  const firstFile = manifest.files[0];
+  const secondFile = manifest.files[1];
   if (
     !Array.isArray(manifest.files) ||
     manifest.files.length !== 2 ||
-    manifest.files[0].name !== "map.pmtiles" ||
-    manifest.files[1].name !== "search.sqlite"
+    !firstFile ||
+    !secondFile ||
+    firstFile.name !== "map.pmtiles" ||
+    secondFile.name !== "search.sqlite"
   ) {
     fail("Manifest files array does not match [map.pmtiles, search.sqlite]");
   }
@@ -192,10 +246,12 @@ function verifyLeadvillePackParity(packDir) {
     }
     const observed = sha256File(join(packDir, file.name));
     if (observed.bytes !== file.bytes || observed.sha256 !== file.sha256) {
-      fail(`Checksum/size mismatch for ${file.name}: expected ${file.bytes}/${file.sha256}, got ${observed.bytes}/${observed.sha256}`);
+      fail(
+        `Checksum/size mismatch for ${file.name}: expected ${file.bytes}/${file.sha256}, got ${observed.bytes}/${observed.sha256}`,
+      );
     }
   }
-  if (manifest.map.bytes !== manifest.files[0].bytes || manifest.map.sha256 !== manifest.files[0].sha256) {
+  if (manifest.map.bytes !== firstFile.bytes || manifest.map.sha256 !== firstFile.sha256) {
     fail("Manifest map entry does not match map.pmtiles digest/bytes");
   }
 
@@ -204,15 +260,15 @@ function verifyLeadvillePackParity(packDir) {
   const magic = mapBuffer.subarray(0, 7).toString("utf8");
   const specVersion = mapBuffer[7];
   if (magic !== "PMTiles" || specVersion !== 3) {
-    fail(`Invalid PMTiles header: magic=${magic} version=${specVersion}`);
+    fail(`Invalid PMTiles header: magic=${magic} version=${String(specVersion)}`);
   }
-  const headerBounds = [
+  const headerBounds: readonly [number, number, number, number] = [
     mapBuffer.readInt32LE(102) / 1e7,
     mapBuffer.readInt32LE(106) / 1e7,
     mapBuffer.readInt32LE(110) / 1e7,
     mapBuffer.readInt32LE(114) / 1e7,
   ];
-  for (let i = 0; i < 4; i++) {
+  for (const i of [0, 1, 2, 3] as const) {
     if (Math.abs(headerBounds[i] - manifest.map.bounds[i]) > 1e-7) {
       fail(`PMTiles header bounds ${JSON.stringify(headerBounds)} differ from manifest ${JSON.stringify(manifest.map.bounds)}`);
     }
@@ -221,7 +277,7 @@ function verifyLeadvillePackParity(packDir) {
   // Verify SQLite schema, quick_check, and exact SQL parity with Go `talus pack find`
   const searchSwift = readFileSync(
     join(iosRoot, "Sources/TalusPackCore/Search/PlaceSearchIndex.swift"),
-    "utf8"
+    "utf8",
   );
   if (!searchSwift.includes("ORDER BY bm25(place_search), p.name, p.id LIMIT")) {
     fail("PlaceSearchIndex.swift missing canonical BM25 ordering clause");
@@ -229,22 +285,25 @@ function verifyLeadvillePackParity(packDir) {
 
   const db = new Database(join(packDir, "search.sqlite"), { readonly: true });
   try {
-    const userVer = db.query("PRAGMA user_version;").get();
-    if (userVer.user_version !== 1) {
-      fail(`Expected search.sqlite user_version = 1, got ${userVer.user_version}`);
+    const userVer = db.query<{ user_version: number }, []>("PRAGMA user_version;").get();
+    if (!userVer || userVer.user_version !== 1) {
+      fail(`Expected search.sqlite user_version = 1, got ${String(userVer?.user_version)}`);
     }
-    const quick = db.query("PRAGMA quick_check;").get();
-    if (String(quick.quick_check).toLowerCase() !== "ok") {
+    const quick = db.query<{ quick_check: string }, []>("PRAGMA quick_check;").get();
+    if (!quick || String(quick.quick_check).toLowerCase() !== "ok") {
       fail(`search.sqlite failed quick_check: ${JSON.stringify(quick)}`);
     }
 
     const swiftQueryRows = db
-      .query(
+      .query<
+        { name: string; category: string; longitude: number; latitude: number },
+        [string]
+      >(
         `SELECT p.name AS name, p.category AS category, p.longitude AS longitude, p.latitude AS latitude
          FROM place_search
          JOIN places p ON p.id = place_search.rowid
          WHERE place_search MATCH ?
-         ORDER BY bm25(place_search), p.name, p.id LIMIT 20`
+         ORDER BY bm25(place_search), p.name, p.id LIMIT 20`,
       )
       .all('"Leadville"*');
 
@@ -255,19 +314,19 @@ function verifyLeadvillePackParity(packDir) {
     if (goFind.status !== 0) {
       fail(`go run . pack find failed: ${goFind.stderr}`);
     }
-    const goRows = JSON.parse(goFind.stdout.trim());
+    const goRows = JSON.parse(goFind.stdout.trim()) as unknown;
     if (JSON.stringify(swiftQueryRows) !== JSON.stringify(goRows)) {
       fail("PlaceSearchIndex SQL results diverged from `talus pack find` output");
     }
     console.log(
-      `PASS: Leadville trip pack verified (${manifest.files[0].bytes + manifest.files[1].bytes} bytes, PMTiles v3 z${mapBuffer[100]}-z${mapBuffer[101]}, ${swiftQueryRows.length} 'Leadville' matches identical to Go CLI).`
+      `PASS: Leadville trip pack verified (${firstFile.bytes + secondFile.bytes} bytes, PMTiles v3 z${String(mapBuffer[100])}-z${String(mapBuffer[101])}, ${swiftQueryRows.length} 'Leadville' matches identical to Go CLI).`,
     );
   } finally {
     db.close();
   }
 }
 
-function verifyAppStoreReadiness() {
+function verifyAppStoreReadiness(): void {
   const projectYmlPath = join(iosRoot, "project.yml");
   if (!existsSync(projectYmlPath)) {
     fail("Missing apps/ios/project.yml");
@@ -330,7 +389,9 @@ function verifyAppStoreReadiness() {
         fail(`AppIcon.png must be 1024x1024, got ${width}x${height}`);
       }
       if (bitDepth !== 8 || colorType !== 2) {
-        fail(`AppIcon.png must be 8-bit opaque RGB (colorType=2, no alpha), got bitDepth=${bitDepth} colorType=${colorType}`);
+        fail(
+          `AppIcon.png must be 8-bit opaque RGB (colorType=2, no alpha), got bitDepth=${String(bitDepth)} colorType=${String(colorType)}`,
+        );
       }
       ihdrChecked = true;
     } else if (type === "tRNS") {
@@ -382,6 +443,6 @@ if (swiftCheck.status === 0) {
   console.log(`Toolchain: swift found at ${swiftCheck.stdout.trim()} — run 'swift test' in apps/ios.`);
 } else {
   console.log(
-    "Toolchain: swift is NOT installed on this Linux host; Swift compilation and iOS Simulator playback remain gated on macOS with Xcode 27.2 (Swift 6.4.2)."
+    "Toolchain: swift is NOT installed on this Linux host; Swift compilation and iOS Simulator playback remain gated on macOS with Xcode 27.2 (Swift 6.4.2).",
   );
 }
