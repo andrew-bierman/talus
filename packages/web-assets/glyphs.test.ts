@@ -4,15 +4,33 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "bun:test";
-import { buildOfflineGlyphs, FONT_STACKS, GLYPH_RANGES } from "./glyphs.mjs";
+import { buildOfflineGlyphs, FONT_STACKS, GLYPH_RANGES } from "./glyphs.ts";
 
 const require = createRequire(import.meta.url);
 
-function readVarint(buf, pos) {
+interface DecodedGlyph {
+  id: number;
+  width: number;
+  height: number;
+  left: number;
+  top: number;
+  advance: number;
+  bitmap: Uint8Array | null;
+}
+
+interface DecodedFontstack {
+  name: string;
+  range: string;
+  glyphs: Map<number, DecodedGlyph>;
+}
+
+function readVarint(buf: Uint8Array, startPos: number): [value: number, nextPos: number] {
+  let pos = startPos;
   let result = 0;
   let shift = 0;
   while (pos < buf.length) {
-    const b = buf[pos++];
+    const b = buf[pos] ?? 0;
+    pos++;
     result |= (b & 0x7f) << shift;
     if ((b & 0x80) === 0) return [result >>> 0, pos];
     shift += 7;
@@ -20,12 +38,12 @@ function readVarint(buf, pos) {
   throw new Error("Truncated varint in glyph PBF");
 }
 
-function zigzagDecode(n) {
+function zigzagDecode(n: number): number {
   return (n >>> 1) ^ -(n & 1);
 }
 
 // Mirrors MapLibre GL JS `parseGlyphPbf` wire decoding (`glyphs.proto`).
-function decodeMapLibreGlyphPbf(buf) {
+function decodeMapLibreGlyphPbf(buf: Uint8Array): DecodedFontstack {
   const [rootTag, pos0] = readVarint(buf, 0);
   assert.equal(rootTag, (1 << 3) | 2, "Expected outer fontstack message (field 1, wire 2)");
   const [fsLen, fsStart] = readVarint(buf, pos0);
@@ -35,7 +53,7 @@ function decodeMapLibreGlyphPbf(buf) {
   let pos = fsStart;
   let name = "";
   let range = "";
-  const glyphs = new Map();
+  const glyphs = new Map<number, DecodedGlyph>();
   const decoder = new TextDecoder();
 
   while (pos < fsEnd) {
@@ -52,7 +70,15 @@ function decodeMapLibreGlyphPbf(buf) {
     else if (field === 2) range = decoder.decode(sub);
     else if (field === 3) {
       let gp = 0;
-      const g = { bitmap: null };
+      const g: DecodedGlyph = {
+        id: 0,
+        width: 0,
+        height: 0,
+        left: 0,
+        top: 0,
+        advance: 0,
+        bitmap: null,
+      };
       while (gp < sub.length) {
         const [gt, gp1] = readVarint(sub, gp);
         gp = gp1;
@@ -89,7 +115,7 @@ function decodeMapLibreGlyphPbf(buf) {
 }
 
 test("buildOfflineGlyphs generates valid MapLibre SDF PBF stacks under 300 KiB", async () => {
-  const scratchBase = process.env.XDG_CACHE_HOME || tmpdir();
+  const scratchBase = process.env.TMPDIR || process.env.XDG_CACHE_HOME || tmpdir();
   const outDir = await mkdtemp(join(scratchBase, "talus-glyphs-test-"));
   try {
     const notoRoot = dirname(require.resolve("@fontsource/noto-sans/package.json"));
@@ -114,23 +140,31 @@ test("buildOfflineGlyphs generates valid MapLibre SDF PBF stacks under 300 KiB",
     // Verify ASCII letters, digits, space, degree symbol, copyright, and accented Latin-1 exist
     for (const ch of [" ", "A", "g", "0", "9", "-", "°", "©", "ñ", "é"]) {
       const cp = ch.codePointAt(0);
+      assert.ok(cp !== undefined);
       assert.ok(reg0.glyphs.has(cp), `Missing Regular glyph for ${ch} (${cp})`);
       assert.ok(med0.glyphs.has(cp), `Missing Medium glyph for ${ch} (${cp})`);
     }
 
     // Medium weight must have strictly heavier SDF ink coverage on 'A' than Regular weight
-    const regInk = reg0.glyphs.get(65).bitmap.reduce((acc, v) => acc + (v >= 191 ? 1 : 0), 0);
-    const medInk = med0.glyphs.get(65).bitmap.reduce((acc, v) => acc + (v >= 191 ? 1 : 0), 0);
+    const regABitmap = reg0.glyphs.get(65)?.bitmap;
+    const medABitmap = med0.glyphs.get(65)?.bitmap;
+    assert.ok(regABitmap && medABitmap, "Expected glyph bitmaps for 'A' (codepoint 65)");
+    const regInk = regABitmap.reduce((acc, v) => acc + (v >= 191 ? 1 : 0), 0);
+    const medInk = medABitmap.reduce((acc, v) => acc + (v >= 191 ? 1 : 0), 0);
     assert.ok(medInk > regInk, `Expected Medium 'A' ink (${medInk}) > Regular 'A' ink (${regInk})`);
 
     // Verify 256-511 (Latin Extended-A) and 8192-8447 (General Punctuation: en-dash –)
     const regExt = decodeMapLibreGlyphPbf(await readFile(join(outDir, "Noto Sans Regular", "256-511.pbf")));
-    assert.ok(regExt.glyphs.has("Ā".codePointAt(0)), "Expected Ā in 256-511.pbf");
-    assert.ok(regExt.glyphs.has("ž".codePointAt(0)), "Expected ž in 256-511.pbf");
+    const cpAmacron = "Ā".codePointAt(0);
+    const cpZcaron = "ž".codePointAt(0);
+    assert.ok(cpAmacron !== undefined && regExt.glyphs.has(cpAmacron), "Expected Ā in 256-511.pbf");
+    assert.ok(cpZcaron !== undefined && regExt.glyphs.has(cpZcaron), "Expected ž in 256-511.pbf");
 
     const regPunct = decodeMapLibreGlyphPbf(await readFile(join(outDir, "Noto Sans Regular", "8192-8447.pbf")));
-    assert.ok(regPunct.glyphs.has("–".codePointAt(0)), "Expected en-dash – in 8192-8447.pbf");
-    assert.ok(regPunct.glyphs.has("’".codePointAt(0)), "Expected apostrophe ’ in 8192-8447.pbf");
+    const cpEnDash = "–".codePointAt(0);
+    const cpApostrophe = "’".codePointAt(0);
+    assert.ok(cpEnDash !== undefined && regPunct.glyphs.has(cpEnDash), "Expected en-dash – in 8192-8447.pbf");
+    assert.ok(cpApostrophe !== undefined && regPunct.glyphs.has(cpApostrophe), "Expected apostrophe ’ in 8192-8447.pbf");
 
     // Verify empty fallback block (512-767.pbf) is valid minimal protobuf
     const emptyBlockStat = await stat(join(outDir, "Noto Sans Regular", "512-767.pbf"));

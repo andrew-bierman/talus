@@ -167,13 +167,15 @@ gate_repo_hygiene() {
     return 1
   fi
 
-  # 4. Tracked file size & dataset/binary exclusion guard.
+  # 4. Tracked file size, dataset/binary exclusion, & zero-handwritten-JS guard.
   python3 - <<'PY'
-import os, subprocess, sys
+import os, re, subprocess, sys
 
 raw = subprocess.check_output(["git", "ls-files", "-z"])
 files = [f.decode("utf-8", "surrogateescape") for f in raw.split(b"\0") if f]
 forbidden_ext = (".pmtiles", ".sqlite", ".sqlite3", ".zim", ".pbf", ".apk", ".aab", ".ipa")
+js_ext = (".js", ".mjs", ".cjs")
+allowed_compiled_js = re.compile(r"^(ui/app\.js|ui/sw\.js|ui/chunks/[^/]+\.js|ui/vendor/.+)$")
 bad = []
 
 for path in files:
@@ -182,6 +184,9 @@ for path in files:
     lower = path.lower()
     if lower.endswith(forbidden_ext):
         bad.append(f"{path}: forbidden dataset/binary extension tracked in git")
+        continue
+    if lower.endswith(js_ext) and not allowed_compiled_js.match(path):
+        bad.append(f"{path}: hand-written JS/MJS/CJS file tracked in git (use TypeScript .ts/.tsx)")
         continue
     size = os.path.getsize(path)
     limit = 2 * 1024 * 1024 if path.startswith("docs/assets/") else 512 * 1024
@@ -192,7 +197,7 @@ if bad:
     for line in bad:
         print("FAIL:", line, file=sys.stderr)
     sys.exit(1)
-print(f"Audited {len(files)} tracked files: zero path leaks, clean lockfiles, zero docker.sock mounts, all sizes within limits.")
+print(f"Audited {len(files)} tracked files: zero path leaks, clean lockfiles, zero handwritten JS, zero docker.sock mounts, all sizes within limits.")
 PY
 }
 
@@ -237,7 +242,7 @@ gate_bun_workspace() {
   bun run --cwd apps/web typecheck
   bun run --cwd apps/web test
   bun run build
-  bun test packages/web-assets/glyphs.test.mjs
+  bun test packages/web-assets/glyphs.test.ts
   bun run test:dev
   bash scripts/prepare-region.sh --self-test
 }
@@ -278,7 +283,7 @@ gate_ios_contracts() {
   if [ "${TALUS_CHECK_SYNTHETIC:-0}" != "1" ] && pilot_pack="$(find_shared_path "reference-data/pilot/leadville-trip")" && [ -f "$pilot_pack/manifest.json" ]; then
     pack_args=(--pack "$pilot_pack")
   fi
-  bun apps/ios/scripts/verify-contracts.mjs "${pack_args[@]}"
+  bun apps/ios/scripts/verify-contracts.ts "${pack_args[@]}"
 }
 
 gate_android_unit() {
@@ -552,7 +557,7 @@ PY
     TALUS_BROWSER_TEST_URL="http://127.0.0.1:$PORT_FLORENCE/" \
     TALUS_FIELD_TEST_URL="http://127.0.0.1:$PORT_FIELD/" \
     TALUS_BROWSER_DEBUG_URL="http://127.0.0.1:$PORT_CDP" \
-    bun test scripts/explorer.test.mjs || test_rc=$?
+    bun test scripts/explorer.test.ts || test_rc=$?
 
   kill "$pid_chrome" "$pid_field" "$pid_florence" 2>/dev/null || true
   wait "$pid_chrome" "$pid_field" "$pid_florence" 2>/dev/null || true

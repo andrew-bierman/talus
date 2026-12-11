@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import opentype from "opentype.js";
+import opentype, { type Font, type Glyph, type PathCommand } from "opentype.js";
 
 const FONT_SIZE = 24;
 const BUFFER = 3;
@@ -9,14 +9,47 @@ const RADIUS = 8;
 const CUTOFF = 0.25;
 const INF = 1e20;
 
+export interface GlyphRangeSpec {
+  readonly start: number;
+  readonly end: number;
+  readonly include: (cp: number) => boolean;
+}
+
+export interface FontStackSpec {
+  readonly name: string;
+  readonly files: readonly string[];
+}
+
+export interface SdfGlyphMetrics {
+  readonly width: number;
+  readonly height: number;
+  readonly left: number;
+  readonly top: number;
+  readonly advance: number;
+  readonly bitmap: Uint8Array | null;
+}
+
+export interface BuildOfflineGlyphsSummary {
+  readonly stacks: string[];
+  readonly totalFiles: number;
+  readonly totalBytes: number;
+}
+
+type LineSegment = readonly [x0: number, y0: number, x1: number, y1: number];
+
+interface ScanCrossing {
+  readonly x: number;
+  readonly dir: 1 | -1;
+}
+
 // Ranges written for every fontstack. Ranges with `include` filter to map-relevant
 // Latin/punctuation codepoints so both weights stay comfortably under 300 KiB total;
 // adjacent blocks receive valid empty fontstack PBFs (~32 B) to avoid 404s on rare chars.
-export const GLYPH_RANGES = [
+export const GLYPH_RANGES: readonly GlyphRangeSpec[] = [
   {
     start: 0,
     end: 255,
-    include: cp =>
+    include: (cp: number) =>
       (cp >= 0x20 && cp <= 0x7e) ||
       cp === 0xa0 ||
       cp === 0xa9 ||
@@ -32,7 +65,7 @@ export const GLYPH_RANGES = [
     start: 256,
     end: 511,
     // Complete Latin Extended-A block (U+0100..U+017F: Ā–ž)
-    include: cp => cp >= 0x0100 && cp <= 0x017f,
+    include: (cp: number) => cp >= 0x0100 && cp <= 0x017f,
   },
   { start: 512, end: 767, include: () => false },
   { start: 768, end: 1023, include: () => false },
@@ -41,12 +74,12 @@ export const GLYPH_RANGES = [
     start: 8192,
     end: 8447,
     // General Punctuation (–, —, ‘, ’, “, ”, •, …, ′, ″, ‹, ›)
-    include: cp => cp >= 0x2010 && cp <= 0x203a,
+    include: (cp: number) => cp >= 0x2010 && cp <= 0x203a,
   },
   { start: 8448, end: 8703, include: () => false },
 ];
 
-export const FONT_STACKS = [
+export const FONT_STACKS: readonly FontStackSpec[] = [
   {
     name: "Noto Sans Regular",
     files: ["noto-sans-latin-400-normal.woff", "noto-sans-latin-ext-400-normal.woff"],
@@ -57,20 +90,30 @@ export const FONT_STACKS = [
   },
 ];
 
-function edt1d(grid, offset, stride, length, f, z, v) {
+function edt1d(
+  grid: Float64Array,
+  offset: number,
+  stride: number,
+  length: number,
+  f: Float64Array,
+  z: Float64Array,
+  v: Int32Array,
+): void {
   v[0] = 0;
   z[0] = -INF;
   z[1] = INF;
   for (let q = 0; q < length; q++) {
-    f[q] = grid[offset + q * stride];
+    f[q] = grid[offset + q * stride] ?? 0;
   }
   let k = 0;
   for (let q = 1; q < length; q++) {
     let s = 0;
     do {
-      const r = v[k];
-      s = (f[q] - f[r] + q * q - r * r) / (2 * q - 2 * r);
-    } while (s <= z[k] && --k > -1);
+      const r = v[k] ?? 0;
+      const fq = f[q] ?? 0;
+      const fr = f[r] ?? 0;
+      s = (fq - fr + q * q - r * r) / (2 * q - 2 * r);
+    } while (s <= (z[k] ?? -INF) && --k > -1);
     k++;
     v[k] = q;
     z[k] = s;
@@ -78,14 +121,14 @@ function edt1d(grid, offset, stride, length, f, z, v) {
   }
   k = 0;
   for (let q = 0; q < length; q++) {
-    while (z[k + 1] < q) k++;
-    const r = v[k];
+    while ((z[k + 1] ?? INF) < q) k++;
+    const r = v[k] ?? 0;
     const dx = q - r;
-    grid[offset + q * stride] = f[r] + dx * dx;
+    grid[offset + q * stride] = (f[r] ?? 0) + dx * dx;
   }
 }
 
-function edt2d(data, width, height) {
+function edt2d(data: Float64Array, width: number, height: number): void {
   const maxDim = Math.max(width, height);
   const f = new Float64Array(maxDim);
   const z = new Float64Array(maxDim + 1);
@@ -94,16 +137,22 @@ function edt2d(data, width, height) {
   for (let y = 0; y < height; y++) edt1d(data, y * width, 1, width, f, z, v);
 }
 
-function flattenGlyphSegments(commands, scale, originX, originY, ss) {
-  const segments = [];
+function flattenGlyphSegments(
+  commands: readonly PathCommand[],
+  scale: number,
+  originX: number,
+  originY: number,
+  ss: number,
+): LineSegment[] {
+  const segments: LineSegment[] = [];
   let startX = 0;
   let startY = 0;
   let curX = 0;
   let curY = 0;
 
-  const toGridX = x => (x * scale - originX) * ss;
-  const toGridY = y => (originY - y * scale) * ss;
-  const addLine = (x0, y0, x1, y1) => {
+  const toGridX = (x: number): number => (x * scale - originX) * ss;
+  const toGridY = (y: number): number => (originY - y * scale) * ss;
+  const addLine = (x0: number, y0: number, x1: number, y1: number): void => {
     if (y0 !== y1) segments.push([x0, y0, x1, y1]);
   };
 
@@ -166,7 +215,7 @@ function flattenGlyphSegments(commands, scale, originX, originY, ss) {
   return segments;
 }
 
-function rasterizeSdfGlyph(glyph, unitsPerEm, ascenderPx) {
+function rasterizeSdfGlyph(glyph: Glyph, unitsPerEm: number, ascenderPx: number): SdfGlyphMetrics {
   const scale = FONT_SIZE / unitsPerEm;
   const advance = Math.max(0, Math.round((glyph.advanceWidth || 0) * scale));
   const bbox = glyph.getBoundingBox();
@@ -203,14 +252,13 @@ function rasterizeSdfGlyph(glyph, unitsPerEm, ascenderPx) {
     SUPERSAMPLE,
   );
 
-  const crossings = [];
+  const crossings: ScanCrossing[] = [];
   for (let sy = 0; sy < ssH; sy++) {
     const scanY = sy + 0.5;
     crossings.length = 0;
-    for (let i = 0; i < segments.length; i++) {
-      const [x0, y0, x1, y1] = segments[i];
+    for (const [x0, y0, x1, y1] of segments) {
       if ((y0 <= scanY && y1 > scanY) || (y1 <= scanY && y0 > scanY)) {
-        const dir = y1 > y0 ? 1 : -1;
+        const dir: 1 | -1 = y1 > y0 ? 1 : -1;
         const ix = x0 + ((scanY - y0) / (y1 - y0)) * (x1 - x0);
         crossings.push({ x: ix, dir });
       }
@@ -220,14 +268,14 @@ function rasterizeSdfGlyph(glyph, unitsPerEm, ascenderPx) {
     let winding = 0;
     let spanStart = 0;
     const rowOffset = sy * ssW;
-    for (let i = 0; i < crossings.length; i++) {
+    for (const crossing of crossings) {
       const prev = winding;
-      winding += crossings[i].dir;
+      winding += crossing.dir;
       if (prev === 0 && winding !== 0) {
-        spanStart = crossings[i].x;
+        spanStart = crossing.x;
       } else if (prev !== 0 && winding === 0) {
         const xStart = Math.max(0, Math.floor(spanStart + 0.5));
-        const xEnd = Math.min(ssW, Math.floor(crossings[i].x + 0.5));
+        const xEnd = Math.min(ssW, Math.floor(crossing.x + 0.5));
         for (let sx = xStart; sx < xEnd; sx++) {
           subMask[rowOffset + sx] = 1;
         }
@@ -248,7 +296,7 @@ function rasterizeSdfGlyph(glyph, unitsPerEm, ascenderPx) {
       for (let dy = 0; dy < SUPERSAMPLE; dy++) {
         const rOff = (baseY + dy) * ssW + baseX;
         for (let dx = 0; dx < SUPERSAMPLE; dx++) {
-          sum += subMask[rOff + dx];
+          sum += subMask[rOff + dx] ?? 0;
         }
       }
       const a = sum * invSamples;
@@ -273,7 +321,7 @@ function rasterizeSdfGlyph(glyph, unitsPerEm, ascenderPx) {
 
   const bitmap = new Uint8Array(len);
   for (let i = 0; i < len; i++) {
-    const d = Math.sqrt(outer[i]) - Math.sqrt(inner[i]);
+    const d = Math.sqrt(outer[i] ?? 0) - Math.sqrt(inner[i] ?? 0);
     const val = Math.round(255 - 255 * (d / RADIUS + CUTOFF));
     bitmap[i] = val < 0 ? 0 : val > 255 ? 255 : val;
   }
@@ -288,7 +336,7 @@ function rasterizeSdfGlyph(glyph, unitsPerEm, ascenderPx) {
   };
 }
 
-function writeVarint(out, value) {
+function writeVarint(out: number[], value: number): void {
   let v = value >>> 0;
   while (v > 0x7f) {
     out.push((v & 0x7f) | 0x80);
@@ -297,19 +345,19 @@ function writeVarint(out, value) {
   out.push(v);
 }
 
-function writeSVarint(out, value) {
+function writeSVarint(out: number[], value: number): void {
   const zigzag = ((value << 1) ^ (value >> 31)) >>> 0;
   writeVarint(out, zigzag);
 }
 
-function writeBytesField(out, fieldNumber, bytes) {
+function writeBytesField(out: number[], fieldNumber: number, bytes: Uint8Array): void {
   writeVarint(out, (fieldNumber << 3) | 2);
   writeVarint(out, bytes.length);
-  for (let i = 0; i < bytes.length; i++) out.push(bytes[i]);
+  for (const byte of bytes) out.push(byte);
 }
 
-function encodeGlyphMessage(id, metrics) {
-  const out = [];
+function encodeGlyphMessage(id: number, metrics: SdfGlyphMetrics): Uint8Array {
+  const out: number[] = [];
   writeVarint(out, (1 << 3) | 0);
   writeVarint(out, id);
   if (metrics.bitmap) {
@@ -328,43 +376,54 @@ function encodeGlyphMessage(id, metrics) {
   return Uint8Array.from(out);
 }
 
-export function encodeFontstackPbf(stackName, startCode, endCode, encodedGlyphs) {
+export function encodeFontstackPbf(
+  stackName: string,
+  startCode: number,
+  endCode: number,
+  encodedGlyphs: readonly Uint8Array[],
+): Uint8Array {
   const encoder = new TextEncoder();
-  const fsBytes = [];
+  const fsBytes: number[] = [];
   writeBytesField(fsBytes, 1, encoder.encode(stackName));
   writeBytesField(fsBytes, 2, encoder.encode(`${startCode}-${endCode}`));
   for (const glyphBytes of encodedGlyphs) {
     writeBytesField(fsBytes, 3, glyphBytes);
   }
-  const root = [];
+  const root: number[] = [];
   writeBytesField(root, 1, Uint8Array.from(fsBytes));
   return Uint8Array.from(root);
 }
 
-export async function buildOfflineGlyphs(notoPackageRoot, glyphsOutputRoot) {
+export async function buildOfflineGlyphs(
+  notoPackageRoot: string,
+  glyphsOutputRoot: string,
+): Promise<BuildOfflineGlyphsSummary> {
   const filesDir = join(notoPackageRoot, "files");
   let totalBytes = 0;
   let totalFiles = 0;
 
   for (const stack of FONT_STACKS) {
-    const fonts = [];
+    const fonts: Font[] = [];
     for (const filename of stack.files) {
       const buf = await readFile(join(filesDir, filename));
       fonts.push(opentype.parse(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)));
     }
     const primary = fonts[0];
+    if (!primary) {
+      throw new Error(`Font stack ${stack.name} contains no font files`);
+    }
     const ascenderPx = Math.round((primary.ascender * FONT_SIZE) / primary.unitsPerEm);
     const stackDir = join(glyphsOutputRoot, stack.name);
     await mkdir(stackDir, { recursive: true });
 
     for (const rangeSpec of GLYPH_RANGES) {
       const { start: startCode, end: endCode, include } = rangeSpec;
-      const encodedGlyphs = [];
+      const encodedGlyphs: Uint8Array[] = [];
       for (let cp = startCode; cp <= endCode; cp++) {
         if (!include(cp)) continue;
         const ch = String.fromCodePoint(cp);
-        let chosenFont = null;
-        let glyph = null;
+        let chosenFont: Font | null = null;
+        let glyph: Glyph | null = null;
         for (const f of fonts) {
           const idx = f.charToGlyphIndex(ch);
           if (idx > 0) {

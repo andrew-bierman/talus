@@ -1,5 +1,5 @@
 // Compiles the field explorer into the embedded ui/ directory so the Go binary
-// serves it as static files: ui/app.js, code-split ui/chunks/*.js, and ui/style.css.
+// serves it as static files: ui/app.js, code-split ui/chunks/*.js, ui/sw.js, and ui/style.css.
 // MapLibre and PMTiles stay as the vendored ui/vendor/* files from @talus/web-assets.
 import { mkdirSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -37,7 +37,25 @@ if (entryOutputs.length !== 1) {
   console.error(`Expected 1 entry-point output (ui/app.js), got ${entryOutputs.length}`);
   process.exit(1);
 }
-for (const output of bundle.outputs) {
+
+const swBundle = await Bun.build({
+  entrypoints: [join(webDir, "src", "sw.ts")],
+  outdir: uiDir,
+  target: "browser",
+  format: "iife",
+  splitting: false,
+  minify: true,
+  sourcemap: "none",
+  naming: {
+    entry: "sw.js",
+  },
+});
+if (!swBundle.success) {
+  for (const log of swBundle.logs) console.error(log);
+  process.exit(1);
+}
+
+for (const output of [...bundle.outputs, ...swBundle.outputs]) {
   if (output.size > MAX_ASSET_BYTES) {
     console.error(`Build artifact ${relative(uiDir, output.path)} (${output.size} B) exceeds ${MAX_ASSET_BYTES} B limit`);
     process.exit(1);

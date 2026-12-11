@@ -16,7 +16,7 @@
     "prep:region": "bash scripts/prepare-region.sh",
     "profile:prep": "bash scripts/profile-prep.sh",
     "serve:dev": "PORTLESS_UNPRIVILEGED=1 PORTLESS_PORT=${PORTLESS_PORT:-1355} portless run sh scripts/dev.sh",
-    "test:dev": "bun test scripts/dev.test.mjs",
+    "test:dev": "bun test scripts/dev.test.ts",
     "test:e2e": "bun test tests/e2e",
     "test:field-sim": "bash scripts/field-acceptance.sh"
   },
