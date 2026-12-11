@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Maps 40x40 Talus SVG mark into [25..83] inside the 66dp adaptive icon safe zone -->
+    <group
+        android:scaleX="1.45"
+        android:scaleY="1.45"
+        android:translateX="25"
+        android:translateY="25">
+        <!-- Western ridge (#9FC29D) -->
+        <path
+            android:fillColor="#9FC29D"
+            android:pathData="M6.5,25.5L13.5,14l5,6.2L14,25.5H6.5Z" />
+        <!-- Primary sunlit summit (#F5F3E9) -->
+        <path
+            android:fillColor="#F5F3E9"
+            android:pathData="M13.5,25.5L23.5,8.5L33.5,25.5H23l-3.8,-6.4l-5.7,6.4Z" />
+        <!-- Eastern shaded facet (#CBD9C4) -->
+        <path
+            android:fillColor="#CBD9C4"
+            android:pathData="M23.5,8.5L20.8,19.1L23,25.5h10.5L23.5,8.5Z" />
+        <!-- Topographic contour lines -->
+        <path
+            android:strokeColor="#D7A779"
+            android:strokeLineCap="round"
+            android:strokeWidth="2.0"
+            android:pathData="M9,28.5c5.2,-1.8 11.4,-1.8 22,0" />
+        <path
+            android:strokeColor="#9FC29D"
+            android:strokeLineCap="round"
+            android:strokeWidth="1.75"
+            android:pathData="M7.5,32c6.8,-1.5 14.5,-1.5 25,0" />
+        <path
+            android:strokeAlpha="0.85"
+            android:strokeColor="#D7A779"
+            android:strokeLineCap="round"
+            android:strokeWidth="1.5"
+            android:pathData="M11.5,35.2c5.4,-0.9 11.6,-0.9 17,0" />
+    </group>
+</vector>
