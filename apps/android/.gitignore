@@ -4,5 +4,12 @@
 build/
 captures/
 local.properties
+keystore.properties
 *.aab
 *.apk
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.pk8
