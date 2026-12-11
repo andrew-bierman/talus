@@ -4,7 +4,7 @@ import {
   api, APIError, isJobActive, isJobCompleted, readOperatorToken, writeOperatorToken,
   type Bounds, type CatalogRegion, type CollectionSummary, type JobLogs, type LibraryEntry, type OperatorJob,
 } from "../lib/api";
-import { canonicalRole, conciseLayerTitle, formatBounds, formatBytes, roleLabel } from "../lib/geo";
+import { canonicalRole, conciseLayerTitle, formatBounds, formatBytes, parseBounds, roleLabel } from "../lib/geo";
 import { CoverageMiniMap, groupArchivesByRegion } from "./CoverageMiniMap";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -22,13 +22,26 @@ const STORAGE_ROLE_COLORS: Record<string, string> = {
   overlay: "#af52de",
 };
 
-// macOS Sonoma / iPadOS 18 Inset Grouped Library & Western US Backcountry Catalog.
-export function LibraryView({ entries, unavailable, collections, activeCollection, catalog, onPreview, onAcquired, onClose }: {
+// macOS Sonoma / iPadOS 18 Inset Grouped Library & Offline Region Catalog.
+export function LibraryView({
+  entries,
+  unavailable,
+  collections,
+  activeCollection,
+  catalog,
+  drawnBounds,
+  onStartBBoxDraw,
+  onPreview,
+  onAcquired,
+  onClose,
+}: {
   entries: LibraryEntry[];
   unavailable: number;
   collections: CollectionSummary[] | null;
   activeCollection: CollectionSummary | undefined;
   catalog: CatalogRegion[] | null;
+  drawnBounds?: Bounds | null;
+  onStartBBoxDraw?(): void;
   onPreview(bounds: Bounds, title: string): void;
   onAcquired(): void;
   onClose(): void;
@@ -38,6 +51,21 @@ export function LibraryView({ entries, unavailable, collections, activeCollectio
   const [tokenDraft, setTokenDraft] = useState<string>(token);
   const [tokenHint, setTokenHint] = useState<{ text: string; error: boolean }>({ text: "", error: false });
   const [pendingRegion, setPendingRegion] = useState<string | null>(null);
+  const [pendingCustom, setPendingCustom] = useState<{ id?: string; title: string; bbox: Bounds } | null>(null);
+
+  const [customOpen, setCustomOpen] = useState<boolean>(Boolean(drawnBounds));
+  const [customTitle, setCustomTitle] = useState("");
+  const [customBBox, setCustomBBox] = useState<string>(() => (drawnBounds ? drawnBounds.map(n => n.toFixed(4)).join(", ") : ""));
+  const [customBusy, setCustomBusy] = useState(false);
+  const [customError, setCustomError] = useState("");
+  const [lastCustomJobID, setLastCustomJobID] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (drawnBounds) {
+      setCustomBBox(drawnBounds.map(n => n.toFixed(4)).join(", "));
+      setCustomOpen(true);
+    }
+  }, [drawnBounds]);
 
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<CatalogFilter>("all");
@@ -129,6 +157,61 @@ export function LibraryView({ entries, unavailable, collections, activeCollectio
     }
   }, [token, mergeJobs, onAcquired]);
 
+  const startCustomAcquire = useCallback(async (payload: { id?: string; title: string; bbox: Bounds }, authToken = token) => {
+    const trimmed = authToken.trim();
+    if (!trimmed) {
+      setPendingCustom(payload);
+      setTokenOpen(true);
+      setTokenHint({ text: "Enter TALUS_OPERATOR_TOKEN to authorize custom region builds.", error: false });
+      setTimeout(() => tokenInputRef.current?.focus(), 20);
+      return;
+    }
+    setCustomBusy(true);
+    setCustomError("");
+    try {
+      const job = await api.acquireCustomRegion(payload, trimmed);
+      const tagged = job.regionId ? job : { ...job, regionId: payload.id || "custom" };
+      if (isJobActive(tagged.status)) activeJobIDsRef.current.add(tagged.id);
+      setLastCustomJobID(tagged.id);
+      mergeJobs([tagged]);
+      if (isJobCompleted(tagged.status)) onAcquired();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not start custom region build.";
+      if (error instanceof APIError && (error.status === 401 || error.status === 403)) {
+        setPendingCustom(payload);
+        setTokenOpen(true);
+        setTokenHint({ text: message, error: true });
+      } else {
+        setCustomError(message);
+      }
+    } finally {
+      setCustomBusy(false);
+    }
+  }, [token, mergeJobs, onAcquired]);
+
+  function submitCustomRegion(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const title = customTitle.trim();
+    if (!title) {
+      setCustomError("Enter a title for the custom region.");
+      return;
+    }
+    let bbox: Bounds;
+    try {
+      bbox = parseBounds(customBBox);
+    } catch (error) {
+      setCustomError(error instanceof Error ? error.message : "Enter valid WGS84 west, south, east, north bounds.");
+      return;
+    }
+    if (bbox[2] - bbox[0] > 6 || bbox[3] - bbox[1] > 6) {
+      setCustomError("Custom region bounds must be 6° × 6° or smaller.");
+      return;
+    }
+    setCustomError("");
+    const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 46).replace(/-+$/, "");
+    void startCustomAcquire({ ...(slug.length >= 3 ? { id: slug } : {}), title, bbox });
+  }
+
   function saveToken(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formValue = String(new FormData(event.currentTarget).get("token") ?? tokenDraft).trim();
@@ -141,6 +224,10 @@ export function LibraryView({ entries, unavailable, collections, activeCollectio
       const target = pendingRegion;
       setPendingRegion(null);
       void startAcquire(target, formValue);
+    } else if (formValue && pendingCustom) {
+      const custom = pendingCustom;
+      setPendingCustom(null);
+      void startCustomAcquire(custom, formValue);
     }
   }
 
@@ -165,8 +252,11 @@ export function LibraryView({ entries, unavailable, collections, activeCollectio
         setOpenLogs(current => ({ ...current, [job.id]: false, [tagged.id]: true }));
         void fetchLogs(tagged.id, token);
       }
+      if (lastCustomJobID === job.id) setLastCustomJobID(tagged.id);
     } catch (error) {
-      setRegionErrors(current => ({ ...current, [job.regionId]: error instanceof Error ? error.message : "Retry failed." }));
+      const msg = error instanceof Error ? error.message : "Retry failed.";
+      if (lastCustomJobID === job.id) setCustomError(msg);
+      else setRegionErrors(current => ({ ...current, [job.regionId]: msg }));
     }
   }
 
@@ -223,6 +313,21 @@ export function LibraryView({ entries, unavailable, collections, activeCollectio
   }, [catalog, filter, normalizedQuery]);
 
   const installedRegions = catalog?.filter(region => region.installed).length ?? 0;
+  const catalogIDs = useMemo(() => new Set((catalog ?? []).map(region => region.id)), [catalog]);
+  const customPreviewBounds = useMemo<Bounds | null>(() => {
+    try {
+      return parseBounds(customBBox);
+    } catch {
+      return null;
+    }
+  }, [customBBox]);
+  const activeCustomJob = useMemo<OperatorJob | null>(() => {
+    if (lastCustomJobID && jobs[lastCustomJobID]) return jobs[lastCustomJobID]!;
+    const nonCatalog = Object.values(jobs)
+      .filter(job => (job.kind === "acquire" || !job.kind) && (!job.regionId || !catalogIDs.has(job.regionId)))
+      .sort((a, b) => (a.startedAt || a.id).localeCompare(b.startedAt || b.id));
+    return nonCatalog[nonCatalog.length - 1] ?? null;
+  }, [jobs, lastCustomJobID, catalogIDs]);
 
   return (
     <section id="view-library" aria-label="Library and catalog" className="absolute inset-0 z-30 overflow-y-auto bg-bg">
@@ -508,17 +613,120 @@ export function LibraryView({ entries, unavailable, collections, activeCollectio
           </div>
         )}
 
-        {/* Western US Backcountry Catalog */}
+        {/* Offline Region Catalog & Custom WGS84 BBox Acquisition */}
         <div>
           <SectionHeader
-            title="Western US Backcountry Catalog"
+            title="Offline Region Catalog"
             count={filteredCatalog?.length}
-            action={catalog && (
-              <span className="num text-[12px] text-fg-3">
-                {installedRegions} of {catalog.length} installed
-              </span>
+            action={(
+              <div className="flex items-center gap-2.5">
+                {catalog && (
+                  <span className="num text-[12px] text-fg-3 max-sm:hidden">
+                    {installedRegions} of {catalog.length} installed
+                  </span>
+                )}
+                <button
+                  id="custom-region-toggle"
+                  type="button"
+                  aria-expanded={customOpen}
+                  aria-controls="custom-acquire-form"
+                  onClick={() => {
+                    setCustomOpen(v => !v);
+                    setCustomError("");
+                  }}
+                  className="btn btn-sm btn-ghost px-2.5 text-[12.5px]"
+                >
+                  {customOpen ? "Close Custom" : "+ Custom BBox"}
+                </button>
+              </div>
             )}
           />
+
+          {(customOpen || activeCustomJob) && (
+            <form
+              id="custom-acquire-form"
+              onSubmit={submitCustomRegion}
+              noValidate
+              className="inset-group mb-3.5 flex flex-col gap-3 p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <strong className="text-[14px] font-semibold tracking-[-0.012em] text-fg">Acquire Custom Region</strong>
+                  <p className="m-0 text-[12px] text-fg-3">Build offline vector tiles and place search for any WGS84 box up to 6° × 6°.</p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {customPreviewBounds && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-subtle"
+                      onClick={() => onPreview(customPreviewBounds, customTitle.trim() || "Custom region")}
+                    >
+                      Show on Map
+                    </button>
+                  )}
+                  {onStartBBoxDraw && (
+                    <button id="custom-draw-bbox-btn" type="button" className="btn btn-sm" onClick={onStartBBoxDraw}>
+                      Draw on Map
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+                {customPreviewBounds && (
+                  <CoverageMiniMap
+                    bounds={customPreviewBounds}
+                    installed={false}
+                    label={customTitle.trim() || "Custom region"}
+                  />
+                )}
+                <div className="grid min-w-0 flex-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_auto]">
+                  <input
+                    id="custom-region-title"
+                    value={customTitle}
+                    onChange={event => setCustomTitle(event.currentTarget.value)}
+                    placeholder="Title, e.g. Chamonix or Fiordland"
+                    maxLength={120}
+                    autoComplete="off"
+                    aria-label="Custom region title"
+                    className="field-input"
+                  />
+                  <input
+                    id="custom-region-bbox"
+                    value={customBBox}
+                    onChange={event => setCustomBBox(event.currentTarget.value)}
+                    placeholder="west, south, east, north (e.g. 168.35, -45.25, 169.10, -44.80)"
+                    autoComplete="off"
+                    aria-label="Custom region WGS84 bounding box (west, south, east, north)"
+                    className="field-input num"
+                  />
+                  <button
+                    id="custom-region-submit"
+                    type="submit"
+                    disabled={customBusy || Boolean(activeCustomJob && isJobActive(activeCustomJob.status))}
+                    className="btn btn-sm btn-primary h-[34px]"
+                  >
+                    <Download size={13.5} />
+                    {customBusy ? "Starting…" : activeCustomJob && isJobActive(activeCustomJob.status) ? "Acquiring…" : "Acquire"}
+                  </button>
+                </div>
+              </div>
+
+              {customError && <p id="custom-region-error" role="status" className="m-0 text-[12px] text-danger-fg">{customError}</p>}
+
+              {activeCustomJob && (
+                <JobProgressBox
+                  label={customTitle.trim() || activeCustomJob.regionId || "Custom region"}
+                  job={activeCustomJob}
+                  logs={logsByJob[activeCustomJob.id] ?? null}
+                  logsOpen={Boolean(openLogs[activeCustomJob.id])}
+                  onCancel={() => void handleCancel(activeCustomJob)}
+                  onRetry={() => void handleRetry(activeCustomJob)}
+                  onToggleLogs={() => toggleLogs(activeCustomJob)}
+                />
+              )}
+            </form>
+          )}
           {catalog === null ? (
             <p id="catalog-status" className="m-0 px-1 text-[13.5px] text-fg-2">The regional catalog is not enabled on this rig.</p>
           ) : filteredCatalog && filteredCatalog.length === 0 ? (
@@ -575,7 +783,6 @@ function RegionRow({ region, job, logs, logsOpen, busy, error, onPreview, onAcqu
 }) {
   const installedLayers = new Set(region.installedLayers ?? []);
   const active = Boolean(job && isJobActive(job.status));
-  const canRetry = Boolean(job && (job.status === "failed" || job.status === "canceled" || job.status === "cancelled"));
 
   return (
     <li
@@ -631,61 +838,15 @@ function RegionRow({ region, job, logs, logsOpen, busy, error, onPreview, onAcqu
           )}
 
           {job && (
-            <div
-              data-job-id={job.id}
-              data-job-status={job.status}
-              className="region-job-box mt-1.5 flex flex-col gap-2 rounded-[12px] bg-panel-2 p-3"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <Badge tone={jobTone(job.status)} className="job-status-badge">{job.status}</Badge>
-                  <span className="job-stage min-w-0 truncate text-[12px] text-fg-2">{job.stage}</span>
-                </div>
-                <span className="job-progress-pct num shrink-0 text-[12px] font-semibold text-fg">{job.progress}%</span>
-              </div>
-              <div
-                role="progressbar"
-                aria-label={`${region.name} download progress`}
-                aria-valuenow={job.progress}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                className="job-progress-bar h-1.5 overflow-hidden rounded-full bg-panel-3"
-              >
-                <span
-                  className={cx(
-                    "block h-full rounded-full transition-[width] duration-300",
-                    job.status === "failed" ? "bg-danger" : isJobCompleted(job.status) ? "bg-ok" : "bg-accent",
-                  )}
-                  style={{ width: `${job.progress}%` }}
-                />
-              </div>
-              {job.error && <p className="job-error m-0 text-[11.5px] leading-snug text-danger">{job.error}</p>}
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  aria-expanded={logsOpen}
-                  className="job-logs-toggle btn btn-sm btn-ghost px-2.5"
-                  onClick={onToggleLogs}
-                >
-                  {logsOpen ? "Hide Logs" : "Logs"}
-                </button>
-                {active && job.cancelable && (
-                  <button type="button" className="job-cancel-btn btn btn-sm ml-auto text-danger" onClick={onCancel}>
-                    Cancel
-                  </button>
-                )}
-                {canRetry && (
-                  <button type="button" className="job-retry-btn btn btn-sm ml-auto" onClick={onRetry}>
-                    Retry
-                  </button>
-                )}
-              </div>
-              {logsOpen && (
-                <pre className="job-logs-tail num m-0 max-h-36 overflow-y-auto whitespace-pre-wrap break-all rounded-[10px] bg-panel-solid p-2.5 text-[11px] leading-relaxed text-fg-2">
-                  {logs ? (logs.lines.length ? logs.lines.join("\n") : "Waiting for output…") : "Loading job logs…"}
-                </pre>
-              )}
-            </div>
+            <JobProgressBox
+              label={region.name}
+              job={job}
+              logs={logs}
+              logsOpen={logsOpen}
+              onCancel={onCancel}
+              onRetry={onRetry}
+              onToggleLogs={onToggleLogs}
+            />
           )}
 
           {error && <p className="region-acquire-error m-0 text-[12px] leading-snug text-danger">{error}</p>}
@@ -708,5 +869,70 @@ function RegionRow({ region, job, logs, logsOpen, busy, error, onPreview, onAcqu
         </button>
       </div>
     </li>
+  );
+}
+
+function JobProgressBox({ label, job, logs, logsOpen, onCancel, onRetry, onToggleLogs }: {
+  label: string;
+  job: OperatorJob;
+  logs: JobLogs | null;
+  logsOpen: boolean;
+  onCancel(): void;
+  onRetry(): void;
+  onToggleLogs(): void;
+}) {
+  const active = isJobActive(job.status);
+  const canRetry = job.status === "failed" || job.status === "canceled" || job.status === "cancelled";
+  return (
+    <div
+      data-job-id={job.id}
+      data-job-status={job.status}
+      className="region-job-box mt-1.5 flex flex-col gap-2 rounded-[12px] bg-panel-2 p-3"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Badge tone={jobTone(job.status)} className="job-status-badge">{job.status}</Badge>
+          <span className="job-stage min-w-0 truncate text-[12px] text-fg-2">{job.stage}</span>
+        </div>
+        <span className="job-progress-pct num shrink-0 text-[12px] font-semibold text-fg">{job.progress}%</span>
+      </div>
+      <div
+        role="progressbar"
+        aria-label={`${label} download progress`}
+        aria-valuenow={job.progress}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        className="job-progress-bar h-1.5 overflow-hidden rounded-full bg-panel-3"
+      >
+        <span
+          className={cx(
+            "block h-full rounded-full transition-[width] duration-300",
+            job.status === "failed" ? "bg-danger" : isJobCompleted(job.status) ? "bg-ok" : "bg-accent",
+          )}
+          style={{ width: `${job.progress}%` }}
+        />
+      </div>
+      {job.error && <p className="job-error m-0 text-[11.5px] leading-snug text-danger-fg">{job.error}</p>}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button type="button" aria-expanded={logsOpen} className="job-logs-toggle btn btn-sm btn-ghost px-2.5" onClick={onToggleLogs}>
+          {logsOpen ? "Hide Logs" : "Logs"}
+        </button>
+        {active && job.cancelable && (
+          <button type="button" className="job-cancel-btn btn btn-sm ml-auto text-danger-fg" onClick={onCancel}>
+            Cancel
+          </button>
+        )}
+        {canRetry && (
+          <button type="button" className="job-retry-btn btn btn-sm ml-auto" onClick={onRetry}>
+            Retry
+          </button>
+        )}
+      </div>
+      {logsOpen && (
+        <pre className="job-logs-tail num m-0 max-h-36 overflow-y-auto whitespace-pre-wrap break-all rounded-[10px] bg-panel-solid p-2.5 text-[11px] leading-relaxed text-fg-2">
+          {logs ? (logs.lines.length ? logs.lines.join("\n") : "Waiting for output…") : "Loading job logs…"}
+        </pre>
+      )}
+    </div>
   );
 }

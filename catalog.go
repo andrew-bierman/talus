@@ -87,12 +87,25 @@ func curatedWesternUSCatalog() []CatalogRegion {
 
 	coBLM := "https://gis.blm.gov/coarcgis/rest/services/lands/BLM_Colorado_Surface_Management_Agency/FeatureServer"
 	utBLM := "https://gis.blm.gov/utarcgis/rest/services/Land/BLM_UT_SMA/FeatureServer"
+	natBLM := "https://gis.blm.gov/arcgis/rest/services/lands/BLM_Natl_SMA_Cached_without_PriUnk/MapServer"
 
 	leadvilleDS, leadvilleTotal := makeDatasets(14, 9, 11, 24, 18, 4, "BLM Colorado Surface Management Agency", coBLM)
 	sanJuansDS, sanJuansTotal := makeDatasets(11, 10, 14, 26, 15, 5, "BLM Uncompahgre & Tres Rios Surface Management", coBLM)
 	moabDS, moabTotal := makeDatasets(12, 11, 13, 30, 19, 4, "BLM Utah & SITLA Public Lands", utBLM)
 	coStateDS, coStateTotal := makeDatasets(340, 260, 310, 0, 95, 42, "BLM Colorado Statewide Surface Management (Vector PMTiles)", coBLM)
 	utStateDS, utStateTotal := makeDatasets(290, 230, 275, 0, 110, 36, "BLM Utah Statewide Surface Management (Vector PMTiles)", utBLM)
+	olympicDS, olympicTotal := makeDatasets(16, 12, 18, 28, 14, 6, "BLM / NPS / USFS Pacific Northwest Surface Management", natBLM)
+
+	queenstownBasemapBytes := int64(12 * 1024 * 1024)
+	queenstownDS := []CatalogDataset{
+		{
+			Role:           "basemap",
+			Title:          "Protomaps OpenStreetMap Vector Basemap (z0–z14)",
+			EstimatedBytes: queenstownBasemapBytes,
+			Source:         "https://docs.protomaps.com/basemaps/downloads",
+			License:        "ODbL-1.0",
+		},
+	}
 
 	return []CatalogRegion{
 		{
@@ -144,6 +157,26 @@ func curatedWesternUSCatalog() []CatalogRegion {
 			InstalledLayers: []string{},
 			Datasets:        utStateDS,
 			RecipeCommand:   "scripts/prepare-region.sh --region utah-statewide --bbox -114.05,36.99,-109.04,42.00 --skip-aerial --out reference-data/utah-statewide",
+		},
+		{
+			ID:              "olympic-peninsula-wa",
+			Name:            "Olympic Peninsula & Hoh Rainforest, WA",
+			Subtitle:        "Olympic National Park, Olympic National Forest, Sol Duc, Obstruction Point & Quilcene",
+			Bounds:          [4]float64{-124.30, 47.60, -123.30, 48.20},
+			EstimatedBytes:  olympicTotal,
+			InstalledLayers: []string{},
+			Datasets:        olympicDS,
+			RecipeCommand:   "scripts/prepare-region.sh --region olympic-peninsula-wa --out reference-data/olympic-peninsula-wa",
+		},
+		{
+			ID:              "queenstown-southern-alps-nz",
+			Name:            "Queenstown & Southern Alps, NZ",
+			Subtitle:        "Queenstown, Wanaka, Remarkables, Skippers Canyon, Macetown 4WD Track & Wakatipu Basin",
+			Bounds:          [4]float64{168.35, -45.25, 169.10, -44.80},
+			EstimatedBytes:  queenstownBasemapBytes,
+			InstalledLayers: []string{},
+			Datasets:        queenstownDS,
+			RecipeCommand:   "scripts/prepare-region.sh --region queenstown-southern-alps-nz --out reference-data/queenstown-southern-alps-nz",
 		},
 	}
 }
@@ -211,6 +244,6 @@ func registerCatalogAPI(api huma.API, root string) {
 		return resp, nil
 	}, func(op *huma.Operation) {
 		op.OperationID = "listCatalogRegions"
-		op.Summary = "List curated Western US overlanding regions with live installed-layer detection"
+		op.Summary = "List curated global overlanding regions with live installed-layer detection"
 	})
 }

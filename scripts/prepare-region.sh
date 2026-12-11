@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Parameterized regional & statewide overlanding dataset builder for Talus.
+# Parameterized global, regional & statewide overlanding dataset builder for Talus.
 # Usage:
-#   scripts/prepare-region.sh --region <preset|custom> [--bbox w,s,e,n] [--out <dir>] [--skip-aerial]
+#   scripts/prepare-region.sh --region <preset|custom> [--bbox w,s,e,n] [--out <dir>] [--skip-aerial] [--no-us-overlays]
 #
 # Built-in presets (aligned 1:1 with the Talus region catalog):
-#   - leadville-central-rockies  (-106.65,38.80,-105.95,39.55)
-#   - san-juans-alpine-loop      (-107.95,37.75,-107.25,38.15)
-#   - moab-se-utah               (-109.95,38.30,-109.15,38.90)
-#   - colorado-statewide         (-109.06,36.99,-102.04,41.00)
-#   - utah-statewide             (-114.05,36.99,-109.04,42.00)
-#   - custom                     (requires --bbox west,south,east,north)
+#   - leadville-central-rockies    (-106.65,38.80,-105.95,39.55)
+#   - san-juans-alpine-loop        (-107.95,37.75,-107.25,38.15)
+#   - moab-se-utah                 (-109.95,38.30,-109.15,38.90)
+#   - colorado-statewide           (-109.06,36.99,-102.04,41.00)
+#   - utah-statewide               (-114.05,36.99,-109.04,42.00)
+#   - olympic-peninsula-wa         (-124.30,47.60,-123.30,48.20)
+#   - queenstown-southern-alps-nz  (168.35,-45.25,169.10,-44.80)
+#   - custom                       (requires --bbox west,south,east,north)
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -30,30 +32,35 @@ Usage:
   scripts/prepare-region.sh --region <preset|custom> [options]
 
 Presets:
-  leadville-central-rockies   Leadville, Twin Lakes, Buena Vista, Mosquito/Weston Pass (-106.65,38.80,-105.95,39.55)
-  san-juans-alpine-loop       Ouray, Silverton, Telluride, Engineer/Cinnamon/Imogene Pass (-107.95,37.75,-107.25,38.15)
-  moab-se-utah                Moab, Canyonlands White Rim, Fins & Things, La Sal Mtns (-109.95,38.30,-109.15,38.90)
-  colorado-statewide          Colorado Statewide Backcountry (-109.06,36.99,-102.04,41.00)
-  utah-statewide              Utah Statewide Backcountry (-114.05,36.99,-109.04,42.00)
-  custom                      User-defined bounding box (requires --bbox west,south,east,north)
+  leadville-central-rockies     Leadville, Twin Lakes, Buena Vista, Mosquito/Weston Pass (-106.65,38.80,-105.95,39.55)
+  san-juans-alpine-loop         Ouray, Silverton, Telluride, Engineer/Cinnamon/Imogene Pass (-107.95,37.75,-107.25,38.15)
+  moab-se-utah                  Moab, Canyonlands White Rim, Fins & Things, La Sal Mtns (-109.95,38.30,-109.15,38.90)
+  colorado-statewide            Colorado Statewide Backcountry (-109.06,36.99,-102.04,41.00)
+  utah-statewide                Utah Statewide Backcountry (-114.05,36.99,-109.04,42.00)
+  olympic-peninsula-wa          Olympic Peninsula & Hoh Rainforest, WA (-124.30,47.60,-123.30,48.20)
+  queenstown-southern-alps-nz   Queenstown & Southern Alps, NZ (168.35,-45.25,169.10,-44.80)
+  custom                        User-defined bounding box anywhere on Earth (requires --bbox west,south,east,north)
 
 Options:
   --region <id>               Preset region ID or 'custom' (required unless --list-presets)
-  --bbox <w,s,e,n>            Override or supply WGS84 bounding box (west,south,east,north)
+  --id <slug>                 Optional collection/pack ID slug override for '--region custom'
+  --bbox <w,s,e,n>            Override or supply WGS84 bounding box (-180<=w<e<=180, -85<=s<n<=85)
   --out <dir>                 Output directory (default: .local-tmp/regions/<region>)
   --title <name>              Override human-readable display title
   --osm-pbf <path>            Optional local Geofabrik .osm.pbf extract for offline Osmium POI/routing prep
   --with-routing-pbf          Also export a padded Osmium .osm.pbf crop (routing/<region>.osm.pbf) for Valhalla
   --contour-interval <m>      Contour interval in meters (default: 20, index every 100 m; ~65 ft / 328 ft)
   --skip-aerial               Omit USGS aerial orthoimagery acquisition (faster low-bandwidth prep)
+  --no-us-overlays            Skip US-only USGS 3DEP / USGS Aerial / BLM SMA / USFS MVUM stages
   --synthetic                 Build deterministic offline synthetic regional fixtures for automated tests
-  --self-test                 Run offline CLI, bounds, no-clobber, and library/pack/collection self-tests
+  --self-test                 Run offline CLI, 4-hemisphere bounds, no-clobber, and library/pack/collection self-tests
   --list-presets              Print supported region presets as JSON and exit
   -h, --help                  Show this help text
 EOF
 }
 
 REGION_ID=""
+CUSTOM_ID_SLUG=""
 BBOX_OVERRIDE=""
 OUT_DIR=""
 TITLE_OVERRIDE=""
@@ -61,6 +68,7 @@ OSM_PBF_OVERRIDE=""
 WITH_ROUTING_PBF=0
 CONTOUR_INTERVAL_M="20"
 SKIP_AERIAL=0
+NO_US_OVERLAYS=0
 SYNTHETIC_MODE="${TALUS_PREP_SYNTHETIC:-0}"
 SELF_TEST=0
 LIST_PRESETS=0
@@ -73,6 +81,14 @@ while [ "$#" -gt 0 ]; do
       ;;
     --region=*)
       REGION_ID="${1#*=}"
+      shift
+      ;;
+    --id)
+      CUSTOM_ID_SLUG="${2:-}"
+      shift 2
+      ;;
+    --id=*)
+      CUSTOM_ID_SLUG="${1#*=}"
       shift
       ;;
     --bbox)
@@ -119,6 +135,10 @@ while [ "$#" -gt 0 ]; do
       SKIP_AERIAL=1
       shift
       ;;
+    --no-us-overlays)
+      NO_US_OVERLAYS=1
+      shift
+      ;;
     --synthetic)
       SYNTHETIC_MODE=1
       shift
@@ -150,7 +170,9 @@ if [ "$LIST_PRESETS" -eq 1 ]; then
   {"id":"san-juans-alpine-loop","title":"San Juan Mountains & Alpine Loop, CO","bbox":[-107.95,37.75,-107.25,38.15]},
   {"id":"moab-se-utah","title":"Moab & Canyonlands Rim, UT","bbox":[-109.95,38.30,-109.15,38.90]},
   {"id":"colorado-statewide","title":"Colorado Statewide Backcountry","bbox":[-109.06,36.99,-102.04,41.00]},
-  {"id":"utah-statewide","title":"Utah Statewide Backcountry","bbox":[-114.05,36.99,-109.04,42.00]}
+  {"id":"utah-statewide","title":"Utah Statewide Backcountry","bbox":[-114.05,36.99,-109.04,42.00]},
+  {"id":"olympic-peninsula-wa","title":"Olympic Peninsula & Hoh Rainforest, WA","bbox":[-124.30,47.60,-123.30,48.20]},
+  {"id":"queenstown-southern-alps-nz","title":"Queenstown & Southern Alps, NZ","bbox":[168.35,-45.25,169.10,-44.80]}
 ]
 JSON
   exit 0
@@ -164,29 +186,56 @@ if [ "$SELF_TEST" -eq 1 ]; then
   SELF_SCRIPT="${BASH_SOURCE[0]}"
 
   PRESET_IDS="$(bash "$SELF_SCRIPT" --list-presets | jq -r '.[].id' | paste -sd, -)"
-  EXPECTED_IDS="leadville-central-rockies,san-juans-alpine-loop,moab-se-utah,colorado-statewide,utah-statewide"
+  EXPECTED_IDS="leadville-central-rockies,san-juans-alpine-loop,moab-se-utah,colorado-statewide,utah-statewide,olympic-peninsula-wa,queenstown-southern-alps-nz"
   [ "$PRESET_IDS" = "$EXPECTED_IDS" ] || { echo "FAIL: preset IDs mismatch ($PRESET_IDS)" >&2; exit 1; }
 
   ! bash "$SELF_SCRIPT" --region unknown-preset --out "$SCRATCH/bad1" >/dev/null 2>&1 || { echo "FAIL: accepted unknown preset" >&2; exit 1; }
   ! bash "$SELF_SCRIPT" --region custom --out "$SCRATCH/bad2" >/dev/null 2>&1 || { echo "FAIL: accepted custom without bbox" >&2; exit 1; }
   ! bash "$SELF_SCRIPT" --region custom --bbox "-105.0,39.0,-106.0,40.0" --out "$SCRATCH/bad3" >/dev/null 2>&1 || { echo "FAIL: accepted inverted bbox" >&2; exit 1; }
-  [ ! -e "$SCRATCH/bad1" ] && [ ! -e "$SCRATCH/bad2" ] && [ ! -e "$SCRATCH/bad3" ]
-
-  OUT_CUSTOM="$SCRATCH/uncompahgre"
-  bash "$SELF_SCRIPT" --region custom --bbox "-108.50,38.40,-108.10,38.70" \
-    --title "Uncompahgre Plateau" --synthetic --out "$OUT_CUSTOM" >/dev/null
+  ! bash "$SELF_SCRIPT" --region custom --bbox "168.0,-86.0,169.0,-84.0" --out "$SCRATCH/bad4" >/dev/null 2>&1 || { echo "FAIL: accepted latitude below -85" >&2; exit 1; }
+  ! bash "$SELF_SCRIPT" --region custom --bbox "-181.0,10.0,-179.0,12.0" --out "$SCRATCH/bad5" >/dev/null 2>&1 || { echo "FAIL: accepted longitude below -180" >&2; exit 1; }
+  [ ! -e "$SCRATCH/bad1" ] && [ ! -e "$SCRATCH/bad2" ] && [ ! -e "$SCRATCH/bad3" ] && [ ! -e "$SCRATCH/bad4" ] && [ ! -e "$SCRATCH/bad5" ]
 
   TALUS_TEST_BIN="$SCRATCH/talus"
   CGO_ENABLED=0 go build -trimpath -o "$TALUS_TEST_BIN" .
+
+  # NW Hemisphere (US): builds full 6-layer US bundle.
+  OUT_CUSTOM="$SCRATCH/uncompahgre"
+  bash "$SELF_SCRIPT" --region custom --bbox "-108.50,38.40,-108.10,38.70" \
+    --title "Uncompahgre Plateau" --synthetic --out "$OUT_CUSTOM" >/dev/null
   "$TALUS_TEST_BIN" verify -library "$OUT_CUSTOM/library" >/dev/null
   "$TALUS_TEST_BIN" pack verify "$OUT_CUSTOM/trip-pack"
   "$TALUS_TEST_BIN" pack find "$OUT_CUSTOM/trip-pack" "Summit" | jq -e 'length == 1 and .[0].name == "High Summit Pass"' >/dev/null
   jq -e '.schemaVersion == 1 and .title == "Uncompahgre Plateau" and (.artifacts | length) >= 12' "$OUT_CUSTOM/collection/collection.json" >/dev/null
-  jq -e '.featureCounts.indexedPlaces == 2 and (.artifactBytes | length) == 6 and .peakScratchBytes > 0' "$OUT_CUSTOM/prep-metrics.json" >/dev/null
+  jq -e '.usOverlaysIncluded == true and .featureCounts.indexedPlaces == 2 and (.artifactBytes | length) == 6 and .peakScratchBytes > 0' "$OUT_CUSTOM/prep-metrics.json" >/dev/null
+
+  # NW Hemisphere with --no-us-overlays: skips US-only layers cleanly.
+  OUT_NO_US="$SCRATCH/olympic-no-us"
+  bash "$SELF_SCRIPT" --region olympic-peninsula-wa --no-us-overlays --synthetic --out "$OUT_NO_US" >/dev/null
+  "$TALUS_TEST_BIN" verify -library "$OUT_NO_US/library" >/dev/null
+  "$TALUS_TEST_BIN" pack verify "$OUT_NO_US/trip-pack"
+  jq -e '.usOverlaysIncluded == false and (.artifactBytes | length) == 1' "$OUT_NO_US/prep-metrics.json" >/dev/null
+
+  # NE (Chamonix), SW (El Chaltén), and SE (Queenstown NZ) Hemispheres: auto-detects non-US bounds and builds verified OSM basemap + pack + collection.
+  for spec in \
+    "ne-chamonix|custom|6.70,45.80,7.05,46.05|Chamonix Mont-Blanc" \
+    "sw-el-chalten|custom|-73.15,-49.45,-72.75,-49.15|El Chalten Fitz Roy" \
+    "se-queenstown|queenstown-southern-alps-nz||Queenstown & Southern Alps, NZ"; do
+    IFS='|' read -r slug reg bbox title <<<"$spec"
+    out_h="$SCRATCH/$slug"
+    if [ -n "$bbox" ]; then
+      bash "$SELF_SCRIPT" --region "$reg" --id "$slug" --bbox "$bbox" --title "$title" --synthetic --out "$out_h" >/dev/null
+    else
+      bash "$SELF_SCRIPT" --region "$reg" --synthetic --out "$out_h" >/dev/null
+    fi
+    "$TALUS_TEST_BIN" verify -library "$out_h/library" >/dev/null
+    "$TALUS_TEST_BIN" pack verify "$out_h/trip-pack"
+    jq -e '.usOverlaysIncluded == false and .featureCounts.blmPolygons == 0 and .featureCounts.mvumRoads == 0 and (.artifactBytes | length) == 1' "$out_h/prep-metrics.json" >/dev/null
+  done
 
   ! bash "$SELF_SCRIPT" --region moab-se-utah --synthetic --out "$OUT_CUSTOM" >/dev/null 2>&1 || { echo "FAIL: overwrote existing output dir" >&2; exit 1; }
   [ -z "$(find "$SCRATCH" -maxdepth 1 -name '.prep-*' -print -quit)" ]
-  echo "PASS: prepare-region.sh self-test verified presets, bounds, no-clobber, library, pack, and collection."
+  echo "PASS: prepare-region.sh self-test verified 7 presets, all 4 hemispheres, US auto-detection, no-clobber, library, pack, and collection."
   exit 0
 fi
 
@@ -238,12 +287,27 @@ case "$REGION_ID" in
     OSM_STATE="utah"
     GEOFABRIK_PAGE="https://download.geofabrik.de/north-america/us/utah.html"
     ;;
+  olympic-peninsula-wa)
+    PRESET_BBOX="-124.30,47.60,-123.30,48.20"
+    PRESET_TITLE="Olympic Peninsula & Hoh Rainforest, WA"
+    BLM_MODE="national"
+    OSM_STATE="washington"
+    GEOFABRIK_PAGE="https://download.geofabrik.de/north-america/us/washington.html"
+    ;;
+  queenstown-southern-alps-nz)
+    PRESET_BBOX="168.35,-45.25,169.10,-44.80"
+    PRESET_TITLE="Queenstown & Southern Alps, NZ"
+    BLM_MODE="none"
+    OSM_STATE="new-zealand"
+    GEOFABRIK_PAGE="https://download.geofabrik.de/australia-oceania/new-zealand.html"
+    ;;
   custom)
     if [ -z "$BBOX_OVERRIDE" ]; then
       echo "Error: --region custom requires --bbox west,south,east,north." >&2
       exit 2
     fi
     PRESET_TITLE="Custom Overland Region"
+    GEOFABRIK_PAGE="https://www.openstreetmap.org/copyright"
     ;;
   *)
     echo "Error: unknown --region '$REGION_ID' (expected preset or 'custom')." >&2
@@ -257,11 +321,11 @@ if [ -z "$OUT_DIR" ]; then
   OUT_DIR="$REPO_ROOT/.local-tmp/regions/$REGION_ID"
 fi
 
-# Validate WGS84 bounding box and compute derived coordinates / intersecting 1x1-degree 3DEP DEM URLs.
-PARSED_META="$(python3 - "$BBOX" "$BLM_MODE" "$REGION_ID" "$OSM_STATE" <<'PY'
+# Validate global WGS84 bounding box across all 4 hemispheres and detect US overlay coverage.
+PARSED_META="$(python3 - "$BBOX" "$BLM_MODE" "$REGION_ID" "$OSM_STATE" "$NO_US_OVERLAYS" "$CUSTOM_ID_SLUG" "$REGION_TITLE" <<'PY'
 import json, math, re, sys
 
-raw_bbox, blm_mode, region_id = sys.argv[1:4]
+raw_bbox, blm_mode, region_id, osm_state_arg, no_us_flag, custom_id_slug, region_title = sys.argv[1:8]
 parts = raw_bbox.split(",")
 if len(parts) != 4:
     raise SystemExit("Error: --bbox must be west,south,east,north in WGS84 degrees.")
@@ -270,45 +334,66 @@ try:
 except ValueError:
     raise SystemExit("Error: --bbox coordinates must be valid numbers.")
 
-if not (all(math.isfinite(v) for v in (w, s, e, n)) and -180.0 <= w < e <= 180.0 and -90.0 <= s < n <= 90.0):
-    raise SystemExit(f"Error: invalid WGS84 --bbox {raw_bbox}.")
+if not (all(math.isfinite(v) for v in (w, s, e, n)) and -180.0 <= w < e <= 180.0 and -85.0 <= s < n <= 85.0):
+    raise SystemExit(f"Error: invalid WGS84 --bbox {raw_bbox} (expected -180 <= w < e <= 180 and -85 <= s < n <= 85).")
+
+def intersects(box_a, box_b):
+    aw, as_, ae, an = box_a
+    bw, bs, be, bn = box_b
+    return max(aw, bw) < min(ae, be) and max(as_, bs) < min(an, bn)
+
+US_COVERAGE_BOXES = [
+    (-125.0, 24.3, -66.8, 49.5),   # Contiguous US (CONUS)
+    (-179.9, 51.0, -129.9, 71.5),  # Alaska
+    (-160.5, 18.8, -154.7, 22.4),  # Hawaii
+    (-67.5, 17.6, -64.5, 18.6),    # Puerto Rico & USVI
+]
+in_us_bounds = any(intersects((w, s, e, n), ub) for ub in US_COVERAGE_BOXES)
+use_us_overlays = bool(in_us_bounds and no_us_flag != "1" and blm_mode != "none")
 
 if region_id == "custom":
-    if -109.06 <= w and e <= -102.04 and 36.99 <= s and n <= 41.01:
+    if use_us_overlays and -109.06 <= w and e <= -102.04 and 36.99 <= s and n <= 41.01:
         blm_mode = "colorado"
         osm_state = "colorado"
-    elif -114.05 <= w and e <= -109.04 and 36.99 <= s and n <= 42.01:
+    elif use_us_overlays and -114.05 <= w and e <= -109.04 and 36.99 <= s and n <= 42.01:
         osm_state = "utah"
+    elif use_us_overlays and -124.85 <= w and e <= -116.90 and 45.50 <= s and n <= 49.05:
+        osm_state = "washington"
     else:
         osm_state = ""
 else:
-    osm_state = sys.argv[4]
-
-lat_start = math.floor(s)
-lat_end = math.ceil(n) - 1
-lon_start = math.floor(w)
-lon_end = math.ceil(e) - 1
+    osm_state = osm_state_arg
 
 dem_urls = []
-for lat_f in range(lat_start, lat_end + 1):
-    north_edge = lat_f + 1
-    ns = f"n{north_edge:02d}" if north_edge >= 0 else f"s{abs(north_edge):02d}"
-    for lon_f in range(lon_start, lon_end + 1):
-        ew = f"w{abs(lon_f):03d}" if lon_f < 0 else f"e{lon_f:03d}"
-        tile_id = f"{ns}{ew}"
-        dem_urls.append(
-            f"https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1/TIFF/current/{tile_id}/USGS_1_{tile_id}.tif"
-        )
+if use_us_overlays:
+    lat_start = math.floor(s)
+    lat_end = math.ceil(n) - 1
+    lon_start = math.floor(w)
+    lon_end = math.ceil(e) - 1
+    for lat_f in range(lat_start, lat_end + 1):
+        north_edge = lat_f + 1
+        ns = f"n{north_edge:02d}" if north_edge >= 0 else f"s{abs(north_edge):02d}"
+        for lon_f in range(lon_start, lon_end + 1):
+            ew = f"w{abs(lon_f):03d}" if lon_f < 0 else f"e{lon_f:03d}"
+            tile_id = f"{ns}{ew}"
+            dem_urls.append(
+                f"https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1/TIFF/current/{tile_id}/USGS_1_{tile_id}.tif"
+            )
 
-col_id = re.sub(r"[^a-z0-9._-]+", "-", region_id.lower()).strip("-")[:60] or "custom-region"
+id_source = custom_id_slug.strip() or (region_title if region_id == "custom" else region_id)
+col_id = re.sub(r"[^a-z0-9._-]+", "-", id_source.lower()).strip("._-")[:60] or "custom-region"
+if not col_id[0].isalnum():
+    col_id = "r-" + col_id.lstrip("._-")
+
 print(json.dumps({
     "west": w, "south": s, "east": e, "north": n,
     "bboxComma": f"{w},{s},{e},{n}",
     "bboxSpace": f"{w} {s} {e} {n}",
-    "blmMode": blm_mode,
+    "blmMode": blm_mode if use_us_overlays else "none",
     "osmState": osm_state,
+    "useUsOverlays": use_us_overlays,
     "collectionId": col_id,
-    "routingBbox": f"{max(-180.0, round(w - 0.08, 5))},{max(-90.0, round(s - 0.08, 5))},{min(180.0, round(e + 0.08, 5))},{min(90.0, round(n + 0.08, 5))}",
+    "routingBbox": f"{max(-180.0, round(w - 0.08, 5))},{max(-85.0, round(s - 0.08, 5))},{min(180.0, round(e + 0.08, 5))},{min(85.0, round(n + 0.08, 5))}",
     "demUrls": dem_urls,
 }))
 PY
@@ -321,6 +406,7 @@ NORTH="$(printf '%s' "$PARSED_META" | jq -r '.north')"
 BBOX="$(printf '%s' "$PARSED_META" | jq -r '.bboxComma')"
 BLM_MODE="$(printf '%s' "$PARSED_META" | jq -r '.blmMode')"
 OSM_STATE="$(printf '%s' "$PARSED_META" | jq -r '.osmState')"
+USE_US_OVERLAYS="$(printf '%s' "$PARSED_META" | jq -r 'if .useUsOverlays then 1 else 0 end')"
 ROUTING_BBOX="$(printf '%s' "$PARSED_META" | jq -r '.routingBbox')"
 COLLECTION_ID="$(printf '%s' "$PARSED_META" | jq -r '.collectionId')"
 
@@ -447,10 +533,8 @@ TALUS_BIN="$WORK_TMP/talus-prep"
 CGO_ENABLED=0 go build -trimpath -o "$TALUS_BIN" .
 
 OSM_PBF_SOURCE="$OSM_PBF_OVERRIDE"
-if [ -z "$OSM_PBF_SOURCE" ] && [ "$OSM_STATE" = "colorado" ]; then
-  OSM_PBF_SOURCE="$(find_shared_path ".local-tmp/pilot/inputs/colorado.osm.pbf" || find_shared_path ".local-tmp/pilot/inputs/colorado-latest.osm.pbf" || true)"
-elif [ -z "$OSM_PBF_SOURCE" ] && [ "$OSM_STATE" = "utah" ]; then
-  OSM_PBF_SOURCE="$(find_shared_path ".local-tmp/pilot/inputs/utah.osm.pbf" || find_shared_path ".local-tmp/pilot/inputs/utah-latest.osm.pbf" || true)"
+if [ -z "$OSM_PBF_SOURCE" ] && [ -n "$OSM_STATE" ]; then
+  OSM_PBF_SOURCE="$(find_shared_path ".local-tmp/pilot/inputs/${OSM_STATE}.osm.pbf" || find_shared_path ".local-tmp/pilot/inputs/${OSM_STATE}-latest.osm.pbf" || true)"
 fi
 
 PEAK_SCRATCH_BYTES=0
@@ -472,10 +556,18 @@ PREP_START_MS="$(now_ms)"
 
 if [ "$SYNTHETIC_MODE" = "1" ]; then
   printf '==> [Synthetic] Generating deterministic regional vector & terrain fixtures for %s (%s)\n' "$REGION_ID" "$BBOX"
-  python3 - "$STAGE_DIR" "$WEST" "$SOUTH" "$EAST" "$NORTH" "$CONTOUR_INTERVAL_M" <<'PY'
+  python3 - "$STAGE_DIR" "$WEST" "$SOUTH" "$EAST" "$NORTH" "$CONTOUR_INTERVAL_M" "$USE_US_OVERLAYS" <<'PY'
 import base64, gzip, json, os, struct, sys
 
-stage, w, s, e, n, interval = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5]), int(sys.argv[6])
+stage, w, s, e, n, interval, use_us = (
+    sys.argv[1],
+    float(sys.argv[2]),
+    float(sys.argv[3]),
+    float(sys.argv[4]),
+    float(sys.argv[5]),
+    int(sys.argv[6]),
+    sys.argv[7] == "1",
+)
 cx, cy = (w + e) / 2.0, (s + n) / 2.0
 png_1x1 = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 
@@ -513,14 +605,15 @@ def write_pmtiles(path, tile_type, tile_bytes, meta_obj):
 art = os.path.join(stage, "artifacts")
 write_pmtiles(os.path.join(art, "basemap.pmtiles"), 1, mvt_layer("earth") + mvt_layer("roads") + mvt_layer("places"),
               {"vector_layers": [{"id": "earth"}, {"id": "roads"}, {"id": "places"}]})
-write_pmtiles(os.path.join(art, "blm.pmtiles"), 1, mvt_layer("land"),
-              {"name": "BLM Surface Management", "vector_layers": [{"id": "land", "fields": {"agency": "String", "adm_manage": "String"}}]})
-write_pmtiles(os.path.join(art, "mvum.pmtiles"), 1, mvt_layer("mvum"),
-              {"name": "USFS MVUM Roads", "vector_layers": [{"id": "mvum", "fields": {"id": "String", "seasonal": "String"}}]})
-write_pmtiles(os.path.join(art, "contours.pmtiles"), 1, mvt_layer("contours"),
-              {"name": f"Topographic Contours ({interval}m)", "vector_layers": [{"id": "contours", "fields": {"ele": "Number", "elev_ft": "Number", "index": "Number"}}]})
-write_pmtiles(os.path.join(art, "hillshade.pmtiles"), 2, png_1x1, {"name": "USGS 3DEP Hillshade", "type": "overlay"})
-write_pmtiles(os.path.join(art, "aerial.pmtiles"), 2, png_1x1, {"name": "USGS Aerial Imagery", "type": "baselayer"})
+if use_us:
+    write_pmtiles(os.path.join(art, "blm.pmtiles"), 1, mvt_layer("land"),
+                  {"name": "BLM Surface Management", "vector_layers": [{"id": "land", "fields": {"agency": "String", "adm_manage": "String"}}]})
+    write_pmtiles(os.path.join(art, "mvum.pmtiles"), 1, mvt_layer("mvum"),
+                  {"name": "USFS MVUM Roads", "vector_layers": [{"id": "mvum", "fields": {"id": "String", "seasonal": "String"}}]})
+    write_pmtiles(os.path.join(art, "contours.pmtiles"), 1, mvt_layer("contours"),
+                  {"name": f"Topographic Contours ({interval}m)", "vector_layers": [{"id": "contours", "fields": {"ele": "Number", "elev_ft": "Number", "index": "Number"}}]})
+    write_pmtiles(os.path.join(art, "hillshade.pmtiles"), 2, png_1x1, {"name": "USGS 3DEP Hillshade", "type": "overlay"})
+    write_pmtiles(os.path.join(art, "aerial.pmtiles"), 2, png_1x1, {"name": "USGS Aerial Imagery", "type": "baselayer"})
 
 with open(os.path.join(stage, "raw", "pois.geojson"), "w") as fh:
     json.dump({
@@ -535,25 +628,40 @@ PY
   PROTOMAPS_SOURCE_URL="https://build.protomaps.com/20261130.pmtiles"
   BLM_URL="https://gis.blm.gov/arcgis/rest/services/lands/BLM_Natl_SMA_Cached_without_PriUnk/MapServer/1"
   MVUM_URL="https://apps.fs.usda.gov/arcx/rest/services/EDW/EDW_MVUM_02/MapServer/1"
-  DEM_PRIMARY_URL="$(printf '%s' "$PARSED_META" | jq -r '.demUrls[0]')"
+  DEM_PRIMARY_URL="$(printf '%s' "$PARSED_META" | jq -r '.demUrls[0] // empty')"
   IMAGERY_URL="https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer"
 
   BASEMAP_FILE="$STAGE_DIR/artifacts/basemap.pmtiles"
-  BLM_FILE="$STAGE_DIR/artifacts/blm.pmtiles"
-  MVUM_FILE="$STAGE_DIR/artifacts/mvum.pmtiles"
-  CONTOURS_FILE="$STAGE_DIR/artifacts/contours.pmtiles"
-  HILLSHADE_FILE="$STAGE_DIR/artifacts/hillshade.pmtiles"
-  AERIAL_FILE="$STAGE_DIR/artifacts/aerial.pmtiles"
   POIS_FILE="$STAGE_DIR/raw/pois.geojson"
-
-  VECTOR_ENCODER="synthetic-pmtiles-v3"
   POI_SOURCE_MODE="synthetic"
-  BLM_FEATURE_COUNT=1
-  MVUM_FEATURE_COUNT=1
-  CONTOUR_FEATURE_COUNT=1
   STAGE1_MS=10
-  STAGE2_MS=10
-  STAGE3_MS=10
+  if [ "$USE_US_OVERLAYS" -eq 1 ]; then
+    BLM_FILE="$STAGE_DIR/artifacts/blm.pmtiles"
+    MVUM_FILE="$STAGE_DIR/artifacts/mvum.pmtiles"
+    CONTOURS_FILE="$STAGE_DIR/artifacts/contours.pmtiles"
+    HILLSHADE_FILE="$STAGE_DIR/artifacts/hillshade.pmtiles"
+    AERIAL_FILE="$STAGE_DIR/artifacts/aerial.pmtiles"
+    VECTOR_ENCODER="synthetic-pmtiles-v3"
+    BLM_FEATURE_COUNT=1
+    MVUM_FEATURE_COUNT=1
+    CONTOUR_FEATURE_COUNT=1
+    STAGE2_MS=10
+    STAGE3_MS=10
+  else
+    printf '==> [Stage 2] Skipping US federal BLM SMA & USFS MVUM overlays (outside US coverage or --no-us-overlays)\n'
+    printf '==> [Stage 3] Skipping USGS 3DEP terrain & USGS aerial imagery (outside US coverage or --no-us-overlays)\n'
+    BLM_FILE=""
+    MVUM_FILE=""
+    CONTOURS_FILE=""
+    HILLSHADE_FILE=""
+    AERIAL_FILE=""
+    VECTOR_ENCODER="none"
+    BLM_FEATURE_COUNT=0
+    MVUM_FEATURE_COUNT=0
+    CONTOUR_FEATURE_COUNT=0
+    STAGE2_MS=0
+    STAGE3_MS=0
+  fi
 else
   # ===========================================================================
   # Stage 1 — Protomaps OSM Vector Basemap Extraction (`basemap.pmtiles`)
@@ -572,23 +680,42 @@ else
   printf '%s\n' "$PROTOMAPS_SOURCE_URL" > "$STAGE_DIR/raw/basemap-source.txt"
   STAGE1_MS=$(( $(now_ms) - S1_T0 ))
 
-  # ===========================================================================
-  # Stage 2 — BLM Surface Management & USFS MVUM -> Vector PMTiles (Tippecanoe)
-  # ===========================================================================
-  S2_T0="$(now_ms)"
-  if [ "$BLM_MODE" = "colorado" ]; then
-    BLM_URL="https://gis.blm.gov/coarcgis/rest/services/lands/BLM_Colorado_Surface_Management_Agency/FeatureServer/1"
-  else
-    BLM_URL="https://gis.blm.gov/arcgis/rest/services/lands/BLM_Natl_SMA_Cached_without_PriUnk/MapServer/1"
-  fi
+  BLM_FILE=""
+  MVUM_FILE=""
+  HILLSHADE_FILE=""
+  CONTOURS_FILE=""
+  AERIAL_FILE=""
+  BLM_FEATURE_COUNT=0
+  MVUM_FEATURE_COUNT=0
+  CONTOUR_FEATURE_COUNT=0
+  STAGE2_MS=0
+  STAGE3_MS=0
+  VECTOR_ENCODER="none"
+  BLM_URL="https://gis.blm.gov/arcgis/rest/services/lands/BLM_Natl_SMA_Cached_without_PriUnk/MapServer/1"
   MVUM_URL="https://apps.fs.usda.gov/arcx/rest/services/EDW/EDW_MVUM_02/MapServer/1"
+  DEM_PRIMARY_URL=""
+  IMAGERY_URL="https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer"
 
-  printf '==> [Stage 2] Acquiring intersecting BLM surface management & USFS MVUM roads\n'
-  python3 - "$BLM_URL" "$MVUM_URL" "$BBOX" "$STAGE_DIR/raw" "$BLM_MODE" <<'PY'
+  if [ "$USE_US_OVERLAYS" -eq 0 ]; then
+    printf '==> [Stage 2] Skipping US federal BLM SMA & USFS MVUM overlays (outside US coverage or --no-us-overlays)\n'
+    printf '==> [Stage 3] Skipping USGS 3DEP terrain & USGS aerial imagery (outside US coverage or --no-us-overlays)\n'
+  else
+    # ===========================================================================
+    # Stage 2 — BLM Surface Management & USFS MVUM -> Vector PMTiles (Tippecanoe)
+    # ===========================================================================
+    S2_T0="$(now_ms)"
+    if [ "$BLM_MODE" = "colorado" ]; then
+      BLM_URL="https://gis.blm.gov/coarcgis/rest/services/lands/BLM_Colorado_Surface_Management_Agency/FeatureServer/1"
+    else
+      BLM_URL="https://gis.blm.gov/arcgis/rest/services/lands/BLM_Natl_SMA_Cached_without_PriUnk/MapServer/1"
+    fi
+
+    printf '==> [Stage 2] Acquiring intersecting BLM surface management & USFS MVUM roads\n'
+    python3 - "$BLM_URL" "$MVUM_URL" "$BBOX" "$STAGE_DIR/raw" "$BLM_MODE" <<'PY'
 import json, os, sys, time, urllib.error, urllib.parse, urllib.request
 
 blm_url, mvum_url, bbox, raw_dir, blm_mode = sys.argv[1:6]
-headers = {"User-Agent": "Talus-Regional-Prep/0.3"}
+headers = {"User-Agent": "Talus-Regional-Prep/0.4"}
 
 def fetch_json(url, params, retries=3):
     data = urllib.parse.urlencode(params).encode("utf-8")
@@ -657,21 +784,30 @@ AGENCY_LABELS = {
     "PRIVATE": "Private Land",
 }
 
-def fetch_feature_batch(service_url, batch):
-    fc = fetch_json(f"{service_url}/query", {
+def fetch_feature_batch(service_url, batch, max_offset=None):
+    params = {
         "objectIds": ",".join(str(x) for x in batch),
         "outSR": "4326",
         "outFields": "*",
         "f": "geojson",
-    })
+    }
+    if max_offset is not None:
+        params["maxAllowableOffset"] = str(max_offset)
+    try:
+        fc = fetch_json(f"{service_url}/query", params, retries=2 if len(batch) > 1 else 3)
+    except RuntimeError:
+        if len(batch) <= 1:
+            raise
+        mid = len(batch) // 2
+        return fetch_feature_batch(service_url, batch[:mid], max_offset) + fetch_feature_batch(service_url, batch[mid:], max_offset)
     if fc.get("type") == "FeatureCollection" and fc.get("exceededTransferLimit") is not True:
         return fc.get("features") or []
     if len(batch) <= 1:
         raise RuntimeError(f"Truncated or invalid single-object response from {service_url}: {batch}")
     mid = len(batch) // 2
-    return fetch_feature_batch(service_url, batch[:mid]) + fetch_feature_batch(service_url, batch[mid:])
+    return fetch_feature_batch(service_url, batch[:mid], max_offset) + fetch_feature_batch(service_url, batch[mid:], max_offset)
 
-def acquire_arcgis_geojson(service_url, out_path, enrich_agency=False, initial_batch=200):
+def acquire_arcgis_geojson(service_url, out_path, enrich_agency=False, initial_batch=200, max_offset=None):
     ids_payload = fetch_json(f"{service_url}/query", {
         "where": "1=1",
         "geometry": bbox,
@@ -684,12 +820,13 @@ def acquire_arcgis_geojson(service_url, out_path, enrich_agency=False, initial_b
     obj_ids = sorted(ids_payload.get("objectIds") or [])
     id_field = ids_payload.get("objectIdFieldName") or "OBJECTID"
     if not obj_ids:
-        raise RuntimeError(f"No intersecting features returned from {service_url} for bbox {bbox}")
+        print(f"  [Stage 2] No intersecting features in {service_url} for bbox {bbox}; skipping overlay.")
+        return 0
 
     features = []
     for idx in range(0, len(obj_ids), initial_batch):
         batch = obj_ids[idx:idx + initial_batch]
-        for feat in fetch_feature_batch(service_url, batch):
+        for feat in fetch_feature_batch(service_url, batch, max_offset=max_offset):
             if not feat.get("geometry"):
                 continue
             props = feat.setdefault("properties", {})
@@ -704,29 +841,29 @@ def acquire_arcgis_geojson(service_url, out_path, enrich_agency=False, initial_b
             features.append(feat)
 
     got_ids = sorted(f["properties"][id_field] for f in features if id_field in f.get("properties", {}))
-    # Allow dropped null-geometry rows only if server returned null geometry; otherwise enforce exact ID parity.
     if len(features) == len(obj_ids) and got_ids != obj_ids:
         raise RuntimeError(f"Object ID mismatch on {service_url}: expected {len(obj_ids)}, got {len(got_ids)}")
 
+    if not features:
+        return 0
     with open(out_path, "w", encoding="utf-8") as fh:
         json.dump({"type": "FeatureCollection", "features": features}, fh, separators=(",", ":"))
     return len(features)
 
-blm_batch = 25 if blm_mode != "colorado" else 200
-blm_n = acquire_arcgis_geojson(blm_url, os.path.join(raw_dir, "land.geojson"), enrich_agency=True, initial_batch=blm_batch)
+blm_batch = 3 if blm_mode != "colorado" else 200
+blm_offset = "0.00005" if blm_mode != "colorado" else None
+blm_n = acquire_arcgis_geojson(blm_url, os.path.join(raw_dir, "land.geojson"), enrich_agency=True, initial_batch=blm_batch, max_offset=blm_offset)
 mvum_n = acquire_arcgis_geojson(mvum_url, os.path.join(raw_dir, "mvum.geojson"), enrich_agency=False, initial_batch=200)
 with open(os.path.join(raw_dir, "overlay-counts.json"), "w") as fh:
     json.dump({"blmFeatures": blm_n, "mvumFeatures": mvum_n}, fh)
 PY
 
-  # National BLM SMA dissolves ownership into statewide MultiPolygons; clip & explode to the regional bbox
-  # so parcel counts, GeoJSON fallbacks, and vector tile headers reflect the target corridor rather than the entire state.
-  if [ "$BLM_MODE" != "colorado" ] && has_gis_tool ogr2ogr; then
-    run_gis ogr2ogr -f GeoJSON "$STAGE_DIR/raw/land-clipped.geojson" "$STAGE_DIR/raw/land.geojson" \
-      -spat "$WEST" "$SOUTH" "$EAST" "$NORTH" \
-      -clipsrc "$WEST" "$SOUTH" "$EAST" "$NORTH" \
-      -explodecollections -skipfailures >/dev/null 2>&1
-    python3 - "$STAGE_DIR/raw/land-clipped.geojson" "$STAGE_DIR/raw/land.geojson" "$STAGE_DIR/raw/overlay-counts.json" <<'PY'
+    if [ -f "$STAGE_DIR/raw/land.geojson" ] && [ "$BLM_MODE" != "colorado" ] && has_gis_tool ogr2ogr; then
+      run_gis ogr2ogr -f GeoJSON "$STAGE_DIR/raw/land-clipped.geojson" "$STAGE_DIR/raw/land.geojson" \
+        -spat "$WEST" "$SOUTH" "$EAST" "$NORTH" \
+        -clipsrc "$WEST" "$SOUTH" "$EAST" "$NORTH" \
+        -explodecollections -skipfailures >/dev/null 2>&1
+      python3 - "$STAGE_DIR/raw/land-clipped.geojson" "$STAGE_DIR/raw/land.geojson" "$STAGE_DIR/raw/overlay-counts.json" <<'PY'
 import json, sys
 clipped_path, dst_path, counts_path = sys.argv[1:4]
 doc = json.load(open(clipped_path, encoding="utf-8"))
@@ -744,114 +881,132 @@ if polys:
     with open(counts_path, "w", encoding="utf-8") as fh:
         json.dump(counts, fh)
 PY
-    rm -f "$STAGE_DIR/raw/land-clipped.geojson"
-  fi
+      rm -f "$STAGE_DIR/raw/land-clipped.geojson"
+    fi
 
-  BLM_FEATURE_COUNT="$(jq -r '.blmFeatures' "$STAGE_DIR/raw/overlay-counts.json")"
-  MVUM_FEATURE_COUNT="$(jq -r '.mvumFeatures' "$STAGE_DIR/raw/overlay-counts.json")"
+    BLM_FEATURE_COUNT="$(jq -r '.blmFeatures' "$STAGE_DIR/raw/overlay-counts.json")"
+    MVUM_FEATURE_COUNT="$(jq -r '.mvumFeatures' "$STAGE_DIR/raw/overlay-counts.json")"
 
-  encode_vector_pmtiles() {
-    local src_geojson="$1"
-    local dst_pmtiles="$2"
-    local layer_name="$3"
-    local min_z="$4"
-    local max_z="$5"
-    local extra_mode="$6"
+    encode_vector_pmtiles() {
+      local src_geojson="$1"
+      local dst_pmtiles="$2"
+      local layer_name="$3"
+      local min_z="$4"
+      local max_z="$5"
+      local extra_mode="$6"
 
-    if has_gis_tool tippecanoe; then
-      local tip_flags=(
-        -f
-        -n "$REGION_TITLE ($layer_name)"
-        -l "$layer_name"
-        "--minimum-zoom=$min_z"
-        "--maximum-zoom=$max_z"
-        "--clip-bounding-box=$BBOX"
-      )
-      if [ "$extra_mode" = "polygons" ]; then
-        tip_flags+=(--coalesce-densest-as-needed --extend-zooms-if-still-dropping)
-      else
-        tip_flags+=(--drop-densest-as-needed --extend-zooms-if-still-dropping)
+      if has_gis_tool tippecanoe; then
+        local tip_flags=(
+          -f
+          -n "$REGION_TITLE ($layer_name)"
+          -l "$layer_name"
+          "--minimum-zoom=$min_z"
+          "--maximum-zoom=$max_z"
+          "--clip-bounding-box=$BBOX"
+        )
+        if [ "$extra_mode" = "polygons" ]; then
+          tip_flags+=(--coalesce-densest-as-needed --extend-zooms-if-still-dropping)
+        else
+          tip_flags+=(--drop-densest-as-needed --extend-zooms-if-still-dropping)
+        fi
+        run_gis tippecanoe "${tip_flags[@]}" -o "$dst_pmtiles" "$src_geojson" >/dev/null 2>&1
+        run_gis pmtiles verify "$dst_pmtiles" >/dev/null
+        VECTOR_ENCODER="tippecanoe"
+        return 0
       fi
-      run_gis tippecanoe "${tip_flags[@]}" -o "$dst_pmtiles" "$src_geojson" >/dev/null 2>&1
-      run_gis pmtiles verify "$dst_pmtiles" >/dev/null
-      VECTOR_ENCODER="tippecanoe"
-      return 0
+
+      if has_gis_tool ogr2ogr && has_gis_tool pmtiles; then
+        local tmp_mbt="$WORK_TMP/${layer_name}.mbtiles"
+        rm -f "$tmp_mbt"
+        run_gis ogr2ogr -f MBTiles "$tmp_mbt" "$src_geojson" \
+          -nln "$layer_name" -dsco "MINZOOM=$min_z" -dsco "MAXZOOM=$max_z" \
+          -spat "$WEST" "$SOUTH" "$EAST" "$NORTH" -clipsrc "$WEST" "$SOUTH" "$EAST" "$NORTH" >/dev/null 2>&1
+        run_gis pmtiles convert "$tmp_mbt" "$dst_pmtiles" --tmpdir="$WORK_TMP" >/dev/null
+        run_gis pmtiles verify "$dst_pmtiles" >/dev/null
+        rm -f "$tmp_mbt"
+        VECTOR_ENCODER="ogr2ogr-mvt+pmtiles"
+        return 0
+      fi
+
+      return 1
+    }
+
+    VECTOR_ENCODER="geojson-fallback"
+    if [ -f "$STAGE_DIR/raw/land.geojson" ] && [ "$BLM_FEATURE_COUNT" -gt 0 ]; then
+      if encode_vector_pmtiles "$STAGE_DIR/raw/land.geojson" "$STAGE_DIR/artifacts/blm.pmtiles" "land" 5 14 "polygons"; then
+        BLM_FILE="$STAGE_DIR/artifacts/blm.pmtiles"
+      else
+        cp "$STAGE_DIR/raw/land.geojson" "$STAGE_DIR/artifacts/blm.geojson"
+        BLM_FILE="$STAGE_DIR/artifacts/blm.geojson"
+      fi
     fi
 
-    if has_gis_tool ogr2ogr && has_gis_tool pmtiles; then
-      local tmp_mbt="$WORK_TMP/${layer_name}.mbtiles"
-      rm -f "$tmp_mbt"
-      run_gis ogr2ogr -f MBTiles "$tmp_mbt" "$src_geojson" \
-        -nln "$layer_name" -dsco "MINZOOM=$min_z" -dsco "MAXZOOM=$max_z" \
-        -spat "$WEST" "$SOUTH" "$EAST" "$NORTH" -clipsrc "$WEST" "$SOUTH" "$EAST" "$NORTH" >/dev/null 2>&1
-      run_gis pmtiles convert "$tmp_mbt" "$dst_pmtiles" --tmpdir="$WORK_TMP" >/dev/null
-      run_gis pmtiles verify "$dst_pmtiles" >/dev/null
-      rm -f "$tmp_mbt"
-      VECTOR_ENCODER="ogr2ogr-mvt+pmtiles"
-      return 0
+    if [ -f "$STAGE_DIR/raw/mvum.geojson" ] && [ "$MVUM_FEATURE_COUNT" -gt 0 ]; then
+      if encode_vector_pmtiles "$STAGE_DIR/raw/mvum.geojson" "$STAGE_DIR/artifacts/mvum.pmtiles" "mvum" 7 14 "lines"; then
+        MVUM_FILE="$STAGE_DIR/artifacts/mvum.pmtiles"
+      else
+        cp "$STAGE_DIR/raw/mvum.geojson" "$STAGE_DIR/artifacts/mvum.geojson"
+        MVUM_FILE="$STAGE_DIR/artifacts/mvum.geojson"
+      fi
     fi
+    STAGE2_MS=$(( $(now_ms) - S2_T0 ))
 
-    return 1
-  }
+    # ===========================================================================
+    # Stage 3 — USGS 3DEP DEM -> Hillshade (`hillshade.pmtiles`) + Contours (`contours.pmtiles`)
+    # ===========================================================================
+    S3_T0="$(now_ms)"
+    AVAILABLE_DEM_URLS="$(python3 - "$PARSED_META" <<'PY'
+import json, sys, urllib.error, urllib.request
+meta = json.loads(sys.argv[1])
+valid = []
+for u in meta.get("demUrls") or []:
+    req = urllib.request.Request(u, method="HEAD", headers={"User-Agent": "Talus-Regional-Prep/0.4"})
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            if 200 <= resp.status < 300:
+                valid.append(u)
+    except (urllib.error.URLError, TimeoutError):
+        continue
+print(json.dumps(valid))
+PY
+)"
+    DEM_COUNT="$(printf '%s' "$AVAILABLE_DEM_URLS" | jq 'length')"
+    if [ "$DEM_COUNT" -gt 0 ]; then
+      printf '==> [Stage 3] Building USGS 3DEP hillshade and %s m topographic contours (%s DEM tiles)\n' "$CONTOUR_INTERVAL_M" "$DEM_COUNT"
+      DEM_PRIMARY_URL="$(printf '%s' "$AVAILABLE_DEM_URLS" | jq -r '.[0]')"
+      mapfile -t DEM_VSICURLS < <(printf '%s' "$AVAILABLE_DEM_URLS" | jq -r '.[] | "/vsicurl/" + .')
 
-  VECTOR_ENCODER="geojson-fallback"
-  if encode_vector_pmtiles "$STAGE_DIR/raw/land.geojson" "$STAGE_DIR/artifacts/blm.pmtiles" "land" 5 14 "polygons"; then
-    BLM_FILE="$STAGE_DIR/artifacts/blm.pmtiles"
-  else
-    cp "$STAGE_DIR/raw/land.geojson" "$STAGE_DIR/artifacts/blm.geojson"
-    BLM_FILE="$STAGE_DIR/artifacts/blm.geojson"
-  fi
+      run_gis gdalwarp -q \
+        -te "$WEST" "$SOUTH" "$EAST" "$NORTH" -te_srs EPSG:4326 \
+        -t_srs EPSG:3857 -tr 30 30 -r bilinear \
+        -ot Float32 -co COMPRESS=DEFLATE -co PREDICTOR=3 \
+        "${DEM_VSICURLS[@]}" "$STAGE_DIR/raw/elevation-30m.tif"
 
-  if encode_vector_pmtiles "$STAGE_DIR/raw/mvum.geojson" "$STAGE_DIR/artifacts/mvum.pmtiles" "mvum" 7 14 "lines"; then
-    MVUM_FILE="$STAGE_DIR/artifacts/mvum.pmtiles"
-  else
-    cp "$STAGE_DIR/raw/mvum.geojson" "$STAGE_DIR/artifacts/mvum.geojson"
-    MVUM_FILE="$STAGE_DIR/artifacts/mvum.geojson"
-  fi
-  STAGE2_MS=$(( $(now_ms) - S2_T0 ))
+      run_gis gdaldem hillshade -q -multidirectional -compute_edges \
+        "$STAGE_DIR/raw/elevation-30m.tif" "$STAGE_DIR/raw/hillshade.tif"
 
-  # ===========================================================================
-  # Stage 3 — USGS 3DEP DEM -> Hillshade (`hillshade.pmtiles`) + Contours (`contours.pmtiles`)
-  # ===========================================================================
-  S3_T0="$(now_ms)"
-  printf '==> [Stage 3] Building USGS 3DEP hillshade and %s m topographic contours\n' "$CONTOUR_INTERVAL_M"
+      ZOOM12_RES="38.21851414258813"
+      run_gis gdalwarp -q \
+        -te "$WEST" "$SOUTH" "$EAST" "$NORTH" -te_srs EPSG:4326 \
+        -t_srs EPSG:3857 -tr "$ZOOM12_RES" "$ZOOM12_RES" -r bilinear \
+        -of MBTiles -co "NAME=$REGION_TITLE hillshade" -co TILE_FORMAT=PNG \
+        "$STAGE_DIR/raw/hillshade.tif" "$STAGE_DIR/raw/hillshade.mbtiles"
+      run_gis gdaladdo -q -r average "$STAGE_DIR/raw/hillshade.mbtiles" 2 4 8
 
-  DEM_PRIMARY_URL="$(printf '%s' "$PARSED_META" | jq -r '.demUrls[0]')"
-  mapfile -t DEM_VSICURLS < <(printf '%s' "$PARSED_META" | jq -r '.demUrls[] | "/vsicurl/" + .')
+      HILLSHADE_FILE="$STAGE_DIR/artifacts/hillshade.pmtiles"
+      run_gis pmtiles convert "$STAGE_DIR/raw/hillshade.mbtiles" "$HILLSHADE_FILE" --tmpdir="$WORK_TMP"
+      run_gis pmtiles verify "$HILLSHADE_FILE"
 
-  # Warp intersecting 1x1-degree 3DEP Float32 tiles into a seamless regional elevation raster.
-  run_gis gdalwarp -q \
-    -te "$WEST" "$SOUTH" "$EAST" "$NORTH" -te_srs EPSG:4326 \
-    -t_srs EPSG:3857 -tr 30 30 -r bilinear \
-    -ot Float32 -co COMPRESS=DEFLATE -co PREDICTOR=3 \
-    "${DEM_VSICURLS[@]}" "$STAGE_DIR/raw/elevation-30m.tif"
+      run_gis gdalwarp -q \
+        -te "$WEST" "$SOUTH" "$EAST" "$NORTH" -te_srs EPSG:4326 \
+        -t_srs EPSG:4326 -r bilinear -ot Float32 -co COMPRESS=DEFLATE \
+        "$STAGE_DIR/raw/elevation-30m.tif" "$STAGE_DIR/raw/elevation-wgs84.tif"
 
-  run_gis gdaldem hillshade -q -multidirectional -compute_edges \
-    "$STAGE_DIR/raw/elevation-30m.tif" "$STAGE_DIR/raw/hillshade.tif"
+      run_gis gdal_contour -q \
+        -a elev_m -i "$CONTOUR_INTERVAL_M" -f GeoJSON \
+        "$STAGE_DIR/raw/elevation-wgs84.tif" "$STAGE_DIR/raw/contours-raw.geojson"
 
-  ZOOM12_RES="38.21851414258813"
-  run_gis gdalwarp -q \
-    -te "$WEST" "$SOUTH" "$EAST" "$NORTH" -te_srs EPSG:4326 \
-    -t_srs EPSG:3857 -tr "$ZOOM12_RES" "$ZOOM12_RES" -r bilinear \
-    -of MBTiles -co "NAME=$REGION_TITLE hillshade" -co TILE_FORMAT=PNG \
-    "$STAGE_DIR/raw/hillshade.tif" "$STAGE_DIR/raw/hillshade.mbtiles"
-  run_gis gdaladdo -q -r average "$STAGE_DIR/raw/hillshade.mbtiles" 2 4 8
-
-  HILLSHADE_FILE="$STAGE_DIR/artifacts/hillshade.pmtiles"
-  run_gis pmtiles convert "$STAGE_DIR/raw/hillshade.mbtiles" "$HILLSHADE_FILE" --tmpdir="$WORK_TMP"
-  run_gis pmtiles verify "$HILLSHADE_FILE"
-
-  # Reproject regional DEM to WGS84 for clean EPSG:4326 contour line generation via gdal_contour.
-  run_gis gdalwarp -q \
-    -te "$WEST" "$SOUTH" "$EAST" "$NORTH" -te_srs EPSG:4326 \
-    -t_srs EPSG:4326 -r bilinear -ot Float32 -co COMPRESS=DEFLATE \
-    "$STAGE_DIR/raw/elevation-30m.tif" "$STAGE_DIR/raw/elevation-wgs84.tif"
-
-  run_gis gdal_contour -q \
-    -a elev_m -i "$CONTOUR_INTERVAL_M" -f GeoJSON \
-    "$STAGE_DIR/raw/elevation-wgs84.tif" "$STAGE_DIR/raw/contours-raw.geojson"
-
-  CONTOUR_FEATURE_COUNT="$(python3 - "$STAGE_DIR/raw/contours-raw.geojson" "$STAGE_DIR/raw/contours.geojson" "$CONTOUR_INTERVAL_M" <<'PY'
+      CONTOUR_FEATURE_COUNT="$(python3 - "$STAGE_DIR/raw/contours-raw.geojson" "$STAGE_DIR/raw/contours.geojson" "$CONTOUR_INTERVAL_M" <<'PY'
 import json, sys
 
 src_path, dst_path, interval_s = sys.argv[1:4]
@@ -876,18 +1031,21 @@ print(len(features))
 PY
 )"
 
-  if encode_vector_pmtiles "$STAGE_DIR/raw/contours.geojson" "$STAGE_DIR/artifacts/contours.pmtiles" "contours" 9 14 "lines"; then
-    CONTOURS_FILE="$STAGE_DIR/artifacts/contours.pmtiles"
-  else
-    cp "$STAGE_DIR/raw/contours.geojson" "$STAGE_DIR/artifacts/contours.geojson"
-    CONTOURS_FILE="$STAGE_DIR/artifacts/contours.geojson"
-  fi
+      if [ "$CONTOUR_FEATURE_COUNT" -gt 0 ]; then
+        if encode_vector_pmtiles "$STAGE_DIR/raw/contours.geojson" "$STAGE_DIR/artifacts/contours.pmtiles" "contours" 9 14 "lines"; then
+          CONTOURS_FILE="$STAGE_DIR/artifacts/contours.pmtiles"
+        else
+          cp "$STAGE_DIR/raw/contours.geojson" "$STAGE_DIR/artifacts/contours.geojson"
+          CONTOURS_FILE="$STAGE_DIR/artifacts/contours.geojson"
+        fi
+      fi
+    else
+      printf '==> [Stage 3] Skipping USGS 3DEP hillshade & contours (zero published 1-arc-second DEM tiles for bbox)\n'
+    fi
 
-  IMAGERY_URL="https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer"
-  AERIAL_FILE=""
-  if [ "$SKIP_AERIAL" -eq 0 ]; then
-    printf '==> [Stage 3b] Acquiring USGS aerial orthoimagery (`aerial.pmtiles`)\n'
-    cat > "$STAGE_DIR/raw/imagery.xml" <<'XML'
+    if [ "$SKIP_AERIAL" -eq 0 ]; then
+      printf '==> [Stage 3b] Acquiring USGS aerial orthoimagery (`aerial.pmtiles`)\n'
+      cat > "$STAGE_DIR/raw/imagery.xml" <<'XML'
 <GDAL_WMS>
   <Service name="TMS">
     <ServerUrl>https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/${z}/${y}/${x}</ServerUrl>
@@ -910,25 +1068,25 @@ PY
   <Timeout>25</Timeout>
 </GDAL_WMS>
 XML
-    ZOOM13_RES="19.109257071294063"
-    run_gis gdalwarp -q \
-      -te "$WEST" "$SOUTH" "$EAST" "$NORTH" -te_srs EPSG:4326 \
-      -t_srs EPSG:3857 -tr "$ZOOM13_RES" "$ZOOM13_RES" -r bilinear \
-      -co COMPRESS=DEFLATE "$STAGE_DIR/raw/imagery.xml" "$STAGE_DIR/raw/aerial-z13.tif"
-    run_gis gdal_translate -q -of MBTiles \
-      -co "NAME=$REGION_TITLE aerial imagery" -co TILE_FORMAT=JPEG -co QUALITY=85 \
-      "$STAGE_DIR/raw/aerial-z13.tif" "$STAGE_DIR/raw/aerial.mbtiles"
-    run_gis gdaladdo -q -r average "$STAGE_DIR/raw/aerial.mbtiles" 2 4 8 16
-    AERIAL_FILE="$STAGE_DIR/artifacts/aerial.pmtiles"
-    run_gis pmtiles convert "$STAGE_DIR/raw/aerial.mbtiles" "$AERIAL_FILE" --tmpdir="$WORK_TMP"
-    run_gis pmtiles verify "$AERIAL_FILE"
-  fi
+      ZOOM13_RES="19.109257071294063"
+      run_gis gdalwarp -q \
+        -te "$WEST" "$SOUTH" "$EAST" "$NORTH" -te_srs EPSG:4326 \
+        -t_srs EPSG:3857 -tr "$ZOOM13_RES" "$ZOOM13_RES" -r bilinear \
+        -co COMPRESS=DEFLATE "$STAGE_DIR/raw/imagery.xml" "$STAGE_DIR/raw/aerial-z13.tif"
+      run_gis gdal_translate -q -of MBTiles \
+        -co "NAME=$REGION_TITLE aerial imagery" -co TILE_FORMAT=JPEG -co QUALITY=85 \
+        "$STAGE_DIR/raw/aerial-z13.tif" "$STAGE_DIR/raw/aerial.mbtiles"
+      run_gis gdaladdo -q -r average "$STAGE_DIR/raw/aerial.mbtiles" 2 4 8 16
+      AERIAL_FILE="$STAGE_DIR/artifacts/aerial.pmtiles"
+      run_gis pmtiles convert "$STAGE_DIR/raw/aerial.mbtiles" "$AERIAL_FILE" --tmpdir="$WORK_TMP"
+      run_gis pmtiles verify "$AERIAL_FILE"
+    fi
 
-  record_peak_scratch
-  # Remove transient GeoTIFFs / MBTiles / raw GeoJSON scratch before stage 4 packaging.
-  rm -f "$STAGE_DIR/raw/"*.mbtiles "$STAGE_DIR/raw/hillshade.tif" "$STAGE_DIR/raw/elevation-wgs84.tif" \
-        "$STAGE_DIR/raw/contours-raw.geojson" "$STAGE_DIR/raw/imagery.xml"
-  STAGE3_MS=$(( $(now_ms) - S3_T0 ))
+    record_peak_scratch
+    rm -f "$STAGE_DIR/raw/"*.mbtiles "$STAGE_DIR/raw/hillshade.tif" "$STAGE_DIR/raw/elevation-wgs84.tif" \
+          "$STAGE_DIR/raw/contours-raw.geojson" "$STAGE_DIR/raw/imagery.xml"
+    STAGE3_MS=$(( $(now_ms) - S3_T0 ))
+  fi
 
   # ===========================================================================
   # Stage 4a — Regional POI Extraction (`pois.geojson`) & Optional Routing Crop
@@ -957,7 +1115,8 @@ s, w, n, e, out_path = sys.argv[1:6]
 ql = f"""[out:json][timeout:60];
 (
   node["name"]["place"]({s},{w},{n},{e});
-  node["name"]["natural"~"peak|saddle|spring|hot_spring|arch|cliff|rock|cape|gorge"]({s},{w},{n},{e});
+  node["name"]["natural"~"peak|saddle|spring|hot_spring|arch|cliff|rock|cape|gorge|glacier|waterfall|bay|beach"]({s},{w},{n},{e});
+  node["name"]["waterway"="waterfall"]({s},{w},{n},{e});
   node["name"]["tourism"]({s},{w},{n},{e});
   node["name"]["amenity"]({s},{w},{n},{e});
   node["name"]["shop"]({s},{w},{n},{e});
@@ -1020,50 +1179,58 @@ BASEMAP_OUT="$("$TALUS_BIN" import -library "$STAGE_DIR/library" \
   "$BASEMAP_FILE")"
 BASEMAP_ARCHIVE_ID="$(printf '%s' "$BASEMAP_OUT" | awk '{print $1}')"
 
-"$TALUS_BIN" import -library "$STAGE_DIR/library" \
-  -title "$REGION_TITLE BLM Surface Management" \
-  -role land-management \
-  -vintage "$VINTAGE_DATE" \
-  -source "$BLM_URL" \
-  -license "Public Domain" \
-  -attribution "U.S. Bureau of Land Management" \
-  "$BLM_FILE" >/dev/null
-
-"$TALUS_BIN" import -library "$STAGE_DIR/library" \
-  -title "$REGION_TITLE USFS MVUM Roads" \
-  -role mvum \
-  -vintage "$VINTAGE_DATE" \
-  -source "$MVUM_URL" \
-  -license "Public Domain" \
-  -attribution "U.S. Forest Service" \
-  "$MVUM_FILE" >/dev/null
-
-"$TALUS_BIN" import -library "$STAGE_DIR/library" \
-  -title "$REGION_TITLE USGS 3DEP Hillshade" \
-  -role terrain \
-  -vintage "$VINTAGE_DATE" \
-  -source "$DEM_PRIMARY_URL" \
-  -license "Public Domain" \
-  -attribution "USGS 3DEP" \
-  "$HILLSHADE_FILE" >/dev/null
-
-# Use `-role contours` when supported by the binary, falling back cleanly to `-role overlay`.
-if ! "$TALUS_BIN" import -library "$STAGE_DIR/library" \
-  -title "$REGION_TITLE Contours (${CONTOUR_INTERVAL_M} m)" \
-  -role contours \
-  -vintage "$VINTAGE_DATE" \
-  -source "$DEM_PRIMARY_URL" \
-  -license "Public Domain" \
-  -attribution "USGS 3DEP" \
-  "$CONTOURS_FILE" >/dev/null 2>&1; then
+if [ -n "${BLM_FILE:-}" ] && [ -f "$BLM_FILE" ]; then
   "$TALUS_BIN" import -library "$STAGE_DIR/library" \
-    -title "$REGION_TITLE Contours (${CONTOUR_INTERVAL_M} m)" \
-    -role overlay \
+    -title "$REGION_TITLE BLM Surface Management" \
+    -role land-management \
+    -vintage "$VINTAGE_DATE" \
+    -source "$BLM_URL" \
+    -license "Public Domain" \
+    -attribution "U.S. Bureau of Land Management" \
+    "$BLM_FILE" >/dev/null
+fi
+
+if [ -n "${MVUM_FILE:-}" ] && [ -f "$MVUM_FILE" ]; then
+  "$TALUS_BIN" import -library "$STAGE_DIR/library" \
+    -title "$REGION_TITLE USFS MVUM Roads" \
+    -role mvum \
+    -vintage "$VINTAGE_DATE" \
+    -source "$MVUM_URL" \
+    -license "Public Domain" \
+    -attribution "U.S. Forest Service" \
+    "$MVUM_FILE" >/dev/null
+fi
+
+if [ -n "${HILLSHADE_FILE:-}" ] && [ -f "$HILLSHADE_FILE" ]; then
+  "$TALUS_BIN" import -library "$STAGE_DIR/library" \
+    -title "$REGION_TITLE USGS 3DEP Hillshade" \
+    -role terrain \
     -vintage "$VINTAGE_DATE" \
     -source "$DEM_PRIMARY_URL" \
     -license "Public Domain" \
     -attribution "USGS 3DEP" \
-    "$CONTOURS_FILE" >/dev/null
+    "$HILLSHADE_FILE" >/dev/null
+fi
+
+if [ -n "${CONTOURS_FILE:-}" ] && [ -f "$CONTOURS_FILE" ]; then
+  # Use `-role contours` when supported by the binary, falling back cleanly to `-role overlay`.
+  if ! "$TALUS_BIN" import -library "$STAGE_DIR/library" \
+    -title "$REGION_TITLE Contours (${CONTOUR_INTERVAL_M} m)" \
+    -role contours \
+    -vintage "$VINTAGE_DATE" \
+    -source "$DEM_PRIMARY_URL" \
+    -license "Public Domain" \
+    -attribution "USGS 3DEP" \
+    "$CONTOURS_FILE" >/dev/null 2>&1; then
+    "$TALUS_BIN" import -library "$STAGE_DIR/library" \
+      -title "$REGION_TITLE Contours (${CONTOUR_INTERVAL_M} m)" \
+      -role overlay \
+      -vintage "$VINTAGE_DATE" \
+      -source "$DEM_PRIMARY_URL" \
+      -license "Public Domain" \
+      -attribution "USGS 3DEP" \
+      "$CONTOURS_FILE" >/dev/null
+  fi
 fi
 
 if [ -n "${AERIAL_FILE:-}" ] && [ -f "$AERIAL_FILE" ]; then
@@ -1089,6 +1256,14 @@ fi
   -attribution "© OpenStreetMap contributors" >/dev/null
 "$TALUS_BIN" pack verify "$STAGE_DIR/trip-pack"
 
+if [ "$USE_US_OVERLAYS" -eq 1 ]; then
+  COL_LICENSE="ODbL-1.0 / Public Domain"
+  COL_ATTRIBUTION="© OpenStreetMap contributors · Protomaps · USGS 3DEP · BLM · USFS"
+else
+  COL_LICENSE="ODbL-1.0"
+  COL_ATTRIBUTION="© OpenStreetMap contributors · Protomaps"
+fi
+
 "$TALUS_BIN" collection build \
   -from-library "$STAGE_DIR/library" \
   -pack "$STAGE_DIR/trip-pack" \
@@ -1097,8 +1272,8 @@ fi
   -title "$REGION_TITLE" \
   -vintage "$VINTAGE_DATE" \
   -source "$PROTOMAPS_SOURCE_URL" \
-  -license "ODbL-1.0 / Public Domain" \
-  -attribution "© OpenStreetMap contributors · Protomaps · USGS 3DEP · BLM · USFS" \
+  -license "$COL_LICENSE" \
+  -attribution "$COL_ATTRIBUTION" \
   -out "$STAGE_DIR/collection" >/dev/null
 
 record_peak_scratch
@@ -1110,14 +1285,14 @@ TOTAL_MS=$(( $(now_ms) - PREP_START_MS ))
 
 python3 - "$STAGE_DIR" "$REGION_ID" "$REGION_TITLE" "$BBOX" "$VECTOR_ENCODER" "$POI_SOURCE_MODE" \
   "$BLM_FEATURE_COUNT" "$MVUM_FEATURE_COUNT" "$CONTOUR_FEATURE_COUNT" \
-  "$STAGE1_MS" "$STAGE2_MS" "$STAGE3_MS" "$STAGE4_MS" "$TOTAL_MS" "$PEAK_SCRATCH_BYTES" <<'PY'
+  "$STAGE1_MS" "$STAGE2_MS" "$STAGE3_MS" "$STAGE4_MS" "$TOTAL_MS" "$PEAK_SCRATCH_BYTES" "$USE_US_OVERLAYS" <<'PY'
 import json, os, sys
 
 (
     stage, region_id, title, bbox_str, vec_enc, poi_mode,
     blm_cnt, mvum_cnt, contour_cnt,
-    s1_ms, s2_ms, s3_ms, s4_ms, total_ms, peak_scratch,
-) = sys.argv[1:16]
+    s1_ms, s2_ms, s3_ms, s4_ms, total_ms, peak_scratch, use_us_s,
+) = sys.argv[1:17]
 
 art_dir = os.path.join(stage, "artifacts")
 artifact_sizes = {
@@ -1132,6 +1307,7 @@ metrics = {
     "regionId": region_id,
     "title": title,
     "bbox": [float(x) for x in bbox_str.split(",")],
+    "usOverlaysIncluded": use_us_s == "1",
     "vectorEncoder": vec_enc,
     "poiSourceMode": poi_mode,
     "featureCounts": {
@@ -1159,5 +1335,6 @@ with open(os.path.join(stage, "prep-metrics.json"), "w", encoding="utf-8") as fh
 print(json.dumps(metrics, indent=2))
 PY
 
+chmod 0755 "$STAGE_DIR"
 mv -T "$STAGE_DIR" "$OUT_ABS"
 printf '==> Completed %s in %.2fs -> %s\n' "$REGION_TITLE" "$(python3 -c "print($TOTAL_MS / 1000.0)")" "$OUT_ABS"

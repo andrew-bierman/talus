@@ -455,35 +455,32 @@ export const FIELD_SOURCES: FieldSourceID[] = [
 
 export function fieldLayers(): LayerSpecification[] {
   const halo = "#ffffff";
+  const blue = "#007aff";
+  const indigo = "#5856d6";
+  const poly = filter(["==", ["geometry-type"], "Polygon"]);
+  const pt = filter(["==", ["geometry-type"], "Point"]);
+  const dot = (id: string, source: FieldSourceID, r: number, color: unknown, sw: number, sc = halo, f?: FilterSpecification) =>
+    ({ id, source, type: "circle", ...(f ? { filter: f } : {}), paint: { "circle-radius": r, "circle-color": color, "circle-stroke-width": sw, "circle-stroke-color": sc } });
+  const stroke = (id: string, source: FieldSourceID, w: number, color: string, dash?: number[], f?: FilterSpecification) =>
+    ({ id, source, type: "line", ...(f ? { filter: f } : {}), paint: { "line-width": w, "line-color": color, ...(dash ? { "line-dasharray": dash } : {}) } });
   return [
-    { id: "preview-box-fill", source: "field-preview", type: "fill", paint: { "fill-color": "#007aff", "fill-opacity": 0.09 } },
-    { id: "preview-box-outline", source: "field-preview", type: "line", paint: { "line-color": "#007aff", "line-width": 2, "line-dasharray": [3, 1.8] } },
-    { id: "bbox-draw-fill", source: "field-bbox", type: "fill", filter: filter(["==", ["geometry-type"], "Polygon"]),
-      paint: { "fill-color": "#007aff", "fill-opacity": 0.12 } },
-    { id: "bbox-draw-outline", source: "field-bbox", type: "line", filter: filter(["==", ["geometry-type"], "Polygon"]),
-      paint: { "line-color": "#007aff", "line-width": 2.2, "line-dasharray": [2.4, 1.4] } },
-    { id: "bbox-draw-corners", source: "field-bbox", type: "circle", filter: filter(["==", ["geometry-type"], "Point"]),
-      paint: { "circle-radius": 4.2, "circle-color": "#007aff", "circle-stroke-width": 2, "circle-stroke-color": halo } },
-    { id: "route-outline", source: "field-route", type: "line", paint: { "line-width": 7.5, "line-color": halo } },
-    { id: "route-line", source: "field-route", type: "line", paint: { "line-width": 4.5, "line-color": "#007aff" } },
-    { id: "route-stops", source: "field-route-stops", type: "circle", paint: {
-      "circle-radius": 6, "circle-color": expr(["match", ["get", "stop"], "start", "#34c759", "#ff3b30"]),
-      "circle-stroke-width": 2.5, "circle-stroke-color": halo } },
-    { id: "gpx-outline", source: "field-gpx", type: "line", paint: { "line-width": 6.5, "line-color": halo } },
-    { id: "gpx-line", source: "field-gpx", type: "line", paint: { "line-width": 4, "line-color": "#5856d6" } },
-    { id: "gpx-point", source: "field-gpx", type: "circle", paint: {
-      "circle-radius": 5.5, "circle-color": "#5856d6", "circle-stroke-width": 2, "circle-stroke-color": halo } },
-    { id: "recorded-outline", source: "field-recorded", type: "line", paint: { "line-width": 6.5, "line-color": halo } },
-    { id: "recorded-line", source: "field-recorded", type: "line", paint: { "line-width": 4, "line-color": "#007aff" } },
-    { id: "recorded-point", source: "field-recorded", type: "circle", paint: {
-      "circle-radius": 4.5, "circle-color": "#007aff", "circle-stroke-width": 1.8, "circle-stroke-color": halo } },
-    { id: "waypoint-point", source: "field-waypoints", type: "circle", paint: {
-      "circle-radius": 6.5, "circle-color": "#ff9500", "circle-stroke-width": 2.5, "circle-stroke-color": halo } },
-    { id: "search-pin", source: "field-search", type: "circle", paint: {
-      "circle-radius": 7.5, "circle-color": "#ff3b30", "circle-stroke-width": 2.8, "circle-stroke-color": halo } },
-    { id: "inspect-pin", source: "field-inspect", type: "circle", paint: {
-      "circle-radius": 7, "circle-color": "rgba(0, 122, 255, 0.14)", "circle-stroke-width": 2.5, "circle-stroke-color": "#007aff" } },
-    { id: "location-point", source: "field-location", type: "circle", paint: {
-      "circle-radius": 7.5, "circle-color": "#007aff", "circle-stroke-width": 3, "circle-stroke-color": halo } },
+    { id: "preview-box-fill", source: "field-preview", type: "fill", paint: { "fill-color": blue, "fill-opacity": 0.09 } },
+    stroke("preview-box-outline", "field-preview", 2, blue, [3, 1.8]),
+    { id: "bbox-draw-fill", source: "field-bbox", type: "fill", filter: poly, paint: { "fill-color": blue, "fill-opacity": 0.12 } },
+    stroke("bbox-draw-outline", "field-bbox", 2.2, blue, [2.4, 1.4], poly),
+    dot("bbox-draw-corners", "field-bbox", 4.2, blue, 2, halo, pt),
+    stroke("route-outline", "field-route", 7.5, halo),
+    stroke("route-line", "field-route", 4.5, blue),
+    dot("route-stops", "field-route-stops", 6, expr(["match", ["get", "stop"], "start", "#34c759", "#ff3b30"]), 2.5),
+    stroke("gpx-outline", "field-gpx", 6.5, halo),
+    stroke("gpx-line", "field-gpx", 4, indigo),
+    dot("gpx-point", "field-gpx", 5.5, indigo, 2),
+    stroke("recorded-outline", "field-recorded", 6.5, halo),
+    stroke("recorded-line", "field-recorded", 4, blue),
+    dot("recorded-point", "field-recorded", 4.5, blue, 1.8),
+    dot("waypoint-point", "field-waypoints", 6.5, "#ff9500", 2.5),
+    dot("search-pin", "field-search", 7.5, "#ff3b30", 2.8),
+    dot("inspect-pin", "field-inspect", 7, "rgba(0, 122, 255, 0.14)", 2.5, blue),
+    dot("location-point", "field-location", 7.5, blue, 3),
   ] as LayerSpecification[];
 }

@@ -1,4 +1,4 @@
-import { ChevronRight, Layers, LocateFixed, MapPin, Moon, Navigation, Sun, X } from "lucide-react";
+import { ChevronRight, Crosshair, Layers, MapPin, Moon, Navigation, Sun, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { Bounds, LibraryEntry } from "../lib/api";
 import { AGENCY_COLORS, MVUM_COLORS, overlaySwatch, type Theme } from "../lib/cartography";
@@ -153,7 +153,7 @@ export function LayersPopover({
             onClick={locate.onLocate}
             className="glass-stack-btn"
           >
-            <LocateFixed size={17} strokeWidth={1.9} />
+            <Crosshair size={17} strokeWidth={1.9} />
           </button>
           {(locate.active || locate.pending) && (
             <button
