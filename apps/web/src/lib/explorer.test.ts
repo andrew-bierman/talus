@@ -8,7 +8,8 @@ import {
 import {
   bboxPolygon, boundsMetrics, bufferBounds, canonicalRole, conciseLayerTitle, contains, deriveQuickRegions,
   elevationSparkline, extend, formatAreaKm2, formatBounds, formatBoxSummary, formatBytes, formatDistance,
-  formatDuration, haversineKm, intersectsBounds, normalizeBounds, parseLngLat, pathKm, roleLabel, shortRegionLabel,
+  formatDuration, haversineKm, intersectsBounds, normalizeBounds, parseBounds, parseLngLat, pathKm, roleLabel,
+  shortRegionLabel, shortRegionName,
 } from "./geo";
 import { buildGPX, buildRouteGPX, parseGPX } from "./gpx";
 import { buildFeatureInspection, detectAgency, parseContourElevation } from "./inspector";
@@ -170,57 +171,68 @@ describe("cartography", () => {
 });
 
 describe("geo, gpx, and api helpers", () => {
-  test("computes WGS84 bounds, corridor buffers, distances, and elevation sparklines", () => {
-    const box = extend(extend(null, [-106.4, 39.2]), [-106.2, 39.3]);
-    expect(box).toEqual([-106.4, 39.2, -106.2, 39.3]);
-    expect(contains(box, [-106.3, 39.25])).toBe(true);
-    expect(contains(box, [-107.0, 39.25])).toBe(false);
+  test("computes WGS84 bounds, corridor buffers, distances, and elevation sparklines across hemispheres", () => {
+    const box = extend(extend(null, [168.35, -45.25]), [169.10, -44.80]);
+    expect(box).toEqual([168.35, -45.25, 169.10, -44.80]);
+    expect(contains(box, [168.72, -45.03])).toBe(true);
+    expect(contains(box, [-73.0, -49.3])).toBe(false);
 
     const buffered = bufferBounds(box, 5);
-    expect(buffered[0]).toBeLessThan(-106.44);
-    expect(buffered[2]).toBeGreaterThan(-106.15);
-    expect(bboxPolygon(box, "Leadville").geometry.type).toBe("Polygon");
+    expect(buffered[0]).toBeLessThan(168.3);
+    expect(buffered[2]).toBeGreaterThan(169.15);
+    expect(bboxPolygon(box, "Southern Alps").geometry.type).toBe("Polygon");
 
-    expect(parseLngLat("-106.2925, 39.2508", "Start")).toEqual([-106.2925, 39.2508]);
+    expect(parseLngLat("168.6626, -45.0312", "Start")).toEqual([168.6626, -45.0312]);
+    expect(parseLngLat("-72.886, -49.331", "Start")).toEqual([-72.886, -49.331]);
     expect(() => parseLngLat("200, 39", "Start")).toThrow(/valid WGS84/);
     expect(() => parseLngLat("only-one", "Start")).toThrow(/longitude, latitude/);
 
-    const km = haversineKm([-106.2925, 39.2508], [-106.185, 39.2815]);
+    // Validate 4-hemisphere WGS84 bounding box parser (NW, NE, SW, SE).
+    expect(parseBounds("-124.30, 47.60, -123.30, 48.20")).toEqual([-124.3, 47.6, -123.3, 48.2]);
+    expect(parseBounds("6.70, 45.80, 7.05, 46.05")).toEqual([6.7, 45.8, 7.05, 46.05]);
+    expect(parseBounds("-73.15, -49.45, -72.75, -49.15")).toEqual([-73.15, -49.45, -72.75, -49.15]);
+    expect(parseBounds("168.35, -45.25, 169.10, -44.80")).toEqual([168.35, -45.25, 169.1, -44.8]);
+    expect(() => parseBounds("169.10, -45.25, 168.35, -44.80")).toThrow(/west < east/);
+    expect(() => parseBounds("168.35, -44.80, 169.10, -45.25")).toThrow(/south < north/);
+    expect(() => parseBounds("168.35, -89, 169.10, -44.80")).toThrow(/85/);
+
+    const km = haversineKm([6.865, 45.923], [6.985, 45.954]);
     expect(km).toBeGreaterThan(9.5);
     expect(km).toBeLessThan(10.5);
-    expect(pathKm([[-106.2925, 39.2508], [-106.185, 39.2815]])).toBeCloseTo(km, 5);
+    expect(pathKm([[6.865, 45.923], [6.985, 45.954]])).toBeCloseTo(km, 5);
 
     const spark = elevationSparkline([
-      { distanceKm: 0, elevationM: 3094 },
-      { distanceKm: 5, elevationM: 3500 },
-      { distanceKm: 10, elevationM: 3420 },
-      { distanceKm: 14.6, elevationM: 4018 },
+      { distanceKm: 0, elevationM: 1035 },
+      { distanceKm: 5, elevationM: 1441 },
+      { distanceKm: 10, elevationM: 1361 },
+      { distanceKm: 14.6, elevationM: 1959 },
     ])!;
-    expect(spark.minM).toBe(3094);
-    expect(spark.maxM).toBe(4018);
+    expect(spark.minM).toBe(1035);
+    expect(spark.maxM).toBe(1959);
     expect(spark.gainM).toBe(406 + 598);
     expect(spark.line.startsWith("M0.0,")).toBe(true);
     expect(spark.area.endsWith("Z")).toBe(true);
 
-    expect(formatBounds([-106.55, 39.13, -106.14, 39.4])).toContain("106.55°W");
+    expect(formatBounds([168.35, -45.25, 169.10, -44.80])).toBe("168.35°E–169.10°E · 45.25°S–44.80°S");
+    expect(formatBounds([-73.15, -49.45, -72.75, -49.15])).toBe("73.15°W–72.75°W · 49.45°S–49.15°S");
     expect(formatBytes(2_990_379)).toBe("3.0 MB");
     expect(formatDuration(3900)).toBe("1 h 05 min");
   });
 
   test("round-trips GPX tracks and rejects malformed or out-of-range GPX documents", () => {
     const parser = miniDOMParser();
-    const xml = buildGPX("Mosquito & Pass", [
-      { lon: -106.2925, lat: 39.2508, ele: 3094, time: "2026-11-30T12:00:00Z" },
-      { lon: -106.185, lat: 39.2815, ele: 4018, time: "2026-11-30T12:30:00Z" },
+    const xml = buildGPX("Rees & Dart Traverse", [
+      { lon: 168.3825, lat: -44.8412, ele: 1094, time: "2026-11-30T12:00:00Z" },
+      { lon: 168.515, lat: -44.7815, ele: 1818, time: "2026-11-30T12:30:00Z" },
     ]);
-    expect(xml).toContain("Mosquito &amp; Pass");
+    expect(xml).toContain("Rees &amp; Dart Traverse");
     const parsed = parseGPX(xml, parser);
     expect(parsed.data.features).toHaveLength(1);
     expect(parsed.data.features[0]?.geometry.type).toBe("LineString");
-    expect(parsed.bounds).toEqual([-106.2925, 39.2508, -106.185, 39.2815]);
+    expect(parsed.bounds).toEqual([168.3825, -44.8412, 168.515, -44.7815]);
 
     expect(() => parseGPX(`<gpx><wpt lat="91" lon="0"/></gpx>`, parser)).toThrow(/invalid coordinate/);
-    expect(() => parseGPX(`<!DOCTYPE gpx><gpx><wpt lat="39" lon="-106"/></gpx>`, parser)).toThrow(/valid GPX/);
+    expect(() => parseGPX(`<!DOCTYPE gpx><gpx><wpt lat="-45" lon="168"/></gpx>`, parser)).toThrow(/valid GPX/);
     expect(() => parseGPX(`<gpx><trk></gpx>`, parser)).toThrow(/valid GPX/);
   });
 
@@ -253,51 +265,68 @@ describe("geo, gpx, and api helpers", () => {
     expect(formatAreaKm2(0.42)).toBe("0.42 km²");
 
     const fromEnvelope = normalizeOperatorJob({
-      job: { id: "job-1", action: "acquire", target: "moab-se-utah", status: "running", progress: 48, detail: "Building 3DEP contours" },
+      job: { id: "job-1", action: "acquire", target: "queenstown-southern-alps-nz", status: "running", progress: 48, detail: "Building Protomaps vector tiles" },
     });
     expect(fromEnvelope.kind).toBe("acquire");
-    expect(fromEnvelope.regionId).toBe("moab-se-utah");
+    expect(fromEnvelope.regionId).toBe("queenstown-southern-alps-nz");
     expect(fromEnvelope.progress).toBe(48);
-    expect(fromEnvelope.stage).toBe("Building 3DEP contours");
+    expect(fromEnvelope.stage).toBe("Building Protomaps vector tiles");
     expect(fromEnvelope.cancelable).toBe(true);
     expect(isJobActive(fromEnvelope.status)).toBe(true);
 
-    const directDone = normalizeOperatorJob({ id: "job-2", kind: "acquire", regionId: "san-juans-alpine-loop", status: "completed", cancelable: false });
+    const directDone = normalizeOperatorJob({ id: "job-2", kind: "acquire", regionId: "olympic-peninsula-wa", status: "completed", cancelable: false });
     expect(isJobCompleted(directDone.status)).toBe(true);
     expect(directDone.progress).toBe(100);
     expect(directDone.cancelable).toBe(false);
   });
 
-  test("pairs quick-jump regions to search packs, filters viewport bounds, formats mi/km units, and exports route GPX 1.1", () => {
-    expect(shortRegionLabel("Leadville, Colorado")).toBe("Leadville");
-    expect(shortRegionLabel("San Juan Mountains & Alpine Loop, CO Basemap")).toBe("San Juans");
-    expect(shortRegionLabel("Moab & Canyonlands Rim, UT Basemap")).toBe("Moab");
+  test("pairs quick-jump regions to search packs across all four hemispheres, strips generic prefixes, and exports route GPX 1.1", () => {
+    expect(shortRegionLabel("Olympic Peninsula, WA Basemap")).toBe("Olympic Peninsula");
+    expect(shortRegionName("Chamonix-Mont-Blanc, FR Vector Basemap")).toBe("Chamonix-Mont-Blanc");
+    expect(shortRegionLabel("El Chaltén & Fitz Roy, AR")).toBe("El Chaltén");
+    expect(shortRegionLabel("Queenstown & Southern Alps, NZ Basemap")).toBe("Queenstown");
     expect(canonicalRole("", "pmtiles")).toBe("basemap");
     expect(canonicalRole("vector", "pmtiles")).toBe("basemap");
     expect(canonicalRole(undefined, "geojson")).toBe("overlay");
     expect(roleLabel("", "pmtiles")).toBe("Basemap");
-    expect(conciseLayerTitle({ title: "San Juan Mountains & Alpine Loop, CO USGS 3DEP Hillshade", role: "terrain" })).toBe("USGS 3DEP Hillshade");
-    expect(conciseLayerTitle({ title: "Leadville aerial imagery", role: "" })).toBe("Aerial imagery");
-    expect(conciseLayerTitle({ title: "Moab & Canyonlands Rim, UT — BLM Surface Management", role: "land-management" }, "Moab & Canyonlands Rim, UT")).toBe("BLM Surface Management");
-    expect(conciseLayerTitle({ title: "Leadville, Colorado", role: "basemap" }, "Leadville, Colorado")).toBe("Vector Basemap");
-    expect(canonicalRole("overlay", "pmtiles", "San Juan Mountains & Alpine Loop, CO Contours (20 m)")).toBe("contours");
+    expect(conciseLayerTitle({ title: "Olympic Peninsula, WA USGS 3DEP Hillshade", role: "terrain" })).toBe("USGS 3DEP Hillshade");
+    expect(conciseLayerTitle({ title: "El Chaltén aerial imagery", role: "" })).toBe("Aerial imagery");
+    expect(conciseLayerTitle({ title: "Queenstown & Southern Alps, NZ — Public Conservation Lands", role: "land-management" }, "Queenstown & Southern Alps, NZ")).toBe("Public Conservation Lands");
+    expect(conciseLayerTitle({ title: "Chamonix-Mont-Blanc, FR", role: "basemap" }, "Chamonix-Mont-Blanc, FR")).toBe("Vector Basemap");
+    expect(canonicalRole("overlay", "pmtiles", "Queenstown & Southern Alps, NZ Contours (20 m)")).toBe("contours");
 
-    const leadvilleBounds: [number, number, number, number] = [-106.55, 39.13, -106.14, 39.4];
-    const moabBounds: [number, number, number, number] = [-109.95, 38.3, -109.15, 38.9];
-    expect(intersectsBounds(leadvilleBounds, [-106.4, 39.2, -106.2, 39.3])).toBe(true);
-    expect(intersectsBounds(leadvilleBounds, moabBounds)).toBe(false);
+    const nwOlympic: [number, number, number, number] = [-124.30, 47.60, -123.30, 48.20];
+    const neChamonix: [number, number, number, number] = [6.70, 45.80, 7.05, 46.05];
+    const swChalten: [number, number, number, number] = [-73.15, -49.45, -72.75, -49.15];
+    const seQueenstown: [number, number, number, number] = [168.35, -45.25, 169.10, -44.80];
+
+    expect(intersectsBounds(seQueenstown, [168.5, -45.1, 168.9, -44.9])).toBe(true);
+    expect(intersectsBounds(nwOlympic, seQueenstown)).toBe(false);
+    expect(intersectsBounds(neChamonix, swChalten)).toBe(false);
 
     const stubEntry = (id: string, title: string, bounds: [number, number, number, number]): LibraryEntry => ({
       id, title, bounds, source: "https://example.org", attribution: "OSM", license: "ODbL-1.0", bytes: 1000, sha256: "0".repeat(64),
     });
     const regions = deriveQuickRegions(
-      [stubEntry("bm-lv", "Leadville, Colorado", leadvilleBounds), stubEntry("bm-ut", "Moab & Canyonlands Rim, UT", moabBounds)],
       [
-        { id: "default", name: "Default", bounds: leadvilleBounds, bytes: 100, placeCount: 10, manifestUrl: "/trip-pack/manifest.json", createdAt: "", signed: false },
-        { id: "moab-se-utah", name: "Moab Trip Pack", bounds: moabBounds, bytes: 200, placeCount: 1493, manifestUrl: "/packs/moab-se-utah/manifest.json", createdAt: "", signed: false },
+        stubEntry("bm-nw", "Olympic Peninsula, WA", nwOlympic),
+        stubEntry("bm-ne", "Chamonix-Mont-Blanc, FR", neChamonix),
+        stubEntry("bm-sw", "El Chaltén & Fitz Roy, AR", swChalten),
+        stubEntry("bm-se", "Queenstown & Southern Alps, NZ", seQueenstown),
+      ],
+      [
+        { id: "default", name: "Default", bounds: nwOlympic, bytes: 100, placeCount: 10, manifestUrl: "/trip-pack/manifest.json", createdAt: "", signed: false },
+        { id: "chamonix-fr", name: "Chamonix Trip Pack", bounds: neChamonix, bytes: 180, placeCount: 410, manifestUrl: "/packs/chamonix-fr/manifest.json", createdAt: "", signed: false },
+        { id: "el-chalten-ar", name: "El Chaltén Trip Pack", bounds: swChalten, bytes: 160, placeCount: 225, manifestUrl: "/packs/el-chalten-ar/manifest.json", createdAt: "", signed: false },
+        { id: "queenstown-nz", name: "Queenstown Trip Pack", bounds: seQueenstown, bytes: 200, placeCount: 890, manifestUrl: "/packs/queenstown-nz/manifest.json", createdAt: "", signed: false },
       ],
     );
-    expect(regions.map(r => [r.label, r.packId])).toEqual([["Leadville", ""], ["Moab", "moab-se-utah"]]);
+    expect(regions.map(r => [r.label, r.packId])).toEqual([
+      ["Olympic Peninsula", ""],
+      ["Chamonix-Mont-Blanc", "chamonix-fr"],
+      ["El Chaltén", "el-chalten-ar"],
+      ["Queenstown", "queenstown-nz"],
+    ]);
 
     expect(formatDistance(14.6, "imperial")).toBe("9.07 mi");
     expect(formatDistance(14.6, "metric")).toBe("14.6 km");
@@ -308,21 +337,21 @@ describe("geo, gpx, and api helpers", () => {
     const routeXML = buildRouteGPX({
       costing: "overland_4x4",
       profileNote: "4x4 unpaved",
-      geometry: { type: "LineString", coordinates: [[-106.2925, 39.2508], [-106.245, 39.268], [-106.185, 39.2815]] },
-      bounds: [-106.2925, 39.2508, -106.185, 39.2815],
+      geometry: { type: "LineString", coordinates: [[168.6626, -45.0312], [168.745, -45.018], [168.825, -44.9815]] },
+      bounds: [168.6626, -45.0312, 168.825, -44.9815],
       distanceKm: 14.6,
       durationSeconds: 2340,
       maneuvers: null,
       elevationProfile: [
-        { distanceKm: 0, elevationM: 3094 },
-        { distanceKm: 7.3, elevationM: 3600 },
-        { distanceKm: 14.6, elevationM: 4018 },
+        { distanceKm: 0, elevationM: 310 },
+        { distanceKm: 7.3, elevationM: 790 },
+        { distanceKm: 14.6, elevationM: 1218 },
       ],
       withinMapBounds: true,
-      disclaimer: "Verify MVUM.",
-    }, "Mosquito Pass 4x4");
-    expect(routeXML).toContain("Mosquito Pass 4x4");
-    expect(routeXML).toContain("<ele>4018.0</ele>");
+      disclaimer: "Verify local access designations.",
+    }, "Skippers Canyon 4x4");
+    expect(routeXML).toContain("Skippers Canyon 4x4");
+    expect(routeXML).toContain("<ele>1218.0</ele>");
     const reparsed = parseGPX(routeXML, parser);
     expect(reparsed.data.features.map(f => f.geometry.type)).toEqual(["LineString", "Point", "Point"]);
   });
@@ -331,28 +360,28 @@ describe("geo, gpx, and api helpers", () => {
 describe("feature inspector", () => {
   test("classifies BLM/USFS parcels, seasonal MVUM roads, and dual-unit 3DEP contours", () => {
     expect(detectAgency("BLM")?.code).toBe("BLM");
-    expect(detectAgency("USFS - San Isabel National Forest")?.code).toBe("USFS");
-    expect(detectAgency("SITLA State Trust")?.code).toBe("State");
+    expect(detectAgency("USFS - Olympic National Forest")?.code).toBe("USFS");
+    expect(detectAgency("State Trust")?.code).toBe("State");
     expect(detectAgency("PVT")?.code).toBe("Private");
 
     const land = buildFeatureInspection(
-      { ADMIN_UNIT_NAME: "BLM Royal Gorge Field Office", adm_code: "BLM" },
-      [-106.3412, 39.2421],
-      { entry: { id: "1", title: "BLM Surface Management", role: "land-management", vintage: "2026 BLM SMA", source: "https://gis.blm.gov", attribution: "BLM", license: "Public Domain", bytes: 100, sha256: "0".repeat(64), bounds: [-107, 39, -106, 40] } },
+      { ADMIN_UNIT_NAME: "BLM Pacific Northwest Field Office", adm_code: "BLM" },
+      [-123.8412, 47.8421],
+      { entry: { id: "1", title: "BLM Surface Management", role: "land-management", vintage: "2026 BLM SMA", source: "https://gis.blm.gov", attribution: "BLM", license: "Public Domain", bytes: 100, sha256: "0".repeat(64), bounds: [-124.3, 47.6, -123.3, 48.2] } },
     );
     expect(land.kind).toBe("land");
     expect(land.agency?.code).toBe("BLM");
     expect(land.accessNote).toMatch(/dated context|legal-access/i);
 
     const mvum = buildFeatureInspection(
-      { ID: "131", name: "Mosquito Pass", mvum_symbol_name: "Roads Open to High Clearance Vehicles, Seasonal", highclearancevehicle_datesopen: "06/15-10/15", districtname: "Leadville RD" },
-      [-106.212, 39.279],
-      { entry: { id: "2", title: "USFS MVUM", role: "mvum", source: "https://apps.fs.usda.gov", attribution: "USFS", license: "Public Domain", bytes: 100, sha256: "0".repeat(64), bounds: [-107, 39, -106, 40] } },
+      { ID: "2918", name: "Obstruction Point Road", mvum_symbol_name: "Roads Open to High Clearance Vehicles, Seasonal", highclearancevehicle_datesopen: "07/01-10/15", districtname: "Hood Canal RD" },
+      [-123.412, 47.929],
+      { entry: { id: "2", title: "USFS MVUM", role: "mvum", source: "https://apps.fs.usda.gov", attribution: "USFS", license: "Public Domain", bytes: 100, sha256: "0".repeat(64), bounds: [-124.3, 47.6, -123.3, 48.2] } },
     );
     expect(mvum.kind).toBe("mvum");
     expect(mvum.agency?.code).toBe("USFS");
     expect(mvum.seasonBadge).toEqual({ label: "Seasonal", seasonal: true });
-    expect(mvum.rows.some(([k, v]) => k === "Open dates" && v === "06/15-10/15")).toBe(true);
+    expect(mvum.rows.some(([k, v]) => k === "Open dates" && v === "07/01-10/15")).toBe(true);
     expect(mvum.accessNote).toMatch(/MVUM/);
 
     const metricElev = parseContourElevation({ ele: 3200 })!;
@@ -552,9 +581,9 @@ describe("offline SVG QR encoder", () => {
   test("encodes and round-trips short, LAN, manifest, and multi-block URLs with valid RS parity", () => {
     const samples = [
       "http://talus.local:8090/",
-      "http://192.168.4.1:8090/packs/hagerman-corridor-pack/manifest.json",
-      "http://10.42.0.1:8095/packs/san-juans-alpine-loop-weekend/manifest.json?offline=1",
-      `http://talus.local:8090/packs/${"western-us-overland-corridor-".repeat(8)}/manifest.json`, // Version 10+ (2-group interleaving + 16-bit count)
+      "http://192.168.4.1:8090/packs/queenstown-southern-alps-pack/manifest.json",
+      "http://10.42.0.1:8095/packs/chamonix-mont-blanc-weekend/manifest.json?offline=1",
+      `http://talus.local:8090/packs/${"global-alpine-overland-corridor-".repeat(8)}/manifest.json`, // Version 10+ (2-group interleaving + 16-bit count)
     ];
 
     for (const url of samples) {

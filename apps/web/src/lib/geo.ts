@@ -48,17 +48,17 @@ export interface QuickRegion {
 
 export function shortRegionLabel(title: string): string {
   const cleaned = title
-    .replace(/\b(basemap|vector|map|archive|offline|pmtiles)\b/gi, "")
+    .replace(/\s*\([^)]*\)\s*$/g, "")
+    .replace(/\b(?:vector|topo|topographic|basemap|multidirectional|hillshade|terrain|contour\s+lines|contours?|aerial|orthoimagery|imagery|public\s+lands|surface\s+management|motor\s+vehicle\s+use(?:\s+map|\s+roads)?|mvum|roads|overlay|trip\s+pack|pack|map|archive|offline|pmtiles)\b/gi, "")
     .replace(/\s+/g, " ")
     .trim()
-    .replace(/[,·–-]+$/, "")
+    .replace(/[,·–—:-]+$/, "")
     .trim();
-  if (/san\s+juan/i.test(cleaned)) return "San Juans";
-  if (/leadville/i.test(cleaned)) return "Leadville";
-  if (/moab/i.test(cleaned)) return "Moab";
-  const commaHead = cleaned.split(",")[0]?.split("&")[0]?.trim();
-  return commaHead || cleaned || "Region";
+  const head = cleaned.split(/\s*(?:,|&|—|–|·|\/)\s*/)[0]?.trim();
+  return head || cleaned || "Region";
 }
+
+export const shortRegionName = shortRegionLabel;
 
 // Pairs each installed basemap with its best-matching regional search pack (deduplicated by region label).
 export function deriveQuickRegions(basemaps: LibraryEntry[], packs: Pack[] | null): QuickRegion[] {
@@ -168,6 +168,16 @@ export function bufferBounds([w, s, e, n]: Bounds, km: number): Bounds {
   ];
 }
 
+export function parseBounds(raw: string): Bounds {
+  const parts = raw.split(/[\s,]+/).map(part => part.trim()).filter(Boolean);
+  if (parts.length !== 4) throw new Error('Enter bounds as "west, south, east, north".');
+  const [w, s, e, n] = parts.map(Number) as [number, number, number, number];
+  if (![w, s, e, n].every(Number.isFinite) || w < -180 || e > 180 || w >= e || s < -85 || n > 85 || s >= n) {
+    throw new Error("Bounds must satisfy -180 <= west < east <= 180 and -85 <= south < north <= 85.");
+  }
+  return [round5(w), round5(s), round5(e), round5(n)];
+}
+
 export function parseLngLat(raw: string, label: string): LngLat {
   const parts = raw.split(",").map(part => part.trim()).filter(Boolean);
   if (parts.length !== 2) throw new Error(`Enter ${label} as "longitude, latitude" or pick it on the map.`);
@@ -236,19 +246,20 @@ export function roleLabel(role: LayerRole | string | undefined, format?: string,
   }
 }
 
-// Strips repeated region prefixes (e.g. "San Juan Mountains & Alpine Loop, CO ") from layer titles
+// Strips repeated region prefixes from layer titles generically across any region worldwide
 // so narrow popovers and grouped region lists display the distinguishing layer name immediately.
 export function conciseLayerTitle(entry: Pick<LibraryEntry, "title" | "role" | "format">, groupTitle?: string): string {
   let rest = entry.title.trim();
   const candidates = [
     groupTitle,
     groupTitle?.split(",")[0],
-  ].filter((v): v is string => Boolean(v && v.trim().length >= 3));
+    groupTitle ? shortRegionLabel(groupTitle) : undefined,
+  ].filter((v): v is string => Boolean(v && v.trim().length >= 2));
 
   for (const prefix of candidates) {
     const escaped = prefix.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const stripped = rest
-      .replace(new RegExp(`^${escaped}(?:,\\s*(?:Colorado|Utah|California|Nevada|Arizona|Wyoming|Idaho|Montana|New\\s+Mexico|[A-Za-z]{2}))?\\b\\s*(?:[—–·:-]\\s*)?`, "i"), "")
+      .replace(new RegExp(`^${escaped}(?:,\\s*[A-Za-z][A-Za-z\\s]{1,22})?\\b\\s*(?:[—–·:-]\\s*)?`, "i"), "")
       .trim();
     if (stripped.length < rest.length) {
       rest = stripped;
@@ -257,14 +268,17 @@ export function conciseLayerTitle(entry: Pick<LibraryEntry, "title" | "role" | "
   }
 
   if (rest === entry.title.trim()) {
-    const generic = rest
-      .replace(/^(?:San\s+Juan\s+Mountains\s*&\s*Alpine\s+Loop|Moab\s*&\s*Canyonlands\s+Rim|Leadville(?:\s*&\s*Central\s+Rockies)?)(?:,\s*(?:Colorado|Utah|CO|UT))?\b\s*(?:[—–·:-]\s*)?/i, "")
-      .trim();
-    if (generic.length < rest.length) rest = generic;
+    const delimited = rest.match(/^[^—–·:]{2,56}\s*(?:—|–|·|:)\s*(.+)$/);
+    const coded = !delimited ? rest.match(/^[^,]{2,52},\s*[A-Z]{2,3}\b\s*(?:[—–·:-]\s*)?(.+)$/) : null;
+    const phrased = !delimited && !coded
+      ? rest.match(/^.+?\s+((?:USGS|BLM|USFS|LINZ|IGN|OSM|Protomaps|Vector\s+Basemap|Aerial|Orthoimagery|Multidirectional|Hillshade|Terrain|Contours?|Public\s+Lands|Surface\s+Management|Motor\s+Vehicle)\b.*)$/i)
+      : null;
+    const hit = delimited?.[1] ?? coded?.[1] ?? phrased?.[1];
+    if (hit) rest = hit.trim();
   }
 
   const label = roleLabel(entry.role, entry.format, entry.title);
-  if (!rest || /^(?:co|ut|colorado|utah)$/i.test(rest)) {
+  if (!rest || /^[A-Z]{2,3}$/.test(rest)) {
     return label === "Basemap" ? "Vector Basemap" : label;
   }
   if (/^basemap$/i.test(rest)) return "Vector Basemap";

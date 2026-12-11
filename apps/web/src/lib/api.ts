@@ -353,6 +353,17 @@ export const api = {
     );
     return normalizeOperatorJob(body);
   },
+  acquireCustomRegion: async (
+    input: { id?: string; title: string; bbox: Bounds; skipAerial?: boolean },
+    token: string,
+  ): Promise<OperatorJob> => {
+    const body = await request<unknown>(
+      "/api/operator/regions/acquire",
+      { method: "POST", headers: bearer(token), body: JSON.stringify(input) },
+      "Custom region acquisition is unavailable on this rig.",
+    );
+    return normalizeOperatorJob(body);
+  },
   jobLogs: async (jobId: string, token: string): Promise<JobLogs> => {
     const body = await request<Partial<JobLogs>>(
       `/api/operator/jobs/${encodeURIComponent(jobId)}/logs`,

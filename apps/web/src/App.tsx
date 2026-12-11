@@ -1032,6 +1032,13 @@ export function App() {
             collections={data.collections?.collections ?? null}
             activeCollection={data.collections?.active}
             catalog={data.catalog}
+            drawnBounds={drawnBounds}
+            onStartBBoxDraw={() => {
+              selectView("map");
+              setSliceMode("bbox");
+              setPickMode("");
+              setDrawingBBox(true);
+            }}
             onPreview={(bounds, title) => {
               selectView("map");
               showPreview(bounds, title, true);
