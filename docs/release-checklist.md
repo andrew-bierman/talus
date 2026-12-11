@@ -37,14 +37,14 @@ TMPDIR="$HOME/.cache/talus-release/tmp" nice -n 10 bun run check
 ```
 
 Verifies:
-1. `repo-hygiene` — zero host path leaks, sole `bun.lock`, zero `docker.sock` mounts in `compose*.yaml`, tracked file size ceiling (`<= 512 KiB`).
+1. `repo-hygiene` — zero host path leaks, sole `bun.lock`, zero hand-written `.js`/`.mjs`/`.cjs` sources outside compiled `ui/` outputs, zero `docker.sock` mounts in `compose*.yaml`, tracked file size ceiling (`<= 512 KiB`).
 2. `beads-hygiene` — valid `.beads/issues.jsonl` schema and issue graph.
-3. `bun-workspace` — `@talus/web` `tsc --noEmit`, unit tests, code-split `ui/app.js` + `ui/chunks/*.js` + `ui/manifest.webmanifest` + `ui/sw.js` build, `Noto Sans` offline SDF glyphs, Portless `:1355` dev proxy, and `scripts/prepare-region.sh --self-test`.
+3. `bun-workspace` — `@talus/web` `tsc --noEmit`, unit tests, code-split `ui/app.js` + `ui/chunks/*.js` + `ui/manifest.webmanifest` + compiled `ui/sw.js` (`apps/web/src/sw.ts`) build, `Noto Sans` offline SDF glyphs, Portless `:1355` dev proxy, and `scripts/prepare-region.sh --self-test`.
 4. `go-suite` — `go vet ./...` and `go test -race ./...` across core archive, slicer, global acquirer, storage deletion, user store, signing, and mDNS packages.
 5. `docker-compose` — `docker compose` v5.8.1 config validation across core, pilot, pack, and routing profiles (`read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`).
 6. `ios-contracts` — `apps/ios/Sources/TalusPackCore/openapi.json` byte-for-byte parity with `./talus openapi`, Swift 6.4 source checks, and pack fixture parity.
 7. `android-unit` — `:app:testDebugUnitTest` JUnit suite (`PackStoreTest`).
-8. `browser-headless` — WAN-blocked headless Chromium UI suite (`scripts/explorer.test.mjs`, `0` external requests).
+8. `browser-headless` — WAN-blocked headless Chromium UI suite (`scripts/explorer.test.ts`, `0` external requests).
 
 ### 2.2 Full-Stack WAN-Blocked End-to-End Suite (`bun run test:e2e`)
 
