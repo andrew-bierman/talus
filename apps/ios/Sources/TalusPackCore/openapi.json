@@ -1,6 +1,145 @@
 {
     "components": {
         "schemas": {
+            "AcquireCustomRegionInputBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "bbox": {
+                        "description": "Target [west, south, east, north] bounds in WGS84 (-180..180, -85..85, <= 6x6 deg)",
+                        "items": {
+                            "format": "double",
+                            "type": "number"
+                        },
+                        "type": [
+                            "array",
+                            "null"
+                        ]
+                    },
+                    "id": {
+                        "description": "Optional region/pack slug (a-z0-9._-); derived from title when omitted",
+                        "type": "string"
+                    },
+                    "skipAerial": {
+                        "description": "Skip USGS aerial orthoimagery when acquiring a US region",
+                        "type": "boolean"
+                    },
+                    "title": {
+                        "description": "Human-readable display title for the custom region",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "title",
+                    "bbox"
+                ],
+                "type": "object"
+            },
+            "AcquireJobEnvelope": {
+                "additionalProperties": false,
+                "properties": {
+                    "action": {
+                        "type": "string"
+                    },
+                    "bbox": {
+                        "items": {
+                            "format": "double",
+                            "type": "number"
+                        },
+                        "maxItems": 4,
+                        "minItems": 4,
+                        "type": "array"
+                    },
+                    "bytesProcessed": {
+                        "format": "int64",
+                        "type": "integer"
+                    },
+                    "cancelable": {
+                        "type": "boolean"
+                    },
+                    "custom": {
+                        "type": "boolean"
+                    },
+                    "detail": {
+                        "type": "string"
+                    },
+                    "durationMs": {
+                        "format": "int64",
+                        "type": "integer"
+                    },
+                    "error": {
+                        "type": "string"
+                    },
+                    "finishedAt": {
+                        "type": "string"
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "importedArchives": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": [
+                            "array",
+                            "null"
+                        ]
+                    },
+                    "job": {
+                        "$ref": "#/components/schemas/JobRecord"
+                    },
+                    "kind": {
+                        "type": "string"
+                    },
+                    "packId": {
+                        "type": "string"
+                    },
+                    "progress": {
+                        "format": "int64",
+                        "type": "integer"
+                    },
+                    "region": {
+                        "$ref": "#/components/schemas/CatalogRegion"
+                    },
+                    "regionId": {
+                        "type": "string"
+                    },
+                    "skipAerial": {
+                        "type": "boolean"
+                    },
+                    "stage": {
+                        "type": "string"
+                    },
+                    "startedAt": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "string"
+                    },
+                    "target": {
+                        "type": "string"
+                    },
+                    "title": {
+                        "type": "string"
+                    },
+                    "trigger": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "job",
+                    "id",
+                    "action",
+                    "target",
+                    "trigger",
+                    "status",
+                    "stage",
+                    "progress",
+                    "cancelable",
+                    "startedAt",
+                    "durationMs"
+                ],
+                "type": "object"
+            },
             "CapabilitiesBody": {
                 "additionalProperties": false,
                 "properties": {
@@ -134,6 +273,123 @@
                 ],
                 "type": "object"
             },
+            "CatalogDataset": {
+                "additionalProperties": false,
+                "properties": {
+                    "estimatedBytes": {
+                        "format": "int64",
+                        "type": "integer"
+                    },
+                    "installed": {
+                        "type": "boolean"
+                    },
+                    "license": {
+                        "type": "string"
+                    },
+                    "role": {
+                        "type": "string"
+                    },
+                    "source": {
+                        "type": "string"
+                    },
+                    "title": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "role",
+                    "title",
+                    "estimatedBytes",
+                    "source",
+                    "license",
+                    "installed"
+                ],
+                "type": "object"
+            },
+            "CatalogRegion": {
+                "additionalProperties": false,
+                "properties": {
+                    "bounds": {
+                        "items": {
+                            "format": "double",
+                            "type": "number"
+                        },
+                        "maxItems": 4,
+                        "minItems": 4,
+                        "type": [
+                            "array",
+                            "null"
+                        ]
+                    },
+                    "datasets": {
+                        "items": {
+                            "$ref": "#/components/schemas/CatalogDataset"
+                        },
+                        "type": [
+                            "array",
+                            "null"
+                        ]
+                    },
+                    "estimatedBytes": {
+                        "format": "int64",
+                        "type": "integer"
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "installed": {
+                        "type": "boolean"
+                    },
+                    "installedLayers": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": [
+                            "array",
+                            "null"
+                        ]
+                    },
+                    "name": {
+                        "type": "string"
+                    },
+                    "recipeCommand": {
+                        "type": "string"
+                    },
+                    "subtitle": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "id",
+                    "name",
+                    "subtitle",
+                    "bounds",
+                    "estimatedBytes",
+                    "installed",
+                    "installedLayers",
+                    "datasets",
+                    "recipeCommand"
+                ],
+                "type": "object"
+            },
+            "CatalogResponseBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "regions": {
+                        "items": {
+                            "$ref": "#/components/schemas/CatalogRegion"
+                        },
+                        "type": [
+                            "array",
+                            "null"
+                        ]
+                    }
+                },
+                "required": [
+                    "regions"
+                ],
+                "type": "object"
+            },
             "CollectionActionResponseBody": {
                 "additionalProperties": false,
                 "properties": {
@@ -247,6 +503,123 @@
                 ],
                 "type": "object"
             },
+            "CreateAdvisoryInputBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "body": {
+                        "description": "Advisory text",
+                        "type": "string"
+                    },
+                    "expiresAt": {
+                        "description": "RFC 3339 expiration timestamp",
+                        "type": "string"
+                    },
+                    "issuedAt": {
+                        "description": "Optional RFC 3339 issue timestamp (defaults to current UTC)",
+                        "type": "string"
+                    },
+                    "source": {
+                        "description": "Issuing agency or bulletin source",
+                        "type": "string"
+                    },
+                    "title": {
+                        "description": "Advisory headline",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "title",
+                    "source",
+                    "body",
+                    "expiresAt"
+                ],
+                "type": "object"
+            },
+            "CreateDocumentInputBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "contentType": {
+                        "description": "MIME type (application/pdf, text/markdown, text/plain)",
+                        "type": "string"
+                    },
+                    "data": {
+                        "description": "Base64-encoded (or data-URI) file bytes",
+                        "type": "string"
+                    },
+                    "dataBase64": {
+                        "description": "Alias for base64-encoded file bytes",
+                        "type": "string"
+                    },
+                    "filename": {
+                        "description": "Original filename (.pdf, .md, or .txt)",
+                        "type": "string"
+                    },
+                    "text": {
+                        "description": "Optional raw UTF-8 text for Markdown/plain-text manuals",
+                        "type": "string"
+                    },
+                    "title": {
+                        "description": "Display title (defaults to sanitized filename)",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "filename"
+                ],
+                "type": "object"
+            },
+            "CreateTrackInputBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "gpx": {
+                        "description": "UTF-8 GPX 1.0/1.1 XML document (up to 8 MiB)",
+                        "type": "string"
+                    },
+                    "name": {
+                        "description": "Track display name (falls back to GPX <name>)",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "gpx"
+                ],
+                "type": "object"
+            },
+            "CreateWaypointInputBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "lat": {
+                        "description": "WGS84 latitude (-90..90)",
+                        "format": "double",
+                        "type": [
+                            "number",
+                            "null"
+                        ]
+                    },
+                    "lon": {
+                        "description": "WGS84 longitude (-180..180)",
+                        "format": "double",
+                        "type": [
+                            "number",
+                            "null"
+                        ]
+                    },
+                    "name": {
+                        "description": "Waypoint display name",
+                        "type": "string"
+                    },
+                    "notes": {
+                        "description": "Optional field notes",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "name",
+                    "lat",
+                    "lon"
+                ],
+                "type": "object"
+            },
             "DiscoveryInfo": {
                 "additionalProperties": false,
                 "properties": {
@@ -301,6 +674,24 @@
                     "loopbackOnly",
                     "lanUrls",
                     "manualConnection"
+                ],
+                "type": "object"
+            },
+            "ElevationPoint": {
+                "additionalProperties": false,
+                "properties": {
+                    "distanceKm": {
+                        "format": "double",
+                        "type": "number"
+                    },
+                    "elevationM": {
+                        "format": "double",
+                        "type": "number"
+                    }
+                },
+                "required": [
+                    "distanceKm",
+                    "elevationM"
                 ],
                 "type": "object"
             },
@@ -505,9 +896,24 @@
                     "action": {
                         "type": "string"
                     },
+                    "bbox": {
+                        "items": {
+                            "format": "double",
+                            "type": "number"
+                        },
+                        "maxItems": 4,
+                        "minItems": 4,
+                        "type": "array"
+                    },
                     "bytesProcessed": {
                         "format": "int64",
                         "type": "integer"
+                    },
+                    "cancelable": {
+                        "type": "boolean"
+                    },
+                    "custom": {
+                        "type": "boolean"
                     },
                     "detail": {
                         "type": "string"
@@ -525,6 +931,34 @@
                     "id": {
                         "type": "string"
                     },
+                    "importedArchives": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": [
+                            "array",
+                            "null"
+                        ]
+                    },
+                    "kind": {
+                        "type": "string"
+                    },
+                    "packId": {
+                        "type": "string"
+                    },
+                    "progress": {
+                        "format": "int64",
+                        "type": "integer"
+                    },
+                    "regionId": {
+                        "type": "string"
+                    },
+                    "skipAerial": {
+                        "type": "boolean"
+                    },
+                    "stage": {
+                        "type": "string"
+                    },
                     "startedAt": {
                         "type": "string"
                     },
@@ -532,6 +966,9 @@
                         "type": "string"
                     },
                     "target": {
+                        "type": "string"
+                    },
+                    "title": {
                         "type": "string"
                     },
                     "trigger": {
@@ -544,8 +981,101 @@
                     "target",
                     "trigger",
                     "status",
+                    "stage",
+                    "progress",
+                    "cancelable",
                     "startedAt",
                     "durationMs"
+                ],
+                "type": "object"
+            },
+            "ListAdvisoriesResponseBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "advisories": {
+                        "items": {
+                            "$ref": "#/components/schemas/UserAdvisory"
+                        },
+                        "type": [
+                            "array",
+                            "null"
+                        ]
+                    }
+                },
+                "required": [
+                    "advisories"
+                ],
+                "type": "object"
+            },
+            "ListDocumentsResponseBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "documents": {
+                        "items": {
+                            "$ref": "#/components/schemas/UserDocument"
+                        },
+                        "type": [
+                            "array",
+                            "null"
+                        ]
+                    }
+                },
+                "required": [
+                    "documents"
+                ],
+                "type": "object"
+            },
+            "ListPacksResponseBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "packs": {
+                        "items": {
+                            "$ref": "#/components/schemas/PackSummary"
+                        },
+                        "type": [
+                            "array",
+                            "null"
+                        ]
+                    }
+                },
+                "required": [
+                    "packs"
+                ],
+                "type": "object"
+            },
+            "ListTracksResponseBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "tracks": {
+                        "items": {
+                            "$ref": "#/components/schemas/UserTrack"
+                        },
+                        "type": [
+                            "array",
+                            "null"
+                        ]
+                    }
+                },
+                "required": [
+                    "tracks"
+                ],
+                "type": "object"
+            },
+            "ListWaypointsResponseBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "waypoints": {
+                        "items": {
+                            "$ref": "#/components/schemas/UserWaypoint"
+                        },
+                        "type": [
+                            "array",
+                            "null"
+                        ]
+                    }
+                },
+                "required": [
+                    "waypoints"
                 ],
                 "type": "object"
             },
@@ -596,6 +1126,45 @@
                     "kind",
                     "reason",
                     "impact"
+                ],
+                "type": "object"
+            },
+            "OperatorJobLogsResponseBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "lines": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": [
+                            "array",
+                            "null"
+                        ]
+                    },
+                    "progress": {
+                        "format": "int64",
+                        "type": "integer"
+                    },
+                    "stage": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "string"
+                    },
+                    "truncated": {
+                        "type": "boolean"
+                    }
+                },
+                "required": [
+                    "id",
+                    "status",
+                    "stage",
+                    "progress",
+                    "lines",
+                    "truncated"
                 ],
                 "type": "object"
             },
@@ -664,6 +1233,57 @@
                 ],
                 "type": "object"
             },
+            "PackSummary": {
+                "additionalProperties": false,
+                "properties": {
+                    "bounds": {
+                        "items": {
+                            "format": "double",
+                            "type": "number"
+                        },
+                        "maxItems": 4,
+                        "minItems": 4,
+                        "type": [
+                            "array",
+                            "null"
+                        ]
+                    },
+                    "bytes": {
+                        "format": "int64",
+                        "type": "integer"
+                    },
+                    "createdAt": {
+                        "type": "string"
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "manifestUrl": {
+                        "type": "string"
+                    },
+                    "name": {
+                        "type": "string"
+                    },
+                    "placeCount": {
+                        "format": "int64",
+                        "type": "integer"
+                    },
+                    "signed": {
+                        "type": "boolean"
+                    }
+                },
+                "required": [
+                    "id",
+                    "name",
+                    "bounds",
+                    "bytes",
+                    "placeCount",
+                    "manifestUrl",
+                    "createdAt",
+                    "signed"
+                ],
+                "type": "object"
+            },
             "RouteBody": {
                 "additionalProperties": false,
                 "properties": {
@@ -699,6 +1319,15 @@
                     "durationSeconds": {
                         "format": "double",
                         "type": "number"
+                    },
+                    "elevationProfile": {
+                        "items": {
+                            "$ref": "#/components/schemas/ElevationPoint"
+                        },
+                        "type": [
+                            "array",
+                            "null"
+                        ]
                     },
                     "geometry": {
                         "$ref": "#/components/schemas/RouteGeometry"
@@ -785,6 +1414,7 @@
                         "description": "Valhalla costing profile",
                         "enum": [
                             "auto",
+                            "overland_4x4",
                             "truck",
                             "bicycle",
                             "pedestrian"
@@ -1001,6 +1631,187 @@
                     "status"
                 ],
                 "type": "object"
+            },
+            "SlicePackAPIInputBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "archiveId": {
+                        "description": "Source PMTiles archive ID (defaults to primary basemap)",
+                        "type": "string"
+                    },
+                    "bbox": {
+                        "description": "Target [west, south, east, north] bounds in WGS84",
+                        "items": {
+                            "format": "double",
+                            "type": "number"
+                        },
+                        "maxItems": 4,
+                        "minItems": 4,
+                        "type": "array"
+                    },
+                    "bufferKm": {
+                        "description": "Corridor buffer radius in kilometers (default 5)",
+                        "format": "double",
+                        "type": "number"
+                    },
+                    "gpx": {
+                        "description": "GPX XML track/route/waypoints to buffer into a corridor",
+                        "type": "string"
+                    },
+                    "name": {
+                        "description": "Display name for the sliced trip pack",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "name"
+                ],
+                "type": "object"
+            },
+            "UserAdvisory": {
+                "additionalProperties": false,
+                "properties": {
+                    "body": {
+                        "type": "string"
+                    },
+                    "expired": {
+                        "type": "boolean"
+                    },
+                    "expiresAt": {
+                        "type": "string"
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "issuedAt": {
+                        "type": "string"
+                    },
+                    "source": {
+                        "type": "string"
+                    },
+                    "title": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "id",
+                    "title",
+                    "source",
+                    "body",
+                    "issuedAt",
+                    "expiresAt",
+                    "expired"
+                ],
+                "type": "object"
+            },
+            "UserDocument": {
+                "additionalProperties": false,
+                "properties": {
+                    "bytes": {
+                        "format": "int64",
+                        "type": "integer"
+                    },
+                    "contentType": {
+                        "type": "string"
+                    },
+                    "createdAt": {
+                        "type": "string"
+                    },
+                    "filename": {
+                        "type": "string"
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "title": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "id",
+                    "title",
+                    "filename",
+                    "contentType",
+                    "bytes",
+                    "createdAt"
+                ],
+                "type": "object"
+            },
+            "UserTrack": {
+                "additionalProperties": false,
+                "properties": {
+                    "bounds": {
+                        "items": {
+                            "format": "double",
+                            "type": "number"
+                        },
+                        "maxItems": 4,
+                        "minItems": 4,
+                        "type": [
+                            "array",
+                            "null"
+                        ]
+                    },
+                    "createdAt": {
+                        "type": "string"
+                    },
+                    "gpx": {
+                        "type": "string"
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "name": {
+                        "type": "string"
+                    },
+                    "points": {
+                        "format": "int64",
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "id",
+                    "name",
+                    "gpx",
+                    "bounds",
+                    "points",
+                    "createdAt"
+                ],
+                "type": "object"
+            },
+            "UserWaypoint": {
+                "additionalProperties": false,
+                "properties": {
+                    "createdAt": {
+                        "type": "string"
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "lat": {
+                        "format": "double",
+                        "type": "number"
+                    },
+                    "lon": {
+                        "format": "double",
+                        "type": "number"
+                    },
+                    "name": {
+                        "type": "string"
+                    },
+                    "notes": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "id",
+                    "name",
+                    "lat",
+                    "lon",
+                    "notes",
+                    "createdAt"
+                ],
+                "type": "object"
             }
         },
         "securitySchemes": {
@@ -1050,6 +1861,41 @@
                     }
                 },
                 "summary": "Report independent availability of installed layers, local search, trip pack, and external services"
+            }
+        },
+        "/api/catalog": {
+            "get": {
+                "operationId": "listCatalogRegions",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/CatalogResponseBody"
+                                }
+                            }
+                        },
+                        "description": "OK",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "default": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Error"
+                    }
+                },
+                "summary": "List curated global overlanding regions with live installed-layer detection"
             }
         },
         "/api/collections": {
@@ -1175,6 +2021,126 @@
                     }
                 },
                 "summary": "List local archives and configured services"
+            }
+        },
+        "/api/operator/catalog/{id}/acquire": {
+            "post": {
+                "operationId": "acquireCatalogRegion",
+                "parameters": [
+                    {
+                        "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "Authorization",
+                        "schema": {
+                            "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "X-Talus-Operator-Token",
+                        "schema": {
+                            "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Allowlisted catalog region ID",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "description": "Allowlisted catalog region ID",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/AcquireJobEnvelope"
+                                }
+                            }
+                        },
+                        "description": "Accepted",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "operatorBearer": []
+                    }
+                ],
+                "summary": "Launch an allowlisted background regional acquisition job with live import"
             }
         },
         "/api/operator/collections/rollback": {
@@ -1507,6 +2473,496 @@
                 "summary": "Read persistent stage, sync, activate, and rollback job history"
             }
         },
+        "/api/operator/jobs/{id}/cancel": {
+            "post": {
+                "operationId": "cancelOperatorJob",
+                "parameters": [
+                    {
+                        "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "Authorization",
+                        "schema": {
+                            "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "X-Talus-Operator-Token",
+                        "schema": {
+                            "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Operator job ID",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "description": "Operator job ID",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/AcquireJobEnvelope"
+                                }
+                            }
+                        },
+                        "description": "OK",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Conflict"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "operatorBearer": []
+                    }
+                ],
+                "summary": "Cancel a running or queued regional acquisition job"
+            }
+        },
+        "/api/operator/jobs/{id}/logs": {
+            "get": {
+                "operationId": "getOperatorJobLogs",
+                "parameters": [
+                    {
+                        "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "Authorization",
+                        "schema": {
+                            "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "X-Talus-Operator-Token",
+                        "schema": {
+                            "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Operator job ID",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "description": "Operator job ID",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/OperatorJobLogsResponseBody"
+                                }
+                            }
+                        },
+                        "description": "OK",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "operatorBearer": []
+                    }
+                ],
+                "summary": "Stream recent log output and progress for an operator job"
+            }
+        },
+        "/api/operator/jobs/{id}/retry": {
+            "post": {
+                "operationId": "retryOperatorJob",
+                "parameters": [
+                    {
+                        "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "Authorization",
+                        "schema": {
+                            "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "X-Talus-Operator-Token",
+                        "schema": {
+                            "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Operator job ID",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "description": "Operator job ID",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/AcquireJobEnvelope"
+                                }
+                            }
+                        },
+                        "description": "Accepted",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Conflict"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "operatorBearer": []
+                    }
+                ],
+                "summary": "Start a new regional acquisition job for a previously failed or canceled job"
+            }
+        },
+        "/api/operator/regions/acquire": {
+            "post": {
+                "operationId": "acquireCustomRegion",
+                "parameters": [
+                    {
+                        "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "Authorization",
+                        "schema": {
+                            "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "X-Talus-Operator-Token",
+                        "schema": {
+                            "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/AcquireCustomRegionInputBody"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "202": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/AcquireJobEnvelope"
+                                }
+                            }
+                        },
+                        "description": "Accepted",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "operatorBearer": []
+                    }
+                ],
+                "summary": "Launch a live background regional acquisition job for any valid WGS84 bounding box (<= 6x6 degrees)"
+            }
+        },
         "/api/operator/services/health": {
             "get": {
                 "operationId": "getOperatorServicesHealth",
@@ -1607,6 +3063,156 @@
                 "summary": "Probe configured HTTP services and inspect library and mDNS readiness"
             }
         },
+        "/api/packs": {
+            "get": {
+                "operationId": "listPacks",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ListPacksResponseBody"
+                                }
+                            }
+                        },
+                        "description": "OK",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "summary": "List downloadable trip packs including on-demand sliced corridor packs"
+            }
+        },
+        "/api/packs/slice": {
+            "post": {
+                "operationId": "slicePack",
+                "parameters": [
+                    {
+                        "description": "Required when TALUS_OPERATOR_TOKEN is configured",
+                        "in": "header",
+                        "name": "Authorization",
+                        "schema": {
+                            "description": "Required when TALUS_OPERATOR_TOKEN is configured",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "X-Talus-Operator-Token",
+                        "schema": {
+                            "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/SlicePackAPIInputBody"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PackSummary"
+                                }
+                            }
+                        },
+                        "description": "Created",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "summary": "Slice a bounded bbox or buffered GPX corridor into a verified downloadable trip pack"
+            }
+        },
         "/api/route": {
             "post": {
                 "operationId": "computeRoute",
@@ -1697,6 +3303,16 @@
                 "operationId": "searchPlaces",
                 "parameters": [
                     {
+                        "description": "Optional local trip pack ID. Defaults to the configured trip pack.",
+                        "explode": false,
+                        "in": "query",
+                        "name": "pack",
+                        "schema": {
+                            "description": "Optional local trip pack ID. Defaults to the configured trip pack.",
+                            "type": "string"
+                        }
+                    },
+                    {
                         "description": "Token-prefix place query (1\u201312 words)",
                         "explode": false,
                         "in": "query",
@@ -1759,6 +3375,16 @@
                         },
                         "description": "Bad Request"
                     },
+                    "404": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
                     "422": {
                         "content": {
                             "application/problem+json": {
@@ -1791,6 +3417,773 @@
                     }
                 },
                 "summary": "Search local trip-pack places offline"
+            }
+        },
+        "/api/user/advisories": {
+            "get": {
+                "operationId": "listUserAdvisories",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ListAdvisoriesResponseBody"
+                                }
+                            }
+                        },
+                        "description": "OK",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "summary": "List cached field advisories with dynamic UTC expiry evaluation"
+            },
+            "post": {
+                "operationId": "createUserAdvisory",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CreateAdvisoryInputBody"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/UserAdvisory"
+                                }
+                            }
+                        },
+                        "description": "Created",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "summary": "Record a field advisory or closure notice with an expiration timestamp"
+            }
+        },
+        "/api/user/advisories/{id}": {
+            "delete": {
+                "operationId": "deleteUserAdvisory",
+                "parameters": [
+                    {
+                        "description": "Item identifier",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "description": "Item identifier",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "404": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "summary": "Delete a stored field advisory by ID"
+            }
+        },
+        "/api/user/documents": {
+            "get": {
+                "operationId": "listUserDocuments",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ListDocumentsResponseBody"
+                                }
+                            }
+                        },
+                        "description": "OK",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "summary": "List offline manuals and field documents stored in user.sqlite"
+            },
+            "post": {
+                "operationId": "createUserDocument",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CreateDocumentInputBody"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/UserDocument"
+                                }
+                            }
+                        },
+                        "description": "Created",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "413": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Request Entity Too Large"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "summary": "Store an offline PDF, Markdown, or plain-text manual (JSON base64 or multipart/form-data)"
+            }
+        },
+        "/api/user/documents/{id}": {
+            "delete": {
+                "operationId": "deleteUserDocument",
+                "parameters": [
+                    {
+                        "description": "Item identifier",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "description": "Item identifier",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "404": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "summary": "Delete a stored manual by ID"
+            }
+        },
+        "/api/user/documents/{id}/download": {
+            "get": {
+                "operationId": "downloadUserDocument",
+                "parameters": [
+                    {
+                        "description": "Item identifier",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "description": "Item identifier",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "summary": "Download a stored offline manual with safe attachment headers"
+            }
+        },
+        "/api/user/tracks": {
+            "get": {
+                "operationId": "listUserTracks",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ListTracksResponseBody"
+                                }
+                            }
+                        },
+                        "description": "OK",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "summary": "List saved GPX tracks from user.sqlite"
+            },
+            "post": {
+                "operationId": "createUserTrack",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CreateTrackInputBody"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/UserTrack"
+                                }
+                            }
+                        },
+                        "description": "Created",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "413": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Request Entity Too Large"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "summary": "Validate and persist a GPX track in user.sqlite"
+            }
+        },
+        "/api/user/tracks/{id}": {
+            "delete": {
+                "operationId": "deleteUserTrack",
+                "parameters": [
+                    {
+                        "description": "Item identifier",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "description": "Item identifier",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "404": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "summary": "Delete a saved GPX track by ID"
+            }
+        },
+        "/api/user/waypoints": {
+            "get": {
+                "operationId": "listUserWaypoints",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ListWaypointsResponseBody"
+                                }
+                            }
+                        },
+                        "description": "OK",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "summary": "List saved field waypoints from user.sqlite"
+            },
+            "post": {
+                "operationId": "createUserWaypoint",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CreateWaypointInputBody"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/UserWaypoint"
+                                }
+                            }
+                        },
+                        "description": "Created",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "summary": "Save a WGS84 field waypoint in user.sqlite"
+            }
+        },
+        "/api/user/waypoints/{id}": {
+            "delete": {
+                "operationId": "deleteUserWaypoint",
+                "parameters": [
+                    {
+                        "description": "Item identifier",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "description": "Item identifier",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "404": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "summary": "Delete a saved waypoint by ID"
             }
         },
         "/health": {
