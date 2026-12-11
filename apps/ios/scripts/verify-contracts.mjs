@@ -267,8 +267,108 @@ function verifyLeadvillePackParity(packDir) {
   }
 }
 
+function verifyAppStoreReadiness() {
+  const projectYmlPath = join(iosRoot, "project.yml");
+  if (!existsSync(projectYmlPath)) {
+    fail("Missing apps/ios/project.yml");
+  }
+  const projectYml = readFileSync(projectYmlPath, "utf8");
+  for (const requiredToken of [
+    'MARKETING_VERSION: "0.1.0"',
+    'CURRENT_PROJECT_VERSION: "1"',
+    "ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon",
+    "ITSAppUsesNonExemptEncryption: false",
+    "NSLocationWhenInUseUsageDescription:",
+    "NSLocalNetworkUsageDescription:",
+    "PrivacyInfo.xcprivacy",
+  ]) {
+    if (!projectYml.includes(requiredToken)) {
+      fail(`project.yml missing App Store requirement: '${requiredToken}'`);
+    }
+  }
+
+  const privacyPath = join(iosRoot, "AppHost/PrivacyInfo.xcprivacy");
+  if (!existsSync(privacyPath)) {
+    fail("Missing apps/ios/AppHost/PrivacyInfo.xcprivacy");
+  }
+  const privacyXml = readFileSync(privacyPath, "utf8");
+  for (const token of [
+    "<key>NSPrivacyTracking</key>",
+    "NSPrivacyAccessedAPICategoryUserDefaults",
+    "CA92.1",
+    "NSPrivacyAccessedAPICategoryFileTimestamp",
+    "C617.1",
+    "NSPrivacyAccessedAPICategoryDiskSpace",
+    "E174.1",
+  ]) {
+    if (!privacyXml.includes(token)) {
+      fail(`PrivacyInfo.xcprivacy missing '${token}'`);
+    }
+  }
+
+  const iconPath = join(iosRoot, "AppHost/Assets.xcassets/AppIcon.appiconset/AppIcon.png");
+  if (!existsSync(iconPath)) {
+    fail("Missing 1024x1024 AppIcon.png in AppHost/Assets.xcassets/AppIcon.appiconset/");
+  }
+  const iconBuf = readFileSync(iconPath);
+  const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (iconBuf.byteLength < 33 || !iconBuf.subarray(0, 8).equals(pngSig)) {
+    fail("AppIcon.png does not have a valid PNG signature");
+  }
+  let offset = 8;
+  let ihdrChecked = false;
+  while (offset + 8 <= iconBuf.byteLength) {
+    const length = iconBuf.readUInt32BE(offset);
+    const type = iconBuf.subarray(offset + 4, offset + 8).toString("ascii");
+    const chunk = iconBuf.subarray(offset + 8, offset + 8 + length);
+    if (type === "IHDR") {
+      const width = chunk.readUInt32BE(0);
+      const height = chunk.readUInt32BE(4);
+      const bitDepth = chunk[8];
+      const colorType = chunk[9];
+      if (width !== 1024 || height !== 1024) {
+        fail(`AppIcon.png must be 1024x1024, got ${width}x${height}`);
+      }
+      if (bitDepth !== 8 || colorType !== 2) {
+        fail(`AppIcon.png must be 8-bit opaque RGB (colorType=2, no alpha), got bitDepth=${bitDepth} colorType=${colorType}`);
+      }
+      ihdrChecked = true;
+    } else if (type === "tRNS") {
+      fail("AppIcon.png must not contain a transparency (tRNS) chunk");
+    }
+    offset += 12 + length;
+  }
+  if (!ihdrChecked) {
+    fail("AppIcon.png missing IHDR chunk");
+  }
+
+  const exportTemplatePath = join(iosRoot, "ExportOptions.plist.example");
+  if (!existsSync(exportTemplatePath)) {
+    fail("Missing apps/ios/ExportOptions.plist.example");
+  }
+  const exportTemplate = readFileSync(exportTemplatePath, "utf8");
+  if (!exportTemplate.includes("__DEVELOPMENT_TEAM__") || !exportTemplate.includes("app-store-connect")) {
+    fail("ExportOptions.plist.example must parameterize __DEVELOPMENT_TEAM__ for app-store-connect");
+  }
+
+  const archiveScriptPath = join(iosRoot, "scripts/archive-testflight.sh");
+  if (!existsSync(archiveScriptPath)) {
+    fail("Missing apps/ios/scripts/archive-testflight.sh");
+  }
+  const archiveScript = readFileSync(archiveScriptPath, "utf8");
+  if (!archiveScript.includes("DEVELOPMENT_TEAM")) {
+    fail("archive-testflight.sh must read DEVELOPMENT_TEAM from environment");
+  }
+
+  if (!existsSync(join(iosRoot, "STORE.md"))) {
+    fail("Missing apps/ios/STORE.md");
+  }
+  console.log("PASS: App Store & TestFlight metadata, PrivacyInfo.xcprivacy, and 1024x1024 opaque RGB AppIcon verified.");
+}
+
 verifyOpenAPIContract();
 verifySwiftSourceHygiene();
+verifyAppStoreReadiness();
 
 const packDir = parsePackPathArg();
 if (packDir) {

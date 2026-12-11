@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Reproducible App Store Connect / TestFlight archive & IPA export script for Talus iOS.
+# Requires macOS with Xcode 26.5+ / 27.2+, XcodeGen, and DEVELOPMENT_TEAM set in the environment.
+# Zero signing identities, team IDs, or API keys are stored in the repository.
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+IOS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+usage() {
+  cat <<'EOF'
+Usage: DEVELOPMENT_TEAM=<APPLE_TEAM_ID> ./scripts/archive-testflight.sh [options]
+
+Options:
+  --upload       Export and upload directly to App Store Connect / TestFlight
+  --dry-run      Validate prerequisites and print planned commands without archiving
+  -h, --help     Show this help text
+
+Environment variables:
+  DEVELOPMENT_TEAM          Required Apple Developer 10-character Team ID (never committed)
+  MARKETING_VERSION         Optional version override (default: 0.1.0 from project.yml)
+  CURRENT_PROJECT_VERSION   Optional build number override (default: 1 from project.yml)
+  TALUS_IOS_MAPLIBRE        Link MapLibre Native PMTiles XCFramework (default: 1)
+  OUTPUT_DIR                Archive/IPA output folder (default: $HOME/.cache/talus-ios-release)
+  ASC_KEY_PATH              Optional App Store Connect .p8 key path for headless signing/upload
+  ASC_KEY_ID                Optional App Store Connect Key ID (used with ASC_KEY_PATH)
+  ASC_ISSUER_ID             Optional App Store Connect Issuer ID (used with ASC_KEY_PATH)
+EOF
+}
+
+UPLOAD_MODE=0
+DRY_RUN=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --upload)
+      UPLOAD_MODE=1
+      shift
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+TEAM_ID="${DEVELOPMENT_TEAM:-}"
+if [[ -z "${TEAM_ID}" ]]; then
+  echo "ERROR: DEVELOPMENT_TEAM must be set to your 10-character Apple Developer Team ID." >&2
+  exit 1
+fi
+if [[ ! "${TEAM_ID}" =~ ^[A-Z0-9]{10}$ ]]; then
+  echo "ERROR: DEVELOPMENT_TEAM must match ^[A-Z0-9]{10}$." >&2
+  exit 1
+fi
+
+CACHE_BASE="${XDG_CACHE_HOME:-$HOME/.cache}/talus-ios-archive"
+export TMPDIR="${CACHE_BASE}/tmp"
+OUT_ROOT="${OUTPUT_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/talus-ios-release}"
+ARCHIVE_PATH="${OUT_ROOT}/TalusIOS.xcarchive"
+EXPORT_DIR="${OUT_ROOT}/export"
+EXPORT_PLIST="${OUT_ROOT}/ExportOptions.plist"
+DERIVED_DATA="${CACHE_BASE}/DerivedData"
+
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+  echo "Dry-run validated:"
+  echo "  IOS_DIR=${IOS_DIR}"
+  echo "  ARCHIVE_PATH=${ARCHIVE_PATH}"
+  echo "  EXPORT_DIR=${EXPORT_DIR}"
+  echo "  DESTINATION=$([[ "${UPLOAD_MODE}" -eq 1 ]] && echo upload || echo export)"
+  echo "  TALUS_IOS_MAPLIBRE=${TALUS_IOS_MAPLIBRE:-1}"
+  exit 0
+fi
+
+for tool in xcodebuild xcodegen plutil; do
+  if ! command -v "${tool}" >/dev/null 2>&1; then
+    echo "ERROR: Required macOS tool '${tool}' is not installed." >&2
+    exit 1
+  fi
+done
+
+mkdir -p "${TMPDIR}" "${OUT_ROOT}" "${EXPORT_DIR}" "${DERIVED_DATA}"
+rm -rf "${ARCHIVE_PATH}" "${EXPORT_DIR:?}/"*
+
+DEST_MODE="export"
+if [[ "${UPLOAD_MODE}" -eq 1 ]]; then
+  DEST_MODE="upload"
+fi
+
+sed \
+  -e "s/__DEVELOPMENT_TEAM__/${TEAM_ID}/g" \
+  -e "s/<string>export<\/string>/<string>${DEST_MODE}<\/string>/g" \
+  "${IOS_DIR}/ExportOptions.plist.example" > "${EXPORT_PLIST}"
+plutil -lint "${EXPORT_PLIST}" >/dev/null
+
+AUTH_ARGS=(-allowProvisioningUpdates)
+if [[ -n "${ASC_KEY_PATH:-}" || -n "${ASC_KEY_ID:-}" || -n "${ASC_ISSUER_ID:-}" ]]; then
+  if [[ -z "${ASC_KEY_PATH:-}" || -z "${ASC_KEY_ID:-}" || -z "${ASC_ISSUER_ID:-}" ]]; then
+    echo "ERROR: ASC_KEY_PATH, ASC_KEY_ID, and ASC_ISSUER_ID must all be provided together." >&2
+    exit 1
+  fi
+  if [[ ! -f "${ASC_KEY_PATH}" ]]; then
+    echo "ERROR: ASC_KEY_PATH does not point to an existing .p8 file." >&2
+    exit 1
+  fi
+  AUTH_ARGS+=(
+    -authenticationKeyPath "${ASC_KEY_PATH}"
+    -authenticationKeyID "${ASC_KEY_ID}"
+    -authenticationKeyIssuerID "${ASC_ISSUER_ID}"
+  )
+fi
+
+VERSION_ARGS=()
+if [[ -n "${MARKETING_VERSION:-}" ]]; then
+  VERSION_ARGS+=("MARKETING_VERSION=${MARKETING_VERSION}")
+fi
+if [[ -n "${CURRENT_PROJECT_VERSION:-}" ]]; then
+  VERSION_ARGS+=("CURRENT_PROJECT_VERSION=${CURRENT_PROJECT_VERSION}")
+fi
+
+cd "${IOS_DIR}"
+export TALUS_IOS_MAPLIBRE="${TALUS_IOS_MAPLIBRE:-1}"
+
+echo "==> Generating TalusIOS.xcodeproj via XcodeGen (TALUS_IOS_MAPLIBRE=${TALUS_IOS_MAPLIBRE})..."
+xcodegen generate
+
+echo "==> Archiving TalusIOS for generic/platform=iOS..."
+nice -n 10 xcodebuild archive \
+  -project TalusIOS.xcodeproj \
+  -scheme TalusIOS \
+  -configuration Release \
+  -destination "generic/platform=iOS" \
+  -archivePath "${ARCHIVE_PATH}" \
+  -derivedDataPath "${DERIVED_DATA}" \
+  -jobs 3 \
+  DEVELOPMENT_TEAM="${TEAM_ID}" \
+  CODE_SIGN_STYLE=Automatic \
+  "${VERSION_ARGS[@]}" \
+  "${AUTH_ARGS[@]}"
+
+echo "==> Exporting App Store Connect / TestFlight payload (${DEST_MODE})..."
+nice -n 10 xcodebuild -exportArchive \
+  -archivePath "${ARCHIVE_PATH}" \
+  -exportOptionsPlist "${EXPORT_PLIST}" \
+  -exportPath "${EXPORT_DIR}" \
+  "${AUTH_ARGS[@]}"
+
+echo "==> Done. Archive: ${ARCHIVE_PATH}"
+if [[ "${UPLOAD_MODE}" -eq 0 ]]; then
+  echo "==> Exported IPA directory: ${EXPORT_DIR}"
+fi
