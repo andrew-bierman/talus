@@ -1,11 +1,11 @@
-# Regional and statewide overlanding dataset preparation
+# Global, regional and statewide overlanding dataset preparation
 
-[`scripts/prepare-region.sh`](../scripts/prepare-region.sh) replaces single-town hardcoded scripts with a parameterized multi-region and statewide builder across the Western US. Given a built-in preset or custom WGS84 bounding box, it:
+[`scripts/prepare-region.sh`](../scripts/prepare-region.sh) replaces single-town hardcoded scripts with a parameterized global, regional, and statewide builder across all four hemispheres (`-180 <= west < east <= 180`, `-85 <= south < north <= 85`). Given one of the 7 built-in presets or any custom WGS84 bounding box (also triggerable live from the web UI via `POST /api/operator/regions/acquire` for boxes up to `6° × 6°`), it:
 
-1. Extracts a **Protomaps OpenStreetMap vector basemap** (`basemap.pmtiles`, `z0–z14` MVT).
-2. Acquires intersecting **BLM Surface Management Agency (SMA)** public-land ownership and **USFS Motor Vehicle Use Map (MVUM)** motorized route designations, normalizes state and federal agency codes (including Utah SITLA `ST -> STATE`), clips statewide dissolved National SMA MultiPolygons to the target corridor, and compiles vector `.pmtiles` via Tippecanoe (`blm.pmtiles`, `mvum.pmtiles`).
-3. Mosaics intersecting `1° × 1°` **USGS 3DEP Float32 DEM** tiles into multidirectional shaded relief (`hillshade.pmtiles`), `20 m` (`~65 ft`) vector topographic contours with `100 m` index lines (`contours.pmtiles`), and optional **USGS National Map orthoimagery** (`aerial.pmtiles`, `z9–z13` JPEG).
-4. Extracts named **OpenStreetMap POIs** (towns, trailheads, campgrounds, arches, passes, peaks, viewpoints, fuel, water) into a portable **SQLite FTS5 + R-Tree trip pack** (`trip-pack/{manifest.json,map.pmtiles,search.sqlite}`), optionally crops a padded Osmium routing extract (`--with-routing-pbf`), and publishes a verified Talus `library/` and versioned `collection.json`.
+1. Extracts a **Protomaps OpenStreetMap vector basemap** (`basemap.pmtiles`, `z0–z14` MVT) anywhere on Earth.
+2. When the bounding box intersects US coverage (CONUS, Alaska, Hawaii, Puerto Rico/USVI) and `--no-us-overlays` is not set, acquires intersecting **BLM Surface Management Agency (SMA)** public-land ownership and **USFS Motor Vehicle Use Map (MVUM)** motorized route designations, normalizes state and federal agency codes (including Utah SITLA `ST -> STATE`), clips statewide dissolved National SMA MultiPolygons to the target corridor, and compiles vector `.pmtiles` via Tippecanoe (`blm.pmtiles`, `mvum.pmtiles`). Outside the US, Stage 2 and Stage 3 US federal layers are skipped cleanly with clear progress logs.
+3. For US regions, mosaics intersecting `1° × 1°` **USGS 3DEP Float32 DEM** tiles into multidirectional shaded relief (`hillshade.pmtiles`), `20 m` (`~65 ft`) vector topographic contours with `100 m` index lines (`contours.pmtiles`), and optional **USGS National Map orthoimagery** (`aerial.pmtiles`, `z9–z13` JPEG).
+4. Extracts named **OpenStreetMap POIs** (towns, trailheads, campgrounds, arches, passes, peaks, viewpoints, fuel, water) anywhere worldwide into a portable **SQLite FTS5 + R-Tree trip pack** (`trip-pack/{manifest.json,map.pmtiles,search.sqlite}`), optionally crops a padded Osmium routing extract (`--with-routing-pbf`), and publishes a verified Talus `library/` and versioned `collection.json`.
 
 Offline MapLibre symbol text labels (`Noto Sans Regular` and `Noto Sans Medium` SDF `.pbf` stacks across `0-255`, `256-511`, and `8192-8447`) are generated deterministically during `bun run assets` (`291,154 B` / `284.3 KiB` total across both weights) and embedded directly into the `talus` binary under `ui/vendor/glyphs/`.
 
@@ -35,13 +35,18 @@ bash scripts/prepare-region.sh \
   --skip-aerial \
   --out .local-tmp/pilot/leadville-wide
 
-# Custom arbitrary bounding box (west,south,east,north in WGS84):
+# Custom arbitrary bounding box anywhere on Earth (west,south,east,north in WGS84):
 bash scripts/prepare-region.sh \
   --region custom \
-  --bbox -108.50,38.40,-108.10,38.70 \
-  --title "Uncompahgre Plateau, CO" \
-  --skip-aerial \
-  --out .local-tmp/pilot/uncompahgre
+  --id chamonix-mont-blanc \
+  --bbox 6.70,45.80,7.05,46.05 \
+  --title "Chamonix-Mont-Blanc, FR" \
+  --out .local-tmp/pilot/chamonix
+
+# Built-in non-US Southern/Eastern Hemisphere preset (auto-skips US federal stages):
+bash scripts/prepare-region.sh \
+  --region queenstown-southern-alps-nz \
+  --out .local-tmp/pilot/queenstown-nz
 
 # Offline CLI, bounds, no-clobber, peak-scratch, and packaging self-test:
 bash scripts/prepare-region.sh --self-test
@@ -65,6 +70,8 @@ bash scripts/prepare-region.sh --self-test
 | `moab-se-utah` | `-109.95,38.30,-109.15,38.90` | Moab, Canyonlands White Rim, Shafer Trail, Arches, Fins & Things, La Sal Mountains |
 | `colorado-statewide` | `-109.06,36.99,-102.04,41.00` | Full state of Colorado (`~269,837 km²`) |
 | `utah-statewide` | `-114.05,36.99,-109.04,42.00` | Full state of Utah (`~219,887 km²`) |
+| `olympic-peninsula-wa` | `-124.30,47.60,-123.30,48.20` | Olympic National Park, Hoh Rainforest, Olympic NF, Sol Duc, Obstruction Point |
+| `queenstown-southern-alps-nz` | `168.35,-45.25,169.10,-44.80` | Queenstown, Wanaka, Remarkables, Skippers Canyon, Macetown 4WD Track, Wakatipu Basin |
 
 ### Measured three-region comparison (Colorado & Utah proof runs)
 
