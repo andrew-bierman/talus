@@ -131,24 +131,28 @@ type CollectionInspection struct {
 }
 
 type JobRecord struct {
-	ID               string   `json:"id"`
-	Kind             string   `json:"kind,omitempty"`
-	Action           string   `json:"action"`
-	RegionID         string   `json:"regionId,omitempty"`
-	Target           string   `json:"target"`
-	Trigger          string   `json:"trigger"`
-	Status           string   `json:"status"`
-	Stage            string   `json:"stage"`
-	Progress         int      `json:"progress"`
-	Cancelable       bool     `json:"cancelable"`
-	StartedAt        string   `json:"startedAt"`
-	FinishedAt       string   `json:"finishedAt,omitempty"`
-	DurationMs       int64    `json:"durationMs"`
-	BytesProcessed   int64    `json:"bytesProcessed,omitempty"`
-	Detail           string   `json:"detail,omitempty"`
-	Error            string   `json:"error,omitempty"`
-	ImportedArchives []string `json:"importedArchives,omitempty"`
-	PackID           string   `json:"packId,omitempty"`
+	ID               string      `json:"id"`
+	Kind             string      `json:"kind,omitempty"`
+	Action           string      `json:"action"`
+	RegionID         string      `json:"regionId,omitempty"`
+	Title            string      `json:"title,omitempty"`
+	BBox             *[4]float64 `json:"bbox,omitempty"`
+	Custom           bool        `json:"custom,omitempty"`
+	SkipAerial       bool        `json:"skipAerial,omitempty"`
+	Target           string      `json:"target"`
+	Trigger          string      `json:"trigger"`
+	Status           string      `json:"status"`
+	Stage            string      `json:"stage"`
+	Progress         int         `json:"progress"`
+	Cancelable       bool        `json:"cancelable"`
+	StartedAt        string      `json:"startedAt"`
+	FinishedAt       string      `json:"finishedAt,omitempty"`
+	DurationMs       int64       `json:"durationMs"`
+	BytesProcessed   int64       `json:"bytesProcessed,omitempty"`
+	Detail           string      `json:"detail,omitempty"`
+	Error            string      `json:"error,omitempty"`
+	ImportedArchives []string    `json:"importedArchives,omitempty"`
+	PackID           string      `json:"packId,omitempty"`
 }
 
 func collectionKey(id, version string) string {

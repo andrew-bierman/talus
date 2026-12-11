@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -20,6 +21,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 	"golang.org/x/sys/unix"
@@ -32,24 +35,36 @@ const (
 	maxJobLogBytes         = 256 << 10
 	maxReturnedLogLines    = 400
 	logTruncatedMarker     = "[talus] Log output capped at 256 KiB."
+	maxCustomRegionSpanDeg = 6.0
+	minCustomRegionSpanDeg = 0.001
+	maxCustomTitleRunes    = 120
 )
 
 var (
-	jobIDPattern         = regexp.MustCompile(`^job-[0-9TZ.:-]+-[0-9a-f]{8}$`)
-	stageBannerPattern   = regexp.MustCompile(`^==>\s*\[([^\]]+)\]\s*(.*)$`)
-	progressKVPattern    = regexp.MustCompile(`(?:^|\s)PROGRESS=([0-9]{1,3})(?:\s|$)`)
-	stageKVPattern       = regexp.MustCompile(`^STAGE=(.+)$`)
-	errJobAlreadyDone    = errors.New("job is already in a terminal state")
-	errJobStillRunning   = errors.New("job is still running; cancel it before retrying")
-	errNotAcquireJob     = errors.New("only regional acquisition jobs can be retried")
-	curatedRegionIDAllow = map[string]bool{
-		"leadville-central-rockies": true,
-		"san-juans-alpine-loop":     true,
-		"moab-se-utah":              true,
-		"colorado-statewide":        true,
-		"utah-statewide":            true,
+	jobIDPattern            = regexp.MustCompile(`^job-[0-9TZ.:-]+-[0-9a-f]{8}$`)
+	customRegionSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	stageBannerPattern      = regexp.MustCompile(`^==>\s*\[([^\]]+)\]\s*(.*)$`)
+	progressKVPattern       = regexp.MustCompile(`(?:^|\s)PROGRESS=([0-9]{1,3})(?:\s|$)`)
+	stageKVPattern          = regexp.MustCompile(`^STAGE=(.+)$`)
+	errJobAlreadyDone       = errors.New("job is already in a terminal state")
+	errJobStillRunning      = errors.New("job is still running; cancel it before retrying")
+	errNotAcquireJob        = errors.New("only regional acquisition jobs can be retried")
+	curatedRegionIDAllow    = map[string]bool{
+		"leadville-central-rockies":   true,
+		"san-juans-alpine-loop":       true,
+		"moab-se-utah":                true,
+		"colorado-statewide":          true,
+		"utah-statewide":              true,
+		"olympic-peninsula-wa":        true,
+		"queenstown-southern-alps-nz": true,
 	}
 )
+
+type acquireJobSpec struct {
+	Region     CatalogRegion
+	IsCustom   bool
+	SkipAerial bool
+}
 
 type runningAcquireJob struct {
 	cancel    context.CancelFunc
@@ -78,10 +93,11 @@ type regionAcquirer struct {
 	stateDir      string
 	defaultScript string
 
-	mu       sync.Mutex
-	running  map[string]*runningAcquireJob
-	importMu sync.Mutex
-	wg       sync.WaitGroup
+	mu        sync.Mutex
+	running   map[string]*runningAcquireJob
+	workerSem chan struct{}
+	importMu  sync.Mutex
+	wg        sync.WaitGroup
 }
 
 func newRegionAcquirer(root, stateDir, configuredScript string) *regionAcquirer {
@@ -90,6 +106,7 @@ func newRegionAcquirer(root, stateDir, configuredScript string) *regionAcquirer 
 		stateDir:      stateDir,
 		defaultScript: strings.TrimSpace(configuredScript),
 		running:       map[string]*runningAcquireJob{},
+		workerSem:     make(chan struct{}, 1),
 	}
 }
 
@@ -105,6 +122,116 @@ func allowlistedCatalogRegion(root, id string) (CatalogRegion, bool) {
 		}
 	}
 	return CatalogRegion{}, false
+}
+
+func slugifyCustomRegionID(title string) string {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.ToLower(title) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			prevDash = false
+		} else if !prevDash && b.Len() > 0 {
+			b.WriteByte('-')
+			prevDash = true
+		}
+		if b.Len() >= 56 {
+			break
+		}
+	}
+	slug := strings.Trim(b.String(), "-._")
+	if slug == "" || slug == "custom" || slug == "default" {
+		var rnd [3]byte
+		_, _ = rand.Read(rnd[:])
+		slug = "region-" + hex.EncodeToString(rnd[:])
+	}
+	return slug
+}
+
+func validateCustomRegionRequest(rawID, rawTitle string, rawBBox []float64, skipAerial bool) (acquireJobSpec, error) {
+	title := strings.TrimSpace(rawTitle)
+	if title == "" {
+		return acquireJobSpec{}, errValidation{"region title is required"}
+	}
+	if utf8.RuneCountInString(title) > maxCustomTitleRunes {
+		return acquireJobSpec{}, errValidation{fmt.Sprintf("region title must not exceed %d characters", maxCustomTitleRunes)}
+	}
+	for _, r := range title {
+		if unicode.IsControl(r) {
+			return acquireJobSpec{}, errValidation{"region title must not contain control characters"}
+		}
+	}
+
+	slug := strings.TrimSpace(rawID)
+	if slug != "" {
+		if slug == "custom" || slug == "default" || strings.Contains(slug, "..") || !customRegionSlugPattern.MatchString(slug) {
+			return acquireJobSpec{}, errValidation{"id must match ^[a-z0-9][a-z0-9._-]{0,63}$ and cannot be 'custom' or 'default'"}
+		}
+	} else {
+		slug = slugifyCustomRegionID(title)
+	}
+
+	if len(rawBBox) != 4 {
+		return acquireJobSpec{}, errValidation{"bbox must be [west, south, east, north] in WGS84 degrees"}
+	}
+	w, s, e, n := rawBBox[0], rawBBox[1], rawBBox[2], rawBBox[3]
+	if math.IsNaN(w) || math.IsNaN(s) || math.IsNaN(e) || math.IsNaN(n) ||
+		math.IsInf(w, 0) || math.IsInf(s, 0) || math.IsInf(e, 0) || math.IsInf(n, 0) {
+		return acquireJobSpec{}, errValidation{"bbox coordinates must be finite numbers"}
+	}
+	if w < -180.0 || e > 180.0 || w >= e {
+		return acquireJobSpec{}, errValidation{"bbox longitude must satisfy -180 <= west < east <= 180"}
+	}
+	if s < -85.0 || n > 85.0 || s >= n {
+		return acquireJobSpec{}, errValidation{"bbox latitude must satisfy -85 <= south < north <= 85"}
+	}
+	lonSpan := e - w
+	latSpan := n - s
+	if lonSpan < minCustomRegionSpanDeg || latSpan < minCustomRegionSpanDeg {
+		return acquireJobSpec{}, errValidation{"bbox width and height must each be at least 0.001 degrees"}
+	}
+	if lonSpan > maxCustomRegionSpanDeg+1e-9 || latSpan > maxCustomRegionSpanDeg+1e-9 {
+		return acquireJobSpec{}, errValidation{fmt.Sprintf("custom region bbox span (%.2f° × %.2f°) exceeds the 6° × 6° limit", lonSpan, latSpan)}
+	}
+
+	bounds := [4]float64{w, s, e, n}
+	bboxArg := formatCustomBBoxArg(bounds)
+	areaDeg2 := lonSpan * latSpan
+	estMB := max(int64(8), int64(math.Round(areaDeg2*28.0)))
+	estBytes := estMB * 1024 * 1024
+
+	recipe := fmt.Sprintf("scripts/prepare-region.sh --region custom --id %s --bbox %s --title %q --out reference-data/%s", slug, bboxArg, title, slug)
+	if skipAerial {
+		recipe += " --skip-aerial"
+	}
+
+	region := CatalogRegion{
+		ID:              slug,
+		Name:            title,
+		Subtitle:        fmt.Sprintf("Custom WGS84 corridor (%s)", bboxArg),
+		Bounds:          bounds,
+		EstimatedBytes:  estBytes,
+		InstalledLayers: []string{},
+		Datasets: []CatalogDataset{
+			{
+				Role:           "basemap",
+				Title:          "Protomaps OpenStreetMap Vector Basemap (z0–z14)",
+				EstimatedBytes: estBytes,
+				Source:         "https://docs.protomaps.com/basemaps/downloads",
+				License:        "ODbL-1.0",
+			},
+		},
+		RecipeCommand: recipe,
+	}
+	return acquireJobSpec{
+		Region:     region,
+		IsCustom:   true,
+		SkipAerial: skipAerial,
+	}, nil
+}
+
+func formatCustomBBoxArg(b [4]float64) string {
+	return fmt.Sprintf("%.6f,%.6f,%.6f,%.6f", b[0], b[1], b[2], b[3])
 }
 
 func (a *regionAcquirer) enrichJobList(jobs []JobRecord) {
@@ -148,20 +275,35 @@ func (a *regionAcquirer) resolveScriptPath() string {
 }
 
 func (a *regionAcquirer) startAcquire(region CatalogRegion, trigger string) (JobRecord, error) {
-	if strings.TrimSpace(a.stateDir) == "" {
-		return JobRecord{}, errors.New("operator state directory is not configured")
-	}
 	if !curatedRegionIDAllow[region.ID] {
 		return JobRecord{}, fmt.Errorf("region %q is not allowlisted", region.ID)
 	}
+	return a.startAcquireSpec(acquireJobSpec{Region: region, IsCustom: false}, trigger)
+}
+
+func (a *regionAcquirer) startAcquireSpec(spec acquireJobSpec, trigger string) (JobRecord, error) {
+	if strings.TrimSpace(a.stateDir) == "" {
+		return JobRecord{}, errors.New("operator state directory is not configured")
+	}
+	if !spec.IsCustom && !curatedRegionIDAllow[spec.Region.ID] {
+		return JobRecord{}, fmt.Errorf("region %q is not allowlisted", spec.Region.ID)
+	}
+	if !packIDSlugPattern.MatchString(spec.Region.ID) || strings.Contains(spec.Region.ID, "..") {
+		return JobRecord{}, fmt.Errorf("invalid region ID %q", spec.Region.ID)
+	}
 
 	now := time.Now().UTC()
+	boundsCopy := spec.Region.Bounds
 	job := JobRecord{
 		ID:             newJobID(now),
 		Kind:           "acquire",
 		Action:         "acquire",
-		RegionID:       region.ID,
-		Target:         region.ID,
+		RegionID:       spec.Region.ID,
+		Title:          spec.Region.Name,
+		BBox:           &boundsCopy,
+		Custom:         spec.IsCustom,
+		SkipAerial:     spec.SkipAerial,
+		Target:         spec.Region.ID,
 		Trigger:        trigger,
 		Status:         "queued",
 		Stage:          "queued",
@@ -169,8 +311,8 @@ func (a *regionAcquirer) startAcquire(region CatalogRegion, trigger string) (Job
 		Cancelable:     true,
 		StartedAt:      now.Format(time.RFC3339Nano),
 		DurationMs:     0,
-		BytesProcessed: region.EstimatedBytes,
-		Detail:         fmt.Sprintf("queued regional acquisition for %s", region.Name),
+		BytesProcessed: spec.Region.EstimatedBytes,
+		Detail:         fmt.Sprintf("queued regional acquisition for %s", spec.Region.Name),
 	}
 
 	jobCtx, cancel := context.WithCancel(context.Background())
@@ -200,7 +342,7 @@ func (a *regionAcquirer) startAcquire(region CatalogRegion, trigger string) (Job
 			delete(a.running, job.ID)
 			a.mu.Unlock()
 		}()
-		a.runAcquireWorker(jobCtx, handle, job.ID, now, region)
+		a.runAcquireWorker(jobCtx, handle, job.ID, now, spec)
 	}()
 
 	return job, nil
@@ -277,6 +419,23 @@ func (a *regionAcquirer) retryJob(jobID string) (JobRecord, CatalogRegion, error
 	if regionID == "" {
 		regionID = strings.TrimSpace(found.Target)
 	}
+
+	if found.Custom {
+		if found.BBox == nil {
+			return JobRecord{}, CatalogRegion{}, errValidation{"custom acquisition job is missing stored bbox"}
+		}
+		b := *found.BBox
+		spec, vErr := validateCustomRegionRequest(regionID, found.Title, []float64{b[0], b[1], b[2], b[3]}, found.SkipAerial)
+		if vErr != nil {
+			return JobRecord{}, CatalogRegion{}, vErr
+		}
+		newJob, startErr := a.startAcquireSpec(spec, "operator-retry")
+		if startErr != nil {
+			return JobRecord{}, CatalogRegion{}, startErr
+		}
+		return newJob, spec.Region, nil
+	}
+
 	region, ok := allowlistedCatalogRegion(a.root, regionID)
 	if !ok {
 		return JobRecord{}, CatalogRegion{}, os.ErrNotExist
@@ -288,7 +447,34 @@ func (a *regionAcquirer) retryJob(jobID string) (JobRecord, CatalogRegion, error
 	return newJob, region, nil
 }
 
-func (a *regionAcquirer) runAcquireWorker(ctx context.Context, handle *runningAcquireJob, jobID string, startedAt time.Time, region CatalogRegion) {
+func buildAcquireScriptArgs(spec acquireJobSpec, outDir string) []string {
+	if !spec.IsCustom {
+		return []string{"--region", spec.Region.ID, "--out", outDir}
+	}
+	args := []string{
+		"--region", "custom",
+		"--id", spec.Region.ID,
+		"--bbox", formatCustomBBoxArg(spec.Region.Bounds),
+		"--title", spec.Region.Name,
+		"--out", outDir,
+	}
+	if spec.SkipAerial {
+		args = append(args, "--skip-aerial")
+	}
+	return args
+}
+
+func (a *regionAcquirer) runAcquireWorker(ctx context.Context, handle *runningAcquireJob, jobID string, startedAt time.Time, spec acquireJobSpec) {
+	// Single-active-job execution semaphore: at most one prepare-region.sh subprocess runs at a time,
+	// while queued jobs can still be canceled instantaneously via ctx.Done().
+	select {
+	case a.workerSem <- struct{}{}:
+		defer func() { <-a.workerSem }()
+	case <-ctx.Done():
+		return
+	}
+
+	region := spec.Region
 	logWriter, err := openCappedJobLog(a.stateDir, jobID)
 	if err != nil {
 		a.failJob(jobID, startedAt, fmt.Sprintf("open job log: %v", err))
@@ -296,7 +482,7 @@ func (a *regionAcquirer) runAcquireWorker(ctx context.Context, handle *runningAc
 	}
 	defer logWriter.Close()
 
-	_ = logWriter.WriteLine(fmt.Sprintf("[talus] Starting regional acquisition for %s (%s)", region.ID, region.Name))
+	_ = logWriter.WriteLine(fmt.Sprintf("[talus] Starting regional acquisition for %s (%s) [%s]", region.ID, region.Name, formatCustomBBoxArg(region.Bounds)))
 
 	if handle.isCanceled() || ctx.Err() != nil {
 		return
@@ -345,11 +531,13 @@ func (a *regionAcquirer) runAcquireWorker(ctx context.Context, handle *runningAc
 		return nil
 	})
 
+	scriptArgs := buildAcquireScriptArgs(spec, outDir)
 	var cmd *exec.Cmd
 	if scriptInfo.Mode()&0111 != 0 {
-		cmd = exec.CommandContext(ctx, absScript, "--region", region.ID, "--out", outDir)
+		cmd = exec.CommandContext(ctx, absScript, scriptArgs...)
 	} else {
-		cmd = exec.CommandContext(ctx, "bash", absScript, "--region", region.ID, "--out", outDir)
+		bashArgs := append([]string{absScript}, scriptArgs...)
+		cmd = exec.CommandContext(ctx, "bash", bashArgs...)
 	}
 	cmd.Env = buildAcquireCommandEnv(a.stateDir)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -548,13 +736,21 @@ func parseAcquireProgressLine(line, curStage string, curProgress int) (string, i
 		nextStage = "Stage 1/4: Extracting Protomaps basemap"
 		nextProg = max(nextProg, 15)
 	case strings.HasPrefix(trimmed, "==> [Stage 2]"):
-		nextStage = "Stage 2/4: Acquiring BLM & USFS MVUM overlays"
+		if strings.Contains(trimmed, "Skipping") {
+			nextStage = "Stage 2/4: Skipping US-only land overlays"
+		} else {
+			nextStage = "Stage 2/4: Acquiring BLM & USFS MVUM overlays"
+		}
 		nextProg = max(nextProg, 35)
 	case strings.HasPrefix(trimmed, "==> [Stage 3b]"):
 		nextStage = "Stage 3b/4: Acquiring USGS aerial imagery"
 		nextProg = max(nextProg, 70)
 	case strings.HasPrefix(trimmed, "==> [Stage 3]"):
-		nextStage = "Stage 3/4: Building 3DEP hillshade & contours"
+		if strings.Contains(trimmed, "Skipping") {
+			nextStage = "Stage 3/4: Skipping US-only 3DEP terrain"
+		} else {
+			nextStage = "Stage 3/4: Building 3DEP hillshade & contours"
+		}
 		nextProg = max(nextProg, 55)
 	case strings.HasPrefix(trimmed, "==> [Stage 4b]"):
 		nextStage = "Stage 4b/4: Building trip pack & collection"
@@ -895,6 +1091,17 @@ type acquireCatalogRegionInput struct {
 	ID            string `path:"id" doc:"Allowlisted catalog region ID"`
 }
 
+type acquireCustomRegionInput struct {
+	Authorization string `header:"Authorization" doc:"Bearer token matching TALUS_OPERATOR_TOKEN"`
+	OperatorToken string `header:"X-Talus-Operator-Token" doc:"Optional fallback header matching TALUS_OPERATOR_TOKEN"`
+	Body          struct {
+		ID         string    `json:"id,omitempty" doc:"Optional region/pack slug (a-z0-9._-); derived from title when omitted"`
+		Title      string    `json:"title" doc:"Human-readable display title for the custom region"`
+		BBox       []float64 `json:"bbox" doc:"Target [west, south, east, north] bounds in WGS84 (-180..180, -85..85, <= 6x6 deg)"`
+		SkipAerial bool      `json:"skipAerial,omitempty" doc:"Skip USGS aerial orthoimagery when acquiring a US region"`
+	}
+}
+
 type operatorJobIDInput struct {
 	Authorization string `header:"Authorization" doc:"Bearer token matching TALUS_OPERATOR_TOKEN"`
 	OperatorToken string `header:"X-Talus-Operator-Token" doc:"Optional fallback header matching TALUS_OPERATOR_TOKEN"`
@@ -962,6 +1169,42 @@ func registerAcquireRoutes(api huma.API, opts serveOptions, acquirer *regionAcqu
 			return nil, huma.Error503ServiceUnavailable("Unable to start regional acquisition job")
 		}
 		regionCopy := region
+		return &acquireJobResponse{
+			CacheControl: "no-store",
+			Body:         makeAcquireJobEnvelope(job, &regionCopy),
+		}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "acquireCustomRegion",
+		Method:        http.MethodPost,
+		Path:          "/api/operator/regions/acquire",
+		Summary:       "Launch a live background regional acquisition job for any valid WGS84 bounding box (<= 6x6 degrees)",
+		DefaultStatus: http.StatusAccepted,
+		Security:      operatorSecurity,
+		Errors: []int{
+			http.StatusUnauthorized,
+			http.StatusForbidden,
+			http.StatusUnprocessableEntity,
+			http.StatusServiceUnavailable,
+		},
+	}, func(_ context.Context, in *acquireCustomRegionInput) (*acquireJobResponse, error) {
+		if err := authorizeOperator(opts.OperatorToken, in.Authorization, in.OperatorToken); err != nil {
+			return nil, err
+		}
+		spec, err := validateCustomRegionRequest(in.Body.ID, in.Body.Title, in.Body.BBox, in.Body.SkipAerial)
+		if err != nil {
+			var vErr errValidation
+			if errors.As(err, &vErr) {
+				return nil, huma.Error422UnprocessableEntity(vErr.msg)
+			}
+			return nil, huma.Error422UnprocessableEntity(err.Error())
+		}
+		job, err := acquirer.startAcquireSpec(spec, "operator-api")
+		if err != nil {
+			return nil, huma.Error503ServiceUnavailable("Unable to start custom regional acquisition job")
+		}
+		regionCopy := spec.Region
 		return &acquireJobResponse{
 			CacheControl: "no-store",
 			Body:         makeAcquireJobEnvelope(job, &regionCopy),
@@ -1070,6 +1313,7 @@ func registerAcquireRoutes(api huma.API, opts serveOptions, acquirer *regionAcqu
 		}
 		newJob, region, err := acquirer.retryJob(in.ID)
 		if err != nil {
+			var vErr errValidation
 			switch {
 			case errors.Is(err, os.ErrNotExist):
 				return nil, huma.Error404NotFound(fmt.Sprintf("job or allowlisted region for %q not found", strings.TrimSpace(in.ID)))
@@ -1077,6 +1321,8 @@ func registerAcquireRoutes(api huma.API, opts serveOptions, acquirer *regionAcqu
 				return nil, huma.Error409Conflict(err.Error())
 			case errors.Is(err, errNotAcquireJob):
 				return nil, huma.Error422UnprocessableEntity(err.Error())
+			case errors.As(err, &vErr):
+				return nil, huma.Error422UnprocessableEntity(vErr.msg)
 			default:
 				return nil, huma.Error503ServiceUnavailable("Unable to retry acquisition job")
 			}

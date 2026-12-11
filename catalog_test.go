@@ -26,8 +26,8 @@ func TestCatalogRegionsLiveIntersectionAndOperatorAcquire(t *testing.T) {
 	if err := json.Unmarshal(emptyRec.Body.Bytes(), &emptyPayload); err != nil {
 		t.Fatal(err)
 	}
-	if len(emptyPayload.Regions) != 5 {
-		t.Fatalf("expected 5 Western US regions, got %d", len(emptyPayload.Regions))
+	if len(emptyPayload.Regions) != 7 {
+		t.Fatalf("expected 7 catalog regions, got %d", len(emptyPayload.Regions))
 	}
 	wantIDs := []string{
 		"leadville-central-rockies",
@@ -35,6 +35,8 @@ func TestCatalogRegionsLiveIntersectionAndOperatorAcquire(t *testing.T) {
 		"moab-se-utah",
 		"colorado-statewide",
 		"utah-statewide",
+		"olympic-peninsula-wa",
+		"queenstown-southern-alps-nz",
 	}
 	for i, want := range wantIDs {
 		if emptyPayload.Regions[i].ID != want || emptyPayload.Regions[i].Installed {
@@ -80,7 +82,13 @@ func TestCatalogRegionsLiveIntersectionAndOperatorAcquire(t *testing.T) {
 	if statewide := byID["colorado-statewide"]; statewide.Installed || !slices.Contains(statewide.InstalledLayers, "basemap") {
 		t.Fatalf("expected colorado-statewide partial coverage: %+v", byID["colorado-statewide"])
 	}
-	for _, uninstalledID := range []string{"san-juans-alpine-loop", "moab-se-utah", "utah-statewide"} {
+	for _, uninstalledID := range []string{
+		"san-juans-alpine-loop",
+		"moab-se-utah",
+		"utah-statewide",
+		"olympic-peninsula-wa",
+		"queenstown-southern-alps-nz",
+	} {
 		if byID[uninstalledID].Installed || len(byID[uninstalledID].InstalledLayers) != 0 {
 			t.Fatalf("expected %s to remain uninstalled, got %+v", uninstalledID, byID[uninstalledID])
 		}
@@ -156,5 +164,43 @@ func TestCatalogGeoJSONDoesNotSupplyBasemapCoverage(t *testing.T) {
 	region := regions[0]
 	if region.Installed || slices.Contains(region.InstalledLayers, "basemap") {
 		t.Fatalf("expected GeoJSON to contribute overlay coverage only, got %+v", region)
+	}
+}
+
+func TestCatalogGlobalPresetsSouthernEasternAndPacificNorthwest(t *testing.T) {
+	regions := curatedWesternUSCatalog()
+	var olympic, queenstown *CatalogRegion
+	for i := range regions {
+		switch regions[i].ID {
+		case "olympic-peninsula-wa":
+			olympic = &regions[i]
+		case "queenstown-southern-alps-nz":
+			queenstown = &regions[i]
+		}
+	}
+	if olympic == nil || queenstown == nil {
+		t.Fatalf("missing global catalog presets: olympic=%v queenstown=%v", olympic, queenstown)
+	}
+	if olympic.Bounds != ([4]float64{-124.30, 47.60, -123.30, 48.20}) {
+		t.Fatalf("unexpected olympic bounds: %v", olympic.Bounds)
+	}
+	if queenstown.Bounds != ([4]float64{168.35, -45.25, 169.10, -44.80}) {
+		t.Fatalf("unexpected queenstown SE-hemisphere bounds: %v", queenstown.Bounds)
+	}
+	for _, ds := range queenstown.Datasets {
+		if ds.Role == "land-management" || ds.Role == "mvum" || ds.Role == "imagery" {
+			t.Fatalf("non-US preset queenstown-southern-alps-nz should not list US-only dataset %+v", ds)
+		}
+	}
+
+	// Verify SE-hemisphere (+lon, -lat) coverage activates Queenstown without false-matching Northern/Western regions.
+	applyCatalogCoverage(regions, []entry{
+		{Role: "basemap", Format: "pmtiles", Bounds: [4]float64{168.35, -45.25, 169.10, -44.80}},
+	})
+	for _, r := range regions {
+		wantInstalled := r.ID == "queenstown-southern-alps-nz"
+		if r.Installed != wantInstalled {
+			t.Fatalf("region %s installed=%v, want %v", r.ID, r.Installed, wantInstalled)
+		}
 	}
 }
