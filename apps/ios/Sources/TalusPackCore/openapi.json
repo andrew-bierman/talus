@@ -1,6 +1,16 @@
 {
     "components": {
         "schemas": {
+            "AcquireCatalogRegionBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "buildRouting": {
+                        "description": "Export routing OSM PBF and build Valhalla routing tiles into <state>/routing/ when valhalla_build_tiles is available",
+                        "type": "boolean"
+                    }
+                },
+                "type": "object"
+            },
             "AcquireCustomRegionInputBody": {
                 "additionalProperties": false,
                 "properties": {
@@ -14,6 +24,10 @@
                             "array",
                             "null"
                         ]
+                    },
+                    "buildRouting": {
+                        "description": "Export routing OSM PBF and build Valhalla routing tiles into <state>/routing/ when valhalla_build_tiles is available",
+                        "type": "boolean"
                     },
                     "id": {
                         "description": "Optional region/pack slug (a-z0-9._-); derived from title when omitted",
@@ -48,6 +62,9 @@
                         "maxItems": 4,
                         "minItems": 4,
                         "type": "array"
+                    },
+                    "buildRouting": {
+                        "type": "boolean"
                     },
                     "bytesProcessed": {
                         "format": "int64",
@@ -905,6 +922,9 @@
                         "minItems": 4,
                         "type": "array"
                     },
+                    "buildRouting": {
+                        "type": "boolean"
+                    },
                     "bytesProcessed": {
                         "format": "int64",
                         "type": "integer"
@@ -1668,6 +1688,26 @@
                 ],
                 "type": "object"
             },
+            "StorageDeleteResult": {
+                "additionalProperties": false,
+                "properties": {
+                    "deleted": {
+                        "type": "boolean"
+                    },
+                    "freedBytes": {
+                        "format": "int64",
+                        "type": "integer"
+                    },
+                    "id": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "deleted",
+                    "freedBytes"
+                ],
+                "type": "object"
+            },
             "UserAdvisory": {
                 "additionalProperties": false,
                 "properties": {
@@ -2054,8 +2094,28 @@
                             "description": "Allowlisted catalog region ID",
                             "type": "string"
                         }
+                    },
+                    {
+                        "description": "Optional query toggle to build Valhalla routing tiles",
+                        "explode": false,
+                        "in": "query",
+                        "name": "buildRouting",
+                        "schema": {
+                            "description": "Optional query toggle to build Valhalla routing tiles",
+                            "type": "boolean"
+                        }
                     }
                 ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/AcquireCatalogRegionBody",
+                                "description": "Optional JSON acquisition options"
+                            }
+                        }
+                    }
+                },
                 "responses": {
                     "202": {
                         "content": {
@@ -2851,6 +2911,276 @@
                     }
                 ],
                 "summary": "Start a new regional acquisition job for a previously failed or canceled job"
+            }
+        },
+        "/api/operator/library/{sha256}": {
+            "delete": {
+                "operationId": "deleteOperatorLibraryArchive",
+                "parameters": [
+                    {
+                        "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "Authorization",
+                        "schema": {
+                            "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "X-Talus-Operator-Token",
+                        "schema": {
+                            "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "64-character lowercase hexadecimal SHA-256 archive digest",
+                        "in": "path",
+                        "name": "sha256",
+                        "required": true,
+                        "schema": {
+                            "description": "64-character lowercase hexadecimal SHA-256 archive digest",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/StorageDeleteResult"
+                                }
+                            }
+                        },
+                        "description": "OK",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Bad Request"
+                    },
+                    "401": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Conflict"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "operatorBearer": []
+                    }
+                ],
+                "summary": "Delete a non-active content-addressed archive from the library volume"
+            }
+        },
+        "/api/operator/packs/{id}": {
+            "delete": {
+                "operationId": "deleteOperatorPack",
+                "parameters": [
+                    {
+                        "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "Authorization",
+                        "schema": {
+                            "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "X-Talus-Operator-Token",
+                        "schema": {
+                            "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Saved trip pack slug under <state>/packs/<id> (cannot be 'default')",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "description": "Saved trip pack slug under <state>/packs/<id> (cannot be 'default')",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/StorageDeleteResult"
+                                }
+                            }
+                        },
+                        "description": "OK",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Bad Request"
+                    },
+                    "401": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "operatorBearer": []
+                    }
+                ],
+                "summary": "Delete a sliced or acquired trip pack from operator state storage"
             }
         },
         "/api/operator/regions/acquire": {
