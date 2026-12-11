@@ -379,7 +379,7 @@ private final class DirectoryLock {
         }
         if flock(opened, LOCK_EX | LOCK_NB) != 0 {
             let code = errno
-            _ = close(opened)
+            _ = DarwinOrGlibcClose(opened)
             throw PackError.partialLockBusy("\(directoryURL.path) (errno \(code))")
         }
         self.fd = opened
