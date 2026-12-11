@@ -139,6 +139,7 @@ type JobRecord struct {
 	BBox             *[4]float64 `json:"bbox,omitempty"`
 	Custom           bool        `json:"custom,omitempty"`
 	SkipAerial       bool        `json:"skipAerial,omitempty"`
+	BuildRouting     bool        `json:"buildRouting,omitempty"`
 	Target           string      `json:"target"`
 	Trigger          string      `json:"trigger"`
 	Status           string      `json:"status"`

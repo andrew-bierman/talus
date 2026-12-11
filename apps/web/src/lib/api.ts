@@ -345,16 +345,20 @@ export const api = {
     const body = await request<{ jobs?: unknown[] | null }>("/api/operator/jobs", { headers: bearer(token) }, "Operator jobs unavailable.");
     return (body.jobs ?? []).map(normalizeOperatorJob);
   },
-  acquireRegion: async (regionId: string, token: string): Promise<OperatorJob> => {
+  acquireRegion: async (regionId: string, token: string, options?: { buildRouting?: boolean }): Promise<OperatorJob> => {
     const body = await request<unknown>(
       `/api/operator/catalog/${encodeURIComponent(regionId)}/acquire`,
-      { method: "POST", headers: bearer(token) },
+      {
+        method: "POST",
+        headers: bearer(token),
+        ...(options?.buildRouting ? { body: JSON.stringify({ buildRouting: true }) } : {}),
+      },
       "Region acquisition is unavailable on this rig.",
     );
     return normalizeOperatorJob(body);
   },
   acquireCustomRegion: async (
-    input: { id?: string; title: string; bbox: Bounds; skipAerial?: boolean },
+    input: { id?: string; title: string; bbox: Bounds; skipAerial?: boolean; buildRouting?: boolean },
     token: string,
   ): Promise<OperatorJob> => {
     const body = await request<unknown>(
@@ -364,6 +368,18 @@ export const api = {
     );
     return normalizeOperatorJob(body);
   },
+  deleteLibraryArchive: (sha256: string, token: string) =>
+    request<{ deleted: string | boolean; freedBytes: number }>(
+      `/api/operator/library/${encodeURIComponent(sha256)}`,
+      { method: "DELETE", headers: bearer(token) },
+      "Could not delete library archive.",
+    ),
+  deletePack: (id: string, token: string) =>
+    request<{ deleted: string | boolean; freedBytes: number }>(
+      `/api/operator/packs/${encodeURIComponent(id)}`,
+      { method: "DELETE", headers: bearer(token) },
+      "Could not delete trip pack.",
+    ),
   jobLogs: async (jobId: string, token: string): Promise<JobLogs> => {
     const body = await request<Partial<JobLogs>>(
       `/api/operator/jobs/${encodeURIComponent(jobId)}/logs`,

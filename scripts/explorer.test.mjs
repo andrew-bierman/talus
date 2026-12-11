@@ -891,6 +891,12 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise interactive BBox draw tool, cl
             jobs.set(id, next);
             return jsonRes(next, 202);
           }
+          if (path.startsWith("/api/operator/library/") && method === "DELETE") {
+            return jsonRes({ deleted: path.split("/").pop(), freedBytes: 1_250_000 }, 200);
+          }
+          if (path.startsWith("/api/operator/packs/") && method === "DELETE") {
+            return jsonRes({ deleted: decodeURIComponent(path.split("/").pop()), freedBytes: 840_000 }, 200);
+          }
         }
         return origFetch(input, init);
       };
@@ -923,6 +929,30 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise interactive BBox draw tool, cl
     await evaluate('document.querySelector(\'[data-region-id="moab-se-utah"] .job-retry-btn\').click()');
     await until('document.querySelector(\'[data-region-id="moab-se-utah"] .region-job-box\')?.dataset.jobStatus === "completed"');
     await until(`window.__catalogRefreshCount > ${refreshesBefore}`);
+
+    // Verify inline-confirmed archive delete in LibraryView + PWA manifest/sw endpoints.
+    await evaluate('document.querySelector("#archive-grid [data-delete-archive]").click()');
+    await until('Boolean(document.querySelector("#archive-grid [data-confirm-delete-archive]"))');
+    await evaluate('document.querySelector("#archive-grid [data-confirm-delete-archive]").click()');
+    await until('(document.querySelector("#storage-delete-status")?.textContent ?? "").includes("freed")');
+
+    const pwaProbe = await evaluate(`Promise.all([
+      fetch("/manifest.webmanifest").then(async r => ({ status: r.status, type: r.headers.get("content-type"), body: await r.json() })),
+      fetch("/sw.js").then(async r => ({ status: r.status, type: r.headers.get("content-type"), len: (await r.text()).length })),
+    ])`);
+    assert.equal(pwaProbe[0].status, 200);
+    assert.match(pwaProbe[0].type, /manifest\+json/);
+    assert.equal(pwaProbe[0].body.display, "standalone");
+    assert.equal(pwaProbe[1].status, 200);
+    assert.ok(pwaProbe[1].len > 200);
+
+    // Verify inline-confirmed saved pack delete on non-default pack in Trips & Packs.
+    await evaluate('document.querySelector(\'[data-view="trips"]\').click()');
+    await until('Boolean(document.querySelector("#sliced-pack-list [data-delete-pack]"))');
+    await evaluate('document.querySelector("#sliced-pack-list [data-delete-pack]").click()');
+    await until('Boolean(document.querySelector("#sliced-pack-list [data-confirm-delete-pack]"))');
+    await evaluate('document.querySelector("#sliced-pack-list [data-confirm-delete-pack]").click()');
+    await until('(document.querySelector("#pack-delete-status")?.textContent ?? "").includes("freed")');
 
     // 5. Verify Region Quick-Jump pill, In-view Layers filter, Units persistence, and Keyboard Shortcuts (/, L, D, 3, Esc).
     await evaluate('document.querySelector(\'[data-view="map"]\').click()');

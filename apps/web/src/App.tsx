@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { probeGlyphs, useApplianceData } from "./app/useApplianceData";
 import { useGeolocation } from "./app/useGeolocation";
 import { FeatureInspector } from "./components/FeatureInspector";
@@ -6,11 +6,14 @@ import { FieldHud } from "./components/FieldHud";
 import { RoutePanel, SearchOmnibox, type PickMode } from "./components/Cockpit";
 import { LayersPopover } from "./components/LayersPopover";
 import { LiquidGlassDefs } from "./components/liquid";
-import { LibraryView } from "./components/LibraryView";
 import { QrModal, type QRTarget } from "./components/QrModal";
 import { Rail, type Health, type View } from "./components/Rail";
-import { ReferenceView } from "./components/ReferenceView";
 import { TripsPanel, type SliceMode } from "./components/TripsPanel";
+
+const loadLibraryView = () => import("./components/LibraryView");
+const loadReferenceView = () => import("./components/ReferenceView");
+const LibraryView = lazy(() => loadLibraryView().then(mod => ({ default: mod.LibraryView })));
+const ReferenceView = lazy(() => loadReferenceView().then(mod => ({ default: mod.ReferenceView })));
 import { cx } from "./components/ui";
 import { api, isAdvisoryExpired, type Bounds, type Capabilities, type Costing, type LibraryEntry, type LngLat, type RouteResponse, type SearchMatch, type Track, type Waypoint } from "./lib/api";
 import type { Glyphs, Theme } from "./lib/cartography";
@@ -333,7 +336,14 @@ export function App() {
     });
     engineRef.current = engine;
     void probeGlyphs().then(setGlyphs);
-    return () => engine.destroy();
+    const warmChunks = setTimeout(() => {
+      void loadLibraryView();
+      void loadReferenceView();
+    }, 120);
+    return () => {
+      clearTimeout(warmChunks);
+      engine.destroy();
+    };
   }, []);
 
   const mountBasemap = useCallback(async (entry: LibraryEntry) => {
@@ -367,6 +377,16 @@ export function App() {
     autoMounted.current = true;
     void mountBasemap(first);
   }, [data.library, glyphs, basemaps, mountBasemap]);
+
+  // If the operator deletes the currently mounted basemap archive, fall back cleanly.
+  useEffect(() => {
+    if (!data.library || !basemapID) return;
+    if (!basemaps.some(entry => entry.id === basemapID)) {
+      const next = basemaps[0];
+      if (next) void mountBasemap(next);
+      else setBasemapID(null);
+    }
+  }, [data.library, basemapID, basemaps, mountBasemap]);
 
   useEffect(() => {
     if (!basemapID || data.packs === null || syncedBasemapPack.current === basemapID) return;
@@ -982,6 +1002,12 @@ export function App() {
                 subtitle: `Offline trip pack manifest · ${pack.placeCount} places`,
                 urls: [{ label: "Manifest", url: manifestURL }],
               }),
+              onDeletePack: async (pack, token) => {
+                const res = await api.deletePack(pack.id, token);
+                if (searchPackID === pack.id) setSearchPackID("");
+                await Promise.all([refreshPacks(), refreshLibrary()]);
+                return res;
+              },
             }}
             waypoints={{
               waypoints: data.waypoints,
@@ -1026,37 +1052,41 @@ export function App() {
         )}
 
         {view === "library" && (
-          <LibraryView
-            entries={entries}
-            unavailable={data.library?.unavailable.length ?? 0}
-            collections={data.collections?.collections ?? null}
-            activeCollection={data.collections?.active}
-            catalog={data.catalog}
-            drawnBounds={drawnBounds}
-            onStartBBoxDraw={() => {
-              selectView("map");
-              setSliceMode("bbox");
-              setPickMode("");
-              setDrawingBBox(true);
-            }}
-            onPreview={(bounds, title) => {
-              selectView("map");
-              showPreview(bounds, title, true);
-            }}
-            onAcquired={handleCatalogAcquired}
-            onClose={() => selectView("map")}
-          />
+          <Suspense fallback={<div className="absolute inset-0 z-30 bg-bg" aria-busy="true" />}>
+            <LibraryView
+              entries={entries}
+              unavailable={data.library?.unavailable.length ?? 0}
+              collections={data.collections?.collections ?? null}
+              activeCollection={data.collections?.active}
+              catalog={data.catalog}
+              drawnBounds={drawnBounds}
+              onStartBBoxDraw={() => {
+                selectView("map");
+                setSliceMode("bbox");
+                setPickMode("");
+                setDrawingBBox(true);
+              }}
+              onPreview={(bounds, title) => {
+                selectView("map");
+                showPreview(bounds, title, true);
+              }}
+              onAcquired={handleCatalogAcquired}
+              onClose={() => selectView("map")}
+            />
+          </Suspense>
         )}
 
         {view === "reference" && (
-          <ReferenceView
-            advisories={data.advisories}
-            documents={data.documents}
-            discovery={data.discovery}
-            capabilities={data.capabilities}
-            onShowQR={setQRTarget}
-            onClose={() => selectView("map")}
-          />
+          <Suspense fallback={<div className="absolute inset-0 z-30 bg-bg" aria-busy="true" />}>
+            <ReferenceView
+              advisories={data.advisories}
+              documents={data.documents}
+              discovery={data.discovery}
+              capabilities={data.capabilities}
+              onShowQR={setQRTarget}
+              onClose={() => selectView("map")}
+            />
+          </Suspense>
         )}
 
         {qrTarget && <QrModal target={qrTarget} onClose={() => setQRTarget(null)} />}

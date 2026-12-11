@@ -49,6 +49,7 @@ var (
 	digest            = regexp.MustCompile("^[0-9a-f]{64}$")
 	glyphStackPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9 ,._-]{0,127}$")
 	glyphRangePattern = regexp.MustCompile("^[0-9]+-[0-9]+\\.pbf$")
+	chunkFilePattern  = regexp.MustCompile("^[A-Za-z0-9._-]+\\.js$")
 )
 
 func main() {
@@ -462,6 +463,42 @@ func handlerWithOptions(root, web string, services map[string]string, opts serve
 			http.ServeFileFS(w, r, assets, path)
 		})
 	}
+	mux.HandleFunc("GET /manifest.webmanifest", func(w http.ResponseWriter, r *http.Request) {
+		data, err := fs.ReadFile(assets, "manifest.webmanifest")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		http.ServeContent(w, r, "manifest.webmanifest", time.Time{}, strings.NewReader(string(data)))
+	})
+	mux.HandleFunc("GET /sw.js", func(w http.ResponseWriter, r *http.Request) {
+		data, err := fs.ReadFile(assets, "sw.js")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Service-Worker-Allowed", "/")
+		http.ServeContent(w, r, "sw.js", time.Time{}, strings.NewReader(string(data)))
+	})
+	mux.HandleFunc("GET /chunks/{file}", func(w http.ResponseWriter, r *http.Request) {
+		file := r.PathValue("file")
+		if !chunkFilePattern.MatchString(file) || strings.Contains(file, "..") {
+			http.NotFound(w, r)
+			return
+		}
+		data, err := fs.ReadFile(assets, "chunks/"+file)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		http.ServeContent(w, r, file, time.Time{}, strings.NewReader(string(data)))
+	})
 	mux.HandleFunc("GET /vendor/glyphs/{fontstack}/{range}", func(w http.ResponseWriter, r *http.Request) {
 		serveVendorGlyph(w, r, assets)
 	})
@@ -480,7 +517,7 @@ func handlerWithOptions(root, web string, services map[string]string, opts serve
 	router.NotFound(mux.ServeHTTP)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
 		router.ServeHTTP(w, r)
 	})
 }
