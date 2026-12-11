@@ -40,6 +40,20 @@ cd "$REPO_ROOT/apps/android"
 nice -n 10 ./gradlew --no-daemon --max-workers=3 :app:testDebugUnitTest :app:assembleDebug
 ```
 
+## Google Play Store release bundle (`.aab`)
+
+Release builds enable R8 code shrinking, obfuscation, and resource shrinking (`app/proguard-rules.pro`) and sign with Play App Signing upload credentials (`TALUS_UPLOAD_*` environment variables or an untracked `keystore.properties` copied from [keystore.properties.example](keystore.properties.example)).
+
+```sh
+# Verify unit tests + R8-minified release App Bundle:
+bash "$REPO_ROOT/apps/android/scripts/build-aab.sh"
+
+# Require a verified upload-key signature for Play Console submission:
+bash "$REPO_ROOT/apps/android/scripts/build-aab.sh" --require-signed
+```
+
+See [STORE.md](STORE.md) for the complete Play Console Data Safety / zero-telemetry offline declaration, upload keystore generation, R8 `mapping.txt` symbolication, and release checklist.
+
 ## Reproducible headless KVM emulator offline verification
 
 1. **Serve verified regional trip packs on host loopback**:
