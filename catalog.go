@@ -96,15 +96,32 @@ func curatedWesternUSCatalog() []CatalogRegion {
 	utStateDS, utStateTotal := makeDatasets(290, 230, 275, 0, 110, 36, "BLM Utah Statewide Surface Management (Vector PMTiles)", utBLM)
 	olympicDS, olympicTotal := makeDatasets(16, 12, 18, 28, 14, 6, "BLM / NPS / USFS Pacific Northwest Surface Management", natBLM)
 
-	queenstownBasemapBytes := int64(12 * 1024 * 1024)
 	queenstownDS := []CatalogDataset{
 		{
 			Role:           "basemap",
 			Title:          "Protomaps OpenStreetMap Vector Basemap (z0–z14)",
-			EstimatedBytes: queenstownBasemapBytes,
+			EstimatedBytes: 12 * 1024 * 1024,
 			Source:         "https://docs.protomaps.com/basemaps/downloads",
 			License:        "ODbL-1.0",
 		},
+		{
+			Role:           "terrain",
+			Title:          "AWS Mapzen Terrarium Multidirectional Hillshade",
+			EstimatedBytes: 8 * 1024 * 1024,
+			Source:         "https://registry.opendata.aws/terrain-tiles/",
+			License:        "ODbL-1.0 / Public Domain",
+		},
+		{
+			Role:           "contours",
+			Title:          "AWS Mapzen Terrarium 20 m Vector Contour Lines",
+			EstimatedBytes: 14 * 1024 * 1024,
+			Source:         "https://registry.opendata.aws/terrain-tiles/",
+			License:        "ODbL-1.0 / Public Domain",
+		},
+	}
+	var queenstownTotalBytes int64
+	for _, ds := range queenstownDS {
+		queenstownTotalBytes += ds.EstimatedBytes
 	}
 
 	return []CatalogRegion{
@@ -173,7 +190,7 @@ func curatedWesternUSCatalog() []CatalogRegion {
 			Name:            "Queenstown & Southern Alps, NZ",
 			Subtitle:        "Queenstown, Wanaka, Remarkables, Skippers Canyon, Macetown 4WD Track & Wakatipu Basin",
 			Bounds:          [4]float64{168.35, -45.25, 169.10, -44.80},
-			EstimatedBytes:  queenstownBasemapBytes,
+			EstimatedBytes:  queenstownTotalBytes,
 			InstalledLayers: []string{},
 			Datasets:        queenstownDS,
 			RecipeCommand:   "scripts/prepare-region.sh --region queenstown-southern-alps-nz --out reference-data/queenstown-southern-alps-nz",
