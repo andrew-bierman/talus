@@ -4,7 +4,7 @@ Native Android field cartography client for Talus offline overlanding trip packs
 
 - **Kotlin** `2.4.21` + Compose compiler plugin
 - **Jetpack Compose BOM** `2026.11.01` (Material 3, Apple Maps / iOS 18 HIG Daylight & Night Cabin vibrancy surfaces)
-- **Android Gradle Plugin** `9.3.1`, **Android SDK** `37.1` (`buildToolsVersion = "37.0.0"`, `minSdk = 26`)
+- **Android Gradle Plugin** `9.3.1`, **Android SDK** `37.1` (`applicationId = "com.biermancollective.talus.app"`, `namespace = "dev.talus.mobile"`, `buildToolsVersion = "37.0.0"`, `minSdk = 26`)
 - **MapLibre Native** `13.8.0` rendering a full-bleed edge-to-edge `pmtiles://file:///.../map.pmtiles` Apple Maps Topographic canvas, optional local raster/vector overlays, live GPS blue location pucks, and offline GPX 1.1 polylines directly from device storage without external glyph or tile requests
 - **Bundled SQLite** (`androidx.sqlite:sqlite-bundled:2.7.1`, with `sqlite-bundled-jvm` substituted on host unit tests) querying `search.sqlite` read-only via FTS5 token-prefix match and R-Tree `place_bounds` spatial filtering
 
@@ -88,7 +88,7 @@ See [STORE.md](STORE.md) for the complete Play Console Data Safety / zero-teleme
 3. **Download regional packs, cut over to Airplane Mode, record a 4-point GPX 1.1 trail, and cold-relaunch offline**:
 
    ```sh
-   "$ADB" shell am start -W -n dev.talus.mobile/.MainActivity \
+   "$ADB" shell am start -W -n com.biermancollective.talus.app/dev.talus.mobile.MainActivity \
      --es manifest_url "http://10.0.2.2:18090/trip-pack/manifest.json"
    # Tap "Download trip pack" to verify and activate the full-bleed Apple Maps Topo basemap
 
@@ -102,8 +102,8 @@ See [STORE.md](STORE.md) for the complete Play Console Data Safety / zero-teleme
    "$ADB" emu geo fix -106.3140 39.2610 3132
    # Tap "Stop & save GPX", then cold-relaunch offline:
 
-   "$ADB" shell am force-stop dev.talus.mobile
-   "$ADB" shell am start -W -n dev.talus.mobile/.MainActivity
+   "$ADB" shell am force-stop com.biermancollective.talus.app
+   "$ADB" shell am start -W -n com.biermancollective.talus.app/dev.talus.mobile.MainActivity
    ```
 
 4. **Capture screenshot and shut down the headless emulator**:

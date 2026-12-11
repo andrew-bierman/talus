@@ -1,12 +1,12 @@
 # Talus for Android — Google Play Store Release Guide
 
-This document covers Google Play Console configuration, Data Safety declarations, upload-key signing, and reproducible Android App Bundle (`.aab`) builds for **Talus** (`dev.talus.mobile`).
+This document covers Google Play Console configuration, Data Safety declarations, upload-key signing, and reproducible Android App Bundle (`.aab`) builds for **Talus** (`com.biermancollective.talus.app`).
 
 ## 1. Application Metadata & API Compliance
 
 | Property | Value | Notes |
 | --- | --- | --- |
-| `applicationId` | `dev.talus.mobile` | Stable Play Store package identifier |
+| `applicationId` | `com.biermancollective.talus.app` | Stable Play Store package identifier (aligned with iOS bundle ID; Kotlin `namespace` remains `dev.talus.mobile`) |
 | `versionName` | `0.1.0` | User-visible semantic version |
 | `versionCode` | `1` | Monotonically increasing integer per Play upload |
 | `minSdk` | `26` (Android 8.0) | Adaptive vector launcher icons + `java.time` |

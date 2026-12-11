@@ -42,7 +42,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "dev.talus.mobile"
+        applicationId = "com.biermancollective.talus.app"
         minSdk = 26
         targetSdk = 36
         versionCode = 1
