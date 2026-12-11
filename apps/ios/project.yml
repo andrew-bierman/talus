@@ -12,6 +12,11 @@ targets:
     platform: iOS
     sources:
       - path: AppHost
+        excludes:
+          - Info.plist
+          - PrivacyInfo.xcprivacy
+      - path: AppHost/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - package: TalusIOSPackage
         product: TalusApp
@@ -20,14 +25,34 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.talus.mobile.ios
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
-        GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: NO
     info:
       path: AppHost/Info.plist
       properties:
         CFBundleDisplayName: Talus
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSLocationWhenInUseUsageDescription: Talus shows your live GPS position on downloaded offline maps while navigating in the field. Location data stays on your device.
         NSLocalNetworkUsageDescription: Talus discovers and downloads verified offline trip packs from your local Talus appliance on Wi-Fi.
         NSBonjourServices:
           - _http._tcp
