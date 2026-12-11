@@ -1,13 +1,13 @@
 # Talus for iOS — App Store & TestFlight Runbook
 
-This guide covers building, archiving, signing, and submitting **Talus** (`dev.talus.mobile.ios`) to **TestFlight** and **App Store Connect** without committing signing certificates, provisioning profiles, or API keys to Git.
+This guide covers building, archiving, signing, and submitting **Talus Field Maps** (`com.biermancollective.talus.app`) to **TestFlight** and **App Store Connect** without committing signing certificates, provisioning profiles, or API keys to Git.
 
 ## Release Identity & Metadata
 
 | Field | Value | Source |
 | --- | --- | --- |
-| Bundle Identifier | `dev.talus.mobile.ios` | `apps/ios/project.yml` |
-| Display Name | `Talus` | `CFBundleDisplayName` |
+| Bundle Identifier | `com.biermancollective.talus.app` | `apps/ios/project.yml` |
+| App Store Name | `Talus Field Maps` (`CFBundleDisplayName = Talus`) | App Store Connect / `project.yml` |
 | Marketing Version | `0.1.0` | `MARKETING_VERSION` |
 | Initial Build Number | `1` | `CURRENT_PROJECT_VERSION` |
 | Minimum OS | `iOS 18.0` (iPhone & iPad universal) | `deploymentTarget.iOS` |
@@ -32,7 +32,7 @@ Talus operates strictly as an offline-first geographic field companion connectin
 ## Signing Prerequisites (Mac Workstation or CI)
 
 1. **Register the App ID & Record in App Store Connect**:
-   - Sign in to [App Store Connect](https://appstoreconnect.apple.com/), create an iOS app record with bundle ID `dev.talus.mobile.ios`, primary category **Navigation** (secondary **Reference**).
+   - Sign in to [App Store Connect](https://appstoreconnect.apple.com/), create an iOS app record with bundle ID `com.biermancollective.talus.app` (App Name: `Talus Field Maps`, SKU: `talus-ios-001`), primary category **Navigation** (secondary **Reference**).
 2. **Provision Distribution Signing on the Build Mac**:
    - **Option A — Xcode Account + Apple Distribution Certificate**: Open **Xcode -> Settings -> Accounts**, sign in with your Apple Developer account, click **Manage Certificates…**, and add an **Apple Distribution** certificate to the login keychain.
    - **Option B — Headless App Store Connect API Key (recommended for CI / remote SSH builds)**: Generate an API key (`.p8`) with **App Manager** or **Developer** role under **App Store Connect -> Users and Access -> Integrations -> App Store Connect API**. Store the `.p8` file outside the repository (for example `~/.config/appstoreconnect/AuthKey_<KEY_ID>.p8` with `chmod 600`) and pass `ASC_KEY_PATH`, `ASC_KEY_ID`, and `ASC_ISSUER_ID` in the environment.
