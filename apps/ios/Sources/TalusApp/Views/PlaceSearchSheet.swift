@@ -7,6 +7,7 @@ public struct PlaceSearchSheet: View {
     @Bindable private var model: TalusAppModel
     @Environment(\.dismiss) private var dismiss
     @State private var selectedCategoryChip = "all"
+    @State private var sheetDetent: PresentationDetent = .large
 
     private struct CategoryChip: Identifiable {
         let id: String
@@ -126,7 +127,8 @@ public struct PlaceSearchSheet: View {
                                             Text(place.name)
                                                 .font(.body.weight(.medium))
                                                 .foregroundStyle(.primary)
-                                                .lineLimit(1)
+                                                .lineLimit(2)
+                                                .fixedSize(horizontal: false, vertical: true)
                                             HStack(spacing: 8) {
                                                 if !place.category.isEmpty {
                                                     TalusBadge(place.category.capitalized, isEmphasized: true)
@@ -138,11 +140,13 @@ public struct PlaceSearchSheet: View {
                                                     .fixedSize(horizontal: true, vertical: false)
                                             }
                                         }
-                                        Spacer()
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                         Image(systemName: "location.magnifyingglass")
                                             .foregroundStyle(TalusTheme.pine)
                                     }
+                                    .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
                             }
                         }
                     } header: {
@@ -178,8 +182,14 @@ public struct PlaceSearchSheet: View {
                     Button("Close") { dismiss() }
                 }
             }
+            .onAppear {
+                let normalized = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if let matched = Self.categoryChips.first(where: { $0.queryToken == normalized }) {
+                    selectedCategoryChip = matched.id
+                }
+            }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $sheetDetent)
     }
 }
 #endif
