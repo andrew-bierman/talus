@@ -1,5 +1,6 @@
 {
   "name": "talus",
+  "version": "0.1.0",
   "private": true,
   "packageManager": "bun@1.4.5",
   "workspaces": [
@@ -9,12 +10,15 @@
   "scripts": {
     "assets": "turbo run assets",
     "build": "turbo run compile",
+    "bump": "bun scripts/bump-version.ts",
     "check": "bash scripts/check-local.sh",
     "compile": "CGO_ENABLED=0 go build -trimpath -o talus .",
     "dev": "turbo run serve:dev",
+    "doctor": "bunx react-doctor@latest apps/web -y --no-supply-chain --no-telemetry",
     "drill:faults": "bash scripts/fault-drill.sh",
     "prep:region": "bash scripts/prepare-region.sh",
     "profile:prep": "bash scripts/profile-prep.sh",
+    "qa:visual:web": "bun scripts/visual-qa-web.ts",
     "serve:dev": "PORTLESS_UNPRIVILEGED=1 PORTLESS_PORT=${PORTLESS_PORT:-1355} portless run sh scripts/dev.sh",
     "test:dev": "bun test scripts/dev.test.ts",
     "test:e2e": "bun test tests/e2e",
