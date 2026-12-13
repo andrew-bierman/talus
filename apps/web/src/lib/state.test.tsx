@@ -10,6 +10,7 @@ import {
   operatorTokenAtom,
   qrTargetAtom,
   searchPackIdAtom,
+  terrain3dAtom,
   themeAtom,
   unitsAtom,
 } from "./atoms";
@@ -143,6 +144,15 @@ describe("Jotai UI state atoms and backward-compatible raw storage persistence",
       expect(store.get(unitsAtom)).toBe("metric");
       expect(local.getItem("talus-units")).toBe("metric");
       expect(local.getItem("talus.units")).toBe("metric");
+
+      expect(store.get(terrain3dAtom)).toBe(false);
+      store.set(terrain3dAtom, true);
+      expect(store.get(terrain3dAtom)).toBe(true);
+      expect(local.getItem("talus-terrain-3d")).toBe("true");
+      expect(local.getItem("talus.terrain3d")).toBe("true");
+      store.set(terrain3dAtom, prev => !prev);
+      expect(store.get(terrain3dAtom)).toBe(false);
+      expect(local.getItem("talus-terrain-3d")).toBe("false");
 
       store.set(operatorTokenAtom, "  rig-secret-token  ");
       expect(store.get(operatorTokenAtom)).toBe("rig-secret-token");

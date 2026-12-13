@@ -491,6 +491,8 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
       railZoomOverlap: boolean;
       hudScaleOverlap: boolean;
       searchRegionOverlap: boolean;
+      terrain3dZoomOverlap: boolean;
+      terrain3dSearchOverlap: boolean;
     }>(`(() => {
       const box = el => {
         if (!el || el.hidden) return null;
@@ -500,6 +502,7 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
       const overlaps = (a, b) => Boolean(a && b && a.w > 0 && b.w > 0 && a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y);
       const search = box(document.querySelector("#search-form"));
       const regionBtn = box(document.querySelector("#region-popover-toggle"));
+      const terrain3dBtn = box(document.querySelector("#terrain-3d-toggle"));
       const rail = box(document.querySelector('nav[aria-label="Workspace"] > div'));
       const hud = box(document.querySelector("#units-toggle")?.closest(".glass-capsule"));
       const scale = box(document.querySelector(".maplibregl-ctrl-bottom-left"));
@@ -512,6 +515,8 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
         railZoomOverlap: overlaps(rail, zoom),
         hudScaleOverlap: overlaps(hud, scale),
         searchRegionOverlap: overlaps(search, regionBtn),
+        terrain3dZoomOverlap: overlaps(terrain3dBtn, zoom),
+        terrain3dSearchOverlap: overlaps(terrain3dBtn, search),
       };
     })()`);
     assert.ok(mobileAudit.mapHeight >= 700, `Expected full-height map on narrow cabin viewport, got ${mobileAudit.mapHeight}`);
@@ -521,6 +526,19 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
     assert.equal(mobileAudit.railZoomOverlap, false, "Mobile bottom Rail must not overlap zoom controls");
     assert.equal(mobileAudit.hudScaleOverlap, false, "Mobile FieldHud must not overlap scale bar");
     assert.equal(mobileAudit.searchRegionOverlap, false, "Mobile Search must not overlap Region control");
+    assert.equal(mobileAudit.terrain3dZoomOverlap, false, "Mobile 3D toggle must not overlap zoom controls");
+    assert.equal(mobileAudit.terrain3dSearchOverlap, false, "Mobile 3D toggle must not overlap Search");
+
+    // Verify 3D terrain toggle tilts camera and persists localStorage cleanly with 0 external requests.
+    assert.equal(await evaluate('document.querySelector("#terrain-3d-toggle")?.getAttribute("aria-pressed")'), "false");
+    await evaluate('document.querySelector("#terrain-3d-toggle").click()');
+    await until('window.testMap.getPitch() >= 44');
+    assert.equal(await evaluate('document.querySelector("#terrain-3d-toggle")?.getAttribute("aria-pressed")'), "true");
+    assert.equal(await evaluate('localStorage.getItem("talus-terrain-3d")'), "true");
+    await evaluate('document.querySelector("#terrain-3d-toggle").click()');
+    await until('window.testMap.getPitch() < 1');
+    assert.equal(await evaluate('document.querySelector("#terrain-3d-toggle")?.getAttribute("aria-pressed")'), "false");
+    assert.equal(await evaluate('localStorage.getItem("talus-terrain-3d")'), "false");
     await evaluate('document.querySelector("#layers-toggle").click()');
     await until('document.querySelector("#layers-panel")?.dataset?.liquidSheet === "vaul"');
     assert.equal(await evaluate('Boolean(document.querySelector("#layers-panel .liquid-sheet-grabber"))'), true);

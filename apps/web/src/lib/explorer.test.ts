@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { api, documentURL, isAdvisoryExpired, isJobActive, isJobCompleted, normalizeOperatorJob, type LibraryEntry } from "./api";
 import {
-  AGENCY_COLORS, agencyColor, agencyFillOpacity, basemapLayers, basemapPaint, fieldLayers,
+  AGENCY_COLORS, agencyColor, agencyFillOpacity, basemapLayers, basemapPaint, demSourceID, demSourceSpec, fieldLayers,
   GLYPH_STACKS, glyphTemplateURL, MVUM_COLORS, MVUM_SEASONAL_FILTER, MVUM_YEARLONG_FILTER,
-  overlayOpacityPaint, overlayStyle, PALETTES,
+  overlayOpacityPaint, overlayStyle, PALETTES, selectDemForView,
+  TERRAIN_3D_EXAGGERATION, TERRAIN_3D_FALLBACK_PITCH, TERRAIN_3D_PITCH,
 } from "./cartography";
 import {
   bboxPolygon, boundsMetrics, bufferBounds, canonicalRole, conciseLayerTitle, contains, deriveQuickRegions,
@@ -346,6 +347,35 @@ describe("geo, gpx, and api helpers", () => {
     expect(conciseLayerTitle({ title: "Queenstown & Southern Alps, NZ — Public Conservation Lands", role: "land-management" }, "Queenstown & Southern Alps, NZ")).toBe("Public Conservation Lands");
     expect(conciseLayerTitle({ title: "Chamonix-Mont-Blanc, FR", role: "basemap" }, "Chamonix-Mont-Blanc, FR")).toBe("Vector Basemap");
     expect(canonicalRole("overlay", "pmtiles", "Queenstown & Southern Alps, NZ Contours (20 m)")).toBe("contours");
+    expect(canonicalRole("elevation-dem", "pmtiles")).toBe("elevation-dem");
+    expect(roleLabel("elevation-dem", "pmtiles")).toBe("Terrain DEM");
+    expect(shortRegionLabel("Queenstown & Southern Alps, NZ Elevation DEM")).toBe("Queenstown");
+    expect(conciseLayerTitle({ title: "Queenstown & Southern Alps, NZ Elevation DEM", role: "elevation-dem" }, "Queenstown & Southern Alps, NZ")).toBe("Elevation DEM");
+
+    const demSha = "d".repeat(64);
+    const qtDem: LibraryEntry = {
+      id: demSha,
+      sha256: demSha,
+      role: "elevation-dem",
+      title: "Queenstown & Southern Alps, NZ Elevation DEM",
+      source: "https://s3.amazonaws.com/elevation-tiles-prod",
+      attribution: "Mapzen Terrarium",
+      license: "Public Domain / ODbL",
+      bytes: 1_850_000,
+      bounds: [168.35, -45.25, 169.10, -44.80],
+    };
+    expect(demSourceID(qtDem)).toBe(`dem-${demSha}`);
+    expect(demSourceSpec(qtDem, "http://127.0.0.1:8090")).toEqual({
+      type: "raster-dem",
+      url: `pmtiles://http://127.0.0.1:8090/archives/${demSha}`,
+      tileSize: 256,
+      encoding: "terrarium",
+    });
+    expect(TERRAIN_3D_EXAGGERATION).toBe(1.35);
+    expect(TERRAIN_3D_PITCH).toBe(52);
+    expect(TERRAIN_3D_FALLBACK_PITCH).toBe(45);
+    expect(selectDemForView([qtDem], [168.50, -45.10, 168.80, -44.95], [168.66, -45.03])).toBe(qtDem);
+    expect(selectDemForView([qtDem], [-106.55, 39.13, -106.14, 39.40], [-106.29, 39.25])).toBeNull();
 
     const nwOlympic: [number, number, number, number] = [-124.30, 47.60, -123.30, 48.20];
     const neChamonix: [number, number, number, number] = [6.70, 45.80, 7.05, 46.05];
