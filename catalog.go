@@ -30,7 +30,7 @@ type CatalogRegion struct {
 }
 
 func curatedWesternUSCatalog() []CatalogRegion {
-	makeDatasets := func(basemapMB, hillshadeMB, contoursMB, imageryMB, blmMB, mvumMB int64, landTitle, landSource string) ([]CatalogDataset, int64) {
+	makeDatasets := func(basemapMB, hillshadeMB, demMB, contoursMB, imageryMB, blmMB, mvumMB int64, landTitle, landSource string) ([]CatalogDataset, int64) {
 		mb := func(n int64) int64 { return n * 1024 * 1024 }
 		items := []CatalogDataset{
 			{
@@ -44,6 +44,13 @@ func curatedWesternUSCatalog() []CatalogRegion {
 				Role:           "terrain",
 				Title:          "USGS 3DEP Multidirectional Hillshade",
 				EstimatedBytes: mb(hillshadeMB),
+				Source:         "https://www.usgs.gov/3d-elevation-program/about-3dep-products-services",
+				License:        "U.S. Public Domain",
+			},
+			{
+				Role:           "elevation-dem",
+				Title:          "USGS 3DEP Terrarium RGB 3D Elevation DEM (z9–z11)",
+				EstimatedBytes: mb(demMB),
 				Source:         "https://www.usgs.gov/3d-elevation-program/about-3dep-products-services",
 				License:        "U.S. Public Domain",
 			},
@@ -89,12 +96,12 @@ func curatedWesternUSCatalog() []CatalogRegion {
 	utBLM := "https://gis.blm.gov/utarcgis/rest/services/Land/BLM_UT_SMA/FeatureServer"
 	natBLM := "https://gis.blm.gov/arcgis/rest/services/lands/BLM_Natl_SMA_Cached_without_PriUnk/MapServer"
 
-	leadvilleDS, leadvilleTotal := makeDatasets(14, 9, 11, 24, 18, 4, "BLM Colorado Surface Management Agency", coBLM)
-	sanJuansDS, sanJuansTotal := makeDatasets(11, 10, 14, 26, 15, 5, "BLM Uncompahgre & Tres Rios Surface Management", coBLM)
-	moabDS, moabTotal := makeDatasets(12, 11, 13, 30, 19, 4, "BLM Utah & SITLA Public Lands", utBLM)
-	coStateDS, coStateTotal := makeDatasets(340, 260, 310, 0, 95, 42, "BLM Colorado Statewide Surface Management (Vector PMTiles)", coBLM)
-	utStateDS, utStateTotal := makeDatasets(290, 230, 275, 0, 110, 36, "BLM Utah Statewide Surface Management (Vector PMTiles)", utBLM)
-	olympicDS, olympicTotal := makeDatasets(16, 12, 18, 28, 14, 6, "BLM / NPS / USFS Pacific Northwest Surface Management", natBLM)
+	leadvilleDS, leadvilleTotal := makeDatasets(14, 9, 2, 11, 24, 18, 4, "BLM Colorado Surface Management Agency", coBLM)
+	sanJuansDS, sanJuansTotal := makeDatasets(11, 10, 2, 14, 26, 15, 5, "BLM Uncompahgre & Tres Rios Surface Management", coBLM)
+	moabDS, moabTotal := makeDatasets(12, 11, 2, 13, 30, 19, 4, "BLM Utah & SITLA Public Lands", utBLM)
+	coStateDS, coStateTotal := makeDatasets(340, 260, 48, 310, 0, 95, 42, "BLM Colorado Statewide Surface Management (Vector PMTiles)", coBLM)
+	utStateDS, utStateTotal := makeDatasets(290, 230, 42, 275, 0, 110, 36, "BLM Utah Statewide Surface Management (Vector PMTiles)", utBLM)
+	olympicDS, olympicTotal := makeDatasets(16, 12, 3, 18, 28, 14, 6, "BLM / NPS / USFS Pacific Northwest Surface Management", natBLM)
 
 	queenstownDS := []CatalogDataset{
 		{
@@ -108,6 +115,13 @@ func curatedWesternUSCatalog() []CatalogRegion {
 			Role:           "terrain",
 			Title:          "AWS Mapzen Terrarium Multidirectional Hillshade",
 			EstimatedBytes: 8 * 1024 * 1024,
+			Source:         "https://registry.opendata.aws/terrain-tiles/",
+			License:        "ODbL-1.0 / Public Domain",
+		},
+		{
+			Role:           "elevation-dem",
+			Title:          "AWS Mapzen Terrarium RGB 3D Elevation DEM (z9–z11)",
+			EstimatedBytes: 2 * 1024 * 1024,
 			Source:         "https://registry.opendata.aws/terrain-tiles/",
 			License:        "ODbL-1.0 / Public Domain",
 		},

@@ -71,7 +71,7 @@ func run(args []string) error {
 		attribution := flags.String("attribution", "", "data credit")
 		license := flags.String("license", "", "data license")
 		vintage := flags.String("vintage", "", "optional source date or vintage")
-		role := flags.String("role", "", "optional layer role (basemap, terrain, imagery, land-management, mvum, overlay)")
+		role := flags.String("role", "", "optional layer role (basemap, terrain, elevation-dem, contours, imagery, land-management, mvum, overlay)")
 		expected := flags.String("sha256", "", "optional expected SHA-256")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err

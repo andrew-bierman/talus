@@ -39,6 +39,7 @@ var (
 	validArtifactRoles   = map[string]bool{
 		"basemap":         true,
 		"terrain":         true,
+		"elevation-dem":   true,
 		"contours":        true,
 		"imagery":         true,
 		"land-management": true,
@@ -905,6 +906,9 @@ func buildCollectionFromLibrary(in buildCollectionInput) (CollectionManifest, er
 		role := "basemap"
 		if item.Format == "geojson" {
 			role = "overlay"
+		}
+		if validArtifactRoles[item.Role] {
+			role = item.Role
 		}
 		vintages[item.ID] = in.Vintage
 

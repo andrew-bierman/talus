@@ -595,6 +595,76 @@ func TestCheckLocalRepoHygieneGuard(t *testing.T) {
 	}
 }
 
+func TestCollectionBuildStageAndActivateWithElevationDEM(t *testing.T) {
+	flatLib := t.TempDir()
+	bounds := [4]float64{168.35, -45.25, 169.10, -44.80}
+
+	basemapPM := buildSyntheticPMTiles(t, "col-basemap.pmtiles", 1, 0, 14, bounds, map[string]any{
+		"vector_layers": []map[string]any{{"id": "earth"}},
+	})
+	demPM := buildSyntheticPMTiles(t, "col-elevation-dem.pmtiles", 2, 9, 11, bounds, map[string]any{
+		"name":     "Terrarium RGB 3D Elevation DEM",
+		"encoding": "terrarium",
+	})
+
+	if _, err := importArchive(flatLib, basemapPM, entry{
+		Role:        "basemap",
+		Title:       "Queenstown Basemap",
+		Source:      "https://build.protomaps.com/20261212.pmtiles",
+		Attribution: "OSM · Protomaps",
+		License:     "ODbL-1.0",
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+	demItem, err := importArchive(flatLib, demPM, entry{
+		Role:        "elevation-dem",
+		Title:       "Queenstown 3D Elevation DEM",
+		Source:      "https://registry.opendata.aws/terrain-tiles/",
+		Attribution: "AWS Mapzen Terrarium",
+		License:     "ODbL-1.0 / Public Domain",
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	colBundle := filepath.Join(t.TempDir(), "queenstown-col")
+	manifest, err := buildCollectionFromLibrary(buildCollectionInput{
+		FromLibrary: flatLib,
+		OutDir:      colBundle,
+		ID:          "queenstown-southern-alps-nz",
+		Version:     "2026.12.12",
+		Title:       "Queenstown & Southern Alps, NZ",
+		Vintage:     "2026-12-12",
+		Source:      "https://build.protomaps.com/20261212.pmtiles",
+		License:     "ODbL-1.0 / Public Domain",
+		Attribution: "OSM · Protomaps · AWS Mapzen Terrarium",
+	})
+	if err != nil {
+		t.Fatalf("buildCollectionFromLibrary with elevation-dem failed: %v", err)
+	}
+	sawDEMArtifact := false
+	for _, art := range manifest.Artifacts {
+		if art.ID == demItem.ID && art.Role == "elevation-dem" {
+			sawDEMArtifact = true
+		}
+	}
+	if !sawDEMArtifact {
+		t.Fatalf("expected elevation-dem artifact in collection.json, got %+v", manifest.Artifacts)
+	}
+
+	rigRoot := t.TempDir()
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if _, err := stageCollection(rigRoot, stateDir, colBundle, "test"); err != nil {
+		t.Fatalf("stageCollection with elevation-dem failed: %v", err)
+	}
+	if _, err := activateCollection(rigRoot, stateDir, "queenstown-southern-alps-nz@2026.12.12", "test"); err != nil {
+		t.Fatalf("activateCollection with elevation-dem failed: %v", err)
+	}
+	if err := verify(rigRoot); err != nil {
+		t.Fatalf("verify active collection with elevation-dem failed: %v", err)
+	}
+}
+
 func copyTreeForTest(src, dst string) error {
 	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
