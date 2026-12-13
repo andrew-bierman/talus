@@ -217,24 +217,14 @@ export interface JobLogs {
   truncated: boolean;
 }
 
-const OPERATOR_TOKEN_KEY = "talus-operator-token";
+let operatorTokenMemory = "";
 
 export function readOperatorToken(): string {
-  try {
-    return sessionStorage.getItem(OPERATOR_TOKEN_KEY) ?? "";
-  } catch {
-    return "";
-  }
+  return operatorTokenMemory;
 }
 
 export function writeOperatorToken(token: string): void {
-  try {
-    const trimmed = token.trim();
-    if (trimmed) sessionStorage.setItem(OPERATOR_TOKEN_KEY, trimmed);
-    else sessionStorage.removeItem(OPERATOR_TOKEN_KEY);
-  } catch {
-    // Private session without sessionStorage; caller keeps token in memory.
-  }
+  operatorTokenMemory = token.trim();
 }
 
 export function isJobActive(status: string): boolean {

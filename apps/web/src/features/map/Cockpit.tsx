@@ -1,8 +1,10 @@
 import { ArrowUpDown, Crosshair, Download, Navigation, Route as RouteIcon, Scissors, Search, X } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
+import { useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
 import { api, type Bounds, type Capability, type Costing, type Pack, type RouteResponse, type SearchMatch } from "@/lib/api";
 import { elevationSparkline, formatDistance, formatDuration, shortRegionLabel, type QuickRegion, type Units } from "@/lib/geo";
 import { CloseButton, cx, Message, Segmented } from "@/components/ui/primitives";
+
+type RouteManeuver = NonNullable<RouteResponse["maneuvers"]>[number];
 
 export type PickMode = "" | "start" | "end" | "waypoint";
 
@@ -13,6 +15,46 @@ const COSTINGS: { value: Costing; label: string }[] = [
   { value: "bicycle", label: "Bike" },
   { value: "pedestrian", label: "Hike" },
 ];
+
+const EMPTY_STATUS = { text: "", error: false };
+
+interface KeyedSearchMatch {
+  key: string;
+  match: SearchMatch;
+}
+
+interface ScopedSearchState {
+  pack: string;
+  results: KeyedSearchMatch[] | null;
+  credit: { text: string; href: string } | null;
+  status: { text: string; error: boolean };
+}
+
+function keySearchMatches(matches: SearchMatch[]): KeyedSearchMatch[] {
+  const counts = new Map<string, number>();
+  return matches.map(match => {
+    const base = `${match.name}|${match.category}|${match.longitude.toFixed(6)}|${match.latitude.toFixed(6)}`;
+    const next = (counts.get(base) ?? 0) + 1;
+    counts.set(base, next);
+    return { key: next === 1 ? base : `${base}#${next}`, match };
+  });
+}
+
+function keyManeuvers(steps: RouteManeuver[]): { key: string; step: RouteManeuver }[] {
+  const counts = new Map<string, number>();
+  return steps.map(step => {
+    const base = `${step.instruction}|${step.distanceKm}|${step.durationSeconds}`;
+    const next = (counts.get(base) ?? 0) + 1;
+    counts.set(base, next);
+    return { key: next === 1 ? base : `${base}#${next}`, step };
+  });
+}
+
+function searchPlaceholder(activePack: Pack | null, activeRegionLabel: string | null | undefined, capability: Capability | undefined): string {
+  if (activePack) return `Search ${shortRegionLabel(activePack.name)}…`;
+  if (activeRegionLabel) return `Search ${activeRegionLabel}…`;
+  return capability?.available ? "Search offline places, trails…" : "Search places, trails, peaks…";
+}
 
 export function RegionQuickJump({ regions, activeRegionID, onSelect }: {
   regions: QuickRegion[];
@@ -47,7 +89,7 @@ export function RegionQuickJump({ regions, activeRegionID, onSelect }: {
   );
 }
 
-// Apple Maps floating capsule search omnibox (zero raw <select> chrome).
+// Floating capsule search omnibox.
 export function SearchOmnibox({
   capability,
   packs,
@@ -80,51 +122,65 @@ export function SearchOmnibox({
   const version = useRef(0);
   const [inView, setInView] = useState(false);
   const [focused, setFocused] = useState(false);
-  const [results, setResults] = useState<SearchMatch[] | null>(null);
-  const [credit, setCredit] = useState<{ text: string; href: string } | null>(null);
-  const [status, setStatus] = useState({ text: "", error: false });
 
-  const regionalPacks = packs?.filter(pack => pack.id !== "default") ?? [];
+  const regionalPacks = useMemo(() => packs?.filter(pack => pack.id !== "default") ?? [], [packs]);
   const selectedPack = regionalPacks.some(pack => pack.id === packID) ? packID : "";
   const activePackObj = regionalPacks.find(pack => pack.id === selectedPack) ?? null;
 
-  function resetResults() {
+  const [state, setState] = useState<ScopedSearchState>({
+    pack: selectedPack,
+    results: null,
+    credit: null,
+    status: EMPTY_STATUS,
+  });
+
+  const results = state.pack === selectedPack ? state.results : null;
+  const credit = state.pack === selectedPack ? state.credit : null;
+  const status = state.pack === selectedPack ? state.status : EMPTY_STATUS;
+  const hasOutput = Boolean(results || status.text);
+
+  function selectPack(nextPackID: string) {
     version.current++;
-    setResults(null);
-    setCredit(null);
-    setStatus({ text: "", error: false });
+    onPackIDChange(nextPackID);
   }
 
-  useEffect(() => {
-    resetResults();
-  }, [selectedPack]);
+  function resetResults(nextStatus = EMPTY_STATUS) {
+    version.current++;
+    setState({ pack: selectedPack, results: null, credit: null, status: nextStatus });
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const query = String(new FormData(event.currentTarget).get("q") ?? "").trim();
-    resetResults();
     if (!query) {
-      setStatus({ text: "Enter a place name, trail, or peak to search.", error: true });
+      resetResults({ text: "Enter a place name, trail, or peak to search.", error: true });
       return;
     }
-    const current = version.current;
-    setStatus({ text: "Searching offline places…", error: false });
+    const current = ++version.current;
+    const targetPack = selectedPack;
+    setState({ pack: targetPack, results: null, credit: null, status: { text: "Searching offline places…", error: false } });
     const params = new URLSearchParams({ q: query, limit: "12" });
-    if (selectedPack) params.set("pack", selectedPack);
+    if (targetPack) params.set("pack", targetPack);
     const bounds = inView ? getViewBounds() : null;
     if (bounds) params.set("bbox", bounds.join(","));
     try {
       const body = await api.search(params);
       if (current !== version.current) return;
-      setResults(body.results);
-      setCredit(body.attribution ? { text: `${body.attribution}${body.license ? ` · ${body.license}` : ""}`, href: body.source } : null);
-      setStatus(body.results.length
+      const nextCredit = body.attribution
+        ? { text: `${body.attribution}${body.license ? ` · ${body.license}` : ""}`, href: body.source }
+        : null;
+      const nextStatus = body.results.length
         ? { text: `${body.count} match${body.count === 1 ? "" : "es"} for “${body.query}”`, error: false }
-        : { text: `No offline matches for “${body.query}”.`, error: false });
+        : { text: `No offline matches for “${body.query}”.`, error: false };
+      setState({ pack: targetPack, results: keySearchMatches(body.results), credit: nextCredit, status: nextStatus });
     } catch (error) {
       if (current !== version.current) return;
-      setResults(null);
-      setStatus({ text: error instanceof Error ? error.message : "Place search is unavailable.", error: true });
+      setState({
+        pack: targetPack,
+        results: null,
+        credit: null,
+        status: { text: error instanceof Error ? error.message : "Place search is unavailable.", error: true },
+      });
     }
   }
 
@@ -133,18 +189,11 @@ export function SearchOmnibox({
     resetResults();
   }
 
-  const expanded = Boolean(results || status.text || (focused && regionalPacks.length > 0));
-  const placeholder = activePackObj
-    ? `Search ${shortRegionLabel(activePackObj.name)}…`
-    : activeRegionLabel
-      ? `Search ${activeRegionLabel}…`
-      : capability?.available
-        ? "Search offline places, trails…"
-        : "Search places, trails, peaks…";
+  const expanded = hasOutput || (focused && regionalPacks.length > 0);
+  const placeholder = searchPlaceholder(activePackObj, activeRegionLabel, capability);
 
   return (
     <div className="flex flex-col gap-2">
-      {/* Pure Apple Maps floating Liquid Glass capsule search bar */}
       <form
         id="search-form"
         role="search"
@@ -166,13 +215,12 @@ export function SearchOmnibox({
           className="h-9 min-w-0 flex-1 border-0 bg-transparent px-1 text-[13.5px] tracking-[-0.01em] text-fg outline-none placeholder:text-fg-3 [&::-webkit-search-cancel-button]:hidden"
         />
 
-        {/* Accessible hidden <select> mirror for programmatic pack switching — zero raw OS select chrome */}
         {regionalPacks.length > 0 && (
           <select
             id="search-pack"
             aria-label="Active search pack"
             value={selectedPack}
-            onChange={event => onPackIDChange(event.currentTarget.value)}
+            onChange={event => selectPack(event.currentTarget.value)}
             className="sr-only"
             tabIndex={-1}
           >
@@ -181,10 +229,7 @@ export function SearchOmnibox({
           </select>
         )}
 
-        {!(results || status.text) && (
-          <kbd className="num hidden rounded-full bg-panel-2 px-2 py-0.5 text-[11px] font-medium text-fg-3 sm:inline-block" aria-hidden="true">/</kbd>
-        )}
-        {(results || status.text) && (
+        {hasOutput ? (
           <button
             id="search-clear"
             type="button"
@@ -194,7 +239,10 @@ export function SearchOmnibox({
           >
             <X size={13} />
           </button>
+        ) : (
+          <kbd className="num hidden rounded-full bg-panel-2 px-2 py-0.5 text-[11px] font-medium text-fg-3 sm:inline-block" aria-hidden="true">/</kbd>
         )}
+
         <button
           id="search-in-view"
           type="button"
@@ -204,7 +252,7 @@ export function SearchOmnibox({
             inView ? "bg-accent text-accent-fg" : "text-fg-2 hover:bg-panel-2 hover:text-fg",
           )}
           title="Limit results to current map view"
-          onClick={() => setInView(!inView)}
+          onClick={() => setInView(current => !current)}
         >
           <Crosshair size={14} />
           <span className="sr-only">Within current view</span>
@@ -226,81 +274,116 @@ export function SearchOmnibox({
         </button>
       </form>
 
-      {/* Frosted Liquid Glass results & regional pack pill sheet — appears only when active */}
       {expanded && (
-        <div className="float-panel liquid-surface overflow-hidden">
-          {regionalPacks.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1 border-b border-line px-3 py-2">
-              <span className="mr-1 text-[11.5px] font-medium text-fg-3">Index</span>
+        <SearchResultsSheet
+          regionalPacks={regionalPacks}
+          selectedPack={selectedPack}
+          onPackIDChange={selectPack}
+          status={status}
+          results={results}
+          credit={credit}
+          onSelect={onSelect}
+          onRouteStop={onRouteStop}
+          onPin={onPin}
+        />
+      )}
+    </div>
+  );
+}
+
+function SearchResultsSheet({
+  regionalPacks,
+  selectedPack,
+  onPackIDChange,
+  status,
+  results,
+  credit,
+  onSelect,
+  onRouteStop,
+  onPin,
+}: {
+  regionalPacks: Pack[];
+  selectedPack: string;
+  onPackIDChange(packID: string): void;
+  status: { text: string; error: boolean };
+  results: KeyedSearchMatch[] | null;
+  credit: { text: string; href: string } | null;
+  onSelect(match: SearchMatch): void;
+  onRouteStop(stop: "start" | "end", match: SearchMatch): void;
+  onPin(match: SearchMatch): void;
+}) {
+  return (
+    <div className="float-panel liquid-surface overflow-hidden">
+      {regionalPacks.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1 border-b border-line px-3 py-2">
+          <span className="mr-1 text-[11.5px] font-medium text-fg-3">Index</span>
+          <button
+            type="button"
+            aria-pressed={selectedPack === ""}
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => onPackIDChange("")}
+            className={cx(
+              "rounded-full px-2.5 py-0.5 text-[11.5px] font-medium transition-colors",
+              selectedPack === "" ? "bg-accent text-accent-fg" : "bg-panel-2 text-fg-2 hover:text-fg",
+            )}
+          >
+            Default
+          </button>
+          {regionalPacks.map(pack => {
+            const active = selectedPack === pack.id;
+            const shortName = pack.name.split(",")[0] || pack.name;
+            return (
               <button
+                key={pack.id}
                 type="button"
-                aria-pressed={selectedPack === ""}
+                aria-pressed={active}
                 onMouseDown={event => event.preventDefault()}
-                onClick={() => onPackIDChange("")}
+                onClick={() => onPackIDChange(pack.id)}
                 className={cx(
                   "rounded-full px-2.5 py-0.5 text-[11.5px] font-medium transition-colors",
-                  selectedPack === "" ? "bg-accent text-accent-fg" : "bg-panel-2 text-fg-2 hover:text-fg",
+                  active ? "bg-accent text-accent-fg" : "bg-panel-2 text-fg-2 hover:text-fg",
                 )}
               >
-                Default
+                {shortName}
               </button>
-              {regionalPacks.map(pack => {
-                const active = selectedPack === pack.id;
-                const shortName = pack.name.split(",")[0] || pack.name;
-                return (
-                  <button
-                    key={pack.id}
-                    type="button"
-                    aria-pressed={active}
-                    onMouseDown={event => event.preventDefault()}
-                    onClick={() => onPackIDChange(pack.id)}
-                    className={cx(
-                      "rounded-full px-2.5 py-0.5 text-[11.5px] font-medium transition-colors",
-                      active ? "bg-accent text-accent-fg" : "bg-panel-2 text-fg-2 hover:text-fg",
-                    )}
-                  >
-                    {shortName}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {status.text && (
-            <Message id="search-status" text={status.text} error={status.error} className="px-3.5 py-2" />
-          )}
-
-          {results && results.length > 0 && (
-            <ul id="search-results" className="m-0 max-h-72 list-none divide-y divide-line overflow-y-auto p-0">
-              {results.map((match, index) => (
-                <li key={`${index}-${match.name}-${match.longitude}-${match.latitude}`} className="flex items-center gap-2 px-3.5 py-2.5 transition-colors hover:bg-panel-2/60">
-                  <button type="button" className="search-hit min-w-0 flex-1 text-left" onClick={() => onSelect(match)}>
-                    <span className="block truncate text-[13.5px] font-semibold tracking-[-0.01em] text-fg">{match.name}</span>
-                    <span className="block truncate text-[11.5px] text-fg-3">
-                      {match.category || "place"} · <span className="num">{match.latitude.toFixed(4)}, {match.longitude.toFixed(4)}</span>
-                      {!match.inBounds && " · outside map"}
-                    </span>
-                  </button>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button type="button" className="btn btn-sm btn-subtle px-2 text-[11px]" onClick={() => onRouteStop("start", match)}>From</button>
-                    <button type="button" className="btn btn-sm btn-ghost px-2 text-[11px]" onClick={() => onRouteStop("end", match)}>To</button>
-                    <button type="button" className="btn btn-sm btn-subtle px-2 text-[11px]" title="Save as waypoint" onClick={() => onPin(match)}>Pin</button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {credit && (
-            <a
-              id="search-credit"
-              href={credit.href}
-              className="block truncate border-t border-line px-3.5 py-1.5 text-[11px] text-fg-3 hover:text-fg"
-            >
-              {credit.text}
-            </a>
-          )}
+            );
+          })}
         </div>
+      )}
+
+      {status.text && (
+        <Message id="search-status" text={status.text} error={status.error} className="px-3.5 py-2" />
+      )}
+
+      {results && results.length > 0 && (
+        <ul id="search-results" className="m-0 max-h-72 list-none divide-y divide-line overflow-y-auto p-0">
+          {results.map(({ key, match }) => (
+            <li key={key} className="flex items-center gap-2 px-3.5 py-2.5 transition-colors hover:bg-panel-2/60">
+              <button type="button" className="search-hit min-w-0 flex-1 text-left" onClick={() => onSelect(match)}>
+                <span className="block truncate text-[13.5px] font-semibold tracking-[-0.01em] text-fg">{match.name}</span>
+                <span className="block truncate text-[11.5px] text-fg-3">
+                  {match.category || "place"} · <span className="num">{match.latitude.toFixed(4)}, {match.longitude.toFixed(4)}</span>
+                  {!match.inBounds && " · outside map"}
+                </span>
+              </button>
+              <div className="flex shrink-0 items-center gap-1">
+                <button type="button" className="btn btn-sm btn-subtle px-2 text-[11px]" onClick={() => onRouteStop("start", match)}>From</button>
+                <button type="button" className="btn btn-sm btn-ghost px-2 text-[11px]" onClick={() => onRouteStop("end", match)}>To</button>
+                <button type="button" className="btn btn-sm btn-subtle px-2 text-[11px]" title="Save as waypoint" onClick={() => onPin(match)}>Pin</button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {credit && (
+        <a
+          id="search-credit"
+          href={credit.href}
+          className="block truncate border-t border-line px-3.5 py-1.5 text-[11px] text-fg-3 hover:text-fg"
+        >
+          {credit.text}
+        </a>
       )}
     </div>
   );
@@ -347,10 +430,9 @@ export function RoutePanel({
   disclaimer: string;
   onClose?(): void;
 }) {
-  const [lastExportBytes, setLastExportBytes] = useState(0);
-  useEffect(() => {
-    setLastExportBytes(0);
-  }, [route]);
+  const [lastExport, setLastExport] = useState<{ route: RouteResponse | null; bytes: number }>({ route: null, bytes: 0 });
+  const lastExportBytes = lastExport.route === route ? lastExport.bytes : 0;
+  const keyedSteps = useMemo(() => (route?.maneuvers ? keyManeuvers(route.maneuvers) : []), [route?.maneuvers]);
 
   return (
     <form
@@ -376,12 +458,12 @@ export function RoutePanel({
         id="route-costing"
         label="Costing profile"
         compact
+        mobileGrid
         value={costing}
         onChange={onCosting}
         options={COSTINGS}
       />
 
-      {/* Inset grouped start/end waypoints with inline swap */}
       <div className="flex items-center gap-2 rounded-[12px] bg-panel-2 p-2">
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           {(["start", "end"] as const).map((stop, idx) => (
@@ -447,7 +529,7 @@ export function RoutePanel({
               className="btn btn-sm"
               onClick={() => {
                 const xml = onExportGPX();
-                setLastExportBytes(xml.length);
+                setLastExport({ route, bytes: xml.length });
               }}
               title="Download route as GPX 1.1"
             >
@@ -463,51 +545,67 @@ export function RoutePanel({
       <Message id="route-status" text={status.text} error={status.error} />
 
       {route && (
-        <div id="route-summary" className="flex flex-col gap-2 border-t border-line pt-2.5">
-          <div className="flex items-baseline justify-between gap-2">
-            <p id="route-metrics" className="num m-0 text-[15px] font-bold tracking-[-0.015em] text-fg">
-              {units === "imperial" ? (
-                <>
-                  {(route.distanceKm * 0.621371).toFixed(1)} mi <span className="text-[12px] font-normal text-fg-3">· {route.distanceKm.toFixed(1)} km</span>
-                </>
-              ) : (
-                <>
-                  {route.distanceKm.toFixed(1)} km <span className="text-[12px] font-normal text-fg-3">· {(route.distanceKm * 0.621371).toFixed(1)} mi</span>
-                </>
-              )}
-            </p>
-            <span className="num text-[12.5px] font-medium text-fg-2">~{formatDuration(route.durationSeconds)}</span>
-          </div>
-
-          {route.profileNote && <p id="route-profile-note" className="m-0 text-[11.5px] text-fg-2">{route.profileNote}</p>}
-          <ElevationProfile route={route} units={units} />
-          {route.coverageWarning && (
-            <p id="route-coverage-warning" className="m-0 rounded-[10px] bg-danger-soft px-3 py-1.5 text-[11.5px] text-danger-fg">
-              {route.coverageWarning}
-            </p>
-          )}
-          {!route.withinMapBounds && !route.coverageWarning && (
-            <p id="route-coverage" className="m-0 text-[11.5px] font-medium text-warn-fg">
-              Part of this route leaves the installed basemap bounds.
-            </p>
-          )}
-          {route.maneuvers && route.maneuvers.length > 0 && (
-            <ol id="route-maneuvers" className="m-0 max-h-36 list-decimal space-y-1 overflow-y-auto pl-5 text-[12px] text-fg-2">
-              {route.maneuvers.map((step, index) => (
-                <li key={index}>
-                  {step.instruction}{" "}
-                  <span className="num text-fg-3">{formatDistance(step.distanceKm, units)}</span>
-                </li>
-              ))}
-            </ol>
-          )}
-        </div>
+        <RouteSummaryBlock route={route} units={units} keyedSteps={keyedSteps} />
       )}
 
       <p id="route-disclaimer" className="m-0 border-t border-line pt-2 text-[11px] leading-snug text-fg-3">
         {disclaimer}
       </p>
     </form>
+  );
+}
+
+function RouteSummaryBlock({
+  route,
+  units,
+  keyedSteps,
+}: {
+  route: RouteResponse;
+  units: Units;
+  keyedSteps: { key: string; step: RouteManeuver }[];
+}) {
+  const miles = (route.distanceKm * 0.621371).toFixed(1);
+  const km = route.distanceKm.toFixed(1);
+  return (
+    <div id="route-summary" className="flex flex-col gap-2 border-t border-line pt-2.5">
+      <div className="flex items-baseline justify-between gap-2">
+        <p id="route-metrics" className="num m-0 text-[15px] font-bold tracking-[-0.015em] text-fg">
+          {units === "imperial" ? (
+            <>
+              {miles} mi <span className="text-[12px] font-normal text-fg-3">· {km} km</span>
+            </>
+          ) : (
+            <>
+              {km} km <span className="text-[12px] font-normal text-fg-3">· {miles} mi</span>
+            </>
+          )}
+        </p>
+        <span className="num text-[12.5px] font-medium text-fg-2">~{formatDuration(route.durationSeconds)}</span>
+      </div>
+
+      {route.profileNote && <p id="route-profile-note" className="m-0 text-[11.5px] text-fg-2">{route.profileNote}</p>}
+      <ElevationProfile route={route} units={units} />
+      {route.coverageWarning && (
+        <p id="route-coverage-warning" className="m-0 rounded-[10px] bg-danger-soft px-3 py-1.5 text-[11.5px] text-danger-fg">
+          {route.coverageWarning}
+        </p>
+      )}
+      {!route.withinMapBounds && !route.coverageWarning && (
+        <p id="route-coverage" className="m-0 text-[11.5px] font-medium text-warn-fg">
+          Part of this route leaves the installed basemap bounds.
+        </p>
+      )}
+      {keyedSteps.length > 0 && (
+        <ol id="route-maneuvers" className="m-0 max-h-36 list-decimal space-y-1 overflow-y-auto pl-5 text-[12px] text-fg-2">
+          {keyedSteps.map(({ key, step }) => (
+            <li key={key}>
+              {step.instruction}{" "}
+              <span className="num text-fg-3">{formatDistance(step.distanceKm, units)}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
   );
 }
 

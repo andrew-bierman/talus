@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { encodeQR, qrSVGPath } from "@/lib/qr";
 import { CopyChip, Segmented } from "@/components/ui/primitives";
@@ -9,13 +9,14 @@ export interface QRTarget {
   urls: { label: string; url: string }[];
 }
 
-// Apple Continuity / AirDrop-inspired local Wi-Fi QR pairing modal powered by shadcn/Radix Dialog
-// (accessible focus trap, Escape dismissal, backdrop click dismissal, and aria-labelledby/describedby).
+// Local Wi-Fi QR pairing modal powered by Radix Dialog.
 export function QrModal({ target, onClose }: { target: QRTarget; onClose(): void }) {
+  const targetKey = `${target.title}|${target.urls.map(item => item.url).join("|")}`;
+  return <QrModalBody key={targetKey} target={target} onClose={onClose} />;
+}
+
+function QrModalBody({ target, onClose }: { target: QRTarget; onClose(): void }) {
   const [index, setIndex] = useState("0");
-  useEffect(() => {
-    setIndex("0");
-  }, [target]);
 
   const selected = target.urls[Number(index)] ?? target.urls[0];
   const encoded = useMemo(() => {
@@ -90,13 +91,13 @@ export function QrModal({ target, onClose }: { target: QRTarget; onClose(): void
         <ol className="m-0 flex list-none flex-col gap-1.5 rounded-[12px] bg-panel-2 p-3 text-[11.5px] leading-snug text-fg-2">
           <li className="flex gap-2">
             <span className="num shrink-0 font-semibold text-accent">1.</span>
-            <span>Join the same rig Wi-Fi or vehicle hotspot on your iPhone, iPad, or Android device.</span>
+            <span>Join the same rig Wi-Fi or vehicle hotspot on your phone or tablet.</span>
           </li>
           <li className="flex gap-2">
             <span className="num shrink-0 font-semibold text-accent">2.</span>
             <span>
-              Scan locally with your camera or Talus mobile app — zero cloud or external requests.
-              {hasLanFallback && " Choose LAN IP above if your hotspot blocks .local mDNS."}
+              Scan with your camera or the Talus iOS app. Traffic stays on local Wi-Fi.
+              {hasLanFallback && " Switch to LAN IP above if your hotspot blocks .local mDNS."}
             </span>
           </li>
         </ol>
