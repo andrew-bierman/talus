@@ -20,6 +20,8 @@ client:
   The Noto Project Authors (prepared offline via @fontsource/noto-sans and
   opentype.js MIT). Full text: licenses/Noto-Sans-OFL-1.1.txt
 - React & React DOM (MIT) — Copyright (c) Meta Platforms, Inc. and affiliates.
+- TanStack Query (`@tanstack/react-query`, MIT) — Copyright (c) Tanner Linsley.
+- Jotai (`jotai`, MIT) — Copyright (c) Daishi Kato.
 - Radix UI Primitives (`@radix-ui/react-dialog`, `@radix-ui/react-popover`, `@radix-ui/react-slot`, MIT) — Copyright (c) WorkOS.
 - Motion (`motion`, MIT) — Copyright (c) Matt Perry and Motion Division contributors.
 - Vaul (`vaul`, MIT) — Copyright (c) Emil Kowalski.

@@ -76,7 +76,7 @@ Verifies Home Rig -> Field Rig `rsync` & resumable HTTP `206 Range` transfer, di
 Verify governance and attribution files before flipping visibility:
 
 - [ ] [`LICENSE`](../LICENSE) — Apache License 2.0 present at repository root.
-- [ ] [`NOTICE`](../NOTICE) & [`licenses/`](../licenses/) — attributions current for `MapLibre GL JS` (BSD-3-Clause), `PMTiles` (BSD-3-Clause), `Noto Sans` SDF glyphs (SIL OFL-1.1), and bundled `@talus/web` MIT dependencies (`React`, `Lucide`, `Motion`, `Vaul`, `@radix-ui/*`, `clsx`, `tailwind-merge`).
+- [ ] [`NOTICE`](../NOTICE) & [`licenses/`](../licenses/) — attributions current for `MapLibre GL JS` (BSD-3-Clause), `PMTiles` (BSD-3-Clause), `Noto Sans` SDF glyphs (SIL OFL-1.1), and bundled `@talus/web` MIT dependencies (`React`, `@tanstack/react-query`, `jotai`, `Lucide`, `Motion`, `Vaul`, `@radix-ui/*`, `clsx`, `tailwind-merge`).
 - [ ] [`SECURITY.md`](../SECURITY.md) — private vulnerability reporting flow, trusted-LAN deployment posture, constant-time `TALUS_OPERATOR_TOKEN` boundary, and zero-`docker.sock` invariant documented.
 - [ ] [`CHANGELOG.md`](../CHANGELOG.md) & [`ROADMAP.md`](../ROADMAP.md) — `## [0.1.0]` release notes and verified hardware/field gates accurate.
 

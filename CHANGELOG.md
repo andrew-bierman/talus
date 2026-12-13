@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **TanStack Query + Jotai Web State Architecture & TypeScript DX/QA Tooling (`apps/web/`, `scripts/`)**:
+  - **TanStack Query (`apps/web/src/lib/queries.ts`) & Jotai (`apps/web/src/lib/atoms.ts`)**: Replaced bespoke `useApplianceData` polling with offline-first `createTalusQueryClient()` (`retry: false`, `refetchOnWindowFocus: false`, `staleTime: 15_000`), typed `queryKeys` + `useQuery`/`useMutation` hooks with automatic query invalidation and active-job-only `refetchInterval` polling, and Jotai UI state atoms (`themeAtom`, `unitsAtom`, `operatorTokenAtom`, `activeViewAtom`, `searchPackIdAtom`, `layersOpenAtom`, `legendOpenAtom`, `qrTargetAtom`; `ui/app.js` `381,943` B, `0` React Doctor errors).
+  - **Release & Visual QA runners (`scripts/bump-version.ts`, `scripts/visual-qa-web.ts`)**: Added atomic 3-target SemVer bumper (`package.json`, `apps/ios/project.yml`, `apps/android/app/build.gradle.kts` with `--dry-run` & unit tests), WAN-blocked headless Chromium desktop/mobile visual QA runner (`bun run qa:visual:web`), `bun run doctor` (`react-doctor` with `--no-supply-chain --no-telemetry`), and `CLAUDE.md -> AGENTS.md` symlink.
+
 ## [0.1.0] - 2026-12-10
 
 Initial `v0.1.0` release of **Talus**, the self-hosted offline overlanding map library and portable trip-pack appliance.
