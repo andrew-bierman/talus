@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { LngLat } from "../lib/api";
 import type { Breadcrumb } from "../lib/gpx";
 
@@ -28,7 +28,9 @@ export function useGeolocation(onPosition: (position: LngLat, follow: boolean) =
   const locateVersion = useRef(0);
   const watchID = useRef<number | null>(null);
   const live = useRef({ follow, recording, onPosition });
-  live.current = { follow, recording, onPosition };
+  useLayoutEffect(() => {
+    live.current = { follow, recording, onPosition };
+  });
 
   const append = useCallback((sample: Breadcrumb) => {
     setBreadcrumbs(current => {

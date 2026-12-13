@@ -48,7 +48,11 @@ export function LiquidTabBar<T extends string>({
       prevBox.current = { x: targetX, w: targetW };
 
       pill.style.width = `${targetW}px`;
-      if (!animateSpring || !prev || (prev.x === targetX && prev.w === targetW)) {
+      const prefersReducedMotion =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (!animateSpring || prefersReducedMotion || !prev || (prev.x === targetX && prev.w === targetW)) {
         pill.style.transform = `translate3d(${targetX}px, 0, 0) scaleX(1)`;
         return;
       }

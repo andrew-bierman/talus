@@ -1,7 +1,13 @@
 import { ChevronRight, Download, FileText, QrCode, Trash, Wifi } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { api, documentURL, isAdvisoryExpired, type Advisory, type Capabilities, type Capability, type Discovery, type UserDocument } from "../lib/api";
+import { useRef, useState, type FormEvent } from "react";
+import { documentURL, isAdvisoryExpired, type Advisory, type Capabilities, type Capability, type Discovery, type UserDocument } from "../lib/api";
 import { formatBytes } from "../lib/geo";
+import {
+  useCreateAdvisoryMutation,
+  useDeleteAdvisoryMutation,
+  useDeleteDocumentMutation,
+  useUploadDocumentMutation,
+} from "../lib/queries";
 import type { QRTarget } from "./QrModal";
 import { Badge, CopyChip, cx, Message, SectionHeader, StatusDot } from "./ui";
 
@@ -35,27 +41,22 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
   onShowQR(target: QRTarget): void;
   onClose(): void;
 }) {
-  const [localAdvisories, setLocalAdvisories] = useState<Advisory[] | null>(advisories);
-  const [localDocuments, setLocalDocuments] = useState<UserDocument[] | null>(documents);
+  const createAdvisoryMutation = useCreateAdvisoryMutation();
+  const deleteAdvisoryMutation = useDeleteAdvisoryMutation();
+  const uploadDocumentMutation = useUploadDocumentMutation();
+  const deleteDocumentMutation = useDeleteDocumentMutation();
 
   const [advisoryFormOpen, setAdvisoryFormOpen] = useState(false);
-  const [advisoryBusy, setAdvisoryBusy] = useState(false);
   const [advisoryStatus, setAdvisoryStatus] = useState<{ text: string; error: boolean }>({ text: "", error: false });
 
   const [docFormOpen, setDocFormOpen] = useState(false);
-  const [docBusy, setDocBusy] = useState(false);
   const [docFile, setDocFile] = useState<File | null>(null);
   const [docTitle, setDocTitle] = useState("");
   const [docStatus, setDocStatus] = useState<{ text: string; error: boolean }>({ text: "", error: false });
   const docFileInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    setLocalAdvisories(advisories);
-  }, [advisories]);
-
-  useEffect(() => {
-    setLocalDocuments(documents);
-  }, [documents]);
+  const advisoryBusy = createAdvisoryMutation.isPending;
+  const docBusy = uploadDocumentMutation.isPending;
 
   async function handleCreateAdvisory(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -77,27 +78,25 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
       return;
     }
 
-    setAdvisoryBusy(true);
     setAdvisoryStatus({ text: "", error: false });
     try {
-      const created = await api.createAdvisory({ title, source, body, expiresAt: parsedDate.toISOString() });
-      setLocalAdvisories(prev => [created, ...(prev ?? []).filter(item => item.id !== created.id)]);
-      const refreshed = await api.advisories();
-      if (refreshed?.advisories) setLocalAdvisories(refreshed.advisories);
+      const created = await createAdvisoryMutation.mutateAsync({
+        title,
+        source,
+        body,
+        expiresAt: parsedDate.toISOString(),
+      });
       form.reset();
       setAdvisoryFormOpen(false);
       setAdvisoryStatus({ text: `Recorded “${created.title}”.`, error: false });
     } catch (error) {
       setAdvisoryStatus({ text: error instanceof Error ? error.message : "Could not save field advisory.", error: true });
-    } finally {
-      setAdvisoryBusy(false);
     }
   }
 
   async function handleDeleteAdvisory(advisory: Advisory) {
     try {
-      await api.deleteAdvisory(advisory.id);
-      setLocalAdvisories(prev => (prev ? prev.filter(item => item.id !== advisory.id) : prev));
+      await deleteAdvisoryMutation.mutateAsync(advisory.id);
     } catch (error) {
       setAdvisoryStatus({ text: error instanceof Error ? error.message : "Could not delete advisory.", error: true });
     }
@@ -110,16 +109,12 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
       return;
     }
 
-    setDocBusy(true);
     setDocStatus({ text: "", error: false });
     try {
       const formData = new FormData();
       formData.append("file", docFile);
       if (docTitle.trim()) formData.append("title", docTitle.trim());
-      const created = await api.uploadDocument(formData);
-      setLocalDocuments(prev => [created, ...(prev ?? []).filter(item => item.id !== created.id)]);
-      const refreshed = await api.documents();
-      if (refreshed?.documents) setLocalDocuments(refreshed.documents);
+      const created = await uploadDocumentMutation.mutateAsync(formData);
       setDocFile(null);
       setDocTitle("");
       if (docFileInputRef.current) docFileInputRef.current.value = "";
@@ -127,19 +122,19 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
       setDocStatus({ text: `Uploaded “${created.title || created.filename}”.`, error: false });
     } catch (error) {
       setDocStatus({ text: error instanceof Error ? error.message : "Could not upload offline manual.", error: true });
-    } finally {
-      setDocBusy(false);
     }
   }
 
   async function handleDeleteDocument(doc: UserDocument) {
     try {
-      await api.deleteDocument(doc.id);
-      setLocalDocuments(prev => (prev ? prev.filter(item => item.id !== doc.id) : prev));
+      await deleteDocumentMutation.mutateAsync(doc.id);
     } catch (error) {
       setDocStatus({ text: error instanceof Error ? error.message : "Could not delete manual.", error: true });
     }
   }
+
+  const localAdvisories = advisories;
+  const localDocuments = documents;
 
   const sorted = [...(localAdvisories ?? [])].sort((a, b) => Number(isAdvisoryExpired(b)) - Number(isAdvisoryExpired(a)));
   const primaryURL = discovery?.manualConnection.primaryUrl || location.origin;

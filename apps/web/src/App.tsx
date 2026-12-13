@@ -1,12 +1,13 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useAtom } from "jotai";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { probeGlyphs, useApplianceData } from "./app/useApplianceData";
 import { useGeolocation } from "./app/useGeolocation";
 import { FeatureInspector } from "./components/FeatureInspector";
 import { FieldHud } from "./components/FieldHud";
 import { RoutePanel, SearchOmnibox, type PickMode } from "./components/Cockpit";
 import { LayersPopover } from "./components/LayersPopover";
 import { LiquidGlassDefs } from "./components/liquid";
-import { QrModal, type QRTarget } from "./components/QrModal";
+import { QrModal } from "./components/QrModal";
 import { Rail, type Health, type View } from "./components/Rail";
 import { TripsPanel, type SliceMode } from "./components/TripsPanel";
 
@@ -16,36 +17,49 @@ const LibraryView = lazy(() => loadLibraryView().then(mod => ({ default: mod.Lib
 const ReferenceView = lazy(() => loadReferenceView().then(mod => ({ default: mod.ReferenceView })));
 import { cx } from "./components/ui";
 import { api, isAdvisoryExpired, type Bounds, type Capabilities, type Costing, type LibraryEntry, type LngLat, type RouteResponse, type SearchMatch, type Track, type Waypoint } from "./lib/api";
-import type { Glyphs, Theme } from "./lib/cartography";
+import {
+  activeViewAtom,
+  layersOpenAtom,
+  legendOpenAtom,
+  qrTargetAtom,
+  searchPackIdAtom,
+  themeAtom,
+  unitsAtom,
+} from "./lib/atoms";
+import type { Glyphs } from "./lib/cartography";
 import {
   bboxPolygon, boundsMetrics, bufferBounds, contains, deriveQuickRegions, feature, featureCollection,
-  formatBoxSummary, formatDistance, parseLngLat, pathKm, type QuickRegion, type Units,
+  formatBoxSummary, formatDistance, parseLngLat, pathKm, type QuickRegion,
 } from "./lib/geo";
 import { buildGPX, buildRouteGPX, parseGPX, type ParsedGPX } from "./lib/gpx";
 import type { FeatureInspection } from "./lib/inspector";
+import {
+  invalidateApplianceQueries,
+  probeGlyphs,
+  queryKeys,
+  useAdvisoriesQuery,
+  useCapabilitiesQuery,
+  useCatalogQuery,
+  useCollectionsQuery,
+  useCreateTrackMutation,
+  useCreateWaypointMutation,
+  useDeletePackMutation,
+  useDeleteTrackMutation,
+  useDeleteWaypointMutation,
+  useDiscoveryQuery,
+  useDocumentsQuery,
+  useLibraryQuery,
+  usePacksQuery,
+  useSlicePackMutation,
+  useTracksQuery,
+  useWaypointsQuery,
+} from "./lib/queries";
 import { MapEngine, type EngineEvents, type LayerControl, type ViewState } from "./map/engine";
 
-const THEME_KEY = "talus-theme";
-const UNITS_KEY = "talus-units";
 const OVERLAY_ROLES = new Set(["land-management", "mvum", "contours"]);
+const EMPTY_ENTRIES: LibraryEntry[] = [];
 const NO_STATUS = { text: "", error: false };
 const DEFAULT_DISCLAIMER = "OpenStreetMap routing does not enforce USFS MVUM designations, seasonal open dates, vehicle width or clearance classes, or emergency closures.";
-
-function readTheme(): Theme {
-  try {
-    return localStorage.getItem(THEME_KEY) === "night" ? "night" : "day";
-  } catch {
-    return "day";
-  }
-}
-
-function readUnits(): Units {
-  try {
-    return localStorage.getItem(UNITS_KEY) === "metric" ? "metric" : "imperial";
-  } catch {
-    return "imperial";
-  }
-}
 
 function defaultControl(entry: LibraryEntry, overlay: boolean): LayerControl {
   if (overlay) return { visible: true, opacity: 1 };
@@ -75,13 +89,66 @@ type Status = { text: string; error: boolean };
 const errorText = (error: unknown, fallback: string) => (error instanceof Error && error.message ? error.message : fallback);
 
 export function App() {
-  const { data, refreshLibrary, refreshPacks, refreshWaypoints, refreshTracks, refreshReference, refreshCatalog } = useApplianceData();
-  const [view, setView] = useState<View>("map");
-  const [theme, setTheme] = useState<Theme>(readTheme);
-  const [units, setUnits] = useState<Units>(readUnits);
+  const queryClient = useQueryClient();
+  const libraryQuery = useLibraryQuery();
+  const capabilitiesQuery = useCapabilitiesQuery();
+  const discoveryQuery = useDiscoveryQuery();
+  const collectionsQuery = useCollectionsQuery();
+  const catalogQuery = useCatalogQuery();
+  const packsQuery = usePacksQuery();
+  const waypointsQuery = useWaypointsQuery();
+  const tracksQuery = useTracksQuery();
+  const documentsQuery = useDocumentsQuery();
+  const advisoriesQuery = useAdvisoriesQuery();
+
+  const slicePackMutation = useSlicePackMutation();
+  const deletePackMutation = useDeletePackMutation();
+  const createWaypointMutation = useCreateWaypointMutation();
+  const deleteWaypointMutation = useDeleteWaypointMutation();
+  const createTrackMutation = useCreateTrackMutation();
+  const deleteTrackMutation = useDeleteTrackMutation();
+
+  const data = useMemo(
+    () => ({
+      library: libraryQuery.data ?? null,
+      libraryError:
+        libraryQuery.error instanceof Error
+          ? libraryQuery.error.message
+          : libraryQuery.isError
+            ? "Library unavailable"
+            : "",
+      capabilities: capabilitiesQuery.data ?? null,
+      discovery: discoveryQuery.data ?? null,
+      collections: collectionsQuery.data ?? null,
+      catalog: catalogQuery.data ?? null,
+      packs: packsQuery.data ?? null,
+      documents: documentsQuery.data ?? null,
+      advisories: advisoriesQuery.data ?? null,
+      waypoints: waypointsQuery.data ?? null,
+      tracks: tracksQuery.data ?? null,
+    }),
+    [
+      libraryQuery.data,
+      libraryQuery.error,
+      libraryQuery.isError,
+      capabilitiesQuery.data,
+      discoveryQuery.data,
+      collectionsQuery.data,
+      catalogQuery.data,
+      packsQuery.data,
+      documentsQuery.data,
+      advisoriesQuery.data,
+      waypointsQuery.data,
+      tracksQuery.data,
+    ],
+  );
+
+  const [view, setView] = useAtom(activeViewAtom);
+  const [theme, setTheme] = useAtom(themeAtom);
+  const [units, setUnits] = useAtom(unitsAtom);
   const [glyphs, setGlyphs] = useState<Glyphs | null | undefined>(undefined);
-  const [qrTarget, setQRTarget] = useState<QRTarget | null>(null);
-  const [layersOpen, setLayersOpen] = useState(false);
+  const [qrTarget, setQRTarget] = useAtom(qrTargetAtom);
+  const [layersOpen, setLayersOpen] = useAtom(layersOpenAtom);
 
   // Map
   const mapContainer = useRef<HTMLDivElement>(null);
@@ -96,10 +163,10 @@ export function App() {
   const [inspection, setInspection] = useState<FeatureInspection | null>(null);
   const [pickMode, setPickMode] = useState<PickMode>("");
   const [preview, setPreview] = useState<{ bounds: Bounds; title: string } | null>(null);
-  const [legendOpen, setLegendOpen] = useState(false);
+  const [legendOpen, setLegendOpen] = useAtom(legendOpenAtom);
 
   // Search & Field data
-  const [searchPackID, setSearchPackID] = useState("");
+  const [searchPackID, setSearchPackID] = useAtom(searchPackIdAtom);
   const [gpx, setGPX] = useState<LoadedGPX | null>(null);
   const [gpxStatus, setGPXStatus] = useState<Status>(NO_STATUS);
   const gpxVersion = useRef(0);
@@ -138,22 +205,24 @@ export function App() {
   );
 
   // Library classification
-  const entries = data.library?.entries ?? [];
-  const { overlays, rasters, basemaps } = useMemo(() => {
+  const entries = data.library?.entries ?? EMPTY_ENTRIES;
+  const { overlays, overlaySet, rasters, basemaps } = useMemo(() => {
     const overlayEntries = entries.filter(entry => entry.format === "geojson" || OVERLAY_ROLES.has(entry.role ?? ""));
-    const mapEntries = entries.filter(entry => !overlayEntries.includes(entry));
+    const ovSet = new Set(overlayEntries);
+    const mapEntries = entries.filter(entry => !ovSet.has(entry));
     const vector = mapEntries.filter(entry => entry.role !== "terrain" && entry.role !== "imagery");
     return {
       overlays: overlayEntries,
+      overlaySet: ovSet,
       rasters: vector.length ? mapEntries.filter(entry => entry.role === "terrain" || entry.role === "imagery") : [],
       basemaps: vector.length ? vector : mapEntries,
     };
   }, [entries]);
   const controls = useMemo(() => {
     const all: Record<string, LayerControl> = {};
-    for (const entry of entries) all[entry.id] = overrides[entry.id] ?? defaultControl(entry, overlays.includes(entry));
+    for (const entry of entries) all[entry.id] = overrides[entry.id] ?? defaultControl(entry, overlaySet.has(entry));
     return all;
-  }, [entries, overlays, overrides]);
+  }, [entries, overlaySet, overrides]);
   const basemap = basemaps.find(entry => entry.id === basemapID) ?? null;
 
   const quickRegions = useMemo(() => deriveQuickRegions(basemaps, data.packs), [basemaps, data.packs]);
@@ -182,7 +251,7 @@ export function App() {
       setPickMode("");
     }
     setView(next);
-  }, []);
+  }, [setLayersOpen, setView]);
 
   const handleLayersOpenChange = useCallback((next: boolean) => {
     if (next) {
@@ -190,26 +259,16 @@ export function App() {
       if (typeof window !== "undefined" && window.innerWidth < 768) setRouteOpen(false);
     }
     setLayersOpen(next);
-  }, []);
+  }, [setLayersOpen]);
 
-  // Theme & Units persistence
+  // Sync theme & units atoms into DOM attributes and MapEngine.
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
-    try {
-      localStorage.setItem(THEME_KEY, theme);
-    } catch {
-      // Private browsing; the choice still applies to this session.
-    }
     engineRef.current?.setTheme(theme);
   }, [theme]);
 
   useLayoutEffect(() => {
     document.documentElement.dataset.units = units;
-    try {
-      localStorage.setItem(UNITS_KEY, units);
-    } catch {
-      // Private browsing.
-    }
     engineRef.current?.setUnits(units);
   }, [units]);
 
@@ -282,47 +341,49 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [qrTarget, layersOpen, legendOpen, drawingBBox, pickMode, inspection, routeOpen, view, selectView]);
+  }, [qrTarget, layersOpen, legendOpen, drawingBBox, pickMode, inspection, routeOpen, view, selectView, setQRTarget, setLayersOpen, setLegendOpen, setTheme]);
 
   // Engine lifecycle. Events read the latest handlers through a ref.
   const handlers = useRef<EngineEvents | null>(null);
-  handlers.current = {
-    ready: () => {
-      setMapReady(true);
-      setMapMessage("");
-    },
-    error: message => setMapMessage(message),
-    view: setViewState,
-    cursor: setCursor,
-    click: (lngLat, inspected) => {
-      if (pickMode === "start" || pickMode === "end") {
-        const text = `${lngLat[0]}, ${lngLat[1]}`;
-        if (pickMode === "start") setRouteStart(text);
-        else setRouteEnd(text);
-        setRouteStatus(NO_STATUS);
-        setPickMode("");
-        return;
-      }
-      if (pickMode === "waypoint") {
-        setPickedWaypoint(lngLat);
-        setWaypointStatus(NO_STATUS);
-        setPickMode("");
-        return;
-      }
-      if (inspected) {
-        setLayersOpen(false);
-        if (typeof window !== "undefined" && window.innerWidth < 768) setRouteOpen(false);
-      }
-      setInspection(inspected);
-    },
-    drawBBox: (bounds, complete) => {
-      setDrawnBounds(bounds);
-      if (complete) {
-        setDrawingBBox(false);
-        setSliceStatus(NO_STATUS);
-      }
-    },
-  };
+  useLayoutEffect(() => {
+    handlers.current = {
+      ready: () => {
+        setMapReady(true);
+        setMapMessage("");
+      },
+      error: message => setMapMessage(message),
+      view: setViewState,
+      cursor: setCursor,
+      click: (lngLat, inspected) => {
+        if (pickMode === "start" || pickMode === "end") {
+          const text = `${lngLat[0]}, ${lngLat[1]}`;
+          if (pickMode === "start") setRouteStart(text);
+          else setRouteEnd(text);
+          setRouteStatus(NO_STATUS);
+          setPickMode("");
+          return;
+        }
+        if (pickMode === "waypoint") {
+          setPickedWaypoint(lngLat);
+          setWaypointStatus(NO_STATUS);
+          setPickMode("");
+          return;
+        }
+        if (inspected) {
+          setLayersOpen(false);
+          if (typeof window !== "undefined" && window.innerWidth < 768) setRouteOpen(false);
+        }
+        setInspection(inspected);
+      },
+      drawBBox: (bounds, complete) => {
+        setDrawnBounds(bounds);
+        if (complete) {
+          setDrawingBBox(false);
+          setSliceStatus(NO_STATUS);
+        }
+      },
+    };
+  });
   useEffect(() => {
     const container = mapContainer.current;
     if (!container) return;
@@ -393,7 +454,7 @@ export function App() {
     syncedBasemapPack.current = basemapID;
     const region = quickRegions.find(item => item.id === basemapID);
     if (region) setSearchPackID(region.packId);
-  }, [basemapID, data.packs, quickRegions]);
+  }, [basemapID, data.packs, quickRegions, setSearchPackID]);
 
   const handleRegionJump = useCallback((region: QuickRegion) => {
     syncedBasemapPack.current = region.basemap.id;
@@ -405,17 +466,27 @@ export function App() {
     } else {
       engineRef.current?.flyToBounds(region.bounds, 13.5, 36);
     }
-  }, [basemapID, mountBasemap]);
+  }, [basemapID, mountBasemap, setSearchPackID]);
 
   // Reference and catalog data can change from other clients; refresh on open.
   useEffect(() => {
-    if (view === "reference") void refreshReference();
-    if (view === "library") void refreshCatalog();
-  }, [view, refreshReference, refreshCatalog]);
+    if (view === "reference") {
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.capabilities }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.discovery }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.collections }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.documents }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.advisories }),
+      ]);
+    }
+    if (view === "library") {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.catalog });
+    }
+  }, [view, queryClient]);
 
   const handleCatalogAcquired = useCallback(() => {
-    void Promise.all([refreshLibrary(), refreshCatalog(), refreshPacks(), refreshReference()]);
-  }, [refreshLibrary, refreshCatalog, refreshPacks, refreshReference]);
+    void invalidateApplianceQueries(queryClient);
+  }, [queryClient]);
 
   const setControl = useCallback((entry: LibraryEntry, control: LayerControl) => {
     setOverrides(current => ({ ...current, [entry.id]: control }));
@@ -615,9 +686,8 @@ export function App() {
       const body = sliceMode === "corridor" && gpx
         ? { name, archiveId: basemap.id, gpx: gpx.xml, bufferKm }
         : { name, archiveId: basemap.id, bbox: sliceTarget };
-      const pack = await api.slicePack(body);
+      const pack = await slicePackMutation.mutateAsync(body);
       setSliceStatus({ text: `Created “${pack.name}” · ${pack.placeCount} places`, error: false });
-      await refreshPacks();
     } catch (error) {
       setSliceStatus({ text: errorText(error, "Could not slice the trip pack."), error: true });
     } finally {
@@ -633,10 +703,9 @@ export function App() {
     }
     try {
       const [lon, lat] = parseLngLat(input.coords, "Waypoint");
-      await api.createWaypoint({ name: input.name, lat, lon, notes: input.notes });
+      await createWaypointMutation.mutateAsync({ name: input.name, lat, lon, notes: input.notes });
       setWaypointStatus({ text: `Saved “${input.name}” to the rig.`, error: false });
       setPickedWaypoint(null);
-      await refreshWaypoints();
       return true;
     } catch (error) {
       setWaypointStatus({ text: errorText(error, "Could not save the waypoint."), error: true });
@@ -648,13 +717,12 @@ export function App() {
     const [lon, lat] = inspected.lngLat;
     const summary = inspected.rows.map(([k, v]) => `${k}: ${v}`).slice(0, 2).join(" · ");
     try {
-      await api.createWaypoint({
+      await createWaypointMutation.mutateAsync({
         name: inspected.title.slice(0, 120),
         lat,
         lon,
         notes: (summary || inspected.subtitle || "Map pin").slice(0, 280),
       });
-      await refreshWaypoints();
       return true;
     } catch {
       setPickedWaypoint(inspected.lngLat);
@@ -665,8 +733,7 @@ export function App() {
 
   async function pinSearchResult(match: SearchMatch) {
     try {
-      await api.createWaypoint({ name: match.name, lat: match.latitude, lon: match.longitude, notes: match.category || "Search pin" });
-      await refreshWaypoints();
+      await createWaypointMutation.mutateAsync({ name: match.name, lat: match.latitude, lon: match.longitude, notes: match.category || "Search pin" });
     } catch {
       // The waypoint form reports store errors; pins stay a quick action.
     }
@@ -674,8 +741,7 @@ export function App() {
 
   async function deleteWaypoint(waypoint: Waypoint) {
     try {
-      await api.deleteWaypoint(waypoint.id);
-      await refreshWaypoints();
+      await deleteWaypointMutation.mutateAsync(waypoint.id);
     } catch (error) {
       setWaypointStatus({ text: errorText(error, "Could not delete the waypoint."), error: true });
     }
@@ -683,9 +749,8 @@ export function App() {
 
   async function saveTrack(name: string, xml: string, onStatus: (status: Status) => void) {
     try {
-      await api.createTrack({ name, gpx: xml });
+      await createTrackMutation.mutateAsync({ name, gpx: xml });
       onStatus({ text: `Saved “${name}” to the rig.`, error: false });
-      await refreshTracks();
     } catch (error) {
       onStatus({ text: errorText(error, "The rig track store is unavailable."), error: true });
     }
@@ -693,8 +758,7 @@ export function App() {
 
   async function deleteTrack(track: Track) {
     try {
-      await api.deleteTrack(track.id);
-      await refreshTracks();
+      await deleteTrackMutation.mutateAsync(track.id);
     } catch (error) {
       setTrackStatus({ text: errorText(error, "Could not delete the track."), error: true });
     }
@@ -728,8 +792,15 @@ export function App() {
   const credit = useMemo(() => {
     if (!mapReady || !basemap) return null;
     const parts: string[] = [];
-    if (controls[basemap.id]?.visible !== false) parts.push(basemap.attribution);
-    for (const raster of rasters) if (controls[raster.id]?.visible && !parts.includes(raster.attribution)) parts.push(raster.attribution);
+    const seen = new Set<string>();
+    const addCredit = (attr: string) => {
+      if (!seen.has(attr)) {
+        seen.add(attr);
+        parts.push(attr);
+      }
+    };
+    if (controls[basemap.id]?.visible !== false) addCredit(basemap.attribution);
+    for (const raster of rasters) if (controls[raster.id]?.visible) addCredit(raster.attribution);
     if (!parts.length) parts.push(basemap.attribution);
     return { text: parts.join(" · "), href: basemap.source };
   }, [mapReady, basemap, rasters, controls]);
@@ -913,7 +984,7 @@ export function App() {
             {credit.text}
           </a>
         )}
-        {!credit && <a id="credit" hidden />}
+        {!credit && <span id="credit" hidden />}
 
         {mapChrome && (
           <FieldHud
@@ -1003,9 +1074,8 @@ export function App() {
                 urls: [{ label: "Manifest", url: manifestURL }],
               }),
               onDeletePack: async (pack, token) => {
-                const res = await api.deletePack(pack.id, token);
+                const res = await deletePackMutation.mutateAsync({ id: pack.id, token });
                 if (searchPackID === pack.id) setSearchPackID("");
-                await Promise.all([refreshPacks(), refreshLibrary()]);
                 return res;
               },
             }}
