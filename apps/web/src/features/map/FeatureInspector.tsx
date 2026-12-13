@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { LngLat } from "@/lib/api";
 import { formatLngLat, type Units } from "@/lib/geo";
 import type { FeatureInspection } from "@/lib/inspector";
@@ -19,28 +19,34 @@ function formatElevationUnits(elev: { meters: number; feet: number }, units: Uni
   return units === "imperial" ? `${ft} · ${m}` : `${m} · ${ft}`;
 }
 
-// Apple Maps frosted-glass Place / Parcel / Trail Inspector sheet.
-export function FeatureInspector({ inspection, units, onClose, onRouteTo, onSaveWaypoint }: {
+interface FeatureInspectorProps {
   inspection: FeatureInspection;
   units: Units;
   onClose(): void;
   onRouteTo(lngLat: LngLat): void;
   onSaveWaypoint(inspection: FeatureInspection): Promise<boolean>;
-}) {
+}
+
+// Frosted-glass Place / Parcel / Trail Inspector sheet.
+export function FeatureInspector(props: FeatureInspectorProps) {
+  const { inspection } = props;
+  const inspectionKey = `${inspection.kind}:${inspection.title}:${inspection.lngLat[0]}:${inspection.lngLat[1]}`;
+  return <FeatureInspectorBody key={inspectionKey} {...props} />;
+}
+
+function FeatureInspectorBody({ inspection, units, onClose, onRouteTo, onSaveWaypoint }: FeatureInspectorProps) {
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    setSaved(false);
-    setSaving(false);
-  }, [inspection]);
 
   async function handleSave() {
     if (saving || saved) return;
     setSaving(true);
-    const ok = await onSaveWaypoint(inspection);
-    setSaving(false);
-    if (ok) setSaved(true);
+    try {
+      const ok = await onSaveWaypoint(inspection);
+      if (ok) setSaved(true);
+    } finally {
+      setSaving(false);
+    }
   }
 
   const displayTitle = inspection.kind === "contour" && inspection.elevation
