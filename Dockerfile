@@ -13,8 +13,8 @@ FROM golang:1.27.4-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY *.go ./
-COPY internal/places/places.go internal/places/places.go
+COPY main.go ./
+COPY internal internal
 COPY --from=assets /src/ui /src/ui
 RUN CGO_ENABLED=0 go build -trimpath -o /talus .
 

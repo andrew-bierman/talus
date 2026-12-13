@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"bufio"
@@ -297,6 +297,12 @@ func (a *regionAcquirer) resolveScriptPath() string {
 	}
 	if env := strings.TrimSpace(os.Getenv("TALUS_ACQUIRE_SCRIPT")); env != "" {
 		return env
+	}
+	if _, err := os.Stat(defaultAcquireScript); err != nil {
+		candidate := filepath.Join("..", "..", defaultAcquireScript)
+		if _, candidateErr := os.Stat(candidate); candidateErr == nil {
+			return candidate
+		}
 	}
 	return defaultAcquireScript
 }

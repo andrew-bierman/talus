@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"encoding/json"
@@ -325,25 +325,42 @@ func TestOpenAPIAndZeroDockerSocketExposure(t *testing.T) {
 	}
 
 	// Security invariant (FL-09): browser-facing Go server and Compose files must NEVER mount or touch docker.sock.
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatal(err)
+	repoRoot := repoRootDir(t)
+	var sawCompose, sawMainGo bool
+	for _, scanDir := range []string{".", repoRoot} {
+		entries, err := os.ReadDir(scanDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() || strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			isGo := strings.HasSuffix(name, ".go")
+			isCompose := strings.HasPrefix(name, "compose") && strings.HasSuffix(name, ".yaml")
+			isDockerfile := name == "Dockerfile"
+			if isGo || isCompose || isDockerfile {
+				if name == "compose.yaml" {
+					sawCompose = true
+				}
+				if name == "main.go" {
+					sawMainGo = true
+				}
+				targetPath := filepath.Join(scanDir, name)
+				content, err := os.ReadFile(targetPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				text := strings.ToLower(string(content))
+				if strings.Contains(text, "docker.sock") || strings.Contains(text, "/var/run/docker") {
+					t.Fatalf("security violation: %s references host Docker socket", targetPath)
+				}
+			}
+		}
 	}
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		if strings.HasSuffix(name, ".go") || (strings.HasPrefix(name, "compose") && strings.HasSuffix(name, ".yaml")) {
-			content, err := os.ReadFile(name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			text := strings.ToLower(string(content))
-			if strings.Contains(text, "docker.sock") || strings.Contains(text, "/var/run/docker") {
-				t.Fatalf("security violation: %s references host Docker socket", name)
-			}
-		}
+	if !sawCompose || !sawMainGo {
+		t.Fatalf("expected Docker-socket audit to inspect compose.yaml (%v) and main.go (%v)", sawCompose, sawMainGo)
 	}
 }
 

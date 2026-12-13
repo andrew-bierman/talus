@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"bytes"
@@ -17,6 +17,17 @@ import (
 	"sync"
 	"testing"
 )
+
+func repoRootDir(t *testing.T) string {
+	t.Helper()
+	for _, candidate := range []string{".", filepath.Join("..", "..")} {
+		if _, err := os.Stat(filepath.Join(candidate, "go.mod")); err == nil {
+			return candidate
+		}
+	}
+	t.Fatal("unable to locate repository root containing go.mod")
+	return ""
+}
 
 func fixture(t *testing.T) ([]byte, string, entry) {
 	t.Helper()
@@ -324,7 +335,7 @@ func TestBundledPWAManifestServiceWorkerAndChunks(t *testing.T) {
 		t.Fatalf("service worker must contain zero external URLs")
 	}
 
-	chunks, err := fs.ReadDir(bundledUI, "ui/chunks")
+	chunks, err := fs.ReadDir(bundledUIRoot(), "ui/chunks")
 	if err != nil || len(chunks) == 0 {
 		t.Fatalf("expected embedded code-split chunks in ui/chunks: %v, %v", chunks, err)
 	}
