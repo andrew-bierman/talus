@@ -33,6 +33,7 @@ var validRoles = map[string]bool{
 	"":                true,
 	"basemap":         true,
 	"terrain":         true,
+	"elevation-dem":   true,
 	"contours":        true,
 	"imagery":         true,
 	"land-management": true,
@@ -203,6 +204,8 @@ func enrichEntryFromReader(file io.ReaderAt, size int64, item *entry) {
 			item.Role = "land-management"
 		case item.TileType == "mvt" || item.TileType == "":
 			item.Role = "basemap"
+		case item.TileType == "png" && containsAny(combinedHints, "elevation-dem", "raster-dem", "terrarium rgb", "3d elevation dem"):
+			item.Role = "elevation-dem"
 		case containsAny(combinedHints, "hillshade", "terrain", "relief", "elevation", "3dep", "slope", "dem"):
 			item.Role = "terrain"
 		case containsAny(combinedHints, "aerial", "imagery", "ortho", "naip", "satellite", "usgsimageryonly"):
@@ -235,6 +238,8 @@ func enrichEntryFromReader(file io.ReaderAt, size int64, item *entry) {
 		switch item.Role {
 		case "terrain":
 			item.AccessNote = "Shaded relief display layer; use retained Float32 elevation rasters for quantitative profiles."
+		case "elevation-dem":
+			item.AccessNote = "Terrarium RGB 256×256 elevation DEM (z9–z11) for offline 3D terrain mesh rendering; verify cliffs, aspect, and route conditions in the field."
 		case "contours":
 			item.AccessNote = "Topographic contour lines derived from DEM; verify steepness, cliffs, and snowpack in the field."
 		case "mvum":

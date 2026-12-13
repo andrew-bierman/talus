@@ -116,7 +116,7 @@ func inspectCapabilities(ctx context.Context, root string, services map[string]s
 			switch {
 			case item.Format == "geojson" || item.Role == "land-management" || item.Role == "mvum" || item.Role == "overlay":
 				overlays = append(overlays, item)
-			case item.Role == "terrain" || item.Role == "contours":
+			case item.Role == "terrain" || item.Role == "contours" || item.Role == "elevation-dem":
 				terrains = append(terrains, item)
 			case item.Role == "imagery":
 				imageries = append(imageries, item)
@@ -227,6 +227,14 @@ func archiveGroupStatus(items []entry, label string) capabilityStatus {
 		}
 	}
 	bounds := unionEntryBounds(items)
+	seen := map[string]bool{}
+	var roles []string
+	for _, item := range items {
+		if item.Role != "" && !seen[item.Role] {
+			seen[item.Role] = true
+			roles = append(roles, item.Role)
+		}
+	}
 	return capabilityStatus{
 		State:      "ready",
 		Configured: true,
@@ -234,6 +242,7 @@ func archiveGroupStatus(items []entry, label string) capabilityStatus {
 		Count:      len(items),
 		Bounds:     &bounds,
 		Vintage:    items[0].Vintage,
+		Roles:      roles,
 		Detail:     fmt.Sprintf("%d %s archive(s) ready", len(items), label),
 	}
 }

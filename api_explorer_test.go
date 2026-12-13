@@ -240,6 +240,124 @@ func TestRasterAndOverlayMetadataEnrichment(t *testing.T) {
 	}
 }
 
+func TestElevationDEMRoleImportCapabilitiesAndAutoInference(t *testing.T) {
+	root := t.TempDir()
+	bounds := [4]float64{168.35, -45.25, 169.10, -44.80}
+
+	basemapPath := buildSyntheticPMTiles(t, "qnz-basemap.pmtiles", 1, 0, 14, bounds, map[string]any{
+		"name":          "Queenstown Basemap",
+		"vector_layers": []map[string]any{{"id": "earth"}, {"id": "roads"}},
+	})
+	hillshadePath := buildSyntheticPMTiles(t, "qnz-hillshade.pmtiles", 2, 9, 12, bounds, map[string]any{
+		"name": "Queenstown Terrarium Hillshade",
+		"type": "overlay",
+	})
+	demPath := buildSyntheticPMTiles(t, "qnz-elevation-dem.pmtiles", 2, 9, 11, bounds, map[string]any{
+		"name":     "Queenstown 3D Elevation DEM",
+		"encoding": "terrarium",
+		"tileSize": 256,
+		"type":     "overlay",
+	})
+	contoursPath := buildSyntheticPMTiles(t, "qnz-contours.pmtiles", 1, 9, 14, bounds, map[string]any{
+		"name":          "Queenstown Contours (20 m)",
+		"vector_layers": []map[string]any{{"id": "contours"}},
+	})
+
+	if _, err := importArchive(root, basemapPath, entry{
+		Role:        "basemap",
+		Title:       "Queenstown Basemap",
+		Source:      "https://build.protomaps.com/20261212.pmtiles",
+		Attribution: "© OpenStreetMap contributors · Protomaps",
+		License:     "ODbL-1.0",
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := importArchive(root, hillshadePath, entry{
+		Role:        "terrain",
+		Title:       "Queenstown Terrarium Hillshade",
+		Source:      "https://registry.opendata.aws/terrain-tiles/",
+		Attribution: "AWS Mapzen Terrarium",
+		License:     "ODbL-1.0 / Public Domain",
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+	demEntry, err := importArchive(root, demPath, entry{
+		Role:        "elevation-dem",
+		Title:       "Queenstown 3D Elevation DEM",
+		Source:      "https://registry.opendata.aws/terrain-tiles/",
+		Attribution: "AWS Mapzen Terrarium",
+		License:     "ODbL-1.0 / Public Domain",
+	}, "")
+	if err != nil {
+		t.Fatalf("import elevation-dem failed: %v", err)
+	}
+	if demEntry.Role != "elevation-dem" || demEntry.TileType != "png" || demEntry.MinZoom != 9 || demEntry.MaxZoom != 11 || demEntry.AccessNote == "" {
+		t.Fatalf("unexpected imported elevation-dem metadata: %+v", demEntry)
+	}
+	if _, err := importArchive(root, contoursPath, entry{
+		Role:        "contours",
+		Title:       "Queenstown Contours (20 m)",
+		Source:      "https://registry.opendata.aws/terrain-tiles/",
+		Attribution: "AWS Mapzen Terrarium",
+		License:     "ODbL-1.0 / Public Domain",
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := verify(root); err != nil {
+		t.Fatalf("verify library with elevation-dem failed: %v", err)
+	}
+
+	// Verify /api/capabilities surfaces elevation-dem inside Terrain capability alongside hillshade & contours without polluting Basemap.
+	srv := handler(root, "", nil)
+	capRec := httptest.NewRecorder()
+	srv.ServeHTTP(capRec, httptest.NewRequest(http.MethodGet, "/api/capabilities", nil))
+	if capRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/capabilities = %d: %s", capRec.Code, capRec.Body.String())
+	}
+	var caps capabilitiesBody
+	if err := json.Unmarshal(capRec.Body.Bytes(), &caps); err != nil {
+		t.Fatal(err)
+	}
+	if !caps.Basemap.Available || caps.Basemap.Count != 1 {
+		t.Fatalf("expected 1 basemap archive, got %+v", caps.Basemap)
+	}
+	if !caps.Terrain.Available || caps.Terrain.State != "ready" || caps.Terrain.Count != 3 {
+		t.Fatalf("expected 3 terrain archives (terrain, elevation-dem, contours), got %+v", caps.Terrain)
+	}
+	for _, wantRole := range []string{"terrain", "elevation-dem", "contours"} {
+		found := false
+		for _, r := range caps.Terrain.Roles {
+			if r == wantRole {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected terrain capability roles %v to include %q", caps.Terrain.Roles, wantRole)
+		}
+	}
+
+	// Also verify auto-inference when importing an unlabelled Terrarium RGB elevation-dem PMTiles archive.
+	autoRoot := t.TempDir()
+	autoDEMPath := buildSyntheticPMTiles(t, "auto-dem.pmtiles", 2, 9, 11, bounds, map[string]any{
+		"name":        "Terrarium RGB elevation-dem",
+		"description": "raster-dem 256x256",
+	})
+	autoImported, err := importArchive(autoRoot, autoDEMPath, entry{
+		Title:       "Queenstown Terrarium RGB elevation-dem",
+		Source:      "https://registry.opendata.aws/terrain-tiles/",
+		Attribution: "AWS Mapzen Terrarium",
+		License:     "ODbL-1.0 / Public Domain",
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if autoImported.Role != "elevation-dem" {
+		t.Fatalf("expected auto-inferred role 'elevation-dem', got %q", autoImported.Role)
+	}
+}
+
 func TestCapabilitiesIndependentDegradation(t *testing.T) {
 	root, share, _ := setupPilotStyleLibraryAndPack(t)
 
