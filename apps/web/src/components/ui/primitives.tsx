@@ -16,16 +16,34 @@ export interface SegmentOption<T extends string> {
   icon?: ReactNode;
 }
 
-export function Segmented<T extends string>({ value, options, onChange, label, id, compact }: {
+const MOBILE_GRID_COLS: Record<number, string> = {
+  2: "max-sm:grid-cols-2",
+  3: "max-sm:grid-cols-3",
+  4: "max-sm:grid-cols-4",
+  5: "max-sm:grid-cols-5",
+};
+
+export function Segmented<T extends string>({ value, options, onChange, label, id, compact, mobileGrid }: {
   value: T;
   options: SegmentOption<T>[];
   onChange(next: T): void;
   label: string;
   id?: string;
   compact?: boolean;
+  mobileGrid?: boolean;
 }) {
+  const useMobileGrid = mobileGrid ?? !compact;
+  const mobileCols = useMobileGrid ? MOBILE_GRID_COLS[options.length] : undefined;
   return (
-    <div id={id} role="radiogroup" aria-label={label} className="inline-flex items-center rounded-full bg-panel-2 p-[2.5px]">
+    <div
+      id={id}
+      role="radiogroup"
+      aria-label={label}
+      className={cx(
+        "items-center rounded-full bg-panel-2 p-[2.5px]",
+        mobileCols ? cx("max-sm:grid max-sm:w-full sm:inline-flex sm:w-fit", mobileCols) : "inline-flex w-fit",
+      )}
+    >
       {options.map(option => {
         const active = option.value === value;
         return (
@@ -38,7 +56,7 @@ export function Segmented<T extends string>({ value, options, onChange, label, i
             title={option.label}
             onClick={() => onChange(option.value)}
             className={cx(
-              "inline-flex items-center justify-center gap-1.5 rounded-full font-medium transition-colors duration-150 ease-out",
+              "inline-flex min-w-0 items-center justify-center gap-1.5 rounded-full font-medium transition-colors duration-150 ease-out",
               compact ? "h-[25px] px-2.5 text-[11.5px]" : "h-[28px] px-3 text-[12.5px]",
               active
                 ? "bg-seg-active font-semibold text-fg shadow-xs"
@@ -46,7 +64,7 @@ export function Segmented<T extends string>({ value, options, onChange, label, i
             )}
           >
             {option.icon}
-            <span className={option.icon && compact ? "sr-only" : undefined}>{option.label}</span>
+            <span className={option.icon && compact ? "sr-only" : "truncate"}>{option.label}</span>
           </button>
         );
       })}

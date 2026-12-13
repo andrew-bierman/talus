@@ -56,13 +56,6 @@ export function LiquidSheet({
   children,
 }: LiquidSheetProps) {
   const isMobile = useIsMobileSheet();
-  const [activeSnap, setActiveSnap] = useState<number | string | null>(defaultSnap ?? snapPoints?.[0] ?? null);
-
-  useEffect(() => {
-    if (open && (defaultSnap ?? snapPoints?.[0])) {
-      setActiveSnap(defaultSnap ?? snapPoints?.[0] ?? null);
-    }
-  }, [open, defaultSnap, snapPoints]);
 
   if (!isMobile) {
     if (!open && !keepMountedOnDesktop) return null;
@@ -82,7 +75,8 @@ export function LiquidSheet({
 
   // When closed on mobile and keepMountedOnDesktop is set (e.g. #layers-panel so offline DOM queries
   // can still inspect #raster-list / #overlay-list counts), keep an inert hidden container mounted.
-  if (!open && keepMountedOnDesktop) {
+  if (!open) {
+    if (!keepMountedOnDesktop) return null;
     return (
       <div id={id} hidden aria-label={title} {...dataAttributes}>
         {children}
@@ -90,19 +84,49 @@ export function LiquidSheet({
     );
   }
 
+  return (
+    <MobileVaulSheet
+      id={id}
+      onOpenChange={onOpenChange}
+      title={title}
+      description={description}
+      snapPoints={snapPoints}
+      defaultSnap={defaultSnap}
+      mobileClassName={mobileClassName}
+      dataAttributes={dataAttributes}
+    >
+      {children}
+    </MobileVaulSheet>
+  );
+}
+
+function MobileVaulSheet({
+  id,
+  onOpenChange,
+  title,
+  description,
+  snapPoints,
+  defaultSnap,
+  mobileClassName,
+  dataAttributes,
+  children,
+}: Omit<LiquidSheetProps, "open" | "desktopClassName" | "keepMountedOnDesktop">) {
+  const [userSnap, setUserSnap] = useState<number | string | null>(null);
+  const activeSnap = userSnap ?? defaultSnap ?? snapPoints?.[0] ?? null;
+
   const rootProps = snapPoints
     ? {
-        open,
+        open: true,
         onOpenChange,
         modal: false,
         noBodyStyles: true,
         repositionInputs: false,
         snapPoints,
         activeSnapPoint: activeSnap,
-        setActiveSnapPoint: setActiveSnap,
+        setActiveSnapPoint: setUserSnap,
       }
     : {
-        open,
+        open: true,
         onOpenChange,
         modal: false,
         noBodyStyles: true,
@@ -115,7 +139,6 @@ export function LiquidSheet({
         <Drawer.Content
           id={id}
           data-liquid-sheet="vaul"
-          aria-describedby={description ? undefined : undefined}
           className={cx(
             "liquid-vaul-sheet fixed inset-x-0 bottom-0 z-50 flex max-h-[86vh] flex-col overflow-hidden rounded-t-[26px] outline-none",
             mobileClassName,

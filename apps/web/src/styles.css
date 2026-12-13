@@ -43,16 +43,16 @@
 :root[data-theme="night"] {
   color-scheme: dark;
   --bg: #000000;
-  --panel: rgb(26 26 30 / 0.74);
-  --panel-heavy: rgb(28 28 32 / 0.86);
+  --panel: rgb(28 28 30 / 0.76);
+  --panel-heavy: rgb(28 28 30 / 0.88);
   --panel-solid: #1c1c1e;
   --panel-2: rgb(118 118 128 / 0.24);
   --panel-3: rgb(118 118 128 / 0.34);
   --line: rgb(84 84 88 / 0.45);
   --line-strong: rgb(84 84 88 / 0.68);
   --fg: #f5f5f7;
-  --fg-2: rgb(235 235 245 / 0.82);
-  --fg-3: rgb(235 235 245 / 0.7);
+  --fg-2: rgb(235 235 245 / 0.84);
+  --fg-3: rgb(235 235 245 / 0.72);
   --accent: #0a84ff;
   --accent-fg: #ffffff;
   --accent-soft: rgb(10 132 255 / 0.22);
@@ -72,6 +72,42 @@
   --seg-active-bg: rgb(72 72 78 / 0.92);
   --seg-active-shadow: inset 0 1px 0.5px rgb(255 255 255 / 0.18), 0 2px 5px rgb(0 0 0 / 0.38);
   --grabber-bg: rgb(235 235 245 / 0.32);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="day"]) {
+    color-scheme: dark;
+    --bg: #000000;
+    --panel: rgb(28 28 30 / 0.76);
+    --panel-heavy: rgb(28 28 30 / 0.88);
+    --panel-solid: #1c1c1e;
+    --panel-2: rgb(118 118 128 / 0.24);
+    --panel-3: rgb(118 118 128 / 0.34);
+    --line: rgb(84 84 88 / 0.45);
+    --line-strong: rgb(84 84 88 / 0.68);
+    --fg: #f5f5f7;
+    --fg-2: rgb(235 235 245 / 0.84);
+    --fg-3: rgb(235 235 245 / 0.72);
+    --accent: #0a84ff;
+    --accent-fg: #ffffff;
+    --accent-soft: rgb(10 132 255 / 0.22);
+    --ok: #30d158;
+    --ok-fg: #30d158;
+    --warn: #ff9f0a;
+    --warn-fg: #ff9f0a;
+    --danger: #ff453a;
+    --danger-fg: #ff6961;
+    --danger-badge: #d70015;
+    --danger-soft: rgb(255 69 58 / 0.2);
+    --map-bg: #08090c;
+    --liquid-rim: inset 0 1px 0.5px rgb(255 255 255 / 0.22), inset 0 -0.5px 0.5px rgb(255 255 255 / 0.07), inset 0 0 0 0.5px rgb(255 255 255 / 0.12);
+    --shadow: var(--liquid-rim), 0 0 0 0.5px rgb(0 0 0 / 0.45), 0 14px 40px rgb(0 0 0 / 0.52), 0 2px 8px rgb(0 0 0 / 0.3);
+    --liquid-sheen: rgb(255 255 255 / 0.11);
+    --grouped-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.1);
+    --seg-active-bg: rgb(72 72 78 / 0.92);
+    --seg-active-shadow: inset 0 1px 0.5px rgb(255 255 255 / 0.18), 0 2px 5px rgb(0 0 0 / 0.38);
+    --grabber-bg: rgb(235 235 245 / 0.32);
+  }
 }
 
 @theme inline {
@@ -435,10 +471,13 @@
     bottom: 60px;
     right: 12px;
   }
-  .maplibregl-ctrl-bottom-left,
-  [data-active-view="trips"] .maplibregl-ctrl-bottom-left {
+  .maplibregl-ctrl-bottom-left {
     bottom: 58px;
     left: 12px;
+  }
+  [data-active-view="trips"] .maplibregl-ctrl-bottom-left {
+    bottom: 58px;
+    left: 420px;
   }
 }
 @media (max-width: 767px) {

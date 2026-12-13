@@ -1043,7 +1043,9 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise interactive BBox draw tool, cl
       document.querySelector("#operator-token-input").value = "secret-rig-token";
       document.querySelector("#operator-token-panel").requestSubmit();
     })()`);
-    assert.equal(await evaluate('sessionStorage.getItem("talus-operator-token")'), "secret-rig-token");
+    assert.equal(await evaluate('sessionStorage.getItem("talus-operator-token")'), null);
+    assert.equal(await evaluate('localStorage.getItem("talus-operator-token")'), null);
+    await until('(document.querySelector("#operator-token-toggle")?.textContent ?? "").includes("Token Active")');
 
     // Active running job renders progress bar, stage, and expandable live log tail.
     await until('document.querySelector(\'[data-region-id="moab-se-utah"] .region-job-box\')?.dataset.jobStatus === "running"');
