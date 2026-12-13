@@ -1,9 +1,11 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Bounds, CatalogRegion, LibraryEntry } from "../lib/api";
+import { createTalusQueryClient } from "../lib/queries";
 import { computeMiniMapFrame, CoverageMiniMap, formatHemisphereCoord, groupArchivesByRegion } from "./CoverageMiniMap";
 import { LibraryView } from "./LibraryView";
 import { TripsPanel } from "./TripsPanel";
@@ -192,27 +194,32 @@ describe("CoverageMiniMap across all four hemispheres", () => {
   });
 
   test("renders Offline Region Catalog, Build routing graph toggle, and archive/pack delete controls", () => {
+    const queryClient = createTalusQueryClient();
     const sampleSHA = "a".repeat(64);
     const html = renderToStaticMarkup(
-      createElement(LibraryView, {
-        entries: [
-          makeEntry({
-            id: sampleSHA,
-            sha256: sampleSHA,
-            title: "Queenstown & Southern Alps, NZ Basemap",
-            bounds: [168.35, -45.25, 169.10, -44.80],
-          }),
-        ],
-        unavailable: 0,
-        collections: null,
-        activeCollection: undefined,
-        catalog: GLOBAL_CATALOG,
-        drawnBounds: [168.35, -45.25, 169.10, -44.80],
-        onStartBBoxDraw: () => {},
-        onPreview: () => {},
-        onAcquired: () => {},
-        onClose: () => {},
-      }),
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(LibraryView, {
+          entries: [
+            makeEntry({
+              id: sampleSHA,
+              sha256: sampleSHA,
+              title: "Queenstown & Southern Alps, NZ Basemap",
+              bounds: [168.35, -45.25, 169.10, -44.80],
+            }),
+          ],
+          unavailable: 0,
+          collections: null,
+          activeCollection: undefined,
+          catalog: GLOBAL_CATALOG,
+          drawnBounds: [168.35, -45.25, 169.10, -44.80],
+          onStartBBoxDraw: () => {},
+          onPreview: () => {},
+          onAcquired: () => {},
+          onClose: () => {},
+        }),
+      ),
     );
     expect(html).toContain("Offline Region Catalog");
     expect(html).toContain('id="custom-acquire-form"');
@@ -223,8 +230,11 @@ describe("CoverageMiniMap across all four hemispheres", () => {
     expect(html).toContain(">168.7°E<");
 
     const tripsHtml = renderToStaticMarkup(
-      createElement(TripsPanel, {
-        onClose: () => {},
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(TripsPanel, {
+          onClose: () => {},
         slicer: {
           mode: "viewport",
           onMode: () => {},
@@ -292,6 +302,7 @@ describe("CoverageMiniMap across all four hemispheres", () => {
           onDelete: () => {},
         },
       }),
+      ),
     );
     expect(tripsHtml).toContain('data-delete-pack="queenstown-slice"');
     expect(tripsHtml).not.toContain('data-delete-pack="default"');

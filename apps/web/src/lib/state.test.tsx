@@ -1,0 +1,183 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { describe, expect, test } from "bun:test";
+import { createStore, Provider as JotaiProvider, useAtomValue } from "jotai";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { OperatorJob } from "./api";
+import {
+  activeViewAtom,
+  layersOpenAtom,
+  legendOpenAtom,
+  operatorTokenAtom,
+  qrTargetAtom,
+  searchPackIdAtom,
+  themeAtom,
+  unitsAtom,
+} from "./atoms";
+import {
+  createTalusQueryClient,
+  DEFAULT_JOB_POLL_MS,
+  hasActiveOperatorJobs,
+  invalidateApplianceQueries,
+  operatorJobsPollInterval,
+  queryKeys,
+} from "./queries";
+
+class MemoryStorage implements Storage {
+  private readonly map = new Map<string, string>();
+
+  get length(): number {
+    return this.map.size;
+  }
+
+  clear(): void {
+    this.map.clear();
+  }
+
+  getItem(key: string): string | null {
+    return this.map.get(key) ?? null;
+  }
+
+  key(index: number): string | null {
+    return Array.from(this.map.keys())[index] ?? null;
+  }
+
+  removeItem(key: string): void {
+    this.map.delete(key);
+  }
+
+  setItem(key: string, value: string): void {
+    this.map.set(key, String(value));
+  }
+}
+
+function makeJob(overrides: Partial<OperatorJob> = {}): OperatorJob {
+  return {
+    id: "job-1",
+    kind: "acquire",
+    regionId: "queenstown-southern-alps-nz",
+    status: "queued",
+    stage: "Queued",
+    progress: 0,
+    cancelable: true,
+    startedAt: "2026-12-12T00:00:00Z",
+    ...overrides,
+  };
+}
+
+describe("TanStack Query client, typed queryKeys, and smart operator job polling", () => {
+  test("configures offline-friendly QueryClient defaults and deterministic queryKeys", () => {
+    const client = createTalusQueryClient();
+    const defaults = client.getDefaultOptions();
+    expect(defaults.queries?.retry).toBe(false);
+    expect(defaults.queries?.refetchOnWindowFocus).toBe(false);
+    expect(defaults.queries?.staleTime).toBe(15_000);
+    expect(defaults.mutations?.retry).toBe(false);
+
+    expect(queryKeys.capabilities).toEqual(["capabilities"]);
+    expect(queryKeys.library).toEqual(["library"]);
+    expect(queryKeys.packs).toEqual(["packs"]);
+    expect(queryKeys.catalog).toEqual(["catalog"]);
+    expect(queryKeys.collections).toEqual(["collections"]);
+    expect(queryKeys.discovery).toEqual(["discovery"]);
+    expect(queryKeys.waypoints).toEqual(["waypoints"]);
+    expect(queryKeys.tracks).toEqual(["tracks"]);
+    expect(queryKeys.documents).toEqual(["documents"]);
+    expect(queryKeys.advisories).toEqual(["advisories"]);
+    expect(queryKeys.operatorJobs(" secret ")).toEqual(["operatorJobs", "secret"]);
+    expect(queryKeys.jobLogs("acq-1", " secret ")).toEqual(["jobLogs", "acq-1", "secret"]);
+  });
+
+  test("polls operatorJobs only while at least one job is active and invalidates appliance queries cleanly", async () => {
+    expect(hasActiveOperatorJobs(undefined)).toBe(false);
+    expect(hasActiveOperatorJobs([])).toBe(false);
+    expect(hasActiveOperatorJobs([makeJob({ status: "completed" }), makeJob({ id: "job-2", status: "canceled" })])).toBe(false);
+    expect(hasActiveOperatorJobs([makeJob({ status: "running" })])).toBe(true);
+    expect(hasActiveOperatorJobs([makeJob({ status: "queued" })])).toBe(true);
+
+    expect(operatorJobsPollInterval([makeJob({ status: "completed" })])).toBe(false);
+    expect(operatorJobsPollInterval([makeJob({ status: "running" })])).toBe(DEFAULT_JOB_POLL_MS);
+    expect(operatorJobsPollInterval([makeJob({ status: "completed" })], 1200, true)).toBe(1200);
+
+    const client = createTalusQueryClient();
+    client.setQueryData(queryKeys.library, { entries: [], unavailable: [], services: {} });
+    client.setQueryData(queryKeys.packs, []);
+    client.setQueryData(queryKeys.catalog, []);
+    await invalidateApplianceQueries(client);
+
+    expect(client.getQueryState(queryKeys.library)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(queryKeys.packs)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(queryKeys.catalog)?.isInvalidated).toBe(true);
+  });
+});
+
+describe("Jotai UI state atoms and backward-compatible raw storage persistence", () => {
+  test("persists raw unquoted theme & units to localStorage and session operator token to sessionStorage", () => {
+    const prevLocal = globalThis.localStorage;
+    const prevSession = globalThis.sessionStorage;
+    const local = new MemoryStorage();
+    const session = new MemoryStorage();
+    Object.defineProperty(globalThis, "localStorage", { value: local, configurable: true, writable: true });
+    Object.defineProperty(globalThis, "sessionStorage", { value: session, configurable: true, writable: true });
+
+    try {
+      const store = createStore();
+      expect(store.get(themeAtom)).toBe("day");
+      expect(store.get(unitsAtom)).toBe("imperial");
+      expect(store.get(activeViewAtom)).toBe("map");
+      expect(store.get(searchPackIdAtom)).toBe("");
+      expect(store.get(layersOpenAtom)).toBe(false);
+      expect(store.get(legendOpenAtom)).toBe(false);
+      expect(store.get(qrTargetAtom)).toBeNull();
+      expect(store.get(operatorTokenAtom)).toBe("");
+
+      store.set(themeAtom, "night");
+      expect(store.get(themeAtom)).toBe("night");
+      expect(local.getItem("talus-theme")).toBe("night");
+      expect(local.getItem("talus.theme")).toBe("night");
+
+      store.set(themeAtom, current => (current === "day" ? "night" : "day"));
+      expect(store.get(themeAtom)).toBe("day");
+      expect(local.getItem("talus-theme")).toBe("day");
+
+      store.set(unitsAtom, "metric");
+      expect(store.get(unitsAtom)).toBe("metric");
+      expect(local.getItem("talus-units")).toBe("metric");
+      expect(local.getItem("talus.units")).toBe("metric");
+
+      store.set(operatorTokenAtom, "  rig-secret-token  ");
+      expect(store.get(operatorTokenAtom)).toBe("rig-secret-token");
+      expect(session.getItem("talus-operator-token")).toBe("rig-secret-token");
+
+      store.set(activeViewAtom, "library");
+      store.set(searchPackIdAtom, "queenstown-nz");
+      store.set(layersOpenAtom, true);
+      store.set(legendOpenAtom, true);
+      store.set(qrTargetAtom, {
+        title: "Queenstown Pack",
+        subtitle: "Offline manifest",
+        urls: [{ label: "Manifest", url: "http://talus.local:8090/trip-pack/manifest.json" }],
+      });
+
+      function Probe() {
+        const view = useAtomValue(activeViewAtom);
+        const theme = useAtomValue(themeAtom);
+        const units = useAtomValue(unitsAtom);
+        const pack = useAtomValue(searchPackIdAtom);
+        return <div data-probe={`${view}:${theme}:${units}:${pack}`} />;
+      }
+
+      const client = createTalusQueryClient();
+      const markup = renderToStaticMarkup(
+        <QueryClientProvider client={client}>
+          <JotaiProvider store={store}>
+            <Probe />
+          </JotaiProvider>
+        </QueryClientProvider>,
+      );
+      expect(markup).toContain('data-probe="library:day:metric:queenstown-nz"');
+    } finally {
+      Object.defineProperty(globalThis, "localStorage", { value: prevLocal, configurable: true, writable: true });
+      Object.defineProperty(globalThis, "sessionStorage", { value: prevSession, configurable: true, writable: true });
+    }
+  });
+});

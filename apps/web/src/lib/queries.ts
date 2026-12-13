@@ -1,0 +1,428 @@
+import {
+  QueryClient,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import {
+  api,
+  isJobActive,
+  isJobCompleted,
+  type Advisory,
+  type Bounds,
+  type Capabilities,
+  type CatalogRegion,
+  type CollectionSummary,
+  type Discovery,
+  type JobLogs,
+  type Library,
+  type OperatorJob,
+  type Pack,
+  type Track,
+  type UserDocument,
+  type Waypoint,
+} from "./api";
+
+export const DEFAULT_JOB_POLL_MS = 900;
+
+export function createTalusQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+        refetchOnWindowFocus: false,
+        staleTime: 15_000,
+      },
+      mutations: {
+        retry: false,
+      },
+    },
+  });
+}
+
+export const queryKeys = {
+  capabilities: ["capabilities"] as const,
+  library: ["library"] as const,
+  packs: ["packs"] as const,
+  catalog: ["catalog"] as const,
+  collections: ["collections"] as const,
+  discovery: ["discovery"] as const,
+  waypoints: ["waypoints"] as const,
+  tracks: ["tracks"] as const,
+  documents: ["documents"] as const,
+  advisories: ["advisories"] as const,
+  operatorJobs: (token = "") => ["operatorJobs", token.trim()] as const,
+  jobLogs: (jobId: string, token = "") => ["jobLogs", jobId, token.trim()] as const,
+} as const;
+
+export interface CollectionsData {
+  active?: CollectionSummary;
+  collections: CollectionSummary[];
+}
+
+export function hasActiveOperatorJobs(jobs: readonly OperatorJob[] | undefined | null): boolean {
+  return Boolean(jobs?.some(job => isJobActive(job.status)));
+}
+
+export function operatorJobsPollInterval(
+  jobs: readonly OperatorJob[] | undefined | null,
+  pollMs = DEFAULT_JOB_POLL_MS,
+  forcePoll = false,
+): number | false {
+  if (forcePoll || hasActiveOperatorJobs(jobs)) return pollMs;
+  return false;
+}
+
+function upsertJobList(existing: readonly OperatorJob[] | undefined, incoming: OperatorJob): OperatorJob[] {
+  if (!incoming.id) return existing ? [...existing] : [];
+  const list = existing ? [...existing] : [];
+  const idx = list.findIndex(item => item.id === incoming.id);
+  if (idx >= 0) {
+    list[idx] = { ...list[idx], ...incoming };
+  } else {
+    list.push(incoming);
+  }
+  return list;
+}
+
+export async function invalidateApplianceQueries(queryClient: QueryClient): Promise<void> {
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: queryKeys.library }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.catalog }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.packs }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.capabilities }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.collections }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.discovery }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.documents }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.advisories }),
+  ]);
+}
+
+export function useLibraryQuery() {
+  return useQuery<Library>({
+    queryKey: queryKeys.library,
+    queryFn: () => api.library(),
+  });
+}
+
+export function useCapabilitiesQuery() {
+  return useQuery<Capabilities | null>({
+    queryKey: queryKeys.capabilities,
+    queryFn: () => api.capabilities(),
+  });
+}
+
+export function useDiscoveryQuery() {
+  return useQuery<Discovery | null>({
+    queryKey: queryKeys.discovery,
+    queryFn: () => api.discovery(),
+  });
+}
+
+export function useCollectionsQuery() {
+  return useQuery<CollectionsData | null>({
+    queryKey: queryKeys.collections,
+    queryFn: async () => {
+      const res = await api.collections();
+      return res ? { ...res, collections: res.collections ?? [] } : null;
+    },
+  });
+}
+
+export function useCatalogQuery() {
+  return useQuery<CatalogRegion[] | null>({
+    queryKey: queryKeys.catalog,
+    queryFn: async () => {
+      const res = await api.catalog();
+      return res ? res.regions ?? [] : null;
+    },
+  });
+}
+
+export function usePacksQuery() {
+  return useQuery<Pack[] | null>({
+    queryKey: queryKeys.packs,
+    queryFn: async () => {
+      const res = await api.packs();
+      return res ? res.packs ?? [] : null;
+    },
+  });
+}
+
+export function useWaypointsQuery() {
+  return useQuery<Waypoint[] | null>({
+    queryKey: queryKeys.waypoints,
+    queryFn: async () => {
+      const res = await api.waypoints();
+      return res ? res.waypoints ?? [] : null;
+    },
+  });
+}
+
+export function useTracksQuery() {
+  return useQuery<Track[] | null>({
+    queryKey: queryKeys.tracks,
+    queryFn: async () => {
+      const res = await api.tracks();
+      return res ? res.tracks ?? [] : null;
+    },
+  });
+}
+
+export function useDocumentsQuery() {
+  return useQuery<UserDocument[] | null>({
+    queryKey: queryKeys.documents,
+    queryFn: async () => {
+      const res = await api.documents();
+      return res ? res.documents ?? [] : null;
+    },
+  });
+}
+
+export function useAdvisoriesQuery() {
+  return useQuery<Advisory[] | null>({
+    queryKey: queryKeys.advisories,
+    queryFn: async () => {
+      const res = await api.advisories();
+      return res ? res.advisories ?? [] : null;
+    },
+  });
+}
+
+export function useOperatorJobsQuery(
+  token: string,
+  options?: { pollIntervalMs?: number; forcePoll?: boolean },
+) {
+  const trimmed = token.trim();
+  const pollMs = options?.pollIntervalMs ?? DEFAULT_JOB_POLL_MS;
+  const forcePoll = Boolean(options?.forcePoll);
+  return useQuery<OperatorJob[]>({
+    queryKey: queryKeys.operatorJobs(trimmed),
+    queryFn: () => api.operatorJobs(trimmed),
+    enabled: trimmed.length > 0,
+    refetchInterval: query => operatorJobsPollInterval(query.state.data, pollMs, forcePoll),
+  });
+}
+
+export function useJobLogsQuery(jobId: string | null, token: string, enabled = true) {
+  const trimmed = token.trim();
+  return useQuery<JobLogs>({
+    queryKey: queryKeys.jobLogs(jobId ?? "", trimmed),
+    queryFn: () => api.jobLogs(jobId ?? "", trimmed),
+    enabled: Boolean(jobId && trimmed.length > 0 && enabled),
+    refetchInterval: query => (isJobActive(query.state.data?.status ?? "") ? DEFAULT_JOB_POLL_MS : false),
+  });
+}
+
+export function useCreateWaypointMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { name: string; lat: number; lon: number; notes: string }) => api.createWaypoint(body),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.waypoints });
+    },
+  });
+}
+
+export function useDeleteWaypointMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.deleteWaypoint(id),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.waypoints });
+    },
+  });
+}
+
+export function useCreateTrackMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { name: string; gpx: string }) => api.createTrack(body),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.tracks });
+    },
+  });
+}
+
+export function useDeleteTrackMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.deleteTrack(id),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.tracks });
+    },
+  });
+}
+
+export function useCreateAdvisoryMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { title: string; source: string; body: string; expiresAt: string }) => api.createAdvisory(body),
+    onSuccess: async created => {
+      queryClient.setQueryData<Advisory[] | null>(queryKeys.advisories, prev =>
+        prev ? [created, ...prev.filter(item => item.id !== created.id)] : [created],
+      );
+      await queryClient.invalidateQueries({ queryKey: queryKeys.advisories });
+    },
+  });
+}
+
+export function useDeleteAdvisoryMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.deleteAdvisory(id),
+    onSuccess: async (_res, id) => {
+      queryClient.setQueryData<Advisory[] | null>(queryKeys.advisories, prev =>
+        prev ? prev.filter(item => item.id !== id) : prev,
+      );
+      await queryClient.invalidateQueries({ queryKey: queryKeys.advisories });
+    },
+  });
+}
+
+export function useUploadDocumentMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (formData: FormData) => api.uploadDocument(formData),
+    onSuccess: async created => {
+      queryClient.setQueryData<UserDocument[] | null>(queryKeys.documents, prev =>
+        prev ? [created, ...prev.filter(item => item.id !== created.id)] : [created],
+      );
+      await queryClient.invalidateQueries({ queryKey: queryKeys.documents });
+    },
+  });
+}
+
+export function useDeleteDocumentMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.deleteDocument(id),
+    onSuccess: async (_res, id) => {
+      queryClient.setQueryData<UserDocument[] | null>(queryKeys.documents, prev =>
+        prev ? prev.filter(item => item.id !== id) : prev,
+      );
+      await queryClient.invalidateQueries({ queryKey: queryKeys.documents });
+    },
+  });
+}
+
+export function useSlicePackMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { name: string; archiveId?: string; bbox?: Bounds; gpx?: string; bufferKm?: number }) =>
+      api.slicePack(body),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.packs }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.capabilities }),
+      ]);
+    },
+  });
+}
+
+export function useDeletePackMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, token }: { id: string; token: string }) => api.deletePack(id, token),
+    onSuccess: async (_res, { token }) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.packs }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.library }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.capabilities }),
+        ...(token.trim() ? [queryClient.invalidateQueries({ queryKey: queryKeys.operatorJobs(token) })] : []),
+      ]);
+    },
+  });
+}
+
+export function useDeleteLibraryArchiveMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ sha256, token }: { sha256: string; token: string }) => api.deleteLibraryArchive(sha256, token),
+    onSuccess: async (_res, { token }) => {
+      await Promise.all([
+        invalidateApplianceQueries(queryClient),
+        ...(token.trim() ? [queryClient.invalidateQueries({ queryKey: queryKeys.operatorJobs(token) })] : []),
+      ]);
+    },
+  });
+}
+
+export function useAcquireRegionMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      regionId,
+      token,
+      options,
+    }: {
+      regionId: string;
+      token: string;
+      options?: { buildRouting?: boolean };
+    }) => api.acquireRegion(regionId, token, options),
+    onSuccess: async (job, { regionId, token }) => {
+      const tagged = job.regionId ? job : { ...job, regionId };
+      queryClient.setQueryData<OperatorJob[]>(queryKeys.operatorJobs(token), prev => upsertJobList(prev, tagged));
+      if (isJobCompleted(tagged.status)) {
+        await invalidateApplianceQueries(queryClient);
+      }
+    },
+  });
+}
+
+export function useAcquireCustomRegionMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      input,
+      token,
+    }: {
+      input: { id?: string; title: string; bbox: Bounds; skipAerial?: boolean; buildRouting?: boolean };
+      token: string;
+    }) => api.acquireCustomRegion(input, token),
+    onSuccess: async (job, { input, token }) => {
+      const tagged = job.regionId ? job : { ...job, regionId: input.id || "custom" };
+      queryClient.setQueryData<OperatorJob[]>(queryKeys.operatorJobs(token), prev => upsertJobList(prev, tagged));
+      if (isJobCompleted(tagged.status)) {
+        await invalidateApplianceQueries(queryClient);
+      }
+    },
+  });
+}
+
+export function useCancelJobMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ job, token }: { job: OperatorJob; token: string }) => api.cancelJob(job.id, token),
+    onSuccess: async (updated, { job, token }) => {
+      const tagged = { ...job, ...updated, regionId: updated.regionId || job.regionId };
+      queryClient.setQueryData<OperatorJob[]>(queryKeys.operatorJobs(token), prev => upsertJobList(prev, tagged));
+      await queryClient.invalidateQueries({ queryKey: queryKeys.jobLogs(job.id, token) });
+    },
+  });
+}
+
+export function useRetryJobMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ job, token }: { job: OperatorJob; token: string }) => api.retryJob(job.id, token),
+    onSuccess: (nextJob, { job, token }) => {
+      const tagged = nextJob.regionId ? nextJob : { ...nextJob, regionId: job.regionId };
+      queryClient.setQueryData<OperatorJob[]>(queryKeys.operatorJobs(token), prev => upsertJobList(prev, tagged));
+    },
+  });
+}
+
+// HEAD-probes the bundled SDF glyph stacks before any symbol layer is attached.
+export async function probeGlyphs(): Promise<{ regular: string; medium: string } | null> {
+  const probe = async (stack: string) => {
+    try {
+      const response = await fetch(`/vendor/glyphs/${encodeURIComponent(stack)}/0-255.pbf`, { method: "HEAD" });
+      return response.ok && !(response.headers.get("content-type") ?? "").includes("text/html");
+    } catch {
+      return false;
+    }
+  };
+  if (!(await probe("Noto Sans Regular"))) return null;
+  return { regular: "Noto Sans Regular", medium: (await probe("Noto Sans Medium")) ? "Noto Sans Medium" : "Noto Sans Regular" };
+}
