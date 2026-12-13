@@ -228,14 +228,21 @@ func validateCustomRegionRequest(rawID, rawTitle string, rawBBox []float64, skip
 			{
 				Role:           "terrain",
 				Title:          "USGS 3DEP / AWS Mapzen Terrarium Multidirectional Hillshade",
-				EstimatedBytes: estBytes / 4,
+				EstimatedBytes: estBytes / 5,
+				Source:         "https://registry.opendata.aws/terrain-tiles/",
+				License:        "ODbL-1.0 / Public Domain",
+			},
+			{
+				Role:           "elevation-dem",
+				Title:          "Terrarium RGB 3D Elevation DEM (z9–z11)",
+				EstimatedBytes: estBytes / 10,
 				Source:         "https://registry.opendata.aws/terrain-tiles/",
 				License:        "ODbL-1.0 / Public Domain",
 			},
 			{
 				Role:           "contours",
 				Title:          "20 m Topographic Vector Contour Lines",
-				EstimatedBytes: estBytes - (estBytes / 2) - (estBytes / 4),
+				EstimatedBytes: estBytes - (estBytes / 2) - (estBytes / 5) - (estBytes / 10),
 				Source:         "https://registry.opendata.aws/terrain-tiles/",
 				License:        "ODbL-1.0 / Public Domain",
 			},

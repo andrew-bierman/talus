@@ -49,7 +49,7 @@ export interface QuickRegion {
 export function shortRegionLabel(title: string): string {
   const cleaned = title
     .replace(/\s*\([^)]*\)\s*$/g, "")
-    .replace(/\b(?:vector|topo|topographic|basemap|multidirectional|hillshade|terrain|contour\s+lines|contours?|aerial|orthoimagery|imagery|public\s+lands|surface\s+management|motor\s+vehicle\s+use(?:\s+map|\s+roads)?|mvum|roads|overlay|trip\s+pack|pack|map|archive|offline|pmtiles)\b/gi, "")
+    .replace(/\b(?:vector|topo|topographic|basemap|multidirectional|hillshade|elevation(?:\s+dem)?|terrarium(?:\s+dem)?|dem|terrain|contour\s+lines|contours?|aerial|orthoimagery|imagery|public\s+lands|surface\s+management|motor\s+vehicle\s+use(?:\s+map|\s+roads)?|mvum|roads|overlay|trip\s+pack|pack|map|archive|offline|pmtiles)\b/gi, "")
     .replace(/\s+/g, " ")
     .trim()
     .replace(/[,·–—:-]+$/, "")
@@ -217,6 +217,7 @@ export function formatDuration(seconds: number): string {
 export function canonicalRole(role: LayerRole | string | undefined, format?: string, title?: string): string {
   switch (role) {
     case "terrain":
+    case "elevation-dem":
     case "contours":
     case "imagery":
     case "land-management":
@@ -227,6 +228,7 @@ export function canonicalRole(role: LayerRole | string | undefined, format?: str
     case "overlay":
       return title && /\bcontours?\b/i.test(title) ? "contours" : "overlay";
     default:
+      if (title && /\belevation[\s-]*dem\b/i.test(title)) return "elevation-dem";
       if (title && /\bcontours?\b/i.test(title)) return "contours";
       return format === "geojson" ? "overlay" : "basemap";
   }
@@ -236,6 +238,7 @@ export function roleLabel(role: LayerRole | string | undefined, format?: string,
   switch (canonicalRole(role, format, title)) {
     case "basemap": return "Basemap";
     case "terrain": return "Hillshade";
+    case "elevation-dem": return "Terrain DEM";
     case "contours": return "Contours";
     case "imagery": return "Aerial imagery";
     case "land-management": return "Public lands";
@@ -271,7 +274,7 @@ export function conciseLayerTitle(entry: Pick<LibraryEntry, "title" | "role" | "
     const delimited = rest.match(/^[^—–·:]{2,56}\s*(?:—|–|·|:)\s*(.+)$/);
     const coded = !delimited ? rest.match(/^[^,]{2,52},\s*[A-Z]{2,3}\b\s*(?:[—–·:-]\s*)?(.+)$/) : null;
     const phrased = !delimited && !coded
-      ? rest.match(/^.+?\s+((?:USGS|BLM|USFS|LINZ|IGN|OSM|Protomaps|Vector\s+Basemap|Aerial|Orthoimagery|Multidirectional|Hillshade|Terrain|Contours?|Public\s+Lands|Surface\s+Management|Motor\s+Vehicle)\b.*)$/i)
+      ? rest.match(/^.+?\s+((?:USGS|BLM|USFS|LINZ|IGN|OSM|Protomaps|Vector\s+Basemap|Aerial|Orthoimagery|Multidirectional|Terrarium|Elevation(?:\s+DEM)?|Hillshade|Terrain|Contours?|Public\s+Lands|Surface\s+Management|Motor\s+Vehicle)\b.*)$/i)
       : null;
     const hit = delimited?.[1] ?? coded?.[1] ?? phrased?.[1];
     if (hit) rest = hit.trim();

@@ -14,6 +14,7 @@ usage() {
 Usage: DEVELOPMENT_TEAM=<APPLE_TEAM_ID> ./scripts/archive-testflight.sh [options]
 
 Options:
+  --platform <ios|macos|both>  Target Apple platform(s) to archive (default: ios)
   --archive-only Build signed Release .xcarchive without running -exportArchive
   --upload       Export and upload directly to App Store Connect / TestFlight
   --dry-run      Validate prerequisites and print planned commands without archiving
@@ -31,11 +32,16 @@ Environment variables:
 EOF
 }
 
+TARGET_PLATFORM="ios"
 ARCHIVE_ONLY=0
 UPLOAD_MODE=0
 DRY_RUN=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --platform)
+      TARGET_PLATFORM="${2:?--platform requires ios, macos, or both}"
+      shift 2
+      ;;
     --archive-only)
       ARCHIVE_ONLY=1
       shift
@@ -70,6 +76,14 @@ if [[ ! "${TEAM_ID}" =~ ^[A-Z0-9]{10}$ ]]; then
   exit 1
 fi
 
+case "${TARGET_PLATFORM}" in
+  ios|macos|both) ;;
+  *)
+    echo "ERROR: --platform must be ios, macos, or both (got '${TARGET_PLATFORM}')." >&2
+    exit 2
+    ;;
+esac
+
 CACHE_BASE="${XDG_CACHE_HOME:-$HOME/.cache}/talus-ios-archive"
 export TMPDIR="${CACHE_BASE}/tmp"
 OUT_ROOT="${OUTPUT_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/talus-ios-release}"
@@ -81,6 +95,7 @@ DERIVED_DATA="${CACHE_BASE}/DerivedData"
 if [[ "${DRY_RUN}" -eq 1 ]]; then
   echo "Dry-run validated:"
   echo "  BUNDLE_ID=com.biermancollective.talus.app"
+  echo "  PLATFORM=${TARGET_PLATFORM}"
   echo "  IOS_DIR=${IOS_DIR}"
   echo "  ARCHIVE_PATH=${ARCHIVE_PATH}"
   echo "  EXPORT_DIR=${EXPORT_DIR}"
@@ -141,33 +156,52 @@ export TALUS_IOS_MAPLIBRE="${TALUS_IOS_MAPLIBRE:-1}"
 echo "==> Generating TalusIOS.xcodeproj via XcodeGen (TALUS_IOS_MAPLIBRE=${TALUS_IOS_MAPLIBRE})..."
 xcodegen generate
 
-echo "==> Archiving TalusIOS for generic/platform=iOS..."
-nice -n 10 xcodebuild archive \
-  -project TalusIOS.xcodeproj \
-  -scheme TalusIOS \
-  -configuration Release \
-  -destination "generic/platform=iOS" \
-  -archivePath "${ARCHIVE_PATH}" \
-  -derivedDataPath "${DERIVED_DATA}" \
-  -jobs 3 \
-  DEVELOPMENT_TEAM="${TEAM_ID}" \
-  CODE_SIGN_STYLE=Automatic \
-  "${VERSION_ARGS[@]}" \
-  "${AUTH_ARGS[@]}"
+run_platform_archive() {
+  local scheme="$1"
+  local destination="$2"
+  local archive_out="$3"
+  local export_out="$4"
 
-if [[ "${ARCHIVE_ONLY}" -eq 1 ]]; then
-  echo "==> Done (archive-only). Signed Release archive: ${ARCHIVE_PATH}"
-  exit 0
+  echo "==> Archiving ${scheme} for ${destination}..."
+  nice -n 10 xcodebuild archive \
+    -project TalusIOS.xcodeproj \
+    -scheme "${scheme}" \
+    -configuration Release \
+    -destination "${destination}" \
+    -archivePath "${archive_out}" \
+    -derivedDataPath "${DERIVED_DATA}" \
+    -jobs 3 \
+    DEVELOPMENT_TEAM="${TEAM_ID}" \
+    CODE_SIGN_STYLE=Automatic \
+    "${VERSION_ARGS[@]}" \
+    "${AUTH_ARGS[@]}"
+
+  if [[ "${ARCHIVE_ONLY}" -eq 1 ]]; then
+    echo "==> Done (archive-only). Signed Release archive: ${archive_out}"
+    return 0
+  fi
+
+  mkdir -p "${export_out}"
+  echo "==> Exporting App Store Connect / TestFlight payload (${scheme}, ${DEST_MODE})..."
+  nice -n 10 xcodebuild -exportArchive \
+    -archivePath "${archive_out}" \
+    -exportOptionsPlist "${EXPORT_PLIST}" \
+    -exportPath "${export_out}" \
+    "${AUTH_ARGS[@]}"
+
+  echo "==> Done. Archive: ${archive_out}"
+  if [[ "${UPLOAD_MODE}" -eq 0 ]]; then
+    echo "==> Exported payload directory: ${export_out}"
+  fi
+}
+
+if [[ "${TARGET_PLATFORM}" == "ios" || "${TARGET_PLATFORM}" == "both" ]]; then
+  run_platform_archive "TalusIOS" "generic/platform=iOS" "${ARCHIVE_PATH}" "${EXPORT_DIR}"
 fi
 
-echo "==> Exporting App Store Connect / TestFlight payload (${DEST_MODE})..."
-nice -n 10 xcodebuild -exportArchive \
-  -archivePath "${ARCHIVE_PATH}" \
-  -exportOptionsPlist "${EXPORT_PLIST}" \
-  -exportPath "${EXPORT_DIR}" \
-  "${AUTH_ARGS[@]}"
-
-echo "==> Done. Archive: ${ARCHIVE_PATH}"
-if [[ "${UPLOAD_MODE}" -eq 0 ]]; then
-  echo "==> Exported IPA directory: ${EXPORT_DIR}"
+if [[ "${TARGET_PLATFORM}" == "macos" || "${TARGET_PLATFORM}" == "both" ]]; then
+  MAC_ARCHIVE="${OUT_ROOT}/TalusMac.xcarchive"
+  MAC_EXPORT="${OUT_ROOT}/export-macos"
+  rm -rf "${MAC_ARCHIVE}" "${MAC_EXPORT}"
+  run_platform_archive "TalusMac" "generic/platform=macOS" "${MAC_ARCHIVE}" "${MAC_EXPORT}"
 fi

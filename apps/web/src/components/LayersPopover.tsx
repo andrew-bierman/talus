@@ -18,11 +18,14 @@ export const LEGEND_AGENCIES = [
 
 export type LayerScope = "view" | "all";
 
+const EMPTY_DEMS: LibraryEntry[] = [];
+
 // Top-Right Region Pill + Vertical Apple Maps Liquid Glass Tool Stack.
 // (MapLibre's + / - / Compass camera stack sits cleanly in the bottom-right camera zone.)
 export function LayersPopover({
   basemaps,
   rasters,
+  dems = EMPTY_DEMS,
   overlays,
   activeBasemap,
   viewBounds,
@@ -38,11 +41,14 @@ export function LayersPopover({
   onSelectRegion,
   theme,
   onTheme,
+  terrain3d = false,
+  onTerrain3d,
   locate,
   follow,
 }: {
   basemaps: LibraryEntry[];
   rasters: LibraryEntry[];
+  dems?: LibraryEntry[];
   overlays: LibraryEntry[];
   activeBasemap: string | null;
   viewBounds: Bounds | null;
@@ -58,12 +64,14 @@ export function LayersPopover({
   onSelectRegion(region: QuickRegion): void;
   theme: Theme;
   onTheme(theme: Theme): void;
+  terrain3d?: boolean;
+  onTerrain3d?(next: boolean): void;
   locate: { pending: boolean; active: boolean; onLocate(): void; onClear(): void };
   follow: { active: boolean; onToggle(): void };
 }) {
   const [scope, setScope] = useState<LayerScope>("view");
   const [regionsOpen, setRegionsOpen] = useState(false);
-  const totalCount = basemaps.length + rasters.length + overlays.length;
+  const totalCount = basemaps.length + rasters.length + dems.length + overlays.length;
   const activeRegion = useMemo(
     () => regions.find(region => region.id === activeRegionID) ?? regions[0] ?? null,
     [regions, activeRegionID],
@@ -74,18 +82,19 @@ export function LayersPopover({
   }, [open]);
 
   const inViewMatch = useMemo(() => {
-    if (!viewBounds) return { basemaps, rasters, overlays, count: totalCount };
+    if (!viewBounds) return { basemaps, rasters, dems, overlays, count: totalCount };
     const inBox = (entry: LibraryEntry) => intersectsBounds(entry.bounds, viewBounds);
     const b = basemaps.filter(inBox);
     const r = rasters.filter(inBox);
+    const d = dems.filter(inBox);
     const o = overlays.filter(inBox);
-    return { basemaps: b, rasters: r, overlays: o, count: b.length + r.length + o.length };
-  }, [basemaps, rasters, overlays, viewBounds, totalCount]);
+    return { basemaps: b, rasters: r, dems: d, overlays: o, count: b.length + r.length + d.length + o.length };
+  }, [basemaps, rasters, dems, overlays, viewBounds, totalCount]);
 
   // Fall back to all layers if panned outside every archive's bounds so controls never vanish.
   const effective = scope === "view" && inViewMatch.count > 0
     ? inViewMatch
-    : { basemaps, rasters, overlays, count: totalCount };
+    : { basemaps, rasters, dems, overlays, count: totalCount };
 
   const hasAccessLayers = effective.overlays.some(entry => entry.role === "land-management" || entry.role === "mvum");
   const showRegionPrefix = scope === "all" || effective.basemaps.length > 1;
@@ -125,7 +134,7 @@ export function LayersPopover({
       </button>
 
       <div className="flex flex-col items-end gap-2">
-        {/* Capsule 1: Map Layers */}
+        {/* Capsule 1: Map Layers & 3D Terrain */}
         <LiquidSurface variant="stack">
           <button
             id="layers-toggle"
@@ -138,6 +147,19 @@ export function LayersPopover({
             className="glass-stack-btn"
           >
             <Layers size={17} strokeWidth={1.9} />
+          </button>
+          <button
+            id="terrain-3d-toggle"
+            type="button"
+            aria-pressed={terrain3d}
+            data-active={String(terrain3d)}
+            data-dem-available={String(effective.dems.length > 0)}
+            aria-label="3D terrain"
+            title={terrain3d ? "Switch to 2D map" : effective.dems.length > 0 ? "Enable 3D terrain (1.35× relief)" : "Enable 3D perspective tilt"}
+            onClick={() => onTerrain3d?.(!terrain3d)}
+            className="glass-stack-btn num text-[11.5px] font-bold tracking-[-0.02em]"
+          >
+            3D
           </button>
         </LiquidSurface>
 
@@ -291,11 +313,11 @@ export function LayersPopover({
           </div>
 
           {/* Terrain & Imagery */}
-          {effective.rasters.length > 0 && (
+          {(effective.rasters.length > 0 || effective.dems.length > 0) && (
             <div>
               <div className="mb-1.5 flex items-baseline justify-between px-1">
                 <span className="text-[12.5px] font-semibold tracking-[-0.01em] text-fg-2">Terrain &amp; Imagery</span>
-                <span className="num text-[11.5px] text-fg-3">{effective.rasters.length}</span>
+                <span className="num text-[11.5px] text-fg-3">{effective.rasters.length + effective.dems.length}</span>
               </div>
               <ul id="raster-list" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
                 {effective.rasters.map(entry => (
@@ -306,6 +328,15 @@ export function LayersPopover({
                     swatch={entry.role === "terrain" ? "#8b7d6b" : "#007aff"}
                     control={controls[entry.id] ?? { visible: false, opacity: 1 }}
                     onControl={next => onControl(entry, next)}
+                  />
+                ))}
+                {effective.dems.map(entry => (
+                  <DemRow
+                    key={entry.id}
+                    entry={entry}
+                    showRegionPrefix={showRegionPrefix}
+                    active={terrain3d}
+                    onToggle={next => onTerrain3d?.(next)}
                   />
                 ))}
               </ul>
@@ -449,6 +480,47 @@ function LayerRow({ entry, showRegionPrefix, swatch, control, onControl }: {
           />
         </div>
       )}
+      {info && <Provenance entry={entry} />}
+    </li>
+  );
+}
+
+function DemRow({ entry, showRegionPrefix, active, onToggle }: {
+  entry: LibraryEntry;
+  showRegionPrefix?: boolean;
+  active: boolean;
+  onToggle(next: boolean): void;
+}) {
+  const [info, setInfo] = useState(false);
+  const displayTitle = conciseLayerTitle(entry);
+  const rLabel = roleLabel(entry.role, entry.format, entry.title);
+  const showRole = !displayTitle.toLowerCase().includes(rLabel.toLowerCase());
+  const regionTag = showRegionPrefix ? shortRegionLabel(entry.title) : "";
+
+  return (
+    <li data-layer-row={entry.id} className="px-3.5 py-2.5">
+      <div className="flex items-center gap-2.5">
+        <i className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#d97706]" aria-hidden="true" />
+        <div className="min-w-0 flex-1" title={entry.title}>
+          <span className="block truncate text-[13px] font-medium tracking-[-0.01em] text-fg">{displayTitle}</span>
+          <span className="num block truncate text-[11.5px] text-fg-3">
+            {[
+              regionTag,
+              showRole ? rLabel : "",
+              entry.maxZoom ? `z${entry.minZoom ?? 0}–${entry.maxZoom}` : "",
+              formatBytes(entry.bytes),
+            ].filter(Boolean).join(" · ")}
+          </span>
+        </div>
+        <InfoToggle open={info} onToggle={() => setInfo(!info)} label={`About ${entry.title}`} />
+        <Switch
+          checked={active}
+          label={`${entry.title} 3D terrain`}
+          data-dem-toggle={entry.id}
+          data-raster-role="elevation-dem"
+          onChange={onToggle}
+        />
+      </div>
       {info && <Provenance entry={entry} />}
     </li>
   );

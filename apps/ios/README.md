@@ -1,6 +1,6 @@
 # Talus for iOS
 
-The native iOS client (`apps/ios/`) pairs with a local Talus appliance over vehicle or cabin Wi-Fi (`talus.local` Bonjour discovery with manual LAN URL fallback), stages and verifies regional trip packs over resumable HTTP `Range` transfers, and opens both `map.pmtiles` and `search.sqlite` completely offline.
+The native Apple client (`apps/ios/`) builds for both **iOS 18+** (`TalusIOS`) and **macOS 15+** (`TalusMac`), pairing with a local Talus appliance over vehicle or cabin Wi-Fi (`talus.local` Bonjour discovery with manual LAN URL fallback), staging and verifying regional trip packs over resumable HTTP `Range` transfers, and opening both `map.pmtiles` and `search.sqlite` completely offline.
 
 For App Store Connect, privacy manifest (`PrivacyInfo.xcprivacy`), signing, and TestFlight release instructions, see **[STORE.md](STORE.md)**.
 
@@ -13,7 +13,7 @@ The Swift package targets the repository's **Swift 6 / SwiftUI / iOS 18+** basel
   - **Resumable trip-pack transfer & verification** (`Pack/`): `PackDownloader`, `PackVerifier`, `PackStore`, and `PMTilesHeader` matching Talus `pack.go` and `transfer.go` (`<= 64 KiB` manifest cap, sibling `.partial` directory staging, `flock` exclusive lock, `If-Match` + `Accept-Encoding: identity` + `Range: bytes=<offset>-`, `206 Partial Content` `Content-Range` checks, `fsync`, SHA-256 verification before atomic `rename`, and preservation of the active verified pack across interrupted or corrupted updates).
   - **Offline place search** (`Search/PlaceSearchIndex.swift`): Read-only SQLite3 FTS5 prefix + R-Tree bounding-box reader (`PRAGMA user_version = 1`, `PRAGMA query_only = ON`, `PRAGMA quick_check`) matching `internal/places/places.go`.
 - **`TalusApp`** (`Sources/TalusApp/`, guarded with `#if canImport(SwiftUI)`): Native SwiftUI screens (`TalusRootView`, `RigConnectionSheet`, `PackStatusSheet`, `OfflineMapView`, `PlaceSearchSheet`), `NWBrowser` Bonjour discovery for `_http._tcp` (`talus.local`) + `NWPathMonitor` offline indicator, and a MapLibre Native `UIViewRepresentable` rendering `pmtiles://file://.../map.pmtiles` directly from on-device storage.
-- **`AppHost`** & **`project.yml`**: XcodeGen iOS 18+ app target (`com.biermancollective.talus.app`) bundling `PrivacyInfo.xcprivacy`, the 1024×1024 opaque `AppIcon.appiconset`, export compliance (`ITSAppUsesNonExemptEncryption = false`), local-network Bonjour entitlements, and location usage strings.
+- **`AppHost`** & **`project.yml`**: XcodeGen multiplatform Apple project defining both **`TalusIOS`** (`iOS 18.0`) and **`TalusMac`** (`macOS 15.0`) application targets (`com.biermancollective.talus.app`) sharing `PrivacyInfo.xcprivacy`, the 1024×1024 opaque `AppIcon.appiconset` (universal iOS + macOS sizes), export compliance (`ITSAppUsesNonExemptEncryption = false`), local-network Bonjour entitlements, and location usage strings.
 - **`TalusPackCoreTests`** (`Tests/TalusPackCoreTests/`): Swift Testing (`import Testing`) suite covering manifest decoding, path-traversal and 64 KiB rejection, PMTiles v3 binary header parsing, HTTP Range interruption/resume, SHA-256 mismatch rejection, `PackStore` active-pack preservation on failed updates, and portable SQLite FTS5/R-Tree search.
 
 ## Contract & Store-Hygiene Verification (Linux & macOS)
@@ -36,19 +36,35 @@ On a macOS host with Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen)
    swift test
    ```
 
-2. **Generate `TalusIOS.xcodeproj` and build for iOS Simulator (enable `TALUS_IOS_MAPLIBRE=1` to fetch and link `MapLibre.xcframework`):**
+2. **Generate `TalusIOS.xcodeproj` and build for iOS Simulator and macOS (enable `TALUS_IOS_MAPLIBRE=1` to fetch and link `MapLibre.xcframework` on iOS):**
 
    ```sh
    cd apps/ios
    TALUS_IOS_MAPLIBRE=1 xcodegen generate
+
+   # iOS 18+ Simulator build
    xcodebuild -project TalusIOS.xcodeproj \
      -scheme TalusIOS \
      -destination 'generic/platform=iOS Simulator' \
      CODE_SIGNING_ALLOWED=NO \
      build
+
+   # Native macOS 15+ desktop build
+   xcodebuild -project TalusIOS.xcodeproj \
+     -scheme TalusMac \
+     -destination 'platform=macOS' \
+     CODE_SIGNING_ALLOWED=NO \
+     build
    ```
 
-3. **End-to-end offline acceptance check (Issue #5):**
+3. **Capture 6.9" App Store Connect screenshots (`iPhone 17 Pro Max` Simulator):**
+
+   ```sh
+   cd apps/ios
+   ./scripts/capture-screenshots.sh
+   ```
+
+4. **End-to-end offline acceptance check (Issue #5):**
    - Start `./talus serve -listen 127.0.0.1:8090 -library <library-dir> -pack <trip-pack-dir>` from the repository root.
    - Launch **Talus** in an iOS Simulator (use `http://127.0.0.1:8090` in Simulator, or `http://talus.local:8090` / LAN IP on a physical iPhone over local Wi-Fi).
    - Tap **Check Rig Readiness**, then **Download & Verify Trip Pack**; pause and resume once to exercise HTTP `Range` (`206 Partial Content`) transfer.

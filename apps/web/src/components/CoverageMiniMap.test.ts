@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Bounds, CatalogRegion, LibraryEntry } from "../lib/api";
 import { createTalusQueryClient } from "../lib/queries";
 import { computeMiniMapFrame, CoverageMiniMap, formatHemisphereCoord, groupArchivesByRegion } from "./CoverageMiniMap";
+import { LayersPopover } from "./LayersPopover";
 import { LibraryView } from "./LibraryView";
 import { TripsPanel } from "./TripsPanel";
 
@@ -196,19 +197,29 @@ describe("CoverageMiniMap across all four hemispheres", () => {
   test("renders Offline Region Catalog, Build routing graph toggle, and archive/pack delete controls", () => {
     const queryClient = createTalusQueryClient();
     const sampleSHA = "a".repeat(64);
+    const demSHA = "b".repeat(64);
+    const basemapEntry = makeEntry({
+      id: sampleSHA,
+      sha256: sampleSHA,
+      title: "Queenstown & Southern Alps, NZ Basemap",
+      bounds: [168.35, -45.25, 169.10, -44.80],
+    });
+    const demEntry = makeEntry({
+      id: demSHA,
+      sha256: demSHA,
+      role: "elevation-dem",
+      title: "Queenstown & Southern Alps, NZ Elevation DEM",
+      bounds: [168.35, -45.25, 169.10, -44.80],
+      minZoom: 9,
+      maxZoom: 11,
+      bytes: 1_920_000,
+    });
     const html = renderToStaticMarkup(
       createElement(
         QueryClientProvider,
         { client: queryClient },
         createElement(LibraryView, {
-          entries: [
-            makeEntry({
-              id: sampleSHA,
-              sha256: sampleSHA,
-              title: "Queenstown & Southern Alps, NZ Basemap",
-              bounds: [168.35, -45.25, 169.10, -44.80],
-            }),
-          ],
+          entries: [basemapEntry, demEntry],
           unavailable: 0,
           collections: null,
           activeCollection: undefined,
@@ -222,7 +233,38 @@ describe("CoverageMiniMap across all four hemispheres", () => {
       ),
     );
     expect(html).toContain("Offline Region Catalog");
+    expect(html).toContain("Terrain DEM");
     expect(html).toContain('id="custom-acquire-form"');
+
+    const layersHtml = renderToStaticMarkup(
+      createElement(LayersPopover, {
+        basemaps: [basemapEntry],
+        rasters: [],
+        dems: [demEntry],
+        overlays: [],
+        activeBasemap: sampleSHA,
+        viewBounds: [168.35, -45.25, 169.10, -44.80],
+        controls: { [sampleSHA]: { visible: true, opacity: 1 } },
+        open: true,
+        onOpenChange: () => {},
+        onSelectBasemap: () => {},
+        onControl: () => {},
+        emptyMessage: "",
+        regions: [],
+        activeRegionID: sampleSHA,
+        onSelectRegion: () => {},
+        theme: "day",
+        onTheme: () => {},
+        terrain3d: true,
+        onTerrain3d: () => {},
+        locate: { pending: false, active: false, onLocate: () => {}, onClear: () => {} },
+        follow: { active: false, onToggle: () => {} },
+      }),
+    );
+    expect(layersHtml).toContain('id="terrain-3d-toggle"');
+    expect(layersHtml).toContain('aria-pressed="true"');
+    expect(layersHtml).toContain('data-raster-role="elevation-dem"');
+    expect(layersHtml).toContain("Terrain DEM");
     expect(html).toContain('id="custom-region-routing"');
     expect(html).toContain(`data-delete-archive="${sampleSHA}"`);
     expect(html).toContain("168.3500, -45.2500, 169.1000, -44.8000");

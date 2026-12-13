@@ -194,18 +194,22 @@ func TestCatalogGlobalPresetsSouthernEasternAndPacificNorthwest(t *testing.T) {
 		}
 		qRoles = append(qRoles, ds.Role)
 	}
-	if !slices.Contains(qRoles, "basemap") || !slices.Contains(qRoles, "terrain") || !slices.Contains(qRoles, "contours") {
-		t.Fatalf("expected queenstown-southern-alps-nz to advertise basemap + Terrarium terrain + contours, got %v", qRoles)
+	if !slices.Contains(qRoles, "basemap") || !slices.Contains(qRoles, "terrain") || !slices.Contains(qRoles, "elevation-dem") || !slices.Contains(qRoles, "contours") {
+		t.Fatalf("expected queenstown-southern-alps-nz to advertise basemap + Terrarium terrain + elevation-dem + contours, got %v", qRoles)
 	}
 
-	// Verify SE-hemisphere (+lon, -lat) coverage activates Queenstown without false-matching Northern/Western regions.
+	// Verify SE-hemisphere (+lon, -lat) coverage activates Queenstown (including elevation-dem dataset) without false-matching Northern/Western regions.
 	applyCatalogCoverage(regions, []entry{
 		{Role: "basemap", Format: "pmtiles", Bounds: [4]float64{168.35, -45.25, 169.10, -44.80}},
+		{Role: "elevation-dem", Format: "pmtiles", Bounds: [4]float64{168.35, -45.25, 169.10, -44.80}},
 	})
 	for _, r := range regions {
 		wantInstalled := r.ID == "queenstown-southern-alps-nz"
 		if r.Installed != wantInstalled {
 			t.Fatalf("region %s installed=%v, want %v", r.ID, r.Installed, wantInstalled)
+		}
+		if r.ID == "queenstown-southern-alps-nz" && !slices.Contains(r.InstalledLayers, "elevation-dem") {
+			t.Fatalf("expected queenstown InstalledLayers to include elevation-dem, got %v", r.InstalledLayers)
 		}
 	}
 }

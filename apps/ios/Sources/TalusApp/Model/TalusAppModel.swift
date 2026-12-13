@@ -72,6 +72,23 @@ public final class TalusAppModel {
     public func onLaunch() async {
         rigBrowser.startMonitoring()
         await reloadInstalledPack(verifyDigests: false)
+
+        let env = ProcessInfo.processInfo.environment
+        if let initialQuery = env["TALUS_INITIAL_SEARCH"], !initialQuery.isEmpty, installedPack != nil {
+            searchQuery = initialQuery
+            await executePlaceSearch()
+            if env["TALUS_SELECT_FIRST_RESULT"] == "1", let first = searchResults.first {
+                selectedPlace = first
+            }
+        }
+        if env["TALUS_RUN_INTEGRITY_ON_LAUNCH"] == "1", installedPack != nil {
+            await runDeepIntegrityVerification()
+        }
+        if let sheetRaw = env["TALUS_INITIAL_SHEET"],
+           let sheet = TalusSheetDestination(rawValue: sheetRaw)
+        {
+            activeSheet = sheet
+        }
     }
 
     public func reloadInstalledPack(verifyDigests: Bool) async {

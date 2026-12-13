@@ -460,7 +460,7 @@ if [ "$SELF_TEST" -eq 1 ]; then
   TALUS_TEST_BIN="$SCRATCH/talus"
   CGO_ENABLED=0 go build -trimpath -o "$TALUS_TEST_BIN" .
 
-  # NW Hemisphere (US): builds full 6-layer US bundle + optional routing PBF extract.
+  # NW Hemisphere (US): builds full 7-layer US bundle (including elevation-dem.pmtiles) + optional routing PBF extract.
   OUT_CUSTOM="$SCRATCH/uncompahgre"
   bash "$SELF_SCRIPT" --region custom --bbox "-108.50,38.40,-108.10,38.70" \
     --title "Uncompahgre Plateau" --with-routing-pbf --synthetic --out "$OUT_CUSTOM" >/dev/null
@@ -468,17 +468,17 @@ if [ "$SELF_TEST" -eq 1 ]; then
   "$TALUS_TEST_BIN" pack verify "$OUT_CUSTOM/trip-pack"
   "$TALUS_TEST_BIN" pack find "$OUT_CUSTOM/trip-pack" "Summit" | jq -e 'length == 1 and .[0].name == "High Summit Pass"' >/dev/null
   [ -s "$OUT_CUSTOM/routing/uncompahgre-plateau.osm.pbf" ] || { echo "FAIL: missing synthetic routing PBF" >&2; exit 1; }
-  jq -e '.schemaVersion == 1 and .title == "Uncompahgre Plateau" and (.artifacts | length) >= 12' "$OUT_CUSTOM/collection/collection.json" >/dev/null
-  jq -e '.usOverlaysIncluded == true and .demSource == "usgs-3dep" and .featureCounts.indexedPlaces == 2 and (.artifactBytes | length) == 6 and .peakScratchBytes > 0' "$OUT_CUSTOM/prep-metrics.json" >/dev/null
+  jq -e '.schemaVersion == 1 and .title == "Uncompahgre Plateau" and (.artifacts | length) >= 14 and ([.artifacts[].role] | index("elevation-dem") != null)' "$OUT_CUSTOM/collection/collection.json" >/dev/null
+  jq -e '.usOverlaysIncluded == true and .demSource == "usgs-3dep" and .featureCounts.indexedPlaces == 2 and (.artifactBytes | length) == 7 and (.artifactBytes["elevation-dem.pmtiles"] > 127) and .peakScratchBytes > 0' "$OUT_CUSTOM/prep-metrics.json" >/dev/null
 
-  # NW Hemisphere with --no-us-overlays: skips US-only layers cleanly while retaining global Terrarium hillshade & 20m contours.
+  # NW Hemisphere with --no-us-overlays: skips US-only layers cleanly while retaining global Terrarium hillshade, 3D elevation-dem & 20m contours.
   OUT_NO_US="$SCRATCH/olympic-no-us"
   bash "$SELF_SCRIPT" --region olympic-peninsula-wa --no-us-overlays --synthetic --out "$OUT_NO_US" >/dev/null
   "$TALUS_TEST_BIN" verify -library "$OUT_NO_US/library" >/dev/null
   "$TALUS_TEST_BIN" pack verify "$OUT_NO_US/trip-pack"
-  jq -e '.usOverlaysIncluded == false and .demSource == "terrarium" and (.artifactBytes | keys) == ["basemap.pmtiles","contours.pmtiles","hillshade.pmtiles"]' "$OUT_NO_US/prep-metrics.json" >/dev/null
+  jq -e '.usOverlaysIncluded == false and .demSource == "terrarium" and (.artifactBytes | keys) == ["basemap.pmtiles","contours.pmtiles","elevation-dem.pmtiles","hillshade.pmtiles"]' "$OUT_NO_US/prep-metrics.json" >/dev/null
 
-  # NE (Chamonix), SW (El Chaltén), and SE (Queenstown NZ) Hemispheres: auto-detects non-US bounds and builds verified OSM basemap + Terrarium terrain/contours + pack + collection.
+  # NE (Chamonix), SW (El Chaltén), and SE (Queenstown NZ) Hemispheres: auto-detects non-US bounds and builds verified OSM basemap + Terrarium terrain/elevation-dem/contours + pack + collection.
   for spec in \
     "ne-chamonix|custom|6.70,45.80,7.05,46.05|Chamonix Mont-Blanc" \
     "sw-el-chalten|custom|-73.15,-49.45,-72.75,-49.15|El Chalten Fitz Roy" \
@@ -492,7 +492,8 @@ if [ "$SELF_TEST" -eq 1 ]; then
     fi
     "$TALUS_TEST_BIN" verify -library "$out_h/library" >/dev/null
     "$TALUS_TEST_BIN" pack verify "$out_h/trip-pack"
-    jq -e '.usOverlaysIncluded == false and .demSource == "terrarium" and .featureCounts.blmPolygons == 0 and .featureCounts.mvumRoads == 0 and (.artifactBytes | keys) == ["basemap.pmtiles","contours.pmtiles","hillshade.pmtiles"]' "$out_h/prep-metrics.json" >/dev/null
+    jq -e '.usOverlaysIncluded == false and .demSource == "terrarium" and .featureCounts.blmPolygons == 0 and .featureCounts.mvumRoads == 0 and (.artifactBytes | keys) == ["basemap.pmtiles","contours.pmtiles","elevation-dem.pmtiles","hillshade.pmtiles"]' "$out_h/prep-metrics.json" >/dev/null
+    jq -e '[.artifacts[].role] | index("elevation-dem") != null' "$out_h/collection/collection.json" >/dev/null
   done
 
   # Verify real Terrarium PNG -> Float32 DEM decoding math ((R*256 + G + B/256) - 32768) & graceful offline fallback.
@@ -918,7 +919,7 @@ def mvt_layer(layer_name):
     body = b"\x78\x02\x0a" + varint(len(name_b)) + name_b
     return b"\x1a" + varint(len(body)) + body
 
-def write_pmtiles(path, tile_type, tile_bytes, meta_obj):
+def write_pmtiles(path, tile_type, tile_bytes, meta_obj, min_z=0, max_z=14):
     meta = gzip.compress(json.dumps(meta_obj).encode("utf-8"))
     raw_dir = varint(1) + varint(0) + varint(len(tile_bytes)) + varint(1) + varint(0)
     root_dir = gzip.compress(raw_dir)
@@ -927,12 +928,26 @@ def write_pmtiles(path, tile_type, tile_bytes, meta_obj):
     meta_off = 127 + len(root_dir)
     data_off = meta_off + len(meta)
     struct.pack_into("<QQQQQQQQQQQ", hdr, 8, 127, len(root_dir), meta_off, len(meta), 0, 0, data_off, len(tile_bytes), 1, 1, 1)
-    hdr[96], hdr[97], hdr[98], hdr[99], hdr[100], hdr[101] = 1, 2, 1, tile_type, 0, 14
+    hdr[96], hdr[97], hdr[98], hdr[99], hdr[100], hdr[101] = 1, 2, 1, tile_type, min_z, max_z
     struct.pack_into("<iiii", hdr, 102, int(round(w * 1e7)), int(round(s * 1e7)), int(round(e * 1e7)), int(round(n * 1e7)))
-    struct.pack_into("<Bii", hdr, 118, 11, int(round(cx * 1e7)), int(round(cy * 1e7)))
+    struct.pack_into("<Bii", hdr, 118, min(max_z, 11), int(round(cx * 1e7)), int(round(cy * 1e7)))
     with open(path, "wb") as fh:
         fh.write(hdr + root_dir + meta + tile_bytes)
 
+def make_terrarium_256_png(elev_m=1450.25):
+    import zlib
+    x = max(0.0, min(65535.99609375, elev_m + 32768.0))
+    r = int(x // 256.0) & 0xff
+    g = int(x) % 256
+    b = int((x - int(x)) * 256.0) & 0xff
+    row = b"\x00" + (bytes((r, g, b)) * 256)
+    raw = row * 256
+    def chunk(tag, body):
+        return struct.pack(">I4s", len(body), tag) + body + struct.pack(">I", zlib.crc32(tag + body) & 0xffffffff)
+    ihdr = struct.pack(">IIBBBBB", 256, 256, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 1)) + chunk(b"IEND", b"")
+
+terrarium_256 = make_terrarium_256_png()
 art = os.path.join(stage, "artifacts")
 write_pmtiles(os.path.join(art, "basemap.pmtiles"), 1, mvt_layer("earth") + mvt_layer("roads") + mvt_layer("places"),
               {"vector_layers": [{"id": "earth"}, {"id": "roads"}, {"id": "places"}]})
@@ -940,6 +955,8 @@ write_pmtiles(os.path.join(art, "contours.pmtiles"), 1, mvt_layer("contours"),
               {"name": f"Topographic Contours ({interval}m)", "vector_layers": [{"id": "contours", "fields": {"ele": "Number", "elev_ft": "Number", "index": "Number"}}]})
 write_pmtiles(os.path.join(art, "hillshade.pmtiles"), 2, png_1x1,
               {"name": "USGS 3DEP Hillshade" if use_us else "AWS Mapzen Terrarium Hillshade", "type": "overlay"})
+write_pmtiles(os.path.join(art, "elevation-dem.pmtiles"), 2, terrarium_256,
+              {"name": "Terrarium RGB 3D Elevation DEM", "encoding": "terrarium", "tileSize": 256, "type": "overlay"}, min_z=9, max_z=11)
 if use_us:
     write_pmtiles(os.path.join(art, "blm.pmtiles"), 1, mvt_layer("land"),
                   {"name": "BLM Surface Management", "vector_layers": [{"id": "land", "fields": {"agency": "String", "adm_manage": "String"}}]})
@@ -965,6 +982,7 @@ PY
   BASEMAP_FILE="$STAGE_DIR/artifacts/basemap.pmtiles"
   CONTOURS_FILE="$STAGE_DIR/artifacts/contours.pmtiles"
   HILLSHADE_FILE="$STAGE_DIR/artifacts/hillshade.pmtiles"
+  ELEVATION_DEM_FILE="$STAGE_DIR/artifacts/elevation-dem.pmtiles"
   POIS_FILE="$STAGE_DIR/raw/pois.geojson"
   POI_SOURCE_MODE="synthetic"
   VECTOR_ENCODER="synthetic-pmtiles-v3"
@@ -1025,6 +1043,7 @@ else
   BLM_FILE=""
   MVUM_FILE=""
   HILLSHADE_FILE=""
+  ELEVATION_DEM_FILE=""
   CONTOURS_FILE=""
   AERIAL_FILE=""
   BLM_FEATURE_COUNT=0
@@ -1086,6 +1105,190 @@ else
     return 1
   }
 
+  build_elevation_dem_pmtiles_from_dem() {
+    local dem_3857_tif="$1"
+    # Plan exact Web Mercator 256x256 XYZ tile grids for z9..z11 so each zoom is warped in IEEE Float32
+    # elevation space first (avoiding 256 m RGB-averaging cliffs across Terrarium R-channel boundaries).
+    local grid_plan
+    grid_plan="$(python3 - "$WEST" "$SOUTH" "$EAST" "$NORTH" <<'PY'
+import json, math, sys
+w, s, e, n = [float(x) for x in sys.argv[1:5]]
+ORIGIN = 20037508.342789244
+SPAN = 2.0 * ORIGIN
+
+def lonlat_to_tile(lon, lat, z):
+    nt = 1 << z
+    tx = max(0, min(nt - 1, int(math.floor((lon + 180.0) / 360.0 * nt))))
+    lat_c = max(-85.05112878, min(85.05112878, lat))
+    lat_r = math.radians(lat_c)
+    ty = max(0, min(nt - 1, int(math.floor((1.0 - math.asinh(math.tan(lat_r)) / math.pi) / 2.0 * nt))))
+    return tx, ty
+
+levels = []
+for z in (9, 10, 11):
+    x0, y0 = lonlat_to_tile(w, n, z)
+    x1, y1 = lonlat_to_tile(e, s, z)
+    if x1 < x0:
+        x0, x1 = x1, x0
+    if y1 < y0:
+        y0, y1 = y1, y0
+    nt = float(1 << z)
+    ulx = -ORIGIN + (x0 / nt) * SPAN
+    lrx = -ORIGIN + ((x1 + 1) / nt) * SPAN
+    uly = ORIGIN - (y0 / nt) * SPAN
+    lry = ORIGIN - ((y1 + 1) / nt) * SPAN
+    levels.append({
+        "z": z,
+        "txMin": x0, "txMax": x1,
+        "tyMin": y0, "tyMax": y1,
+        "cols": (x1 - x0 + 1) * 256,
+        "rows": (y1 - y0 + 1) * 256,
+        "ulx": ulx, "lry": lry, "lrx": lrx, "uly": uly,
+    })
+print(json.dumps(levels))
+PY
+)"
+    printf '%s' "$grid_plan" > "$STAGE_DIR/raw/dem-levels.json"
+
+    local idx level_count z cols rows ulx lry lrx uly
+    level_count="$(printf '%s' "$grid_plan" | jq 'length')"
+    for (( idx = 0; idx < level_count; idx++ )); do
+      z="$(printf '%s' "$grid_plan" | jq -r ".[$idx].z")"
+      cols="$(printf '%s' "$grid_plan" | jq -r ".[$idx].cols")"
+      rows="$(printf '%s' "$grid_plan" | jq -r ".[$idx].rows")"
+      ulx="$(printf '%s' "$grid_plan" | jq -r ".[$idx].ulx")"
+      lry="$(printf '%s' "$grid_plan" | jq -r ".[$idx].lry")"
+      lrx="$(printf '%s' "$grid_plan" | jq -r ".[$idx].lrx")"
+      uly="$(printf '%s' "$grid_plan" | jq -r ".[$idx].uly")"
+      run_gis gdalwarp -q -of GTiff -ot Float32 \
+        -co COMPRESS=NONE -co TILED=NO \
+        -te "$ulx" "$lry" "$lrx" "$uly" -te_srs EPSG:3857 -t_srs EPSG:3857 \
+        -ts "$cols" "$rows" -r bilinear -dstnodata 0 \
+        "$dem_3857_tif" "$STAGE_DIR/raw/dem-z${z}.tif"
+    done
+
+    python3 - "$STAGE_DIR/raw" "$WEST" "$SOUTH" "$EAST" "$NORTH" "$REGION_TITLE" <<'PY'
+import array, json, math, os, sqlite3, struct, sys, zlib
+
+def read_uncompressed_float32_tiff(path, expected_cols, expected_rows):
+    with open(path, "rb") as fh:
+        data = fh.read()
+    endian = "<" if data[:2] == b"II" else (">" if data[:2] == b"MM" else None)
+    if endian is None:
+        raise RuntimeError(f"Not a TIFF file: {path}")
+    magic, ifd_off = struct.unpack_from(endian + "HI", data, 2)
+    if magic != 42:
+        raise RuntimeError(f"Unsupported BigTIFF/magic {magic} in {path}")
+    num_entries = struct.unpack_from(endian + "H", data, ifd_off)[0]
+    type_sizes = {1: 1, 3: 2, 4: 4, 8: 2, 9: 4, 16: 8}
+    type_codes = {1: "B", 3: "H", 4: "I", 8: "h", 9: "i", 16: "Q"}
+    tags = {}
+    pos = ifd_off + 2
+    for _ in range(num_entries):
+        tag, typ, cnt = struct.unpack_from(endian + "HHI", data, pos)
+        val_raw = data[pos + 8:pos + 12]
+        pos += 12
+        if typ in type_sizes:
+            nbytes = type_sizes[typ] * cnt
+            src = val_raw[:nbytes] if nbytes <= 4 else data[struct.unpack_from(endian + "I", val_raw, 0)[0]:][:nbytes]
+            tags[tag] = struct.unpack(endian + str(cnt) + type_codes[typ], src)
+    w, h = tags.get(256, (0,))[0], tags.get(257, (0,))[0]
+    if (w, h) != (expected_cols, expected_rows):
+        raise RuntimeError(f"TIFF dimensions {(w, h)} != {(expected_cols, expected_rows)}")
+    offsets = tags[273]
+    counts = tags[279]
+    raw_floats = bytearray()
+    for off, bc in zip(offsets, counts):
+        raw_floats.extend(data[off:off + bc])
+    expected_bytes = expected_cols * expected_rows * 4
+    if len(raw_floats) < expected_bytes:
+        raise RuntimeError(f"Short float32 strip payload: {len(raw_floats)} < {expected_bytes}")
+    grid = array.array("f")
+    grid.frombytes(bytes(raw_floats[:expected_bytes]))
+    if (endian == "<" and sys.byteorder != "little") or (endian == ">" and sys.byteorder != "big"):
+        grid.byteswap()
+    return grid
+
+raw_dir, w_s, s_s, e_s, n_s, title = sys.argv[1:7]
+w, s, e, n = float(w_s), float(s_s), float(e_s), float(n_s)
+levels = json.load(open(os.path.join(raw_dir, "dem-levels.json"), encoding="utf-8"))
+mbt_path = os.path.join(raw_dir, "elevation-dem.mbtiles")
+if os.path.exists(mbt_path):
+    os.remove(mbt_path)
+
+ihdr_body = struct.pack(">IIBBBBB", 256, 256, 8, 2, 0, 0, 0)
+ihdr_chunk = struct.pack(">I4s", 13, b"IHDR") + ihdr_body + struct.pack(">I", zlib.crc32(b"IHDR" + ihdr_body) & 0xffffffff)
+iend_chunk = struct.pack(">I4s", 0, b"IEND") + struct.pack(">I", zlib.crc32(b"IEND") & 0xffffffff)
+png_prefix = b"\x89PNG\r\n\x1a\n" + ihdr_chunk
+
+conn = sqlite3.connect(mbt_path)
+cur = conn.cursor()
+cur.executescript("""
+CREATE TABLE metadata (name text, value text);
+CREATE TABLE tiles (zoom_level integer, tile_column integer, tile_row integer, tile_data blob);
+CREATE UNIQUE INDEX tile_index on tiles (zoom_level, tile_column, tile_row);
+""")
+cx, cy = (w + e) * 0.5, (s + n) * 0.5
+cur.executemany("INSERT INTO metadata (name, value) VALUES (?, ?)", [
+    ("name", f"{title} 3D Elevation DEM"),
+    ("description", "Terrarium RGB 256x256 elevation-dem (z9-z11)"),
+    ("format", "png"),
+    ("type", "overlay"),
+    ("version", "1"),
+    ("minzoom", "9"),
+    ("maxzoom", "11"),
+    ("bounds", f"{w},{s},{e},{n}"),
+    ("center", f"{cx:.6f},{cy:.6f},10"),
+])
+
+floor = math.floor
+isfinite = math.isfinite
+
+for lvl in levels:
+    z = int(lvl["z"])
+    tx_min, tx_max = int(lvl["txMin"]), int(lvl["txMax"])
+    ty_min, ty_max = int(lvl["tyMin"]), int(lvl["tyMax"])
+    cols, rows = int(lvl["cols"]), int(lvl["rows"])
+    tif_path = os.path.join(raw_dir, f"dem-z{z}.tif")
+    grid = read_uncompressed_float32_tiff(tif_path, cols, rows)
+
+    tms_flip = (1 << z) - 1
+    batch = []
+    for ty_idx, ty in enumerate(range(ty_min, ty_max + 1)):
+        base_y = ty_idx * 256
+        tms_row = tms_flip - ty
+        for tx_idx, tx in enumerate(range(tx_min, tx_max + 1)):
+            base_x = tx_idx * 256
+            raw_scanlines = bytearray()
+            for py in range(256):
+                row_off = (base_y + py) * cols + base_x
+                raw_scanlines.append(0)  # PNG filter 0 (None)
+                for v in grid[row_off:row_off + 256]:
+                    # Encode (v + 32768) -> R=floor(x/256), G=floor(x)%256, B=floor((x-floor(x))*256)
+                    x = 32768.0 if (not isfinite(v) or v < -11000.0) else (v + 32768.0)
+                    if x <= 0.0:
+                        raw_scanlines.extend(b"\x00\x00\x00")
+                    elif x >= 65535.99609375:
+                        raw_scanlines.extend(b"\xff\xff\xff")
+                    else:
+                        x256 = int(floor(x * 256.0))
+                        raw_scanlines.extend(x256.to_bytes(3, "big"))
+            comp = zlib.compress(bytes(raw_scanlines), 4)
+            idat = struct.pack(">I4s", len(comp), b"IDAT") + comp + struct.pack(">I", zlib.crc32(b"IDAT" + comp) & 0xffffffff)
+            batch.append((z, tx, tms_row, png_prefix + idat + iend_chunk))
+    cur.executemany("INSERT INTO tiles (zoom_level, tile_column, tile_row, tile_data) VALUES (?, ?, ?, ?)", batch)
+    conn.commit()
+    if os.path.exists(tif_path):
+        os.remove(tif_path)
+
+conn.close()
+PY
+
+    ELEVATION_DEM_FILE="$STAGE_DIR/artifacts/elevation-dem.pmtiles"
+    run_gis pmtiles convert "$STAGE_DIR/raw/elevation-dem.mbtiles" "$ELEVATION_DEM_FILE" --tmpdir="$WORK_TMP"
+    run_gis pmtiles verify "$ELEVATION_DEM_FILE"
+  }
+
   build_hillshade_and_contours_from_dem() {
     local dem_3857_tif="$1"
     run_gis gdaldem hillshade -q -multidirectional -compute_edges \
@@ -1102,6 +1305,8 @@ else
     HILLSHADE_FILE="$STAGE_DIR/artifacts/hillshade.pmtiles"
     run_gis pmtiles convert "$STAGE_DIR/raw/hillshade.mbtiles" "$HILLSHADE_FILE" --tmpdir="$WORK_TMP"
     run_gis pmtiles verify "$HILLSHADE_FILE"
+
+    build_elevation_dem_pmtiles_from_dem "$dem_3857_tif"
 
     run_gis gdalwarp -q \
       -te "$WEST" "$SOUTH" "$EAST" "$NORTH" -te_srs EPSG:4326 \
@@ -1639,6 +1844,17 @@ if [ -n "${HILLSHADE_FILE:-}" ] && [ -f "$HILLSHADE_FILE" ]; then
     -license "${DEM_LICENSE:-Public Domain}" \
     -attribution "${DEM_ATTRIBUTION:-AWS Mapzen Terrarium}" \
     "$HILLSHADE_FILE" >/dev/null
+fi
+
+if [ -n "${ELEVATION_DEM_FILE:-}" ] && [ -f "$ELEVATION_DEM_FILE" ]; then
+  "$TALUS_BIN" import -library "$STAGE_DIR/library" \
+    -title "$REGION_TITLE 3D Elevation DEM" \
+    -role elevation-dem \
+    -vintage "$VINTAGE_DATE" \
+    -source "${DEM_PRIMARY_URL:-https://registry.opendata.aws/terrain-tiles/}" \
+    -license "${DEM_LICENSE:-Public Domain}" \
+    -attribution "${DEM_ATTRIBUTION:-AWS Mapzen Terrarium}" \
+    "$ELEVATION_DEM_FILE" >/dev/null
 fi
 
 if [ -n "${CONTOURS_FILE:-}" ] && [ -f "$CONTOURS_FILE" ]; then
