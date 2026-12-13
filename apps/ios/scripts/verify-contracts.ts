@@ -333,6 +333,11 @@ function verifyAppStoreReadiness(): void {
   }
   const projectYml = readFileSync(projectYmlPath, "utf8");
   for (const requiredToken of [
+    "PRODUCT_BUNDLE_IDENTIFIER: com.biermancollective.talus.app",
+    'iOS: "18.0"',
+    'macOS: "15.0"',
+    "TalusIOS:",
+    "TalusMac:",
     'MARKETING_VERSION: "0.1.0"',
     'CURRENT_PROJECT_VERSION: "1"',
     "ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon",
@@ -419,6 +424,10 @@ function verifyAppStoreReadiness(): void {
   const archiveScript = readFileSync(archiveScriptPath, "utf8");
   if (!archiveScript.includes("DEVELOPMENT_TEAM")) {
     fail("archive-testflight.sh must read DEVELOPMENT_TEAM from environment");
+  }
+
+  if (!existsSync(join(iosRoot, "scripts/capture-screenshots.sh"))) {
+    fail("Missing apps/ios/scripts/capture-screenshots.sh");
   }
 
   if (!existsSync(join(iosRoot, "STORE.md"))) {
