@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"bytes"
@@ -513,7 +513,7 @@ func TestStorageDisconnectAndLiveReattachRecovery(t *testing.T) {
 }
 
 func TestCheckLocalRepoHygieneGuard(t *testing.T) {
-	scriptSrc, err := os.ReadFile(filepath.Join("scripts", "check-local.sh"))
+	scriptSrc, err := os.ReadFile(filepath.Join(repoRootDir(t), "scripts", "check-local.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}

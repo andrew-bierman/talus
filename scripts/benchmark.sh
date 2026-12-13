@@ -250,7 +250,7 @@ if [ -n "$PACK_DIR" ] && [ -f "$PACK_DIR/search.sqlite" ]; then
   SEARCH_DB="$PACK_DIR/search.sqlite"
 fi
 GO_BENCH_LINE="$(TALUS_BENCH_SEARCH_DB="$SEARCH_DB" TALUS_BENCH_SEARCH_QUERY="$SEARCH_QUERY" \
-  go test -run='^$' -bench='^BenchmarkLeadvillePackSearch$' -benchmem -benchtime=200x . | awk '/^BenchmarkLeadvillePackSearch/ && !found {out=$0; found=1} END {print out}')"
+  go test -run='^$' -bench='^BenchmarkLeadvillePackSearch$' -benchmem -benchtime=200x ./internal/server | awk '/^BenchmarkLeadvillePackSearch/ && !found {out=$0; found=1} END {print out}')"
 
 CPU_MODEL="$(awk -F': ' '/^model name/ && !found {out=$2; found=1} END {print out}' /proc/cpuinfo || uname -p)"
 MEM_TOTAL_GIB="$(awk '/^MemTotal:/ {printf "%.1f", $2 / 1048576}' /proc/meminfo)"
