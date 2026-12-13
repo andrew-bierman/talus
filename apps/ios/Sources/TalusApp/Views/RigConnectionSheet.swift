@@ -5,6 +5,7 @@ import TalusPackCore
 /// Sheet for Bonjour `talus.local` discovery, manual URL fallback, `/api/library` inspection, and pack download.
 public struct RigConnectionSheet: View {
     @Bindable private var model: TalusAppModel
+    private let prefersTwoColumnsOverride: Bool?
     @Environment(\.dismiss) private var dismiss
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -23,15 +24,19 @@ public struct RigConnectionSheet: View {
         ConnectionPreset(id: "loopback", label: "Simulator 127.0.0.1", url: TalusAppBuildInfo.simulatorLoopbackAddress),
     ]
 
-    public init(model: TalusAppModel) {
+    public init(model: TalusAppModel, prefersTwoColumns: Bool? = nil) {
         self.model = model
+        self.prefersTwoColumnsOverride = prefersTwoColumns
     }
 
     private var usesTwoColumnGrid: Bool {
+        if let prefersTwoColumnsOverride {
+            return prefersTwoColumnsOverride
+        }
         #if os(iOS)
-        horizontalSizeClass == .regular
+        return horizontalSizeClass == .regular
         #else
-        true
+        return true
         #endif
     }
 

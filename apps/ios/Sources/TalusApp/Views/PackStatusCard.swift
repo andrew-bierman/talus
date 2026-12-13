@@ -71,21 +71,26 @@ public struct PackTransferBannerView: View {
 /// Detailed Trip Pack Integrity, Checksum, Coverage, and Attribution sheet with 2-column iPad/Mac grids.
 public struct PackStatusSheet: View {
     @Bindable private var model: TalusAppModel
+    private let prefersTwoColumnsOverride: Bool?
     @Environment(\.dismiss) private var dismiss
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
     @State private var isVerifying = false
 
-    public init(model: TalusAppModel) {
+    public init(model: TalusAppModel, prefersTwoColumns: Bool? = nil) {
         self.model = model
+        self.prefersTwoColumnsOverride = prefersTwoColumns
     }
 
     private var usesTwoColumnGrid: Bool {
+        if let prefersTwoColumnsOverride {
+            return prefersTwoColumnsOverride
+        }
         #if os(iOS)
-        horizontalSizeClass == .regular
+        return horizontalSizeClass == .regular
         #else
-        true
+        return true
         #endif
     }
 

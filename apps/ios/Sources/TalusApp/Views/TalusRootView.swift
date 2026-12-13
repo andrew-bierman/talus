@@ -104,11 +104,13 @@ public struct TalusRootView: View {
             .sheet(item: $model.activeSheet) { destination in
                 switch destination {
                 case .rigConnection:
-                    RigConnectionSheet(model: model)
+                    RigConnectionSheet(model: model, prefersTwoColumns: usesTwoColumnGrid)
+                        .presentationSizing(.page)
                 case .placeSearch:
                     PlaceSearchSheet(model: model)
                 case .packIntegrity:
-                    PackStatusSheet(model: model)
+                    PackStatusSheet(model: model, prefersTwoColumns: usesTwoColumnGrid)
+                        .presentationSizing(.page)
                 }
             }
             .task {
