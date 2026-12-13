@@ -1,21 +1,21 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useAtom } from "jotai";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useGeolocation } from "./app/useGeolocation";
-import { FeatureInspector } from "./components/FeatureInspector";
-import { FieldHud } from "./components/FieldHud";
-import { RoutePanel, SearchOmnibox, type PickMode } from "./components/Cockpit";
-import { LayersPopover } from "./components/LayersPopover";
-import { LiquidGlassDefs } from "./components/liquid";
-import { QrModal } from "./components/QrModal";
-import { Rail, type Health, type View } from "./components/Rail";
-import { TripsPanel, type SliceMode } from "./components/TripsPanel";
+import { useGeolocation } from "@/features/map/useGeolocation";
+import { FeatureInspector } from "@/features/map/FeatureInspector";
+import { FieldHud } from "@/features/map/FieldHud";
+import { RoutePanel, SearchOmnibox, type PickMode } from "@/features/map/Cockpit";
+import { LayersPopover } from "@/features/map/LayersPopover";
+import { LiquidGlassDefs } from "@/components/liquid";
+import { QrModal } from "@/features/rig/QrModal";
+import { Rail, type Health, type View } from "@/components/chrome/Rail";
+import { TripsPanel, type SliceMode } from "@/features/trips/TripsPanel";
 
-const loadLibraryView = () => import("./components/LibraryView");
-const loadReferenceView = () => import("./components/ReferenceView");
+const loadLibraryView = () => import("./features/library/LibraryView");
+const loadReferenceView = () => import("./features/rig/ReferenceView");
 const LibraryView = lazy(() => loadLibraryView().then(mod => ({ default: mod.LibraryView })));
 const ReferenceView = lazy(() => loadReferenceView().then(mod => ({ default: mod.ReferenceView })));
-import { cx } from "./components/ui";
+import { cx } from "@/components/ui/primitives";
 import { api, isAdvisoryExpired, type Bounds, type Capabilities, type Costing, type LibraryEntry, type LngLat, type RouteResponse, type SearchMatch, type Track, type Waypoint } from "./lib/api";
 import {
   activeViewAtom,
@@ -55,7 +55,7 @@ import {
   useTracksQuery,
   useWaypointsQuery,
 } from "./lib/queries";
-import { MapEngine, type EngineEvents, type LayerControl, type ViewState } from "./map/engine";
+import { MapEngine, type EngineEvents, type LayerControl, type ViewState } from "@/features/map/engine";
 
 const OVERLAY_ROLES = new Set(["land-management", "mvum", "contours"]);
 const EMPTY_ENTRIES: LibraryEntry[] = [];

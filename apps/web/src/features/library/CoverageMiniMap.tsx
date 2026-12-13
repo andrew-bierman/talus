@@ -1,5 +1,5 @@
-import type { Bounds, CatalogRegion, LibraryEntry } from "../lib/api";
-import { cx } from "./ui";
+import type { Bounds, CatalogRegion, LibraryEntry } from "@/lib/api";
+import { cx } from "@/components/ui/primitives";
 
 const ROLE_ORDER = ["basemap", "terrain", "elevation-dem", "imagery", "contours", "land-management", "mvum", "overlay", ""];
 const GRATICULE_STEPS = [0.5, 1, 2, 5, 10, 15, 30, 45, 60];

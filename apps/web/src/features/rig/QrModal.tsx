@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { encodeQR, qrSVGPath } from "@/lib/qr";
-import { CopyChip, Segmented } from "./ui";
+import { CopyChip, Segmented } from "@/components/ui/primitives";
 
 export interface QRTarget {
   title: string;

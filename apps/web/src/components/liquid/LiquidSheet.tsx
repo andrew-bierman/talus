@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Drawer } from "vaul";
-import { cx } from "../ui";
+import { cx } from "@/components/ui/primitives";
 
 // Reactive viewport media query hook for switching floating desktop Liquid Glass sheets
 // into Vaul iOS swipeable bottom sheets on mobile/tablet (< 768px).

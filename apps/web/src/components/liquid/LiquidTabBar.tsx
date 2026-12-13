@@ -1,7 +1,7 @@
 import { spring } from "motion";
 import { animate } from "motion/mini";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { cx } from "../ui";
+import { cx } from "@/components/ui/primitives";
 
 export interface LiquidTabItem<T extends string> {
   value: T;

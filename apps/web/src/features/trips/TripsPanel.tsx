@@ -1,11 +1,11 @@
 import { useAtom } from "jotai";
 import { Download, MapPin, Scissors, Search, Trash, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { APIError, readOperatorToken, type Bounds, type LngLat, type Pack, type Track, type Waypoint } from "../lib/api";
-import { operatorTokenAtom } from "../lib/atoms";
-import { boundsMetrics, formatAreaKm2, formatBounds, formatBytes } from "../lib/geo";
-import { LiquidSheet } from "./liquid";
-import { Badge, CloseButton, CopyChip, cx, Message, SectionHeader, Segmented, Slider } from "./ui";
+import { APIError, readOperatorToken, type Bounds, type LngLat, type Pack, type Track, type Waypoint } from "@/lib/api";
+import { operatorTokenAtom } from "@/lib/atoms";
+import { boundsMetrics, formatAreaKm2, formatBounds, formatBytes } from "@/lib/geo";
+import { LiquidSheet } from "@/components/liquid";
+import { Badge, CloseButton, CopyChip, cx, Message, SectionHeader, Segmented, Slider } from "@/components/ui/primitives";
 
 export type SliceMode = "viewport" | "corridor" | "bbox";
 

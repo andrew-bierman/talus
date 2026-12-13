@@ -1,12 +1,12 @@
 import { ChevronRight, Crosshair, Layers, MapPin, Moon, Navigation, Sun, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import type { Bounds, LibraryEntry } from "../lib/api";
-import { AGENCY_COLORS, MVUM_COLORS, overlaySwatch, type Theme } from "../lib/cartography";
-import { conciseLayerTitle, formatBounds, formatBytes, intersectsBounds, roleLabel, shortRegionLabel, type QuickRegion } from "../lib/geo";
-import type { LayerControl } from "../map/engine";
+import type { Bounds, LibraryEntry } from "@/lib/api";
+import { AGENCY_COLORS, MVUM_COLORS, overlaySwatch, type Theme } from "@/lib/cartography";
+import { conciseLayerTitle, formatBounds, formatBytes, intersectsBounds, roleLabel, shortRegionLabel, type QuickRegion } from "@/lib/geo";
+import type { LayerControl } from "./engine";
 import { RegionQuickJump } from "./Cockpit";
-import { LiquidSheet, LiquidSurface } from "./liquid";
-import { CloseButton, cx, InfoToggle, Segmented, Slider, Switch } from "./ui";
+import { LiquidSheet, LiquidSurface } from "@/components/liquid";
+import { CloseButton, cx, InfoToggle, Segmented, Slider, Switch } from "@/components/ui/primitives";
 
 export const LEGEND_AGENCIES = [
   { key: "blm", label: "BLM", color: AGENCY_COLORS.blm },

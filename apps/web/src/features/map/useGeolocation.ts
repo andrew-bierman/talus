@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { LngLat } from "../lib/api";
-import type { Breadcrumb } from "../lib/gpx";
+import type { LngLat } from "@/lib/api";
+import type { Breadcrumb } from "@/lib/gpx";
 
 export interface Status {
   text: string;

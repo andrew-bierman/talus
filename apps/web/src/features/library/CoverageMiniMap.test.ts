@@ -4,12 +4,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { Bounds, CatalogRegion, LibraryEntry } from "../lib/api";
-import { createTalusQueryClient } from "../lib/queries";
+import type { Bounds, CatalogRegion, LibraryEntry } from "@/lib/api";
+import { createTalusQueryClient } from "@/lib/queries";
 import { computeMiniMapFrame, CoverageMiniMap, formatHemisphereCoord, groupArchivesByRegion } from "./CoverageMiniMap";
-import { LayersPopover } from "./LayersPopover";
+import { LayersPopover } from "@/features/map/LayersPopover";
 import { LibraryView } from "./LibraryView";
-import { TripsPanel } from "./TripsPanel";
+import { TripsPanel } from "@/features/trips/TripsPanel";
 
 const GLOBAL_CATALOG: CatalogRegion[] = [
   {
@@ -351,7 +351,7 @@ describe("CoverageMiniMap across all four hemispheres", () => {
   });
 
   test("validates offline PWA manifest and zero-external-URL service worker", () => {
-    const uiDir = join(import.meta.dir, "..", "..", "..", "..", "ui");
+    const uiDir = join(import.meta.dir, "..", "..", "..", "..", "..", "ui");
     const manifest = JSON.parse(readFileSync(join(uiDir, "manifest.webmanifest"), "utf8")) as {
       name: string;
       short_name: string;
@@ -365,7 +365,7 @@ describe("CoverageMiniMap across all four hemispheres", () => {
     expect(manifest.icons.some(icon => icon.src === "/talus.svg")).toBe(true);
     expect(manifest.icons.some(icon => icon.src.startsWith("data:image/svg+xml"))).toBe(true);
 
-    const swSource = readFileSync(join(import.meta.dir, "..", "sw.ts"), "utf8");
+    const swSource = readFileSync(join(import.meta.dir, "..", "..", "sw.ts"), "utf8");
     expect(swSource).not.toMatch(/https?:\/\//i);
     expect(swSource).not.toMatch(/\bany\b/);
 

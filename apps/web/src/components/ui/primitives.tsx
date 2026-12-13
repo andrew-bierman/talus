@@ -1,8 +1,8 @@
 import { Check, ChevronRight, Copy, Info, X } from "lucide-react";
 import { useEffect, useId, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { LiquidSlider } from "./liquid/LiquidSlider";
-import { LiquidSwitch } from "./liquid/LiquidSwitch";
+import { LiquidSlider } from "@/components/liquid/LiquidSlider";
+import { LiquidSwitch } from "@/components/liquid/LiquidSwitch";
 
 export const cx = cn;
 
