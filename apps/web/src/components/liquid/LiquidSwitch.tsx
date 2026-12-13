@@ -1,7 +1,7 @@
 import { spring } from "motion";
 import { animate } from "motion/mini";
 import { useEffect, useRef, useState } from "react";
-import { cx } from "../ui";
+import { cx } from "@/components/ui/primitives";
 
 type DataAttributes = { [key: `data-${string}`]: string | undefined };
 

@@ -1,0 +1,286 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"talus/internal/places"
+)
+
+const (
+	packMap          = "map.pmtiles"
+	packSearch       = "search.sqlite"
+	packManifestName = "manifest.json"
+)
+
+type packFile struct {
+	Name   string `json:"name"`
+	Bytes  int64  `json:"bytes"`
+	SHA256 string `json:"sha256"`
+}
+
+type packManifest struct {
+	Version int        `json:"version"`
+	Map     entry      `json:"map"`
+	Files   []packFile `json:"files"`
+	Places  struct {
+		Count       int    `json:"count"`
+		Source      string `json:"source"`
+		License     string `json:"license"`
+		Attribution string `json:"attribution"`
+	} `json:"places"`
+}
+
+func runPack(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: talus pack build|slice|verify|sign|find|fetch")
+	}
+	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	switch args[0] {
+	case "build":
+		root := flags.String("library", "./library", "source library")
+		id := flags.String("archive", "", "regional PMTiles archive ID")
+		pois := flags.String("places", "", "GeoJSON points")
+		out := flags.String("out", "", "new pack directory")
+		source := flags.String("source", "", "place data source URL")
+		license := flags.String("license", "", "place data license")
+		credit := flags.String("attribution", "", "place data attribution")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 || *pois == "" || *out == "" || !webURL(*source) || strings.TrimSpace(*license) == "" || strings.TrimSpace(*credit) == "" {
+			return errors.New("supply -archive, -places, -out, -source, -license and -attribution")
+		}
+		manifest := packManifest{Version: 1}
+		manifest.Places.Source, manifest.Places.License, manifest.Places.Attribution = *source, *license, *credit
+		if err := buildPack(ctx, *root, *id, *pois, *out, &manifest); err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(manifest)
+	case "slice":
+		return runPackSlice(ctx, args[1:])
+	case "fetch":
+		out := flags.String("out", "", "destination pack directory")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 1 || *out == "" {
+			return errors.New("supply -out and the pack manifest URL")
+		}
+		return fetchPack(ctx, flags.Arg(0), *out)
+	case "sign":
+		key := flags.String("key", "", "Ed25519 private key file (.key)")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 1 || strings.TrimSpace(*key) == "" {
+			return errors.New("supply -key and one trip pack directory")
+		}
+		sig, err := signPackDirectory(flags.Arg(0), *key)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(sig)
+	case "verify":
+		pubkey := flags.String("pubkey", "", "optional trusted Ed25519 public key file (.pub)")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 1 {
+			return errors.New("supply one trip pack directory")
+		}
+		return verifySignedPackDirectory(flags.Arg(0), *pubkey)
+	case "find":
+		bbox := flags.String("bbox", "", "optional west,south,east,north search bounds")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 2 {
+			return errors.New("supply one trip pack directory and a quoted search query")
+		}
+		bounds, err := parseSearchBounds(*bbox)
+		if err != nil {
+			return err
+		}
+		results, err := places.Find(ctx, filepath.Join(flags.Arg(0), packSearch), flags.Arg(1), bounds)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(results)
+	default:
+		return fmt.Errorf("unknown pack command %q", args[0])
+	}
+}
+
+func parseSearchBounds(value string) (*[4]float64, error) {
+	if value == "" {
+		return nil, nil
+	}
+	parts := strings.Split(value, ",")
+	var bounds [4]float64
+	invalid := errors.New("bbox must be west,south,east,north in WGS84")
+	if len(parts) != len(bounds) {
+		return nil, invalid
+	}
+	for i, part := range parts {
+		number, err := strconv.ParseFloat(part, 64)
+		if err != nil {
+			return nil, invalid
+		}
+		bounds[i] = number
+	}
+	if !(bounds[0] >= -180 && bounds[2] <= 180 && bounds[1] >= -90 && bounds[3] <= 90 && bounds[0] <= bounds[2] && bounds[1] <= bounds[3]) {
+		return nil, invalid
+	}
+	return &bounds, nil
+}
+
+func buildPack(ctx context.Context, root, id, source, out string, manifest *packManifest) error {
+	out = filepath.Clean(out)
+	item, err := readEntry(root, id)
+	if err != nil {
+		return err
+	}
+	if item.Format != "" {
+		return errors.New("trip pack basemap must be PMTiles")
+	}
+	if _, err := os.Lstat(out); !os.IsNotExist(err) {
+		if err != nil {
+			return err
+		}
+		return errors.New("trip pack destination already exists")
+	}
+	parent := filepath.Dir(out)
+	stage, err := os.MkdirTemp(parent, ".pack-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+
+	input, err := os.Open(filepath.Join(root, id, item.filename()))
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	mapPath := filepath.Join(stage, packMap)
+	mapFile, err := os.OpenFile(mapPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	if err != nil {
+		return err
+	}
+	defer mapFile.Close()
+	hash := sha256.New()
+	size, err := io.Copy(io.MultiWriter(mapFile, hash), input)
+	if err != nil {
+		return err
+	}
+	if size != item.Bytes || fmt.Sprintf("%x", hash.Sum(nil)) != item.SHA256 {
+		return errors.New("source archive failed its checksum")
+	}
+	if err := mapFile.Sync(); err != nil {
+		return err
+	}
+	if err := mapFile.Close(); err != nil {
+		return err
+	}
+
+	searchPath := filepath.Join(stage, packSearch)
+	count, err := places.Build(ctx, source, searchPath, item.Bounds)
+	if err != nil {
+		return err
+	}
+	search, err := describePackFile(stage, packSearch)
+	if err != nil {
+		return err
+	}
+	manifest.Map = item
+	manifest.Places.Count = count
+	manifest.Files = []packFile{{Name: packMap, Bytes: size, SHA256: item.SHA256}, search}
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	manifestPath := filepath.Join(stage, packManifestName)
+	if err := os.WriteFile(manifestPath, append(data, '\n'), 0644); err != nil {
+		return err
+	}
+	for _, path := range []string{searchPath, manifestPath} {
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		syncErr := file.Sync()
+		file.Close()
+		if syncErr != nil {
+			return syncErr
+		}
+	}
+	if err := syncDirectory(stage); err != nil {
+		return err
+	}
+	if err := os.Rename(stage, out); err != nil {
+		return err
+	}
+	return syncDirectory(parent)
+}
+
+func describePackFile(root, name string) (packFile, error) {
+	result := packFile{Name: name}
+	file, err := os.Open(filepath.Join(root, name))
+	if err != nil {
+		return result, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return result, err
+	}
+	if !info.Mode().IsRegular() {
+		return result, fmt.Errorf("%s must be a regular file", name)
+	}
+	hash := sha256.New()
+	result.Bytes, err = io.Copy(hash, file)
+	if err != nil {
+		return result, err
+	}
+	result.SHA256 = fmt.Sprintf("%x", hash.Sum(nil))
+	return result, nil
+}
+
+func readPackManifest(root string) (packManifest, error) {
+	file, err := os.Open(filepath.Join(root, packManifestName))
+	if err != nil {
+		return packManifest{}, err
+	}
+	defer file.Close()
+	return decodePackManifest(file)
+}
+
+func verifyPack(root string) error {
+	manifest, err := readPackManifest(root)
+	if err != nil {
+		return err
+	}
+	return verifyPackFiles(root, manifest)
+}
+
+func verifyPackFiles(root string, manifest packManifest) error {
+	for _, expected := range manifest.Files {
+		observed, err := describePackFile(root, expected.Name)
+		if err != nil {
+			return err
+		}
+		if observed != expected {
+			return fmt.Errorf("checksum or file size mismatch: %s", expected.Name)
+		}
+	}
+	return nil
+}

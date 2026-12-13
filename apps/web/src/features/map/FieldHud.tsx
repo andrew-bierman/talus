@@ -1,0 +1,168 @@
+import { Trash } from "lucide-react";
+import { useRef } from "react";
+import type { LngLat } from "@/lib/api";
+import { formatLngLat, type Units } from "@/lib/geo";
+import { Legend } from "./LayersPopover";
+import { LiquidSurface } from "@/components/liquid";
+import { CloseButton, cx, Message, Segmented } from "@/components/ui/primitives";
+
+export interface RecorderView {
+  recording: boolean;
+  points: number;
+  km: number;
+  name: string;
+  onName(name: string): void;
+  onToggle(): void;
+  onSave(nameOverride?: string): void;
+  onDiscard(): void;
+  status: { text: string; error: boolean };
+}
+
+// Minimal Bottom-Left Apple Maps Glass Telemetry Capsule (above the bottom-left scale bar).
+export function FieldHud({
+  coords,
+  zoom,
+  units,
+  onUnits,
+  locateStatus,
+  coverageNotice,
+  recorder,
+  accessVisible,
+  legendOpen,
+  onToggleLegend,
+  hidden,
+  shifted,
+}: {
+  coords: LngLat | null;
+  zoom: number | null;
+  units: Units;
+  onUnits(units: Units): void;
+  locateStatus: { text: string; error: boolean };
+  coverageNotice: string;
+  recorder: RecorderView;
+  accessVisible: boolean;
+  legendOpen: boolean;
+  onToggleLegend(): void;
+  hidden?: boolean;
+  shifted?: boolean;
+}) {
+  const nameRef = useRef<HTMLInputElement>(null);
+  const hasTrack = recorder.points > 0;
+
+  return (
+    <div
+      className={cx(
+        "pointer-events-none absolute bottom-7 z-20 flex flex-col items-start gap-2 max-lg:bottom-[82px]",
+        shifted ? "left-3 sm:left-4 md:left-[420px]" : "left-3 sm:left-4",
+        hidden && "max-md:hidden",
+      )}
+    >
+      {/* Expandable Map Key popover */}
+      {accessVisible && legendOpen && (
+        <div id="access-legend-card" className="float-panel pointer-events-auto w-[min(296px,calc(100vw-32px))] p-3.5">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[13px] font-semibold tracking-[-0.01em] text-fg">Map Key</span>
+            <CloseButton onClick={onToggleLegend} label="Close map key" />
+          </div>
+          <Legend compact />
+          <p className="m-0 mt-2 border-t border-line pt-2 text-[11px] leading-snug text-fg-3">
+            Land status and MVUM are dated context, not legal-access guidance. Verify active travel maps and closure orders.
+          </p>
+        </div>
+      )}
+
+      {/* Geolocation / GPX coverage notice */}
+      <div
+        className="float-panel pointer-events-auto max-w-[min(380px,calc(100vw-32px))] px-3.5 py-2"
+        hidden={!locateStatus.text && !coverageNotice}
+      >
+        <Message id="location-status" text={locateStatus.text} error={locateStatus.error} />
+        <Message id="field-coverage" text={coverageNotice} className="text-warn-fg" />
+      </div>
+
+      {/* Active GPS breadcrumb recording bar */}
+      {(recorder.recording || hasTrack) && (
+        <div className="float-panel pointer-events-auto flex flex-wrap items-center gap-2 px-3 py-2">
+          <span className={cx("h-2.5 w-2.5 rounded-full", recorder.recording ? "animate-pulse bg-danger" : "bg-fg-3")} />
+          <Message id="record-track-status" text={recorder.status.text} error={recorder.status.error} className="num" />
+          <input
+            id="record-track-name"
+            ref={nameRef}
+            className="field-input h-7 min-h-0 w-40 py-0 text-[12px]"
+            value={recorder.name}
+            onChange={event => recorder.onName(event.currentTarget.value)}
+            aria-label="Recorded track name"
+          />
+          <button id="record-save-btn" type="button" className="btn btn-sm btn-primary" disabled={!hasTrack} onClick={() => recorder.onSave(nameRef.current?.value)}>
+            Save GPX
+          </button>
+          <button id="record-clear-btn" type="button" className="btn btn-sm btn-subtle btn-icon" onClick={recorder.onDiscard} aria-label="Discard recording">
+            <Trash size={13} />
+          </button>
+        </div>
+      )}
+
+      {/* Minimal Bottom-Left Liquid Glass Telemetry Capsule */}
+      <LiquidSurface variant="capsule" className="pointer-events-auto flex h-8 max-w-[calc(100vw-24px)] items-center gap-1.5 px-2.5">
+        <div id="hud-coords" className="num truncate px-1 text-[12px] font-medium text-fg-2 max-sm:hidden" aria-live="off">
+          {coords ? formatLngLat(coords) : "—"}
+          {zoom !== null && <span className="ml-1.5 text-fg-3">z{zoom.toFixed(1)}</span>}
+        </div>
+
+        <span className="h-3.5 w-[0.5px] bg-line max-sm:hidden" aria-hidden="true" />
+
+        <Segmented<Units>
+          id="units-toggle"
+          label="Measurement units"
+          value={units}
+          onChange={onUnits}
+          compact
+          options={[
+            { value: "imperial", label: "mi" },
+            { value: "metric", label: "km" },
+          ]}
+        />
+
+        <span className="h-3.5 w-[0.5px] bg-line" aria-hidden="true" />
+
+        <button
+          id="record-track-btn"
+          type="button"
+          data-recording={String(recorder.recording)}
+          onClick={recorder.onToggle}
+          title={recorder.recording ? "Stop recording" : "Record GPX breadcrumb"}
+          className={cx(
+            "inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-[12px] font-medium transition-colors",
+            recorder.recording ? "bg-danger-soft font-semibold text-danger-fg" : "text-fg-2 hover:bg-panel-2 hover:text-fg",
+          )}
+        >
+          <span className={cx("h-2 w-2 shrink-0 rounded-full bg-danger", recorder.recording && "animate-pulse")} aria-hidden="true" />
+          <span>{recorder.recording ? "Stop" : "Rec"}</span>
+        </button>
+
+        {accessVisible && (
+          <>
+            <span className="h-3.5 w-[0.5px] bg-line" aria-hidden="true" />
+            <button
+              id="access-legend"
+              type="button"
+              aria-expanded={legendOpen}
+              onClick={onToggleLegend}
+              className={cx(
+                "inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-[12px] font-medium transition-colors",
+                legendOpen ? "bg-accent-soft text-accent" : "text-fg-2 hover:bg-panel-2 hover:text-fg",
+              )}
+            >
+              <span className="flex -space-x-0.5">
+                {["#d69e2e", "#348a57", "#d93829"].map(color => (
+                  <i key={color} className="h-2 w-2 rounded-full ring-1 ring-[var(--panel-solid)]" style={{ background: color }} />
+                ))}
+              </span>
+              <span>Key</span>
+            </button>
+          </>
+        )}
+      </LiquidSurface>
+    </div>
+  );
+}

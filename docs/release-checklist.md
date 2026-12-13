@@ -44,7 +44,7 @@ Verifies:
 5. `docker-compose` — `docker compose` v5.8.1 config validation across core, pilot, pack, and routing profiles (`read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`).
 6. `ios-contracts` — `apps/ios/Sources/TalusPackCore/openapi.json` byte-for-byte parity with `./talus openapi`, Swift 6.4 source checks, and pack fixture parity.
 7. `android-unit` — `:app:testDebugUnitTest` JUnit suite (`PackStoreTest`).
-8. `browser-headless` — WAN-blocked headless Chromium UI suite (`scripts/explorer.test.ts`, `0` external requests).
+8. `browser-headless` — WAN-blocked headless Chromium UI suite (`tests/integration/explorer.test.ts`, `0` external requests).
 
 ### 2.2 Full-Stack WAN-Blocked End-to-End Suite (`bun run test:e2e`)
 

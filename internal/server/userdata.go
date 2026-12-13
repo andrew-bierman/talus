@@ -1,0 +1,1156 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humachi"
+	_ "modernc.org/sqlite"
+)
+
+const (
+	userDBFilename     = "user.sqlite"
+	maxGPXTrackBytes   = 8 << 20  // 8 MiB
+	maxDocumentBytes   = 16 << 20 // 16 MiB
+	maxMultipartMemory = 4 << 20
+)
+
+const userDataSchema = `
+PRAGMA user_version = 1;
+
+CREATE TABLE IF NOT EXISTS waypoints (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	lat REAL NOT NULL,
+	lon REAL NOT NULL,
+	notes TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tracks (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	gpx TEXT NOT NULL,
+	west REAL NOT NULL,
+	south REAL NOT NULL,
+	east REAL NOT NULL,
+	north REAL NOT NULL,
+	points INTEGER NOT NULL,
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS documents (
+	id TEXT PRIMARY KEY,
+	title TEXT NOT NULL,
+	filename TEXT NOT NULL,
+	content_type TEXT NOT NULL,
+	bytes INTEGER NOT NULL,
+	payload BLOB NOT NULL,
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS advisories (
+	id TEXT PRIMARY KEY,
+	title TEXT NOT NULL,
+	source TEXT NOT NULL,
+	body TEXT NOT NULL,
+	issued_at TEXT NOT NULL,
+	expires_at TEXT NOT NULL
+);
+`
+
+type UserWaypoint struct {
+	ID        string  `json:"id"`
+	Name      string  `json:"name"`
+	Lat       float64 `json:"lat"`
+	Lon       float64 `json:"lon"`
+	Notes     string  `json:"notes"`
+	CreatedAt string  `json:"createdAt"`
+}
+
+type UserTrack struct {
+	ID        string     `json:"id"`
+	Name      string     `json:"name"`
+	GPX       string     `json:"gpx"`
+	Bounds    [4]float64 `json:"bounds"`
+	Points    int        `json:"points"`
+	CreatedAt string     `json:"createdAt"`
+}
+
+type UserDocument struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"contentType"`
+	Bytes       int64  `json:"bytes"`
+	CreatedAt   string `json:"createdAt"`
+}
+
+type UserAdvisory struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Source    string `json:"source"`
+	Body      string `json:"body"`
+	IssuedAt  string `json:"issuedAt"`
+	ExpiresAt string `json:"expiresAt"`
+	Expired   bool   `json:"expired"`
+}
+
+type errValidation struct{ msg string }
+
+func (e errValidation) Error() string { return e.msg }
+
+var errUserItemNotFound = errors.New("item not found")
+
+type userStore struct {
+	mu       sync.Mutex
+	stateDir string
+	db       *sql.DB
+}
+
+func newUserStore(stateDir string) *userStore {
+	return &userStore{stateDir: stateDir}
+}
+
+func (s *userStore) dbPath() (string, error) {
+	if strings.TrimSpace(s.stateDir) == "" {
+		return "", errors.New("state directory is not configured")
+	}
+	abs, err := filepath.Abs(s.stateDir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(abs, userDBFilename), nil
+}
+
+func (s *userStore) openWritable(ctx context.Context) (*sql.DB, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db != nil {
+		return s.db, nil
+	}
+	path, err := s.dbPath()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
+	}
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=rwc"}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1) // Serialize writers cleanly over WAL; SQLite handles busy_timeout across processes.
+	for _, pragma := range []string{
+		"PRAGMA busy_timeout = 5000;",
+		"PRAGMA journal_mode = WAL;",
+		"PRAGMA synchronous = NORMAL;",
+		"PRAGMA foreign_keys = ON;",
+	} {
+		if _, err := db.ExecContext(ctx, pragma); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+	}
+	if _, err := db.ExecContext(ctx, userDataSchema); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	s.db = db
+	return db, nil
+}
+
+// openForRead initializes the DB if writable, or returns (nil, nil) if the DB
+// file does not exist yet on a read-only mount so GET endpoints degrade cleanly.
+func (s *userStore) openForRead(ctx context.Context) (*sql.DB, error) {
+	s.mu.Lock()
+	if s.db != nil {
+		db := s.db
+		s.mu.Unlock()
+		return db, nil
+	}
+	s.mu.Unlock()
+
+	path, err := s.dbPath()
+	if err != nil {
+		return nil, nil
+	}
+	if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
+		db, openErr := s.openWritable(ctx)
+		if openErr != nil {
+			// Uninitialized read-only container without state volume: return empty lists cleanly.
+			return nil, nil
+		}
+		return db, nil
+	}
+	return s.openWritable(ctx)
+}
+
+func (s *userStore) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil {
+		return nil
+	}
+	err := s.db.Close()
+	s.db = nil
+	return err
+}
+
+func newRecordID(prefix string) string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return prefix + "-" + hex.EncodeToString(b[:])
+}
+
+func validWGS84Point(lat, lon float64) bool {
+	return !math.IsNaN(lat) && !math.IsInf(lat, 0) && lat >= -90 && lat <= 90 &&
+		!math.IsNaN(lon) && !math.IsInf(lon, 0) && lon >= -180 && lon <= 180
+}
+
+func (s *userStore) listWaypoints(ctx context.Context) ([]UserWaypoint, error) {
+	db, err := s.openForRead(ctx)
+	if err != nil || db == nil {
+		return []UserWaypoint{}, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id, name, lat, lon, notes, created_at FROM waypoints ORDER BY created_at DESC, id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []UserWaypoint{}
+	for rows.Next() {
+		var w UserWaypoint
+		if err := rows.Scan(&w.ID, &w.Name, &w.Lat, &w.Lon, &w.Notes, &w.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+func (s *userStore) createWaypoint(ctx context.Context, name string, lat, lon *float64, notes string) (UserWaypoint, error) {
+	name = strings.TrimSpace(name)
+	notes = strings.TrimSpace(notes)
+	if name == "" || len(name) > 200 {
+		return UserWaypoint{}, errValidation{"waypoint name must be 1–200 characters"}
+	}
+	if len(notes) > 4000 {
+		return UserWaypoint{}, errValidation{"waypoint notes must not exceed 4000 characters"}
+	}
+	if lat == nil || lon == nil || !validWGS84Point(*lat, *lon) {
+		return UserWaypoint{}, errValidation{"valid WGS84 lat (-90..90) and lon (-180..180) are required"}
+	}
+	db, err := s.openWritable(ctx)
+	if err != nil {
+		return UserWaypoint{}, err
+	}
+	item := UserWaypoint{
+		ID:        newRecordID("wpt"),
+		Name:      name,
+		Lat:       *lat,
+		Lon:       *lon,
+		Notes:     notes,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO waypoints(id, name, lat, lon, notes, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		item.ID, item.Name, item.Lat, item.Lon, item.Notes, item.CreatedAt,
+	); err != nil {
+		return UserWaypoint{}, err
+	}
+	return item, nil
+}
+
+func (s *userStore) deleteByID(ctx context.Context, table, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return errUserItemNotFound
+	}
+	db, err := s.openWritable(ctx)
+	if err != nil {
+		return err
+	}
+	res, err := db.ExecContext(ctx, "DELETE FROM "+table+" WHERE id = ?", id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return errUserItemNotFound
+	}
+	return nil
+}
+
+func parseAndValidateGPX(raw string) (derivedName string, bounds [4]float64, points int, err error) {
+	bounds = [4]float64{180, 90, -180, -90}
+	if len(raw) == 0 {
+		return "", bounds, 0, errValidation{"GPX document is required"}
+	}
+	if len(raw) > maxGPXTrackBytes {
+		return "", bounds, 0, errValidation{"GPX document exceeds 8 MiB limit"}
+	}
+	if !utf8.ValidString(raw) {
+		return "", bounds, 0, errValidation{"GPX document must be valid UTF-8 XML"}
+	}
+
+	dec := xml.NewDecoder(strings.NewReader(raw))
+	seenRoot := false
+	depth := 0
+	var stack []string
+
+	for {
+		tok, decErr := dec.Token()
+		if decErr == io.EOF {
+			break
+		}
+		if decErr != nil {
+			return "", bounds, 0, errValidation{"invalid GPX XML syntax"}
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			local := strings.ToLower(t.Name.Local)
+			if depth == 0 {
+				if seenRoot || local != "gpx" {
+					return "", bounds, 0, errValidation{"expected a single <gpx> root element"}
+				}
+				seenRoot = true
+			}
+			depth++
+			stack = append(stack, local)
+
+			if local == "wpt" || local == "rtept" || local == "trkpt" {
+				var latStr, lonStr string
+				for _, attr := range t.Attr {
+					switch strings.ToLower(attr.Name.Local) {
+					case "lat":
+						latStr = strings.TrimSpace(attr.Value)
+					case "lon":
+						lonStr = strings.TrimSpace(attr.Value)
+					}
+				}
+				lat, latErr := strconv.ParseFloat(latStr, 64)
+				lon, lonErr := strconv.ParseFloat(lonStr, 64)
+				if latErr != nil || lonErr != nil || !validWGS84Point(lat, lon) {
+					return "", bounds, 0, errValidation{fmt.Sprintf("invalid WGS84 coordinate on <%s>", local)}
+				}
+				bounds[0] = min(bounds[0], lon)
+				bounds[1] = min(bounds[1], lat)
+				bounds[2] = max(bounds[2], lon)
+				bounds[3] = max(bounds[3], lat)
+				points++
+			}
+		case xml.CharData:
+			if derivedName == "" && len(stack) >= 2 && stack[len(stack)-1] == "name" {
+				parent := stack[len(stack)-2]
+				if parent == "metadata" || parent == "trk" || parent == "rte" || parent == "gpx" {
+					if candidate := strings.TrimSpace(string(t)); candidate != "" {
+						derivedName = candidate
+					}
+				}
+			}
+		case xml.EndElement:
+			depth--
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+		}
+	}
+
+	if !seenRoot || depth != 0 {
+		return "", bounds, 0, errValidation{"incomplete GPX document"}
+	}
+	if points == 0 {
+		return "", bounds, 0, errValidation{"GPX document contains no waypoints, route points, or track points"}
+	}
+	return derivedName, bounds, points, nil
+}
+
+func (s *userStore) listTracks(ctx context.Context) ([]UserTrack, error) {
+	db, err := s.openForRead(ctx)
+	if err != nil || db == nil {
+		return []UserTrack{}, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id, name, gpx, west, south, east, north, points, created_at FROM tracks ORDER BY created_at DESC, id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []UserTrack{}
+	for rows.Next() {
+		var tr UserTrack
+		if err := rows.Scan(&tr.ID, &tr.Name, &tr.GPX, &tr.Bounds[0], &tr.Bounds[1], &tr.Bounds[2], &tr.Bounds[3], &tr.Points, &tr.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, tr)
+	}
+	return out, rows.Err()
+}
+
+func (s *userStore) createTrack(ctx context.Context, name, gpx string) (UserTrack, error) {
+	derivedName, bounds, points, err := parseAndValidateGPX(gpx)
+	if err != nil {
+		return UserTrack{}, err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = derivedName
+	}
+	if name == "" || len(name) > 200 {
+		return UserTrack{}, errValidation{"track name must be 1–200 characters"}
+	}
+	db, err := s.openWritable(ctx)
+	if err != nil {
+		return UserTrack{}, err
+	}
+	item := UserTrack{
+		ID:        newRecordID("trk"),
+		Name:      name,
+		GPX:       gpx,
+		Bounds:    bounds,
+		Points:    points,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO tracks(id, name, gpx, west, south, east, north, points, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		item.ID, item.Name, item.GPX, item.Bounds[0], item.Bounds[1], item.Bounds[2], item.Bounds[3], item.Points, item.CreatedAt,
+	); err != nil {
+		return UserTrack{}, err
+	}
+	return item, nil
+}
+
+func sanitizeDocumentFilename(raw string) string {
+	raw = strings.ReplaceAll(raw, "\\", "/")
+	base := filepath.Base(strings.TrimSpace(raw))
+	var b strings.Builder
+	for _, r := range base {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			b.WriteRune(r)
+		case r == '.' || r == '-' || r == '_' || r == ' ':
+			b.WriteRune(r)
+		}
+	}
+	cleaned := strings.Trim(b.String(), " .")
+	if cleaned == "" || cleaned == "." || cleaned == ".." {
+		cleaned = "manual"
+	}
+	if len(cleaned) > 120 {
+		cleaned = cleaned[:120]
+	}
+	return cleaned
+}
+
+func classifyAndValidateDocument(filename, declaredType string, payload []byte) (string, string, error) {
+	if len(payload) == 0 {
+		return "", "", errValidation{"document payload must not be empty"}
+	}
+	if len(payload) > maxDocumentBytes {
+		return "", "", errValidation{"document exceeds 16 MiB limit"}
+	}
+
+	safeName := sanitizeDocumentFilename(filename)
+	ext := strings.ToLower(filepath.Ext(safeName))
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(declaredType, ";")[0]))
+
+	isPDF := ct == "application/pdf" || ext == ".pdf" || bytes.HasPrefix(payload, []byte("%PDF-"))
+	if isPDF {
+		if !bytes.HasPrefix(payload, []byte("%PDF-")) {
+			return "", "", errValidation{"PDF document must start with %PDF- header"}
+		}
+		if ext != ".pdf" {
+			safeName += ".pdf"
+		}
+		return safeName, "application/pdf", nil
+	}
+
+	if ct == "text/html" || ct == "image/svg+xml" || ct == "application/javascript" || ct == "text/javascript" {
+		return "", "", errValidation{fmt.Sprintf("unsupported document contentType %q; upload PDF, Markdown, or plain text", ct)}
+	}
+	if !utf8.Valid(payload) || bytes.IndexByte(payload, 0) != -1 {
+		return "", "", errValidation{"non-PDF manual must be valid UTF-8 Markdown or plain text"}
+	}
+
+	if ct == "text/markdown" || ct == "text/x-markdown" || ext == ".md" || ext == ".markdown" {
+		if ext == "" {
+			safeName += ".md"
+		}
+		return safeName, "text/markdown; charset=utf-8", nil
+	}
+	if ct == "" || ct == "text/plain" || ext == ".txt" {
+		if ext == "" {
+			safeName += ".txt"
+		}
+		return safeName, "text/plain; charset=utf-8", nil
+	}
+	return "", "", errValidation{fmt.Sprintf("unsupported document contentType %q; upload PDF, Markdown, or plain text", ct)}
+}
+
+func (s *userStore) listDocuments(ctx context.Context) ([]UserDocument, error) {
+	db, err := s.openForRead(ctx)
+	if err != nil || db == nil {
+		return []UserDocument{}, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id, title, filename, content_type, bytes, created_at FROM documents ORDER BY created_at DESC, id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []UserDocument{}
+	for rows.Next() {
+		var d UserDocument
+		if err := rows.Scan(&d.ID, &d.Title, &d.Filename, &d.ContentType, &d.Bytes, &d.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func (s *userStore) createDocument(ctx context.Context, title, filename, contentType string, payload []byte) (UserDocument, error) {
+	safeName, normalizedType, err := classifyAndValidateDocument(filename, contentType, payload)
+	if err != nil {
+		return UserDocument{}, err
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = safeName
+	}
+	if len(title) > 200 {
+		return UserDocument{}, errValidation{"document title must be 1–200 characters"}
+	}
+
+	db, err := s.openWritable(ctx)
+	if err != nil {
+		return UserDocument{}, err
+	}
+	doc := UserDocument{
+		ID:          newRecordID("doc"),
+		Title:       title,
+		Filename:    safeName,
+		ContentType: normalizedType,
+		Bytes:       int64(len(payload)),
+		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO documents(id, title, filename, content_type, bytes, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		doc.ID, doc.Title, doc.Filename, doc.ContentType, doc.Bytes, payload, doc.CreatedAt,
+	); err != nil {
+		return UserDocument{}, err
+	}
+	return doc, nil
+}
+
+func (s *userStore) getDocumentPayload(ctx context.Context, id string) (UserDocument, []byte, error) {
+	db, err := s.openForRead(ctx)
+	if err != nil {
+		return UserDocument{}, nil, err
+	}
+	if db == nil {
+		return UserDocument{}, nil, errUserItemNotFound
+	}
+	var doc UserDocument
+	var payload []byte
+	err = db.QueryRowContext(ctx,
+		`SELECT id, title, filename, content_type, bytes, payload, created_at FROM documents WHERE id = ?`,
+		strings.TrimSpace(id),
+	).Scan(&doc.ID, &doc.Title, &doc.Filename, &doc.ContentType, &doc.Bytes, &payload, &doc.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return UserDocument{}, nil, errUserItemNotFound
+	}
+	if err != nil {
+		return UserDocument{}, nil, err
+	}
+	return doc, payload, nil
+}
+
+func parseRFC3339UTC(raw string) (time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, errors.New("timestamp is empty")
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t.UTC(), nil
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return t.UTC(), nil
+}
+
+func isAdvisoryExpired(expiresAt string, now time.Time) bool {
+	exp, err := parseRFC3339UTC(expiresAt)
+	if err != nil {
+		return true
+	}
+	return !exp.After(now.UTC())
+}
+
+func (s *userStore) listAdvisories(ctx context.Context, now time.Time) ([]UserAdvisory, error) {
+	db, err := s.openForRead(ctx)
+	if err != nil || db == nil {
+		return []UserAdvisory{}, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id, title, source, body, issued_at, expires_at FROM advisories ORDER BY expires_at ASC, id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []UserAdvisory{}
+	nowUTC := now.UTC()
+	for rows.Next() {
+		var a UserAdvisory
+		if err := rows.Scan(&a.ID, &a.Title, &a.Source, &a.Body, &a.IssuedAt, &a.ExpiresAt); err != nil {
+			return nil, err
+		}
+		a.Expired = isAdvisoryExpired(a.ExpiresAt, nowUTC)
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *userStore) createAdvisory(ctx context.Context, title, source, body, issuedAtRaw, expiresAtRaw string, now time.Time) (UserAdvisory, error) {
+	title = strings.TrimSpace(title)
+	source = strings.TrimSpace(source)
+	body = strings.TrimSpace(body)
+	if title == "" || len(title) > 200 {
+		return UserAdvisory{}, errValidation{"advisory title must be 1–200 characters"}
+	}
+	if source == "" || len(source) > 300 {
+		return UserAdvisory{}, errValidation{"advisory source must be 1–300 characters"}
+	}
+	if body == "" || len(body) > 16000 {
+		return UserAdvisory{}, errValidation{"advisory body must be 1–16000 characters"}
+	}
+	expiresTime, err := parseRFC3339UTC(expiresAtRaw)
+	if err != nil {
+		return UserAdvisory{}, errValidation{"expiresAt must be a valid RFC 3339 timestamp"}
+	}
+	nowUTC := now.UTC()
+	issuedTime := nowUTC
+	if strings.TrimSpace(issuedAtRaw) != "" {
+		parsedIssued, err := parseRFC3339UTC(issuedAtRaw)
+		if err != nil {
+			return UserAdvisory{}, errValidation{"issuedAt must be a valid RFC 3339 timestamp"}
+		}
+		issuedTime = parsedIssued
+	}
+
+	db, err := s.openWritable(ctx)
+	if err != nil {
+		return UserAdvisory{}, err
+	}
+	item := UserAdvisory{
+		ID:        newRecordID("adv"),
+		Title:     title,
+		Source:    source,
+		Body:      body,
+		IssuedAt:  issuedTime.Format(time.RFC3339),
+		ExpiresAt: expiresTime.Format(time.RFC3339),
+		Expired:   !expiresTime.After(nowUTC),
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO advisories(id, title, source, body, issued_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		item.ID, item.Title, item.Source, item.Body, item.IssuedAt, item.ExpiresAt,
+	); err != nil {
+		return UserAdvisory{}, err
+	}
+	return item, nil
+}
+
+// snapshotUserDatabase creates an atomic, consistent backup of user.sqlite at
+// destPath using SQLite VACUUM INTO so live WAL readers/writers are unaffected.
+func (s *userStore) snapshotUserDatabase(ctx context.Context, destPath string) error {
+	db, err := s.openWritable(ctx)
+	if err != nil {
+		return err
+	}
+	absDest, err := filepath.Abs(destPath)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(absDest), 0700); err != nil {
+		return err
+	}
+	_ = os.Remove(absDest)
+	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, absDest); err != nil {
+		return err
+	}
+	return verifyUserDatabaseFile(ctx, absDest)
+}
+
+func verifyUserDatabaseFile(ctx context.Context, path string) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	uri := url.URL{Scheme: "file", Path: abs, RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var result string
+	if err := db.QueryRowContext(ctx, `PRAGMA quick_check;`).Scan(&result); err != nil {
+		return err
+	}
+	if !strings.EqualFold(strings.TrimSpace(result), "ok") {
+		return fmt.Errorf("user.sqlite quick_check failed: %s", result)
+	}
+	return nil
+}
+
+// Huma v2 request & response envelopes
+
+type listWaypointsResponse struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         struct {
+		Waypoints []UserWaypoint `json:"waypoints"`
+	}
+}
+
+type createWaypointInput struct {
+	Body struct {
+		Name  string   `json:"name" doc:"Waypoint display name"`
+		Lat   *float64 `json:"lat" doc:"WGS84 latitude (-90..90)"`
+		Lon   *float64 `json:"lon" doc:"WGS84 longitude (-180..180)"`
+		Notes string   `json:"notes,omitempty" doc:"Optional field notes"`
+	}
+}
+
+type waypointCreatedResponse struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         UserWaypoint
+}
+
+type itemIDInput struct {
+	ID string `path:"id" doc:"Item identifier"`
+}
+
+type listTracksResponse struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         struct {
+		Tracks []UserTrack `json:"tracks"`
+	}
+}
+
+type createTrackInput struct {
+	Body struct {
+		Name string `json:"name,omitempty" doc:"Track display name (falls back to GPX <name>)"`
+		GPX  string `json:"gpx" doc:"UTF-8 GPX 1.0/1.1 XML document (up to 8 MiB)"`
+	}
+}
+
+type trackCreatedResponse struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         UserTrack
+}
+
+type listDocumentsResponse struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         struct {
+		Documents []UserDocument `json:"documents"`
+	}
+}
+
+type createDocumentInput struct {
+	Body struct {
+		Title       string `json:"title,omitempty" doc:"Display title (defaults to sanitized filename)"`
+		Filename    string `json:"filename" doc:"Original filename (.pdf, .md, or .txt)"`
+		ContentType string `json:"contentType,omitempty" doc:"MIME type (application/pdf, text/markdown, text/plain)"`
+		Data        string `json:"data,omitempty" doc:"Base64-encoded (or data-URI) file bytes"`
+		DataBase64  string `json:"dataBase64,omitempty" doc:"Alias for base64-encoded file bytes"`
+		Text        string `json:"text,omitempty" doc:"Optional raw UTF-8 text for Markdown/plain-text manuals"`
+	}
+}
+
+type documentCreatedResponse struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         UserDocument
+}
+
+type listAdvisoriesResponse struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         struct {
+		Advisories []UserAdvisory `json:"advisories"`
+	}
+}
+
+type createAdvisoryInput struct {
+	Body struct {
+		Title     string `json:"title" doc:"Advisory headline"`
+		Source    string `json:"source" doc:"Issuing agency or bulletin source"`
+		Body      string `json:"body" doc:"Advisory text"`
+		IssuedAt  string `json:"issuedAt,omitempty" doc:"Optional RFC 3339 issue timestamp (defaults to current UTC)"`
+		ExpiresAt string `json:"expiresAt" doc:"RFC 3339 expiration timestamp"`
+	}
+}
+
+type advisoryCreatedResponse struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         UserAdvisory
+}
+
+func mapUserStoreError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var vErr errValidation
+	if errors.As(err, &vErr) {
+		return huma.Error422UnprocessableEntity(vErr.msg)
+	}
+	if errors.Is(err, errUserItemNotFound) {
+		return huma.Error404NotFound(err.Error())
+	}
+	return huma.Error503ServiceUnavailable("User data store unavailable")
+}
+
+func decodeJSONDocumentBytes(dataField, dataBase64Field, textField string) ([]byte, error) {
+	encoded := strings.TrimSpace(dataField)
+	if encoded == "" {
+		encoded = strings.TrimSpace(dataBase64Field)
+	}
+	if encoded == "" && textField != "" {
+		return []byte(textField), nil
+	}
+	if encoded == "" {
+		return nil, errValidation{"supply base64 document bytes in data/dataBase64 or UTF-8 text"}
+	}
+	// Strip optional data:...;base64, prefix from browser FileReader.readAsDataURL.
+	if idx := strings.Index(encoded, ";base64,"); idx != -1 && strings.HasPrefix(strings.ToLower(encoded), "data:") {
+		encoded = encoded[idx+len(";base64,"):]
+	}
+	cleaned := strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, encoded)
+	if len(cleaned) > ((maxDocumentBytes*4)/3)+16 {
+		return nil, errValidation{"document exceeds 16 MiB limit"}
+	}
+	decoded, err := base64.StdEncoding.DecodeString(cleaned)
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(cleaned)
+		if err != nil {
+			return nil, errValidation{"invalid base64 document payload"}
+		}
+	}
+	return decoded, nil
+}
+
+func registerUserDataRoutes(api huma.API, root string, opts serveOptions) *userStore {
+	stateDir := resolveStateDir(root, opts.StateDir)
+	store := newUserStore(stateDir)
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	// Support multipart/form-data uploads transparently alongside typed JSON base64 uploads on POST /api/user/documents.
+	api.UseMiddleware(func(ctx huma.Context, next func(huma.Context)) {
+		r, w := humachi.Unwrap(ctx)
+		if r.Method == http.MethodPost && r.URL.Path == "/api/user/documents" &&
+			strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "multipart/form-data") {
+			handleMultipartDocumentUpload(w, r, store)
+			return
+		}
+		next(ctx)
+	})
+
+	huma.Get(api, "/api/user/waypoints", func(ctx context.Context, _ *struct{}) (*listWaypointsResponse, error) {
+		items, err := store.listWaypoints(ctx)
+		if err != nil {
+			return nil, mapUserStoreError(err)
+		}
+		resp := &listWaypointsResponse{CacheControl: "no-store"}
+		resp.Body.Waypoints = items
+		return resp, nil
+	}, func(op *huma.Operation) {
+		op.OperationID = "listUserWaypoints"
+		op.Summary = "List saved field waypoints from user.sqlite"
+		op.Errors = []int{http.StatusServiceUnavailable}
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "createUserWaypoint",
+		Method:        http.MethodPost,
+		Path:          "/api/user/waypoints",
+		Summary:       "Save a WGS84 field waypoint in user.sqlite",
+		DefaultStatus: http.StatusCreated,
+		Errors:        []int{http.StatusUnprocessableEntity, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, in *createWaypointInput) (*waypointCreatedResponse, error) {
+		item, err := store.createWaypoint(ctx, in.Body.Name, in.Body.Lat, in.Body.Lon, in.Body.Notes)
+		if err != nil {
+			return nil, mapUserStoreError(err)
+		}
+		return &waypointCreatedResponse{CacheControl: "no-store", Body: item}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "deleteUserWaypoint",
+		Method:        http.MethodDelete,
+		Path:          "/api/user/waypoints/{id}",
+		Summary:       "Delete a saved waypoint by ID",
+		DefaultStatus: http.StatusNoContent,
+		Errors:        []int{http.StatusNotFound, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, in *itemIDInput) (*struct{}, error) {
+		if err := store.deleteByID(ctx, "waypoints", in.ID); err != nil {
+			return nil, mapUserStoreError(err)
+		}
+		return nil, nil
+	})
+
+	huma.Get(api, "/api/user/tracks", func(ctx context.Context, _ *struct{}) (*listTracksResponse, error) {
+		items, err := store.listTracks(ctx)
+		if err != nil {
+			return nil, mapUserStoreError(err)
+		}
+		resp := &listTracksResponse{CacheControl: "no-store"}
+		resp.Body.Tracks = items
+		return resp, nil
+	}, func(op *huma.Operation) {
+		op.OperationID = "listUserTracks"
+		op.Summary = "List saved GPX tracks from user.sqlite"
+		op.Errors = []int{http.StatusServiceUnavailable}
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "createUserTrack",
+		Method:        http.MethodPost,
+		Path:          "/api/user/tracks",
+		Summary:       "Validate and persist a GPX track in user.sqlite",
+		DefaultStatus: http.StatusCreated,
+		MaxBodyBytes:  maxGPXTrackBytes + (1 << 20),
+		Errors:        []int{http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, in *createTrackInput) (*trackCreatedResponse, error) {
+		item, err := store.createTrack(ctx, in.Body.Name, in.Body.GPX)
+		if err != nil {
+			return nil, mapUserStoreError(err)
+		}
+		return &trackCreatedResponse{CacheControl: "no-store", Body: item}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "deleteUserTrack",
+		Method:        http.MethodDelete,
+		Path:          "/api/user/tracks/{id}",
+		Summary:       "Delete a saved GPX track by ID",
+		DefaultStatus: http.StatusNoContent,
+		Errors:        []int{http.StatusNotFound, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, in *itemIDInput) (*struct{}, error) {
+		if err := store.deleteByID(ctx, "tracks", in.ID); err != nil {
+			return nil, mapUserStoreError(err)
+		}
+		return nil, nil
+	})
+
+	huma.Get(api, "/api/user/documents", func(ctx context.Context, _ *struct{}) (*listDocumentsResponse, error) {
+		items, err := store.listDocuments(ctx)
+		if err != nil {
+			return nil, mapUserStoreError(err)
+		}
+		resp := &listDocumentsResponse{CacheControl: "no-store"}
+		resp.Body.Documents = items
+		return resp, nil
+	}, func(op *huma.Operation) {
+		op.OperationID = "listUserDocuments"
+		op.Summary = "List offline manuals and field documents stored in user.sqlite"
+		op.Errors = []int{http.StatusServiceUnavailable}
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "createUserDocument",
+		Method:        http.MethodPost,
+		Path:          "/api/user/documents",
+		Summary:       "Store an offline PDF, Markdown, or plain-text manual (JSON base64 or multipart/form-data)",
+		DefaultStatus: http.StatusCreated,
+		MaxBodyBytes:  24 << 20,
+		Errors:        []int{http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, in *createDocumentInput) (*documentCreatedResponse, error) {
+		payload, err := decodeJSONDocumentBytes(in.Body.Data, in.Body.DataBase64, in.Body.Text)
+		if err != nil {
+			return nil, mapUserStoreError(err)
+		}
+		doc, err := store.createDocument(ctx, in.Body.Title, in.Body.Filename, in.Body.ContentType, payload)
+		if err != nil {
+			return nil, mapUserStoreError(err)
+		}
+		return &documentCreatedResponse{CacheControl: "no-store", Body: doc}, nil
+	})
+
+	huma.Get(api, "/api/user/documents/{id}/download", func(ctx context.Context, in *itemIDInput) (*huma.StreamResponse, error) {
+		doc, payload, err := store.getDocumentPayload(ctx, in.ID)
+		if err != nil {
+			return nil, mapUserStoreError(err)
+		}
+		return &huma.StreamResponse{
+			Body: func(hctx huma.Context) {
+				hctx.SetHeader("Content-Type", doc.ContentType)
+				hctx.SetHeader("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, doc.Filename))
+				hctx.SetHeader("Content-Length", strconv.FormatInt(doc.Bytes, 10))
+				hctx.SetHeader("X-Content-Type-Options", "nosniff")
+				hctx.SetHeader("Cache-Control", "no-store")
+				hctx.SetStatus(http.StatusOK)
+				_, _ = hctx.BodyWriter().Write(payload)
+			},
+		}, nil
+	}, func(op *huma.Operation) {
+		op.OperationID = "downloadUserDocument"
+		op.Summary = "Download a stored offline manual with safe attachment headers"
+		op.Errors = []int{http.StatusNotFound, http.StatusServiceUnavailable}
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "deleteUserDocument",
+		Method:        http.MethodDelete,
+		Path:          "/api/user/documents/{id}",
+		Summary:       "Delete a stored manual by ID",
+		DefaultStatus: http.StatusNoContent,
+		Errors:        []int{http.StatusNotFound, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, in *itemIDInput) (*struct{}, error) {
+		if err := store.deleteByID(ctx, "documents", in.ID); err != nil {
+			return nil, mapUserStoreError(err)
+		}
+		return nil, nil
+	})
+
+	huma.Get(api, "/api/user/advisories", func(ctx context.Context, _ *struct{}) (*listAdvisoriesResponse, error) {
+		items, err := store.listAdvisories(ctx, nowFn())
+		if err != nil {
+			return nil, mapUserStoreError(err)
+		}
+		resp := &listAdvisoriesResponse{CacheControl: "no-store"}
+		resp.Body.Advisories = items
+		return resp, nil
+	}, func(op *huma.Operation) {
+		op.OperationID = "listUserAdvisories"
+		op.Summary = "List cached field advisories with dynamic UTC expiry evaluation"
+		op.Errors = []int{http.StatusServiceUnavailable}
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "createUserAdvisory",
+		Method:        http.MethodPost,
+		Path:          "/api/user/advisories",
+		Summary:       "Record a field advisory or closure notice with an expiration timestamp",
+		DefaultStatus: http.StatusCreated,
+		Errors:        []int{http.StatusUnprocessableEntity, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, in *createAdvisoryInput) (*advisoryCreatedResponse, error) {
+		item, err := store.createAdvisory(ctx, in.Body.Title, in.Body.Source, in.Body.Body, in.Body.IssuedAt, in.Body.ExpiresAt, nowFn())
+		if err != nil {
+			return nil, mapUserStoreError(err)
+		}
+		return &advisoryCreatedResponse{CacheControl: "no-store", Body: item}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "deleteUserAdvisory",
+		Method:        http.MethodDelete,
+		Path:          "/api/user/advisories/{id}",
+		Summary:       "Delete a stored field advisory by ID",
+		DefaultStatus: http.StatusNoContent,
+		Errors:        []int{http.StatusNotFound, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, in *itemIDInput) (*struct{}, error) {
+		if err := store.deleteByID(ctx, "advisories", in.ID); err != nil {
+			return nil, mapUserStoreError(err)
+		}
+		return nil, nil
+	})
+
+	return store
+}
+
+func handleMultipartDocumentUpload(w http.ResponseWriter, r *http.Request, store *userStore) {
+	writeProblem := func(code int, detail string) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"title":  http.StatusText(code),
+			"status": code,
+			"detail": detail,
+		})
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxDocumentBytes+(1<<20))
+	if err := r.ParseMultipartForm(maxMultipartMemory); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeProblem(http.StatusRequestEntityTooLarge, "document exceeds 16 MiB limit")
+			return
+		}
+		writeProblem(http.StatusUnprocessableEntity, "invalid multipart upload")
+		return
+	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
+
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeProblem(http.StatusUnprocessableEntity, "multipart form must include a 'file' field")
+		return
+	}
+	defer file.Close()
+
+	payload, err := io.ReadAll(io.LimitReader(file, maxDocumentBytes+1))
+	if err != nil {
+		writeProblem(http.StatusUnprocessableEntity, "failed to read uploaded file")
+		return
+	}
+	if len(payload) > maxDocumentBytes {
+		writeProblem(http.StatusRequestEntityTooLarge, "document exceeds 16 MiB limit")
+		return
+	}
+
+	title := r.FormValue("title")
+	contentType := r.FormValue("contentType")
+	if contentType == "" {
+		contentType = header.Header.Get("Content-Type")
+	}
+
+	doc, err := store.createDocument(r.Context(), title, header.Filename, contentType, payload)
+	if err != nil {
+		var vErr errValidation
+		if errors.As(err, &vErr) {
+			writeProblem(http.StatusUnprocessableEntity, vErr.msg)
+			return
+		}
+		writeProblem(http.StatusServiceUnavailable, "User data store unavailable")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(doc)
+}

@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useRef, type HTMLAttributes, type PointerEvent } from "react";
-import { cx } from "../ui";
+import { cx } from "@/components/ui/primitives";
 
 export type LiquidVariant = "panel" | "capsule" | "stack" | "solid";
 

@@ -1,0 +1,605 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+)
+
+type entry struct {
+	Format      string     `json:"format,omitempty"`
+	TileType    string     `json:"tileType,omitempty"`
+	Role        string     `json:"role,omitempty"`
+	Vintage     string     `json:"vintage,omitempty"`
+	AccessNote  string     `json:"accessNote,omitempty"`
+	MinZoom     int        `json:"minZoom,omitempty"`
+	MaxZoom     int        `json:"maxZoom,omitempty"`
+	ID          string     `json:"id"`
+	Title       string     `json:"title"`
+	Source      string     `json:"source"`
+	Attribution string     `json:"attribution"`
+	License     string     `json:"license"`
+	Bytes       int64      `json:"bytes"`
+	SHA256      string     `json:"sha256"`
+	Bounds      [4]float64 `json:"bounds"`
+}
+
+var bundledUI fs.FS
+
+func bundledUIRoot() fs.FS {
+	if bundledUI != nil {
+		return bundledUI
+	}
+	for _, candidate := range []string{".", filepath.Join("..", "..")} {
+		if _, err := os.Stat(filepath.Join(candidate, "ui", "index.html")); err == nil {
+			return os.DirFS(candidate)
+		}
+	}
+	return os.DirFS(".")
+}
+
+var (
+	digest            = regexp.MustCompile("^[0-9a-f]{64}$")
+	glyphStackPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9 ,._-]{0,127}$")
+	glyphRangePattern = regexp.MustCompile("^[0-9]+-[0-9]+\\.pbf$")
+	chunkFilePattern  = regexp.MustCompile("^[A-Za-z0-9._-]+\\.js$")
+)
+
+func Main(embeddedUI fs.FS, args []string) int {
+	if embeddedUI != nil {
+		bundledUI = embeddedUI
+	}
+	if err := run(args); err != nil {
+		log.Print(err)
+		return 1
+	}
+	return 0
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: talus import|verify|serve|openapi|pack|collection|keygen [options]")
+	}
+	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	root := flags.String("library", "./library", "library directory")
+	switch args[0] {
+	case "import":
+		title := flags.String("title", "", "display title")
+		source := flags.String("source", "", "origin URL")
+		attribution := flags.String("attribution", "", "data credit")
+		license := flags.String("license", "", "data license")
+		vintage := flags.String("vintage", "", "optional source date or vintage")
+		role := flags.String("role", "", "optional layer role (basemap, terrain, elevation-dem, contours, imagery, land-management, mvum, overlay)")
+		expected := flags.String("sha256", "", "optional expected SHA-256")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 1 {
+			return errors.New("supply one local PMTiles archive or .geojson overlay")
+		}
+		item, err := importArchive(*root, flags.Arg(0), entry{
+			Title:       *title,
+			Source:      *source,
+			Attribution: *attribution,
+			License:     *license,
+			Vintage:     strings.TrimSpace(*vintage),
+			Role:        strings.TrimSpace(*role),
+		}, *expected)
+		if err == nil {
+			fmt.Printf("%s  %s (%d bytes)\n", item.ID, item.Title, item.Bytes)
+		}
+		return err
+	case "verify":
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New("verify takes no positional arguments")
+		}
+		return verify(*root)
+	case "pack":
+		return runPack(context.Background(), args[1:])
+	case "collection":
+		return runCollection(context.Background(), *root, args[1:])
+	case "keygen":
+		return runKeygen(args[1:])
+	case "openapi":
+		if len(args) != 1 {
+			return errors.New("openapi takes no arguments")
+		}
+		return printOpenAPI()
+	case "serve":
+		addr := flags.String("listen", "127.0.0.1:8090", "listen address")
+		web := flags.String("web", "", "override the bundled UI with a local directory")
+		pack := flags.String("pack", os.Getenv("TALUS_PACK"), "verified trip pack directory to share")
+		state := flags.String("state", os.Getenv("TALUS_STATE_DIR"), "state directory for operator job ledger")
+		mdns := flags.Bool("mdns", envMDNSEnabled(), "advertise talus.local over local mDNS")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New("serve takes no positional arguments")
+		}
+		services := map[string]string{}
+		for _, name := range []string{"KIWIX", "MARTIN", "ROUTING", "SEARCH", "ATLAS"} {
+			if value := os.Getenv("TALUS_" + name + "_URL"); value != "" {
+				if !webURL(value) {
+					return fmt.Errorf("invalid %s service URL", name)
+				}
+				services[name] = value
+			}
+		}
+		var share *packShare
+		if *pack != "" {
+			var err error
+			share, err = openPackShare(*pack)
+			if err != nil {
+				return fmt.Errorf("share trip pack: %w", err)
+			}
+			services["PACK"] = "/trip-pack/manifest.json"
+			if _, exists := services["SEARCH"]; !exists {
+				services["SEARCH"] = "/api/search"
+			}
+		}
+		opts := defaultServeOptions(*root)
+		opts.ListenAddr = *addr
+		opts.StateDir = resolveStateDir(*root, *state)
+		opts.MDNSEnabled = *mdns
+		if *mdns {
+			opts.MDNSResponder = startMDNSAdvertiser(context.Background(), *addr, share != nil)
+			defer opts.MDNSResponder.Close()
+		}
+		webHandler := handlerWithOptions(*root, *web, services, opts, withPackShare(share))
+		if share != nil {
+			webHandler = share.wrap(webHandler)
+		}
+		server := &http.Server{Addr: *addr, Handler: webHandler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
+		log.Printf("Listening on %s", *addr)
+		return server.ListenAndServe()
+	default:
+		return fmt.Errorf("unknown command %q", args[0])
+	}
+}
+
+func webURL(value string) bool {
+	u, err := url.Parse(value)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil
+}
+
+func importArchive(root, source string, item entry, expected string) (entry, error) {
+	if strings.TrimSpace(item.Title) == "" || !webURL(item.Source) || strings.TrimSpace(item.Attribution) == "" || strings.TrimSpace(item.License) == "" {
+		return item, errors.New("title, HTTP(S) source, attribution and license are required")
+	}
+	if !validRoles[item.Role] {
+		return item, errors.New("unsupported archive role")
+	}
+	if expected != "" && !digest.MatchString(expected) {
+		return item, errors.New("expected SHA-256 must be 64 lowercase hexadecimal digits")
+	}
+	input, err := os.Open(source)
+	if err != nil {
+		return item, err
+	}
+	defer input.Close()
+	info, err := input.Stat()
+	if err != nil {
+		return item, err
+	}
+	if !info.Mode().IsRegular() {
+		return item, errors.New("archive must be a regular file")
+	}
+	if strings.EqualFold(filepath.Ext(source), ".geojson") {
+		item.Format = "geojson"
+		if info.Size() > overlayLimit {
+			return item, errors.New("GeoJSON overlays are limited to 32 MiB")
+		}
+	}
+	if err = os.MkdirAll(root, 0755); err != nil {
+		return item, err
+	}
+	staging, err := os.MkdirTemp(root, ".import-")
+	if err != nil {
+		return item, err
+	}
+	defer os.RemoveAll(staging)
+	output, err := os.OpenFile(filepath.Join(staging, item.filename()), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0644)
+	if err != nil {
+		return item, err
+	}
+	defer output.Close()
+	hash := sha256.New()
+	var payload io.Reader = input
+	if item.Format == "geojson" {
+		payload = io.LimitReader(input, overlayLimit+1)
+	}
+	item.Bytes, err = io.Copy(io.MultiWriter(output, hash), payload)
+	if err != nil {
+		return item, err
+	}
+	item.SHA256 = fmt.Sprintf("%x", hash.Sum(nil))
+	item.ID = item.SHA256
+	if expected != "" && expected != item.SHA256 {
+		return item, errors.New("SHA-256 does not match expected digest")
+	}
+	item.Bounds, err = item.coverage(output)
+	if err != nil {
+		return item, err
+	}
+	enrichEntryFromReader(output, item.Bytes, &item)
+	if err = output.Sync(); err != nil {
+		return item, err
+	}
+	if err = output.Close(); err != nil {
+		return item, err
+	}
+
+	manifest, err := os.OpenFile(filepath.Join(staging, "manifest.json"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	if err != nil {
+		return item, err
+	}
+	defer manifest.Close()
+	encoder := json.NewEncoder(manifest)
+	encoder.SetIndent("", "  ")
+	if err = encoder.Encode(item); err != nil {
+		return item, err
+	}
+	if err = manifest.Sync(); err != nil {
+		return item, err
+	}
+	if err = manifest.Close(); err != nil {
+		return item, err
+	}
+	if err = os.Chmod(staging, 0755); err != nil {
+		return item, err
+	}
+	if err = syncDirectory(staging); err != nil {
+		return item, err
+	}
+	target := filepath.Join(root, item.ID)
+	if err = os.Rename(staging, target); err != nil {
+		existing, readErr := readEntry(root, item.ID)
+		if readErr != nil {
+			return item, err
+		}
+		if err = verifyArchive(root, existing); err != nil {
+			return item, err
+		}
+		return existing, syncDirectory(root)
+	}
+	return item, syncDirectory(root)
+}
+
+func syncDirectory(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
+func archiveBounds(file io.ReaderAt, size int64) ([4]float64, error) {
+	var bounds [4]float64
+	var header [127]byte
+	if _, err := file.ReadAt(header[:], 0); err != nil {
+		return bounds, fmt.Errorf("read PMTiles header: %w", err)
+	}
+	if string(header[:7]) != "PMTiles" || header[7] != 3 {
+		return bounds, errors.New("expected a PMTiles v3 archive")
+	}
+	for index := 8; index < 72; index += 16 {
+		offset := binary.LittleEndian.Uint64(header[index:])
+		length := binary.LittleEndian.Uint64(header[index+8:])
+		if offset > uint64(size) || length > uint64(size)-offset || (length > 0 && offset < 127) {
+			return bounds, errors.New("PMTiles section extends outside the archive")
+		}
+	}
+	for index := range bounds {
+		bounds[index] = float64(int32(binary.LittleEndian.Uint32(header[102+index*4:]))) / 1e7
+	}
+	if bounds[0] < -180 || bounds[2] > 180 || bounds[1] < -90 || bounds[3] > 90 || bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
+		return bounds, errors.New("invalid PMTiles coverage bounds")
+	}
+	return bounds, nil
+}
+
+func readEntry(root, id string) (entry, error) {
+	var item entry
+	if !digest.MatchString(id) {
+		return item, errors.New("invalid archive ID")
+	}
+	activeRoot, err := resolveActiveLibrary(root)
+	if err != nil {
+		return item, err
+	}
+	data, err := os.ReadFile(filepath.Join(activeRoot, id, "manifest.json"))
+	if err != nil {
+		return item, err
+	}
+	if err = json.Unmarshal(data, &item); err != nil {
+		return item, err
+	}
+	if item.ID != id || item.SHA256 != id || (item.Format != "" && item.Format != "geojson") ||
+		!validTileTypes[item.TileType] || !validRoles[item.Role] || item.Bytes <= 0 || !webURL(item.Source) ||
+		strings.TrimSpace(item.Title) == "" || strings.TrimSpace(item.Attribution) == "" || strings.TrimSpace(item.License) == "" {
+		return item, errors.New("invalid archive manifest")
+	}
+	return item, nil
+}
+
+type inventory struct {
+	Entries     []entry           `json:"entries"`
+	Unavailable []string          `json:"unavailable"`
+	Services    map[string]string `json:"services"`
+}
+
+func scan(root string) (inventory, error) {
+	result := inventory{Entries: []entry{}, Unavailable: []string{}}
+	activeRoot, err := resolveActiveLibrary(root)
+	if err != nil {
+		return result, fmt.Errorf("read library: %w", err)
+	}
+	dirs, err := os.ReadDir(activeRoot)
+	if err != nil {
+		return result, fmt.Errorf("read library: %w", err)
+	}
+	for _, dir := range dirs {
+		if !dir.IsDir() || !digest.MatchString(dir.Name()) {
+			continue
+		}
+		item, err := readEntry(activeRoot, dir.Name())
+		if err == nil {
+			archivePath := filepath.Join(activeRoot, item.ID, item.filename())
+			info, statErr := os.Stat(archivePath)
+			if statErr == nil && info.Mode().IsRegular() && info.Size() == item.Bytes {
+				enrichEntryFile(archivePath, &item)
+				result.Entries = append(result.Entries, item)
+				continue
+			}
+		}
+		result.Unavailable = append(result.Unavailable, dir.Name())
+	}
+	return result, nil
+}
+
+func verifyArchive(root string, item entry) error {
+	activeRoot, err := resolveActiveLibrary(root)
+	if err != nil {
+		return err
+	}
+	file, err := os.Open(filepath.Join(activeRoot, item.ID, item.filename()))
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	size, err := io.Copy(hash, file)
+	if err != nil {
+		return err
+	}
+	if fmt.Sprintf("%x", hash.Sum(nil)) != item.SHA256 || size != item.Bytes {
+		return errors.New("size or SHA-256 mismatch")
+	}
+	bounds, err := item.coverage(file)
+	if err != nil {
+		return err
+	}
+	if bounds != item.Bounds {
+		return errors.New("coverage differs from archive contents")
+	}
+	return nil
+}
+
+func verify(root string) error {
+	data, err := scan(root)
+	if err != nil {
+		return err
+	}
+	var failed error
+	if err := verifyActiveCollectionIfPresent(root); err != nil {
+		failed = errors.Join(failed, fmt.Errorf("active collection: %w", err))
+	}
+	for _, id := range data.Unavailable {
+		failed = errors.Join(failed, fmt.Errorf("%s unavailable", id))
+	}
+	for _, item := range data.Entries {
+		if err := verifyArchive(root, item); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("%s: %w", item.ID, err))
+			continue
+		}
+		fmt.Printf("Verified %s (%d bytes)\n", item.Title, item.Bytes)
+	}
+	if failed == nil && len(data.Entries) == 0 {
+		fmt.Println("Library is empty")
+	}
+	return failed
+}
+
+func handler(root, web string, services map[string]string, srvOpts ...serverOption) http.Handler {
+	return handlerWithOptions(root, web, services, defaultServeOptions(root), srvOpts...)
+}
+
+func handlerWithOptions(root, web string, services map[string]string, opts serveOptions, srvOpts ...serverOption) http.Handler {
+	mux := http.NewServeMux()
+	var assets fs.FS = os.DirFS(web)
+	if web == "" {
+		assets, _ = fs.Sub(bundledUIRoot(), "ui")
+	}
+	mux.HandleFunc("GET /archives/{id}", func(w http.ResponseWriter, r *http.Request) {
+		activeRoot, err := resolveActiveLibrary(root)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		item, err := readEntry(activeRoot, r.PathValue("id"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		file, err := os.Open(filepath.Join(activeRoot, item.ID, item.filename()))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Size() != item.Bytes {
+			http.NotFound(w, r)
+			return
+		}
+		contentType := "application/vnd.pmtiles"
+		if item.Format == "geojson" {
+			contentType = "application/geo+json"
+		}
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("ETag", `"`+item.SHA256+`"`)
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		http.ServeContent(w, r, item.filename(), info.ModTime(), file)
+	})
+	for _, path := range []string{"index.html", "app.js", "style.css", "talus.svg", "vendor/maplibre-gl.mjs", "vendor/maplibre-gl-worker.mjs", "vendor/maplibre-gl.css", "vendor/pmtiles.js"} {
+		mux.HandleFunc("GET /"+path, func(w http.ResponseWriter, r *http.Request) {
+			http.ServeFileFS(w, r, assets, path)
+		})
+	}
+	mux.HandleFunc("GET /manifest.webmanifest", func(w http.ResponseWriter, r *http.Request) {
+		data, err := fs.ReadFile(assets, "manifest.webmanifest")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		http.ServeContent(w, r, "manifest.webmanifest", time.Time{}, strings.NewReader(string(data)))
+	})
+	mux.HandleFunc("GET /sw.js", func(w http.ResponseWriter, r *http.Request) {
+		data, err := fs.ReadFile(assets, "sw.js")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Service-Worker-Allowed", "/")
+		http.ServeContent(w, r, "sw.js", time.Time{}, strings.NewReader(string(data)))
+	})
+	mux.HandleFunc("GET /chunks/{file}", func(w http.ResponseWriter, r *http.Request) {
+		file := r.PathValue("file")
+		if !chunkFilePattern.MatchString(file) || strings.Contains(file, "..") {
+			http.NotFound(w, r)
+			return
+		}
+		data, err := fs.ReadFile(assets, "chunks/"+file)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		http.ServeContent(w, r, file, time.Time{}, strings.NewReader(string(data)))
+	})
+	mux.HandleFunc("GET /vendor/glyphs/{fontstack}/{range}", func(w http.ResponseWriter, r *http.Request) {
+		serveVendorGlyph(w, r, assets)
+	})
+	mux.HandleFunc("GET /packs/{id}/{file}", func(w http.ResponseWriter, r *http.Request) {
+		serveSlicedPackAsset(w, r, resolveStateDir(root, opts.StateDir))
+	})
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, assets, "index.html")
+	})
+	mux.HandleFunc("GET /docs", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, assets, "api-docs.html")
+	})
+	router := chi.NewRouter()
+	router.Use(middleware.GetHead)
+	registerAPIWithOptions(router, root, services, opts, srvOpts...)
+	router.NotFound(mux.ServeHTTP)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+		router.ServeHTTP(w, r)
+	})
+}
+
+func serveVendorGlyph(w http.ResponseWriter, r *http.Request, assets fs.FS) {
+	rawStack := strings.TrimSpace(r.PathValue("fontstack"))
+	if unescaped, err := url.PathUnescape(rawStack); err == nil {
+		rawStack = strings.TrimSpace(unescaped)
+	}
+	rawRange := strings.TrimSpace(r.PathValue("range"))
+	if strings.HasSuffix(strings.ToLower(rawRange), ".pbf") {
+		rawRange = rawRange[:len(rawRange)-4] + ".pbf"
+	} else {
+		rawRange += ".pbf"
+	}
+	if !glyphStackPattern.MatchString(rawStack) || strings.Contains(rawStack, "..") || !glyphRangePattern.MatchString(rawRange) {
+		http.NotFound(w, r)
+		return
+	}
+
+	candidates := []string{rawStack}
+	if strings.Contains(rawStack, ",") {
+		for _, part := range strings.Split(rawStack, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed != "" && glyphStackPattern.MatchString(trimmed) && !strings.Contains(trimmed, "..") {
+				candidates = append(candidates, trimmed)
+			}
+		}
+	}
+
+	for _, stack := range candidates {
+		assetPath := "vendor/glyphs/" + stack + "/" + rawRange
+		data, err := fs.ReadFile(assets, assetPath)
+		if err != nil {
+			continue
+		}
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		http.ServeContent(w, r, rawRange, time.Time{}, strings.NewReader(string(data)))
+		return
+	}
+
+	rangeLabel := strings.TrimSuffix(rawRange, ".pbf")
+	for _, stack := range candidates {
+		info, err := fs.Stat(assets, "vendor/glyphs/"+stack+"/0-255.pbf")
+		if err != nil || info.IsDir() {
+			continue
+		}
+		emptyPBF := encodeEmptyGlyphsPBF(stack, rangeLabel)
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		http.ServeContent(w, r, rawRange, time.Time{}, strings.NewReader(string(emptyPBF)))
+		return
+	}
+	http.NotFound(w, r)
+}
+
+func appendProtoBytesField(dst []byte, fieldNum uint64, payload []byte) []byte {
+	dst = binary.AppendUvarint(dst, (fieldNum<<3)|2)
+	dst = binary.AppendUvarint(dst, uint64(len(payload)))
+	return append(dst, payload...)
+}
+
+func encodeEmptyGlyphsPBF(stackName, rangeLabel string) []byte {
+	var fontstack []byte
+	fontstack = appendProtoBytesField(fontstack, 1, []byte(stackName))
+	fontstack = appendProtoBytesField(fontstack, 2, []byte(rangeLabel))
+	var root []byte
+	return appendProtoBytesField(root, 1, fontstack)
+}
