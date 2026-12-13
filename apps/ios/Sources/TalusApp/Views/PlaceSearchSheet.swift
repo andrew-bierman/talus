@@ -2,10 +2,26 @@
 import SwiftUI
 import TalusPackCore
 
-/// Offline FTS5 + R-Tree place search sheet with visible OSM & Protomaps data attribution.
+/// Offline FTS5 + R-Tree place search sheet with scrollable category chips and data attribution.
 public struct PlaceSearchSheet: View {
     @Bindable private var model: TalusAppModel
     @Environment(\.dismiss) private var dismiss
+    @State private var selectedCategoryChip = "all"
+
+    private struct CategoryChip: Identifiable {
+        let id: String
+        let label: String
+        let queryToken: String?
+    }
+
+    private static let categoryChips: [CategoryChip] = [
+        CategoryChip(id: "all", label: "All Places", queryToken: nil),
+        CategoryChip(id: "camp", label: "Camp", queryToken: "camp"),
+        CategoryChip(id: "alpine", label: "Alpine", queryToken: "alpine"),
+        CategoryChip(id: "pass", label: "Pass & Saddle", queryToken: "pass"),
+        CategoryChip(id: "harbour", label: "Harbour & Lake", queryToken: "harbour"),
+        CategoryChip(id: "town", label: "Town & Village", queryToken: "town"),
+    ]
 
     public init(model: TalusAppModel) {
         self.model = model
@@ -18,14 +34,16 @@ public struct PlaceSearchSheet: View {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(.secondary)
-                        TextField("Find a town, trailhead, camp, or hut…", text: $model.searchQuery)
+                        TextField("Town, trailhead, camp, pass, or hut", text: $model.searchQuery)
                             .autocorrectionDisabled()
                             .onSubmit {
+                                selectedCategoryChip = "all"
                                 Task { await model.executePlaceSearch() }
                             }
                         if !model.searchQuery.isEmpty {
                             Button {
                                 model.searchQuery = ""
+                                selectedCategoryChip = "all"
                                 Task { await model.executePlaceSearch() }
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
@@ -36,9 +54,47 @@ public struct PlaceSearchSheet: View {
                         Button("Search") {
                             Task { await model.executePlaceSearch() }
                         }
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
                         .disabled(model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(Self.categoryChips) { chip in
+                                let isSelected = selectedCategoryChip == chip.id
+                                Button {
+                                    selectedCategoryChip = chip.id
+                                    if let token = chip.queryToken {
+                                        model.searchQuery = token
+                                        Task { await model.executePlaceSearch() }
+                                    }
+                                } label: {
+                                    Text(chip.label)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                        .foregroundStyle(isSelected ? TalusTheme.pine : .primary)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            isSelected ? TalusTheme.activeChipFill : TalusTheme.glassTint,
+                                            in: Capsule()
+                                        )
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(
+                                                    isSelected ? TalusTheme.pine.opacity(0.35) : TalusTheme.glassStroke,
+                                                    lineWidth: 1
+                                                )
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
                     }
 
                     Toggle("Limit to map coverage bounds (R-Tree)", isOn: $model.constrainSearchToBounds)
@@ -50,34 +106,36 @@ public struct PlaceSearchSheet: View {
                         }
                 } footer: {
                     if let pack = model.installedPack {
-                        Text("\(pack.manifest.places.count) named point features indexed locally in `search.sqlite` (no network used).")
+                        Text("\(pack.manifest.places.count) named point features indexed locally in search.sqlite.")
                     }
                 }
 
                 if model.hasExecutedSearch {
-                    Section("Matches (\(model.searchResults.count))") {
+                    Section {
                         if model.searchResults.isEmpty {
                             Text("No matching places in the installed pack.")
                                 .foregroundStyle(.secondary)
                         } else {
-                            ForEach(model.searchResults) { place in
+                            ForEach(Array(model.searchResults.enumerated()), id: \.element.id) { index, place in
                                 Button {
                                     model.selectPlace(place)
                                 } label: {
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 10) {
+                                        TalusBadge("#\(index + 1)", monospaced: true)
+                                        VStack(alignment: .leading, spacing: 4) {
                                             Text(place.name)
                                                 .font(.body.weight(.medium))
                                                 .foregroundStyle(.primary)
+                                                .lineLimit(1)
                                             HStack(spacing: 8) {
                                                 if !place.category.isEmpty {
-                                                    Text(place.category.capitalized)
-                                                        .font(.caption)
-                                                        .foregroundStyle(TalusTheme.pine)
+                                                    TalusBadge(place.category.capitalized, isEmphasized: true)
                                                 }
                                                 Text(String(format: "%.4f, %.4f", place.latitude, place.longitude))
                                                     .font(.caption.monospacedDigit())
                                                     .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                                    .fixedSize(horizontal: true, vertical: false)
                                             }
                                         }
                                         Spacer()
@@ -87,6 +145,12 @@ public struct PlaceSearchSheet: View {
                                 }
                             }
                         }
+                    } header: {
+                        HStack {
+                            Text("Matches")
+                            Spacer()
+                            TalusBadge("\(model.searchResults.count)", monospaced: true)
+                        }
                     }
                 }
 
@@ -94,8 +158,10 @@ public struct PlaceSearchSheet: View {
                     Section("Attribution & License") {
                         Text(pack.manifest.places.attribution)
                             .font(.footnote)
-                        LabeledContent("License", value: pack.manifest.places.license)
-                            .font(.footnote)
+                        LabeledContent("License") {
+                            TalusBadge(pack.manifest.places.license)
+                        }
+                        .font(.footnote)
                         LabeledContent("Source", value: pack.manifest.places.source)
                             .font(.caption)
                     }
@@ -104,6 +170,8 @@ public struct PlaceSearchSheet: View {
             .navigationTitle("Offline Place Search")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
