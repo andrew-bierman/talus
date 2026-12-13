@@ -46,6 +46,9 @@ public struct TalusFieldScene: Scene {
             TalusRootView(model: model)
                 .tint(TalusTheme.pine)
         }
+        #if os(macOS)
+        .defaultSize(width: 1080, height: 740)
+        #endif
     }
 }
 #endif
