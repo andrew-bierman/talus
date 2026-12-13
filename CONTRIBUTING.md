@@ -34,7 +34,7 @@ scripts/demo.sh
 bun run dev
 ```
 
-When changing Go Huma API schemas (`api.go`, `capabilities.go`, `search_api.go`, `routing_api.go`, `operator.go`), re-sync the iOS OpenAPI contract and run the contract verifier:
+When changing Go Huma API schemas (`internal/server/api.go`, `capabilities.go`, `search_api.go`, `routing_api.go`, `operator.go`), re-sync the iOS OpenAPI contract and run the contract verifier:
 
 ```sh
 ./apps/ios/scripts/sync-openapi.sh
@@ -47,7 +47,7 @@ bun apps/ios/scripts/verify-contracts.ts
 
 1. **Behavior-level regression tests**: Exercise real CLI, HTTP, and UI entry points against temporary directories and representative PMTiles, GeoJSON, and SQLite fixtures. Cover both the happy path and the corruption, truncation, concurrency, missing-engine, or permission-failure modes that put field reliability at risk.
 2. **Scratch-copy failure proof**: When adding a critical integrity, auth, or safety test, deliberately break the protected check in a temporary scratch copy to verify the test fails for the expected reason before committing.
-3. **Headless & offline browser/emulator tests**: Browser (`scripts/explorer.test.ts`) and Android emulator suites must run headlessly (`-no-window`, `DISPLAY`/`WAYLAND_DISPLAY` unset) with external WAN traffic blocked so tests never open visible desktop windows or depend on internet access.
+3. **Headless & offline browser/emulator tests**: Browser (`tests/integration/explorer.test.ts`, `tests/e2e/`) and Android emulator suites must run headlessly (`-no-window`, `DISPLAY`/`WAYLAND_DISPLAY` unset) with external WAN traffic blocked so tests never open visible desktop windows or depend on internet access.
 4. **Run the canonical local check suite before opening a PR**:
 
    ```sh
