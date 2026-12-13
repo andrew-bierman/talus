@@ -2,7 +2,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, test } from "bun:test";
 import { createStore, Provider as JotaiProvider, useAtomValue } from "jotai";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { OperatorJob } from "./api";
+import { readOperatorToken, writeOperatorToken, type OperatorJob } from "./api";
 import {
   activeViewAtom,
   layersOpenAtom,
@@ -112,13 +112,14 @@ describe("TanStack Query client, typed queryKeys, and smart operator job polling
 });
 
 describe("Jotai UI state atoms and backward-compatible raw storage persistence", () => {
-  test("persists raw unquoted theme & units to localStorage and session operator token to sessionStorage", () => {
+  test("persists raw unquoted theme & units to localStorage while keeping operator token strictly in memory", () => {
     const prevLocal = globalThis.localStorage;
     const prevSession = globalThis.sessionStorage;
     const local = new MemoryStorage();
     const session = new MemoryStorage();
     Object.defineProperty(globalThis, "localStorage", { value: local, configurable: true, writable: true });
     Object.defineProperty(globalThis, "sessionStorage", { value: session, configurable: true, writable: true });
+    writeOperatorToken("");
 
     try {
       const store = createStore();
@@ -156,7 +157,9 @@ describe("Jotai UI state atoms and backward-compatible raw storage persistence",
 
       store.set(operatorTokenAtom, "  rig-secret-token  ");
       expect(store.get(operatorTokenAtom)).toBe("rig-secret-token");
-      expect(session.getItem("talus-operator-token")).toBe("rig-secret-token");
+      expect(readOperatorToken()).toBe("rig-secret-token");
+      expect(session.getItem("talus-operator-token")).toBeNull();
+      expect(local.getItem("talus-operator-token")).toBeNull();
 
       store.set(activeViewAtom, "library");
       store.set(searchPackIdAtom, "queenstown-nz");
@@ -186,8 +189,48 @@ describe("Jotai UI state atoms and backward-compatible raw storage persistence",
       );
       expect(markup).toContain('data-probe="library:day:metric:queenstown-nz"');
     } finally {
+      writeOperatorToken("");
       Object.defineProperty(globalThis, "localStorage", { value: prevLocal, configurable: true, writable: true });
       Object.defineProperty(globalThis, "sessionStorage", { value: prevSession, configurable: true, writable: true });
+    }
+  });
+
+  test("honors prefers-color-scheme: dark when no theme is saved in localStorage and lets explicit user choice override it", () => {
+    const prevLocal = globalThis.localStorage;
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const local = new MemoryStorage();
+    let prefersDark = true;
+    const mockWindow = {
+      matchMedia: (query: string) => ({
+        matches: query === "(prefers-color-scheme: dark)" ? prefersDark : false,
+        media: query,
+        addEventListener() {},
+        removeEventListener() {},
+      }),
+    };
+    Object.defineProperty(globalThis, "localStorage", { value: local, configurable: true, writable: true });
+    Object.defineProperty(globalThis, "window", { value: mockWindow, configurable: true, writable: true });
+
+    try {
+      const darkStore = createStore();
+      expect(darkStore.get(themeAtom)).toBe("night");
+      expect(local.getItem("talus-theme")).toBeNull();
+
+      local.setItem("talus-theme", "day");
+      const explicitDayStore = createStore();
+      expect(explicitDayStore.get(themeAtom)).toBe("day");
+
+      local.clear();
+      prefersDark = false;
+      const lightStore = createStore();
+      expect(lightStore.get(themeAtom)).toBe("day");
+    } finally {
+      Object.defineProperty(globalThis, "localStorage", { value: prevLocal, configurable: true, writable: true });
+      if (prevWindow === undefined) {
+        Reflect.deleteProperty(globalThis, "window");
+      } else {
+        Object.defineProperty(globalThis, "window", { value: prevWindow, configurable: true, writable: true });
+      }
     }
   });
 });

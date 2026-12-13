@@ -33,19 +33,22 @@ function writeLocalStorageKeys(keys: readonly string[], value: string): void {
   }
 }
 
+const UNSET = Symbol("unset");
+
 function createPersistedStringAtom<T extends string>(
   keys: readonly [primary: string, alias: string],
   normalize: (raw: string | null) => T,
 ): WritableAtom<T, [SetStateAction<T>], void> {
   const read = (): T => normalize(readLocalStorageKeys(keys));
-  const baseAtom = atom<T>(read());
-  baseAtom.onMount = setAtom => {
-    setAtom(read());
-  };
+  const baseAtom = atom<T | typeof UNSET>(UNSET);
   return atom(
-    get => get(baseAtom),
+    get => {
+      const current = get(baseAtom);
+      return current === UNSET ? read() : current;
+    },
     (get, set, update: SetStateAction<T>) => {
-      const prev = get(baseAtom);
+      const current = get(baseAtom);
+      const prev = current === UNSET ? read() : current;
       const rawNext = typeof update === "function" ? (update as (current: T) => T)(prev) : update;
       const next = normalize(rawNext);
       set(baseAtom, next);
@@ -54,9 +57,21 @@ function createPersistedStringAtom<T extends string>(
   );
 }
 
+export function resolveThemePreference(raw: string | null): Theme {
+  if (raw === "day" || raw === "night") return raw;
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    try {
+      if (window.matchMedia("(prefers-color-scheme: dark)").matches) return "night";
+    } catch {
+      // Non-DOM or stubbed matchMedia environment.
+    }
+  }
+  return "day";
+}
+
 export const themeAtom = createPersistedStringAtom<Theme>(
   THEME_STORAGE_KEYS,
-  raw => (raw === "night" ? "night" : "day"),
+  resolveThemePreference,
 );
 
 export const unitsAtom = createPersistedStringAtom<Units>(
@@ -64,15 +79,16 @@ export const unitsAtom = createPersistedStringAtom<Units>(
   raw => (raw === "metric" ? "metric" : "imperial"),
 );
 
-const baseOperatorTokenAtom = atom<string>(readOperatorToken());
-baseOperatorTokenAtom.onMount = setAtom => {
-  setAtom(readOperatorToken());
-};
+const baseOperatorTokenAtom = atom<string | typeof UNSET>(UNSET);
 
 export const operatorTokenAtom: WritableAtom<string, [SetStateAction<string>], void> = atom(
-  get => get(baseOperatorTokenAtom),
+  get => {
+    const current = get(baseOperatorTokenAtom);
+    return current === UNSET ? readOperatorToken() : current;
+  },
   (get, set, update: SetStateAction<string>) => {
-    const prev = get(baseOperatorTokenAtom);
+    const current = get(baseOperatorTokenAtom);
+    const prev = current === UNSET ? readOperatorToken() : current;
     const rawNext = typeof update === "function" ? update(prev) : update;
     const trimmed = rawNext.trim();
     set(baseOperatorTokenAtom, trimmed);
@@ -81,15 +97,16 @@ export const operatorTokenAtom: WritableAtom<string, [SetStateAction<string>], v
 );
 
 const readStoredTerrain3d = (): boolean => readLocalStorageKeys(TERRAIN_3D_STORAGE_KEYS) === "true";
-const baseTerrain3dAtom = atom<boolean>(readStoredTerrain3d());
-baseTerrain3dAtom.onMount = setAtom => {
-  setAtom(readStoredTerrain3d());
-};
+const baseTerrain3dAtom = atom<boolean | typeof UNSET>(UNSET);
 
 export const terrain3dAtom: WritableAtom<boolean, [SetStateAction<boolean>], void> = atom(
-  get => get(baseTerrain3dAtom),
+  get => {
+    const current = get(baseTerrain3dAtom);
+    return current === UNSET ? readStoredTerrain3d() : current;
+  },
   (get, set, update: SetStateAction<boolean>) => {
-    const prev = get(baseTerrain3dAtom);
+    const current = get(baseTerrain3dAtom);
+    const prev = current === UNSET ? readStoredTerrain3d() : current;
     const next = Boolean(typeof update === "function" ? update(prev) : update);
     set(baseTerrain3dAtom, next);
     writeLocalStorageKeys(TERRAIN_3D_STORAGE_KEYS, String(next));
