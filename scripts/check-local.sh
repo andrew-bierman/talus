@@ -557,7 +557,7 @@ PY
     TALUS_BROWSER_TEST_URL="http://127.0.0.1:$PORT_FLORENCE/" \
     TALUS_FIELD_TEST_URL="http://127.0.0.1:$PORT_FIELD/" \
     TALUS_BROWSER_DEBUG_URL="http://127.0.0.1:$PORT_CDP" \
-    bun test scripts/explorer.test.ts || test_rc=$?
+    bun test tests/integration/explorer.test.ts || test_rc=$?
 
   kill "$pid_chrome" "$pid_field" "$pid_florence" 2>/dev/null || true
   wait "$pid_chrome" "$pid_field" "$pid_florence" 2>/dev/null || true

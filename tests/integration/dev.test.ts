@@ -4,12 +4,13 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { onTestFinished, test } from "bun:test";
 
 const exec = promisify(execFile);
+const REPO_ROOT = resolve(import.meta.dir, "../..");
 
 test("the Turborepo dev command serves Talus through the named Portless route", async () => {
   const scratchBase = process.env.TMPDIR || process.env.XDG_CACHE_HOME || tmpdir();
@@ -39,6 +40,7 @@ test("the Turborepo dev command serves Talus through the named Portless route", 
     TALUS_DATA: library,
   };
   const dev = spawn(process.execPath, ["run", "dev"], {
+    cwd: REPO_ROOT,
     env,
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
@@ -55,7 +57,11 @@ test("the Turborepo dev command serves Talus through the named Portless route", 
       process.kill(-dev.pid, "SIGTERM");
       await exited;
     }
-    await exec(process.execPath, ["node_modules/.bin/portless", "proxy", "stop"], { env });
+    await exec(
+      process.execPath,
+      [join(REPO_ROOT, "node_modules/.bin/portless"), "proxy", "stop"],
+      { cwd: REPO_ROOT, env },
+    );
     await rm(root, { recursive: true, force: true });
   });
 
