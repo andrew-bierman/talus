@@ -208,13 +208,37 @@ function verifySwiftSourceHygiene(): void {
       fail(`${file}: TalusApp target files must guard SwiftUI code with #if canImport(SwiftUI)`);
     }
 
-    for (const iosOnlyAPI of [".navigationBarTitleDisplayMode(", ".textInputAutocapitalization(", ".keyboardType("]) {
+    for (const iosOnlyAPI of [
+      ".navigationBarTitleDisplayMode(",
+      ".textInputAutocapitalization(",
+      ".keyboardType(",
+      "for: .navigationBar",
+      "\\.horizontalSizeClass",
+    ]) {
       if (source.includes(iosOnlyAPI) && !source.includes("#if os(iOS)")) {
-        fail(`${file}: iOS-only modifier ${iosOnlyAPI} must be guarded with #if os(iOS) for macOS SwiftPM builds`);
+        fail(`${file}: iOS-only API ${iosOnlyAPI} must be guarded with #if os(iOS) for macOS SwiftPM builds`);
       }
     }
   }
-  console.log(`PASS: Audited ${swiftFiles.length} Swift 6 files for platform guards and preprocessor balance.`);
+
+  const rootViewSwift = readFileSync(join(iosRoot, "Sources/TalusApp/Views/TalusRootView.swift"), "utf8");
+  const appSwift = readFileSync(join(iosRoot, "Sources/TalusApp/TalusApp.swift"), "utf8");
+  const packSheetSwift = readFileSync(join(iosRoot, "Sources/TalusApp/Views/PackStatusCard.swift"), "utf8");
+  const searchSheetSwift = readFileSync(join(iosRoot, "Sources/TalusApp/Views/PlaceSearchSheet.swift"), "utf8");
+
+  if (!rootViewSwift.includes(".toolbarBackground(.ultraThinMaterial, for: .navigationBar)")) {
+    fail("TalusRootView.swift must set .toolbarBackground(.ultraThinMaterial, for: .navigationBar)");
+  }
+  if (!appSwift.includes(".lineLimit(1)") || !appSwift.includes(".fixedSize(horizontal: true, vertical: false)")) {
+    fail("TalusBadge in TalusApp.swift must enforce .lineLimit(1) and .fixedSize(horizontal: true, vertical: false)");
+  }
+  if (!packSheetSwift.includes("LazyVGrid") || !rootViewSwift.includes("LazyVGrid")) {
+    fail("TalusApp views must use adaptive 2-column LazyVGrid on regular horizontal size class / macOS");
+  }
+  if (!searchSheetSwift.includes("ScrollView(.horizontal")) {
+    fail("PlaceSearchSheet.swift must use horizontally scrollable capsule chips on compact iPhone");
+  }
+  console.log(`PASS: Audited ${swiftFiles.length} Swift 6 files for platform guards, Apple HIG craft rules, and preprocessor balance.`);
 }
 
 function verifyLeadvillePackParity(packDir: string): void {

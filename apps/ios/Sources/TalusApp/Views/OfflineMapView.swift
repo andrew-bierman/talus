@@ -22,19 +22,19 @@ public struct OfflineMapView: View {
     public var body: some View {
         #if canImport(MapLibre) && canImport(UIKit)
         MapLibrePMTilesRepresentable(pack: pack, selectedPlace: selectedPlace)
-            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
             .overlay(
-                RoundedRectangle(cornerRadius: 18)
-                    .strokeBorder(TalusTheme.pine.opacity(0.25), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 16)
+                    .strokeBorder(TalusTheme.glassStroke, lineWidth: 1)
             )
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Offline map")
         #else
         OfflineCoverageCanvasView(pack: pack, selectedPlace: selectedPlace)
-            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
             .overlay(
-                RoundedRectangle(cornerRadius: 18)
-                    .strokeBorder(TalusTheme.pine.opacity(0.25), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 16)
+                    .strokeBorder(TalusTheme.glassStroke, lineWidth: 1)
             )
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Offline map")
@@ -135,12 +135,12 @@ private struct OfflineCoverageCanvasView: View {
                     grid.move(to: CGPoint(x: 0, y: y))
                     grid.addLine(to: CGPoint(x: size.width, y: y))
                 }
-                context.stroke(grid, with: .color(TalusTheme.pine.opacity(0.14)), lineWidth: 1)
+                context.stroke(grid, with: .color(TalusTheme.pine.opacity(0.12)), lineWidth: 1)
 
                 let insetRect = rect.insetBy(dx: 28, dy: 28)
                 context.stroke(
                     Path(roundedRect: insetRect, cornerRadius: 10),
-                    with: .color(TalusTheme.pine.opacity(0.45)),
+                    with: .color(TalusTheme.pine.opacity(0.40)),
                     style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])
                 )
 
@@ -155,26 +155,33 @@ private struct OfflineCoverageCanvasView: View {
                     )
                     let halo = CGRect(x: point.x - 12, y: point.y - 12, width: 24, height: 24)
                     let pin = CGRect(x: point.x - 5, y: point.y - 5, width: 10, height: 10)
-                    context.fill(Path(ellipseIn: halo), with: .color(TalusTheme.pine.opacity(0.25)))
+                    context.fill(Path(ellipseIn: halo), with: .color(TalusTheme.pine.opacity(0.22)))
                     context.fill(Path(ellipseIn: pin), with: .color(TalusTheme.pine))
                 }
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                Label("Local PMTiles Archive Ready", systemImage: "internaldrive.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(TalusTheme.slateInk)
-                Text(pack.mapFileURL.lastPathComponent + " · " + ByteCountFormatter.string(fromByteCount: pack.manifest.mapFile.bytes, countStyle: .file))
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    TalusBadge("Local PMTiles", systemImage: "internaldrive.fill", isEmphasized: true)
+                    TalusBadge(
+                        ByteCountFormatter.string(fromByteCount: pack.manifest.mapFile.bytes, countStyle: .file),
+                        monospaced: true
+                    )
+                }
                 if let bounds = pack.manifest.map.bounds {
                     Text(String(format: "W %.3f  S %.3f  E %.3f  N %.3f", bounds.west, bounds.south, bounds.east, bounds.north))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
             .padding(10)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(TalusTheme.glassStroke, lineWidth: 1)
+            )
             .padding(14)
         }
     }

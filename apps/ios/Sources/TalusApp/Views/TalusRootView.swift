@@ -5,9 +5,26 @@ import TalusPackCore
 /// Primary offline field screen combining map canvas, transfer progress, place search, and rig connection controls.
 public struct TalusRootView: View {
     @Bindable private var model: TalusAppModel
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
     public init(model: TalusAppModel) {
         self.model = model
+    }
+
+    private var usesTwoColumnGrid: Bool {
+        #if os(iOS)
+        horizontalSizeClass == .regular
+        #else
+        true
+        #endif
+    }
+
+    private var onboardingColumns: [GridItem] {
+        usesTwoColumnGrid
+            ? [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+            : [GridItem(.flexible())]
     }
 
     public var body: some View {
@@ -40,12 +57,13 @@ public struct TalusRootView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .padding(12)
 
-                        VStack(spacing: 10) {
+                        VStack(spacing: 8) {
                             if let place = model.selectedPlace {
                                 selectedPlaceOverlay(place)
                             }
                             attributionFooter(pack.manifest)
                         }
+                        .frame(maxWidth: usesTwoColumnGrid ? 640 : .infinity)
                         .padding(.horizontal, 20)
                         .padding(.bottom, 20)
                     }
@@ -57,6 +75,8 @@ public struct TalusRootView: View {
             .navigationTitle(model.installedPack?.manifest.map.title ?? "Talus")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             #endif
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
@@ -84,11 +104,13 @@ public struct TalusRootView: View {
             .sheet(item: $model.activeSheet) { destination in
                 switch destination {
                 case .rigConnection:
-                    RigConnectionSheet(model: model)
+                    RigConnectionSheet(model: model, prefersTwoColumns: usesTwoColumnGrid)
+                        .presentationSizing(.page)
                 case .placeSearch:
                     PlaceSearchSheet(model: model)
                 case .packIntegrity:
-                    PackStatusSheet(model: model)
+                    PackStatusSheet(model: model, prefersTwoColumns: usesTwoColumnGrid)
+                        .presentationSizing(.page)
                 }
             }
             .task {
@@ -98,109 +120,128 @@ public struct TalusRootView: View {
     }
 
     private var headerStatusStrip: some View {
-        HStack(spacing: 10) {
-            Label(
+        HStack(spacing: 8) {
+            TalusBadge(
                 model.rigBrowser.linkState.rawValue,
-                systemImage: model.rigBrowser.linkState == .offline ? "airplane" : "wifi"
+                systemImage: model.rigBrowser.linkState == .offline ? "airplane" : "wifi",
+                isEmphasized: model.rigBrowser.linkState != .offline
             )
-            .font(.caption.weight(.semibold))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(
-                model.rigBrowser.linkState == .offline
-                    ? TalusTheme.trailEarth.opacity(0.16)
-                    : TalusTheme.pine.opacity(0.15),
-                in: Capsule()
-            )
-            .foregroundStyle(TalusTheme.slateInk)
 
             if let pack = model.installedPack {
-                Label(
-                    "\(pack.manifest.places.count) offline places",
-                    systemImage: "mappin.and.ellipse"
+                TalusBadge(
+                    "\(pack.manifest.places.count) places",
+                    systemImage: "mappin.and.ellipse",
+                    monospaced: true
                 )
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                TalusBadge(
+                    ByteCountFormatter.string(fromByteCount: pack.manifest.totalBytes, countStyle: .file),
+                    monospaced: true
+                )
             } else {
-                Text("No verified trip pack installed")
+                Text("No verified pack on device")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
 
-            Spacer()
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(.thinMaterial)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .bottom) {
+            Divider().opacity(0.5)
+        }
     }
 
     private var emptyPackOnboarding: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Label("Offline Overlanding Library", systemImage: "map.fill")
-                    .font(.headline)
-                    .foregroundStyle(TalusTheme.pine)
+                Text("Offline Field Library")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(TalusTheme.slateInk)
 
-                Text("Connect to your Talus appliance over vehicle or cabin Wi-Fi to stage and verify a regional PMTiles map and SQLite place index. Once verified, maps and place search work with all radios off.")
+                Text("Download a regional PMTiles basemap and SQLite place index from your Talus appliance over local Wi-Fi. After SHA-256 verification, maps and search run on device without internet or server access.")
                     .font(.body)
                     .foregroundStyle(TalusTheme.slateInk)
 
-                VStack(alignment: .leading, spacing: 10) {
-                    onboardingStep(number: "1", text: "Join the Talus LAN or hotspot (`talus.local:8090`).")
-                    onboardingStep(number: "2", text: "Download and verify `map.pmtiles` + `search.sqlite` via resumable HTTP Range.")
-                    onboardingStep(number: "3", text: "Explore offline with zero WAN or rig dependency.")
+                LazyVGrid(columns: onboardingColumns, alignment: .leading, spacing: 12) {
+                    onboardingCard(
+                        icon: "wifi",
+                        title: "Connect on Local Wi-Fi",
+                        detail: "Discover talus.local via Bonjour or enter the rig's LAN IP when hotspots filter multicast."
+                    )
+                    onboardingCard(
+                        icon: "arrow.down.doc",
+                        title: "Stage with HTTP Range",
+                        detail: "Interrupted transfers keep partial bytes and resume with If-Match and Content-Range checks."
+                    )
+                    onboardingCard(
+                        icon: "checkmark.shield",
+                        title: "Verify Before Activation",
+                        detail: "Talus checks every SHA-256 digest before replacing an active pack."
+                    )
+                    onboardingCard(
+                        icon: "airplane",
+                        title: "Navigate Offline",
+                        detail: "Pan vector maps and query the FTS5 and R-Tree place index with all radios off."
+                    )
                 }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
 
                 Button {
                     model.activeSheet = .rigConnection
                 } label: {
-                    Label("Connect to Talus Rig", systemImage: "arrow.down.circle.fill")
+                    Label("Connect to Talus Rig", systemImage: "antenna.radiowaves.left.and.right")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(.borderedProminent)
             }
+            .frame(maxWidth: 760, alignment: .leading)
             .padding(24)
+            .frame(maxWidth: .infinity)
         }
     }
 
-    private func onboardingStep(number: String, text: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(number)
-                .font(.caption.bold())
-                .foregroundStyle(.white)
-                .frame(width: 22, height: 22)
-                .background(TalusTheme.pine, in: Circle())
-            Text(text)
-                .font(.subheadline)
+    private func onboardingCard(icon: String, title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(title, systemImage: icon)
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(TalusTheme.slateInk)
+            Text(detail)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(TalusTheme.glassStroke, lineWidth: 1)
+        )
     }
 
     private func selectedPlaceOverlay(_ place: Place) -> some View {
         HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(place.name)
                     .font(.headline)
                     .foregroundStyle(TalusTheme.slateInk)
+                    .lineLimit(1)
                 HStack(spacing: 8) {
                     if !place.category.isEmpty {
-                        Text(place.category.capitalized)
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(TalusTheme.pine.opacity(0.15), in: Capsule())
+                        TalusBadge(place.category.capitalized, isEmphasized: true)
                     }
                     Text(String(format: "%.5f, %.5f", place.latitude, place.longitude))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
-            Spacer()
+            Spacer(minLength: 4)
             Button {
                 model.selectedPlace = nil
             } label: {
@@ -212,25 +253,36 @@ public struct TalusRootView: View {
             .accessibilityLabel("Clear selected place")
         }
         .padding(12)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(TalusTheme.glassStroke, lineWidth: 1)
+        )
     }
 
     private func attributionFooter(_ manifest: TripPackManifest) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             Image(systemName: "info.circle")
                 .font(.caption2)
+                .foregroundStyle(.secondary)
             Text(manifest.combinedAttribution)
                 .font(.caption2)
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
             Spacer(minLength: 4)
             Text(manifest.map.license)
                 .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(TalusTheme.glassStroke, lineWidth: 1)
+        )
         .onTapGesture {
             model.activeSheet = .packIntegrity
         }
@@ -248,9 +300,15 @@ public struct TalusRootView: View {
                 model.errorMessage = nil
             }
             .font(.footnote.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
         }
         .padding(12)
-        .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(Color.red.opacity(0.18), lineWidth: 1)
+        )
     }
 
     private func infoBanner(_ message: String) -> some View {
@@ -264,9 +322,15 @@ public struct TalusRootView: View {
                 model.statusBanner = nil
             }
             .font(.footnote.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
         }
         .padding(12)
-        .background(TalusTheme.pine.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+        .background(TalusTheme.activeChipFill, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(TalusTheme.glassStroke, lineWidth: 1)
+        )
     }
 }
 #endif

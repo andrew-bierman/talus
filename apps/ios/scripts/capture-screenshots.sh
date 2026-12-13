@@ -76,7 +76,8 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   exit 0
 fi
 
-for tool in xcrun xcodebuild xcodegen python3; do
+XCODEBUILD_CMD="${XCODEBUILD_BIN:-xcodebuild}"
+for tool in xcrun "${XCODEBUILD_CMD}" xcodegen python3; do
   if ! command -v "${tool}" >/dev/null 2>&1; then
     echo "ERROR: Required macOS tool '${tool}' is not installed." >&2
     exit 1
@@ -128,7 +129,7 @@ if [[ "${SKIP_BUILD}" -eq 0 || ! -d "${APP_BUNDLE}" ]]; then
   (
     cd "${IOS_DIR}"
     xcodegen generate
-    nice -n 10 xcodebuild \
+    nice -n 10 "${XCODEBUILD_CMD}" \
       -project TalusIOS.xcodeproj \
       -scheme TalusIOS \
       -configuration Debug \

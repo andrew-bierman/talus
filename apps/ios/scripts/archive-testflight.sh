@@ -104,7 +104,8 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   exit 0
 fi
 
-for tool in xcodebuild xcodegen plutil; do
+XCODEBUILD_CMD="${XCODEBUILD_BIN:-xcodebuild}"
+for tool in "${XCODEBUILD_CMD}" xcodegen plutil; do
   if ! command -v "${tool}" >/dev/null 2>&1; then
     echo "ERROR: Required macOS tool '${tool}' is not installed." >&2
     exit 1
@@ -163,7 +164,7 @@ run_platform_archive() {
   local export_out="$4"
 
   echo "==> Archiving ${scheme} for ${destination}..."
-  nice -n 10 xcodebuild archive \
+  nice -n 10 "${XCODEBUILD_CMD}" archive \
     -project TalusIOS.xcodeproj \
     -scheme "${scheme}" \
     -configuration Release \
@@ -183,7 +184,7 @@ run_platform_archive() {
 
   mkdir -p "${export_out}"
   echo "==> Exporting App Store Connect / TestFlight payload (${scheme}, ${DEST_MODE})..."
-  nice -n 10 xcodebuild -exportArchive \
+  nice -n 10 "${XCODEBUILD_CMD}" -exportArchive \
     -archivePath "${archive_out}" \
     -exportOptionsPlist "${EXPORT_PLIST}" \
     -exportPath "${export_out}" \
