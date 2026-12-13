@@ -23,6 +23,7 @@ import {
   legendOpenAtom,
   qrTargetAtom,
   searchPackIdAtom,
+  terrain3dAtom,
   themeAtom,
   unitsAtom,
 } from "./lib/atoms";
@@ -146,6 +147,7 @@ export function App() {
   const [view, setView] = useAtom(activeViewAtom);
   const [theme, setTheme] = useAtom(themeAtom);
   const [units, setUnits] = useAtom(unitsAtom);
+  const [terrain3d, setTerrain3d] = useAtom(terrain3dAtom);
   const [glyphs, setGlyphs] = useState<Glyphs | null | undefined>(undefined);
   const [qrTarget, setQRTarget] = useAtom(qrTargetAtom);
   const [layersOpen, setLayersOpen] = useAtom(layersOpenAtom);
@@ -206,15 +208,18 @@ export function App() {
 
   // Library classification
   const entries = data.library?.entries ?? EMPTY_ENTRIES;
-  const { overlays, overlaySet, rasters, basemaps } = useMemo(() => {
-    const overlayEntries = entries.filter(entry => entry.format === "geojson" || OVERLAY_ROLES.has(entry.role ?? ""));
+  const { overlays, overlaySet, rasters, dems, basemaps } = useMemo(() => {
+    const demEntries = entries.filter(entry => entry.role === "elevation-dem");
+    const demSet = new Set(demEntries);
+    const overlayEntries = entries.filter(entry => !demSet.has(entry) && (entry.format === "geojson" || OVERLAY_ROLES.has(entry.role ?? "")));
     const ovSet = new Set(overlayEntries);
-    const mapEntries = entries.filter(entry => !ovSet.has(entry));
+    const mapEntries = entries.filter(entry => !demSet.has(entry) && !ovSet.has(entry));
     const vector = mapEntries.filter(entry => entry.role !== "terrain" && entry.role !== "imagery");
     return {
       overlays: overlayEntries,
       overlaySet: ovSet,
       rasters: vector.length ? mapEntries.filter(entry => entry.role === "terrain" || entry.role === "imagery") : [],
+      dems: demEntries,
       basemaps: vector.length ? vector : mapEntries,
     };
   }, [entries]);
@@ -271,6 +276,19 @@ export function App() {
     document.documentElement.dataset.units = units;
     engineRef.current?.setUnits(units);
   }, [units]);
+
+  const demsRef = useRef(dems);
+  const terrain3dRef = useRef(terrain3d);
+  useLayoutEffect(() => {
+    demsRef.current = dems;
+    engineRef.current?.syncDemSources(dems);
+  }, [dems]);
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.terrain3d = String(terrain3d);
+    terrain3dRef.current = terrain3d;
+    engineRef.current?.setTerrain3D(terrain3d);
+  }, [terrain3d]);
 
   // Sync interactive BBox draw mode into MapEngine.
   const activeDraw = drawingBBox && (view === "map" || view === "trips");
@@ -419,10 +437,12 @@ export function App() {
         basemap: entry,
         basemapControl: controls[entry.id] ?? defaultControl(entry, false),
         rasters: rasters.map(raster => ({ entry: raster, control: controls[raster.id]! })),
+        dems: demsRef.current,
         overlays: overlays.map(overlay => ({ entry: overlay, control: controls[overlay.id]! })),
         theme,
         glyphs: glyphs ?? null,
         units,
+        terrain3d: terrain3dRef.current,
       });
     } catch (error) {
       setMapMessage(errorText(error, "Could not open the map archive."));
@@ -892,6 +912,7 @@ export function App() {
             <LayersPopover
               basemaps={basemaps}
               rasters={rasters}
+              dems={dems}
               overlays={overlays}
               activeBasemap={basemapID}
               viewBounds={viewState?.bounds ?? null}
@@ -907,6 +928,8 @@ export function App() {
               onSelectRegion={handleRegionJump}
               theme={theme}
               onTheme={setTheme}
+              terrain3d={terrain3d}
+              onTerrain3d={setTerrain3d}
               locate={{ pending: geo.pending, active: Boolean(geo.position), onLocate: geo.locate, onClear: geo.clear }}
               follow={{ active: geo.follow, onToggle: geo.toggleFollow }}
             />

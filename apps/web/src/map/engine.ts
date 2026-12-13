@@ -2,8 +2,9 @@ import * as maplibregl from "/vendor/maplibre-gl.mjs";
 import type { GeoJSONSource, LayerSpecification, Map as MapLibreMap, PointLike, SourceSpecification, StyleSpecification } from "maplibre-gl";
 import type { Bounds, LibraryEntry, LngLat } from "../lib/api";
 import {
-  basemapLayers, basemapPaint, fieldLayers, FIELD_SOURCES, glyphTemplateURL, overlayOpacityPaint, overlayStyle, overlayThemePaint,
-  PALETTES, rasterLayerID, type BasemapLayerMeta, type BasemapStyle, type FieldSourceID, type Glyphs, type OverlaySource, type Theme,
+  basemapLayers, basemapPaint, demSourceID, demSourceSpec, fieldLayers, FIELD_SOURCES, glyphTemplateURL, overlayOpacityPaint, overlayStyle, overlayThemePaint,
+  PALETTES, rasterLayerID, selectDemForView, TERRAIN_3D_EXAGGERATION, TERRAIN_3D_FALLBACK_PITCH, TERRAIN_3D_PITCH,
+  type BasemapLayerMeta, type BasemapStyle, type FieldSourceID, type Glyphs, type OverlaySource, type Theme,
 } from "../lib/cartography";
 import { featureCollection, normalizeBounds, type FeatureCollection, type Units } from "../lib/geo";
 import { buildFeatureInspection, type FeatureInspection } from "../lib/inspector";
@@ -17,10 +18,12 @@ export interface MountOptions {
   basemap: LibraryEntry;
   basemapControl: LayerControl;
   rasters: { entry: LibraryEntry; control: LayerControl }[];
+  dems?: LibraryEntry[];
   overlays: { entry: LibraryEntry; control: LayerControl }[];
   theme: Theme;
   glyphs: Glyphs | null;
   units?: Units;
+  terrain3d?: boolean;
 }
 
 export interface ViewState {
@@ -51,6 +54,9 @@ export class MapEngine {
   private overlayLayers = new Map<string, string[]>();
   private overlayEntryByLayer = new Map<string, LibraryEntry>();
   private overlayEntries: LibraryEntry[] = [];
+  private dems: LibraryEntry[] = [];
+  private terrain3d = false;
+  private mapLoaded = false;
   private cursorFrame = 0;
   private drawMode = false;
   private theme: Theme = "day";
@@ -72,6 +78,8 @@ export class MapEngine {
     const generation = ++this.generation;
     this.theme = options.theme;
     if (options.units) this.units = options.units;
+    this.dems = options.dems ? [...options.dems] : [];
+    if (options.terrain3d !== undefined) this.terrain3d = options.terrain3d;
     const pm = window.pmtiles;
     if (!pm) throw new Error("Local mapping assets are missing. Run bun run assets.");
     if (!MapEngine.protocolRegistered) {
@@ -119,6 +127,9 @@ export class MapEngine {
       };
       (entry.role === "terrain" ? terrain : imagery).push(layer);
     }
+    for (const dem of this.dems) {
+      sources[demSourceID(dem)] = demSourceSpec(dem, location.origin);
+    }
     const contourLayers: LayerSpecification[] = [];
     const accessLayers: LayerSpecification[] = [];
     this.overlayLayers.clear();
@@ -152,12 +163,14 @@ export class MapEngine {
       container: this.container,
       style,
       attributionControl: false,
+      maxPitch: 70,
       bounds: options.basemap.bounds,
       fitBoundsOptions: { padding: 28, maxZoom: header.maxZoom },
     });
     this.map = map;
+    this.mapLoaded = false;
     if (options.units) this.units = options.units;
-    map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), "bottom-right");
+    map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "bottom-right");
     const scale = new maplibregl.ScaleControl({ maxWidth: 108, unit: this.units });
     this.scaleControl = scale;
     map.addControl(scale, "bottom-left");
@@ -166,11 +179,17 @@ export class MapEngine {
 
     map.once("load", () => {
       if (map !== this.map) return;
+      this.mapLoaded = true;
       for (const [id, data] of this.fields) (map.getSource(id) as GeoJSONSource | undefined)?.setData(data as never);
+      if (this.terrain3d) this.applyTerrain3D(false);
       this.emitView();
       this.events.ready();
     });
-    map.on("moveend", () => map === this.map && this.emitView());
+    map.on("moveend", () => {
+      if (map !== this.map) return;
+      if (this.terrain3d) this.syncTerrainSource();
+      this.emitView();
+    });
     map.on("mousemove", event => {
       if (map !== this.map) return;
       cancelAnimationFrame(this.cursorFrame);
@@ -394,6 +413,75 @@ export class MapEngine {
     this.scaleControl?.setUnit(units);
   }
 
+  syncDemSources(dems: LibraryEntry[]) {
+    this.dems = [...dems];
+    const map = this.map;
+    if (!map || !this.mapLoaded) return;
+    for (const dem of this.dems) {
+      const id = demSourceID(dem);
+      if (!map.getSource(id)) {
+        map.addSource(id, demSourceSpec(dem, location.origin));
+      }
+    }
+    if (this.terrain3d) this.syncTerrainSource();
+  }
+
+  setTerrain3D(enabled: boolean, animate = true) {
+    if (this.terrain3d === enabled && (!this.map || !this.mapLoaded)) {
+      this.terrain3d = enabled;
+      return;
+    }
+    this.terrain3d = enabled;
+    this.applyTerrain3D(animate);
+  }
+
+  private currentBounds(): Bounds | null {
+    if (!this.map) return null;
+    const b = this.map.getBounds();
+    return [Math.max(-180, b.getWest()), Math.max(-90, b.getSouth()), Math.min(180, b.getEast()), Math.min(90, b.getNorth())];
+  }
+
+  private syncTerrainSource(): boolean {
+    const map = this.map;
+    if (!map || !this.mapLoaded) return false;
+    if (!this.terrain3d) {
+      if (map.getTerrain()) map.setTerrain(null);
+      return false;
+    }
+    const c = map.getCenter();
+    const dem = selectDemForView(this.dems, this.currentBounds(), [c.lng, c.lat]);
+    if (dem) {
+      const source = demSourceID(dem);
+      if (!map.getSource(source)) {
+        map.addSource(source, demSourceSpec(dem, location.origin));
+      }
+      const current = map.getTerrain();
+      if (!current || current.source !== source || current.exaggeration !== TERRAIN_3D_EXAGGERATION) {
+        map.setTerrain({ source, exaggeration: TERRAIN_3D_EXAGGERATION });
+      }
+      return true;
+    }
+    if (map.getTerrain()) map.setTerrain(null);
+    return false;
+  }
+
+  private applyTerrain3D(animate: boolean) {
+    const map = this.map;
+    if (!map || !this.mapLoaded) return;
+    const hasDem = this.syncTerrainSource();
+    const targetPitch = this.terrain3d ? (hasDem ? TERRAIN_3D_PITCH : TERRAIN_3D_FALLBACK_PITCH) : 0;
+    if (Math.abs(map.getPitch() - targetPitch) < 0.25) return;
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (animate && !reducedMotion) {
+      map.easeTo({ pitch: targetPitch, duration: 340 });
+    } else {
+      map.jumpTo({ pitch: targetPitch });
+    }
+  }
+
   fitBounds(bounds: Bounds, maxZoom = 14, padding = 48) {
     this.map?.fitBounds(bounds, { padding, maxZoom, duration: 0 });
   }
@@ -416,6 +504,7 @@ export class MapEngine {
     this.detachDrawListeners?.();
     this.detachDrawListeners = null;
     this.scaleControl = null;
+    this.mapLoaded = false;
     this.map?.remove();
     this.map = null;
   }

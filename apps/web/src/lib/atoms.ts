@@ -7,6 +7,7 @@ import type { Units } from "./geo";
 
 export const THEME_STORAGE_KEYS = ["talus-theme", "talus.theme"] as const;
 export const UNITS_STORAGE_KEYS = ["talus-units", "talus.units"] as const;
+export const TERRAIN_3D_STORAGE_KEYS = ["talus-terrain-3d", "talus.terrain3d"] as const;
 
 function readLocalStorageKeys(keys: readonly string[]): string | null {
   if (typeof localStorage === "undefined") return null;
@@ -76,6 +77,22 @@ export const operatorTokenAtom: WritableAtom<string, [SetStateAction<string>], v
     const trimmed = rawNext.trim();
     set(baseOperatorTokenAtom, trimmed);
     writeOperatorToken(trimmed);
+  },
+);
+
+const readStoredTerrain3d = (): boolean => readLocalStorageKeys(TERRAIN_3D_STORAGE_KEYS) === "true";
+const baseTerrain3dAtom = atom<boolean>(readStoredTerrain3d());
+baseTerrain3dAtom.onMount = setAtom => {
+  setAtom(readStoredTerrain3d());
+};
+
+export const terrain3dAtom: WritableAtom<boolean, [SetStateAction<boolean>], void> = atom(
+  get => get(baseTerrain3dAtom),
+  (get, set, update: SetStateAction<boolean>) => {
+    const prev = get(baseTerrain3dAtom);
+    const next = Boolean(typeof update === "function" ? update(prev) : update);
+    set(baseTerrain3dAtom, next);
+    writeLocalStorageKeys(TERRAIN_3D_STORAGE_KEYS, String(next));
   },
 );
 

@@ -2,7 +2,7 @@
 export type Bounds = [number, number, number, number];
 export type LngLat = [number, number];
 
-export type LayerRole = "basemap" | "terrain" | "imagery" | "contours" | "land-management" | "mvum" | "overlay" | "";
+export type LayerRole = "basemap" | "terrain" | "elevation-dem" | "imagery" | "contours" | "land-management" | "mvum" | "overlay" | "";
 
 export interface LibraryEntry {
   id: string;

@@ -1,7 +1,8 @@
 // Pure MapLibre style builders for the field explorer. Everything here returns
 // plain style JSON so it can be unit-tested without a WebGL context.
-import type { ExpressionSpecification, FilterSpecification, LayerSpecification, SourceSpecification } from "maplibre-gl";
-import type { LibraryEntry } from "./api";
+import type { ExpressionSpecification, FilterSpecification, LayerSpecification, RasterDEMSourceSpecification, SourceSpecification } from "maplibre-gl";
+import type { Bounds, LibraryEntry, LngLat } from "./api";
+import { contains, intersectsBounds } from "./geo";
 
 export type Theme = "day" | "night";
 
@@ -443,6 +444,40 @@ export function overlayThemePaint(entry: LibraryEntry, theme: Theme): Record<str
 }
 
 export const rasterLayerID = (entry: LibraryEntry) => `raster-${entry.id}-layer`;
+
+export const TERRAIN_3D_EXAGGERATION = 1.35;
+export const TERRAIN_3D_PITCH = 52;
+export const TERRAIN_3D_FALLBACK_PITCH = 45;
+
+export const demSourceID = (entry: Pick<LibraryEntry, "id">) => `dem-${entry.id}`;
+
+export function demSourceSpec(entry: Pick<LibraryEntry, "id">, origin: string): RasterDEMSourceSpecification {
+  return {
+    type: "raster-dem",
+    url: `pmtiles://${origin}/archives/${entry.id}`,
+    tileSize: 256,
+    encoding: "terrarium",
+  };
+}
+
+// Selects the offline Terrarium RGB elevation-dem archive covering the current viewport,
+// preferring an archive that contains the viewport center.
+export function selectDemForView(
+  dems: readonly LibraryEntry[],
+  viewBounds: Bounds | null,
+  viewCenter?: LngLat | null,
+): LibraryEntry | null {
+  if (dems.length === 0) return null;
+  if (viewCenter) {
+    const centered = dems.find(entry => contains(entry.bounds, viewCenter));
+    if (centered) return centered;
+  }
+  if (viewBounds) {
+    const intersecting = dems.find(entry => intersectsBounds(entry.bounds, viewBounds));
+    if (intersecting) return intersecting;
+  }
+  return null;
+}
 
 export type FieldSourceID =
   | "field-preview" | "field-bbox" | "field-route" | "field-route-stops" | "field-gpx" | "field-recorded"

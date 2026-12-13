@@ -26,6 +26,7 @@ const STORAGE_ROLE_COLORS: Record<string, string> = {
   basemap: "#007aff",
   "land-management": "#34c759",
   terrain: "#ff9500",
+  "elevation-dem": "#d97706",
   imagery: "#32ade6",
   contours: "#5856d6",
   mvum: "#ff3b30",
