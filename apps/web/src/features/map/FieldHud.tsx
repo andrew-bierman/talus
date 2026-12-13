@@ -1,10 +1,10 @@
 import { Trash } from "lucide-react";
 import { useRef } from "react";
-import type { LngLat } from "../lib/api";
-import { formatLngLat, type Units } from "../lib/geo";
+import type { LngLat } from "@/lib/api";
+import { formatLngLat, type Units } from "@/lib/geo";
 import { Legend } from "./LayersPopover";
-import { LiquidSurface } from "./liquid";
-import { CloseButton, cx, Message, Segmented } from "./ui";
+import { LiquidSurface } from "@/components/liquid";
+import { CloseButton, cx, Message, Segmented } from "@/components/ui/primitives";
 
 export interface RecorderView {
   recording: boolean;

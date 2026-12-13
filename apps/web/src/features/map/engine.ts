@@ -1,13 +1,13 @@
 import * as maplibregl from "/vendor/maplibre-gl.mjs";
 import type { GeoJSONSource, LayerSpecification, Map as MapLibreMap, PointLike, SourceSpecification, StyleSpecification } from "maplibre-gl";
-import type { Bounds, LibraryEntry, LngLat } from "../lib/api";
+import type { Bounds, LibraryEntry, LngLat } from "@/lib/api";
 import {
   basemapLayers, basemapPaint, demSourceID, demSourceSpec, fieldLayers, FIELD_SOURCES, glyphTemplateURL, overlayOpacityPaint, overlayStyle, overlayThemePaint,
   PALETTES, rasterLayerID, selectDemForView, TERRAIN_3D_EXAGGERATION, TERRAIN_3D_FALLBACK_PITCH, TERRAIN_3D_PITCH,
   type BasemapLayerMeta, type BasemapStyle, type FieldSourceID, type Glyphs, type OverlaySource, type Theme,
-} from "../lib/cartography";
-import { featureCollection, normalizeBounds, type FeatureCollection, type Units } from "../lib/geo";
-import { buildFeatureInspection, type FeatureInspection } from "../lib/inspector";
+} from "@/lib/cartography";
+import { featureCollection, normalizeBounds, type FeatureCollection, type Units } from "@/lib/geo";
+import { buildFeatureInspection, type FeatureInspection } from "@/lib/inspector";
 
 export interface LayerControl {
   visible: boolean;

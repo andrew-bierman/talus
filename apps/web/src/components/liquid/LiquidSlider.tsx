@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { cx } from "../ui";
+import { cx } from "@/components/ui/primitives";
 
 type DataAttributes = { [key: `data-${string}`]: string | undefined };
 

@@ -4,9 +4,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import {
   api, APIError, isJobActive, isJobCompleted, readOperatorToken,
   type Bounds, type CatalogRegion, type CollectionSummary, type JobLogs, type LibraryEntry, type OperatorJob,
-} from "../lib/api";
-import { operatorTokenAtom } from "../lib/atoms";
-import { canonicalRole, conciseLayerTitle, formatBounds, formatBytes, parseBounds, roleLabel } from "../lib/geo";
+} from "@/lib/api";
+import { operatorTokenAtom } from "@/lib/atoms";
+import { canonicalRole, conciseLayerTitle, formatBounds, formatBytes, parseBounds, roleLabel } from "@/lib/geo";
 import {
   useAcquireCustomRegionMutation,
   useAcquireRegionMutation,
@@ -14,11 +14,11 @@ import {
   useDeleteLibraryArchiveMutation,
   useOperatorJobsQuery,
   useRetryJobMutation,
-} from "../lib/queries";
+} from "@/lib/queries";
 import { CoverageMiniMap, groupArchivesByRegion } from "./CoverageMiniMap";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Badge, CopyChip, cx, Message, SectionHeader, Segmented, StatusDot } from "./ui";
+import { Badge, CopyChip, cx, Message, SectionHeader, Segmented, StatusDot } from "@/components/ui/primitives";
 
 type CatalogFilter = "all" | "installed" | "available";
 

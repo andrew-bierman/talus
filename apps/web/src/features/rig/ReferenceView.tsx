@@ -1,15 +1,15 @@
 import { ChevronRight, Download, FileText, QrCode, Trash, Wifi } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
-import { documentURL, isAdvisoryExpired, type Advisory, type Capabilities, type Capability, type Discovery, type UserDocument } from "../lib/api";
-import { formatBytes } from "../lib/geo";
+import { documentURL, isAdvisoryExpired, type Advisory, type Capabilities, type Capability, type Discovery, type UserDocument } from "@/lib/api";
+import { formatBytes } from "@/lib/geo";
 import {
   useCreateAdvisoryMutation,
   useDeleteAdvisoryMutation,
   useDeleteDocumentMutation,
   useUploadDocumentMutation,
-} from "../lib/queries";
+} from "@/lib/queries";
 import type { QRTarget } from "./QrModal";
-import { Badge, CopyChip, cx, Message, SectionHeader, StatusDot } from "./ui";
+import { Badge, CopyChip, cx, Message, SectionHeader, StatusDot } from "@/components/ui/primitives";
 
 export const ENGINE_ROWS: { key: keyof Capabilities; label: string }[] = [
   { key: "basemap", label: "Basemap" },

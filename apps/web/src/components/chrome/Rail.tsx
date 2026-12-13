@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
-import { LiquidSurface, LiquidTabBar } from "./liquid";
+import { LiquidSurface, LiquidTabBar } from "@/components/liquid";
 
 export type View = "map" | "trips" | "library" | "reference";
 export type Health = "ok" | "warn" | "error";

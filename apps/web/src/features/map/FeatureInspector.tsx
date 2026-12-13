@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import type { LngLat } from "../lib/api";
-import { formatLngLat, type Units } from "../lib/geo";
-import type { FeatureInspection } from "../lib/inspector";
-import { LiquidSheet } from "./liquid";
-import { CloseButton, cx } from "./ui";
+import type { LngLat } from "@/lib/api";
+import { formatLngLat, type Units } from "@/lib/geo";
+import type { FeatureInspection } from "@/lib/inspector";
+import { LiquidSheet } from "@/components/liquid";
+import { CloseButton, cx } from "@/components/ui/primitives";
 
 const KIND_LABEL: Record<FeatureInspection["kind"], string> = {
   land: "Public Land",

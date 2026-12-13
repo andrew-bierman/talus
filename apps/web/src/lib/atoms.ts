@@ -1,6 +1,6 @@
 import { atom, type SetStateAction, type WritableAtom } from "jotai";
-import type { QRTarget } from "../components/QrModal";
-import type { View } from "../components/Rail";
+import type { QRTarget } from "@/features/rig/QrModal";
+import type { View } from "@/components/chrome/Rail";
 import { readOperatorToken, writeOperatorToken } from "./api";
 import type { Theme } from "./cartography";
 import type { Units } from "./geo";

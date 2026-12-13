@@ -1,8 +1,8 @@
 import { ArrowUpDown, Crosshair, Download, Navigation, Route as RouteIcon, Scissors, Search, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
-import { api, type Bounds, type Capability, type Costing, type Pack, type RouteResponse, type SearchMatch } from "../lib/api";
-import { elevationSparkline, formatDistance, formatDuration, shortRegionLabel, type QuickRegion, type Units } from "../lib/geo";
-import { CloseButton, cx, Message, Segmented } from "./ui";
+import { api, type Bounds, type Capability, type Costing, type Pack, type RouteResponse, type SearchMatch } from "@/lib/api";
+import { elevationSparkline, formatDistance, formatDuration, shortRegionLabel, type QuickRegion, type Units } from "@/lib/geo";
+import { CloseButton, cx, Message, Segmented } from "@/components/ui/primitives";
 
 export type PickMode = "" | "start" | "end" | "waypoint";
 
