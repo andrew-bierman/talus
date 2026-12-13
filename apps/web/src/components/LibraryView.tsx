@@ -1,10 +1,20 @@
+import { useAtom } from "jotai";
 import { ChevronRight, Download, Search, Trash, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
-  api, APIError, isJobActive, isJobCompleted, readOperatorToken, writeOperatorToken,
+  api, APIError, isJobActive, isJobCompleted, readOperatorToken,
   type Bounds, type CatalogRegion, type CollectionSummary, type JobLogs, type LibraryEntry, type OperatorJob,
 } from "../lib/api";
+import { operatorTokenAtom } from "../lib/atoms";
 import { canonicalRole, conciseLayerTitle, formatBounds, formatBytes, parseBounds, roleLabel } from "../lib/geo";
+import {
+  useAcquireCustomRegionMutation,
+  useAcquireRegionMutation,
+  useCancelJobMutation,
+  useDeleteLibraryArchiveMutation,
+  useOperatorJobsQuery,
+  useRetryJobMutation,
+} from "../lib/queries";
 import { CoverageMiniMap, groupArchivesByRegion } from "./CoverageMiniMap";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -46,9 +56,9 @@ export function LibraryView({
   onAcquired(): void;
   onClose(): void;
 }) {
-  const [token, setToken] = useState<string>(readOperatorToken);
+  const [token, setToken] = useAtom(operatorTokenAtom);
   const [tokenOpen, setTokenOpen] = useState(false);
-  const [tokenDraft, setTokenDraft] = useState<string>(token);
+  const [tokenDraft, setTokenDraft] = useState<string>(() => readOperatorToken() || token);
   const [tokenHint, setTokenHint] = useState<{ text: string; error: boolean }>({ text: "", error: false });
   const [pendingRegion, setPendingRegion] = useState<string | null>(null);
   const [pendingCustom, setPendingCustom] = useState<{ id?: string; title: string; bbox: Bounds; buildRouting?: boolean } | null>(null);
@@ -65,6 +75,14 @@ export function LibraryView({
   const [confirmArchiveSHA, setConfirmArchiveSHA] = useState<string | null>(null);
   const [deletingArchiveSHA, setDeletingArchiveSHA] = useState<string | null>(null);
   const [storageStatus, setStorageStatus] = useState<{ text: string; error: boolean }>({ text: "", error: false });
+
+  useEffect(() => {
+    const stored = readOperatorToken();
+    if (stored !== token) {
+      setToken(stored);
+      setTokenDraft(stored);
+    }
+  }, []);
 
   useEffect(() => {
     if (drawnBounds) {
@@ -85,25 +103,39 @@ export function LibraryView({
   const activeJobIDsRef = useRef<Set<string>>(new Set());
   const tokenInputRef = useRef<HTMLInputElement>(null);
 
+  const openLogIDs = useMemo(() => Object.entries(openLogs).filter(([, open]) => open).map(([id]) => id), [openLogs]);
+  const hasLocalActiveJobs = useMemo(() => Object.values(jobs).some(job => isJobActive(job.status)), [jobs]);
+
+  const jobsQuery = useOperatorJobsQuery(token, {
+    forcePoll: hasLocalActiveJobs || openLogIDs.length > 0,
+  });
+  const acquireRegionMutation = useAcquireRegionMutation();
+  const acquireCustomMutation = useAcquireCustomRegionMutation();
+  const deleteArchiveMutation = useDeleteLibraryArchiveMutation();
+  const cancelJobMutation = useCancelJobMutation();
+  const retryJobMutation = useRetryJobMutation();
+
   const mergeJobs = useCallback((list: OperatorJob[]) => {
+    let newlyCompleted = false;
+    for (const job of list) {
+      if (!job.id) continue;
+      if (activeJobIDsRef.current.has(job.id) && isJobCompleted(job.status)) {
+        newlyCompleted = true;
+        activeJobIDsRef.current.delete(job.id);
+      } else if (isJobActive(job.status)) {
+        activeJobIDsRef.current.add(job.id);
+      } else {
+        activeJobIDsRef.current.delete(job.id);
+      }
+    }
     setJobs(current => {
       const next = { ...current };
-      let newlyCompleted = false;
       for (const job of list) {
-        if (!job.id) continue;
-        if (activeJobIDsRef.current.has(job.id) && isJobCompleted(job.status)) {
-          newlyCompleted = true;
-          activeJobIDsRef.current.delete(job.id);
-        } else if (isJobActive(job.status)) {
-          activeJobIDsRef.current.add(job.id);
-        } else {
-          activeJobIDsRef.current.delete(job.id);
-        }
-        next[job.id] = job;
+        if (job.id) next[job.id] = job;
       }
-      if (newlyCompleted) queueMicrotask(onAcquired);
       return next;
     });
+    if (newlyCompleted) onAcquired();
   }, [onAcquired]);
 
   const fetchLogs = useCallback(async (jobID: string, authToken: string) => {
@@ -116,23 +148,18 @@ export function LibraryView({
   }, []);
 
   useEffect(() => {
-    if (!token) return;
-    api.operatorJobs(token).then(mergeJobs, () => {});
-  }, [token, mergeJobs]);
-
-  const hasActiveJobs = useMemo(() => Object.values(jobs).some(job => isJobActive(job.status)), [jobs]);
-  const openLogIDs = useMemo(() => Object.entries(openLogs).filter(([, open]) => open).map(([id]) => id), [openLogs]);
+    if (jobsQuery.data) mergeJobs(jobsQuery.data);
+  }, [jobsQuery.data, mergeJobs]);
 
   useEffect(() => {
-    if (!token || (!hasActiveJobs && openLogIDs.length === 0)) return;
+    if (!token || openLogIDs.length === 0) return;
     const timer = setInterval(() => {
-      api.operatorJobs(token).then(mergeJobs, () => {});
       for (const id of openLogIDs) void fetchLogs(id, token);
     }, 900);
     return () => clearInterval(timer);
-  }, [token, hasActiveJobs, openLogIDs, mergeJobs, fetchLogs]);
+  }, [token, openLogIDs, fetchLogs]);
 
-  const startAcquire = useCallback(async (regionID: string, authToken = token) => {
+  const startAcquire = useCallback(async (regionID: string, authToken = readOperatorToken() || token) => {
     const trimmed = authToken.trim();
     if (!trimmed) {
       setPendingRegion(regionID);
@@ -144,7 +171,7 @@ export function LibraryView({
     setBusyRegion(regionID);
     setRegionErrors(current => ({ ...current, [regionID]: "" }));
     try {
-      const job = await api.acquireRegion(regionID, trimmed);
+      const job = await acquireRegionMutation.mutateAsync({ regionId: regionID, token: trimmed });
       const tagged = job.regionId ? job : { ...job, regionId: regionID };
       if (isJobActive(tagged.status)) activeJobIDsRef.current.add(tagged.id);
       mergeJobs([tagged]);
@@ -161,9 +188,9 @@ export function LibraryView({
     } finally {
       setBusyRegion(current => (current === regionID ? null : current));
     }
-  }, [token, mergeJobs, onAcquired]);
+  }, [token, acquireRegionMutation, mergeJobs, onAcquired]);
 
-  const startCustomAcquire = useCallback(async (payload: { id?: string; title: string; bbox: Bounds; buildRouting?: boolean }, authToken = token) => {
+  const startCustomAcquire = useCallback(async (payload: { id?: string; title: string; bbox: Bounds; buildRouting?: boolean }, authToken = readOperatorToken() || token) => {
     const trimmed = authToken.trim();
     if (!trimmed) {
       setPendingCustom(payload);
@@ -175,7 +202,7 @@ export function LibraryView({
     setCustomBusy(true);
     setCustomError("");
     try {
-      const job = await api.acquireCustomRegion(payload, trimmed);
+      const job = await acquireCustomMutation.mutateAsync({ input: payload, token: trimmed });
       const tagged = job.regionId ? job : { ...job, regionId: payload.id || "custom" };
       if (isJobActive(tagged.status)) activeJobIDsRef.current.add(tagged.id);
       setLastCustomJobID(tagged.id);
@@ -193,7 +220,7 @@ export function LibraryView({
     } finally {
       setCustomBusy(false);
     }
-  }, [token, mergeJobs, onAcquired]);
+  }, [token, acquireCustomMutation, mergeJobs, onAcquired]);
 
   function submitCustomRegion(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -223,7 +250,7 @@ export function LibraryView({
     });
   }
 
-  const executeDeleteArchive = useCallback(async (sha256: string, authToken = token) => {
+  const executeDeleteArchive = useCallback(async (sha256: string, authToken = readOperatorToken() || token) => {
     const trimmed = authToken.trim();
     if (!trimmed) {
       setPendingDeleteSHA(sha256);
@@ -235,7 +262,7 @@ export function LibraryView({
     setDeletingArchiveSHA(sha256);
     setStorageStatus({ text: "", error: false });
     try {
-      const res = await api.deleteLibraryArchive(sha256, trimmed);
+      const res = await deleteArchiveMutation.mutateAsync({ sha256, token: trimmed });
       setConfirmArchiveSHA(null);
       setStorageStatus({ text: `Deleted archive · freed ${formatBytes(res.freedBytes)}`, error: false });
       onAcquired();
@@ -252,14 +279,13 @@ export function LibraryView({
     } finally {
       setDeletingArchiveSHA(current => (current === sha256 ? null : current));
     }
-  }, [token, onAcquired]);
+  }, [token, deleteArchiveMutation, onAcquired]);
 
   function saveToken(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formValue = String(new FormData(event.currentTarget).get("token") ?? tokenDraft).trim();
     setTokenDraft(formValue);
     setToken(formValue);
-    writeOperatorToken(formValue);
     setTokenHint(formValue ? { text: "Saved operator token for this browser session.", error: false } : { text: "Cleared operator token.", error: false });
     setTokenOpen(false);
     if (formValue && pendingRegion) {
@@ -279,7 +305,7 @@ export function LibraryView({
 
   async function handleCancel(job: OperatorJob) {
     try {
-      const updated = await api.cancelJob(job.id, token);
+      const updated = await cancelJobMutation.mutateAsync({ job, token });
       mergeJobs([{ ...job, ...updated, regionId: updated.regionId || job.regionId }]);
       if (openLogs[job.id]) void fetchLogs(job.id, token);
     } catch (error) {
@@ -290,7 +316,7 @@ export function LibraryView({
   async function handleRetry(job: OperatorJob) {
     setRegionErrors(current => ({ ...current, [job.regionId]: "" }));
     try {
-      const nextJob = await api.retryJob(job.id, token);
+      const nextJob = await retryJobMutation.mutateAsync({ job, token });
       const tagged = nextJob.regionId ? nextJob : { ...nextJob, regionId: job.regionId };
       if (isJobActive(tagged.status)) activeJobIDsRef.current.add(tagged.id);
       mergeJobs([tagged]);
@@ -437,7 +463,6 @@ export function LibraryView({
                         onClick={() => {
                           setTokenDraft("");
                           setToken("");
-                          writeOperatorToken("");
                           setTokenHint({ text: "Cleared operator token.", error: false });
                         }}
                       >

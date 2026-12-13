@@ -1,6 +1,8 @@
+import { useAtom } from "jotai";
 import { Download, MapPin, Scissors, Search, Trash, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { APIError, readOperatorToken, writeOperatorToken, type Bounds, type LngLat, type Pack, type Track, type Waypoint } from "../lib/api";
+import { APIError, readOperatorToken, type Bounds, type LngLat, type Pack, type Track, type Waypoint } from "../lib/api";
+import { operatorTokenAtom } from "../lib/atoms";
 import { boundsMetrics, formatAreaKm2, formatBounds, formatBytes } from "../lib/geo";
 import { LiquidSheet } from "./liquid";
 import { Badge, CloseButton, CopyChip, cx, Message, SectionHeader, Segmented, Slider } from "./ui";
@@ -190,14 +192,15 @@ function Slicer(props: SlicerProps) {
 }
 
 function SavedPacks(props: SlicerProps) {
+  const [operatorToken, setOperatorToken] = useAtom(operatorTokenAtom);
   const [open, setOpen] = useState(true);
   const [confirmPackID, setConfirmPackID] = useState<string | null>(null);
   const [deletingPackID, setDeletingPackID] = useState<string | null>(null);
   const [pendingTokenPack, setPendingTokenPack] = useState<Pack | null>(null);
-  const [tokenDraft, setTokenDraft] = useState<string>(readOperatorToken);
+  const [tokenDraft, setTokenDraft] = useState<string>(() => readOperatorToken() || operatorToken);
   const [deleteStatus, setDeleteStatus] = useState<{ text: string; error: boolean }>({ text: "", error: false });
 
-  async function runDelete(pack: Pack, authToken = readOperatorToken()) {
+  async function runDelete(pack: Pack, authToken = readOperatorToken() || operatorToken) {
     if (!props.onDeletePack) return;
     const trimmed = authToken.trim();
     if (!trimmed) {
@@ -230,7 +233,7 @@ function SavedPacks(props: SlicerProps) {
     event.preventDefault();
     const tok = tokenDraft.trim();
     if (!tok || !pendingTokenPack) return;
-    writeOperatorToken(tok);
+    setOperatorToken(tok);
     void runDelete(pendingTokenPack, tok);
   }
 
