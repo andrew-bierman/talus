@@ -563,6 +563,13 @@ class PackStoreTest {
             showGpsAndTracks = true,
             enabledOverlays = setOf(OverlayRole.HILLSHADE, OverlayRole.MVUM_ROADS),
         )
+        val savedPin = Waypoint(
+            id = "wp-1",
+            name = "Turquoise Camp",
+            latitude = 39.2660,
+            longitude = -106.3720,
+            category = WaypointCategory.CAMP,
+        )
         val styleDoc = JSONObject(
             mapStyle(
                 file = basemap,
@@ -572,6 +579,8 @@ class PackStoreTest {
                 gpsFix = fix,
                 activeTrackPoints = trail,
                 savedTrackPoints = trail,
+                waypoints = listOf(savedPin),
+                activeWaypointId = savedPin.id,
             ),
         )
         assertEquals(8, styleDoc.getInt("version"))
@@ -582,6 +591,7 @@ class PackStoreTest {
         assertTrue(sources.has(GPS_LOCATION_SOURCE))
         assertTrue(sources.has(ACTIVE_TRACK_SOURCE))
         assertTrue(sources.has(SAVED_TRACK_SOURCE))
+        assertTrue(sources.has(WAYPOINTS_SOURCE))
 
         val layers = styleDoc.getJSONArray("layers")
         val layerById = (0 until layers.length())
@@ -600,6 +610,212 @@ class PackStoreTest {
         assertEquals("visible", layerById.getValue("overlay-mvum-line").getJSONObject("layout").getString("visibility"))
         assertEquals("visible", layerById.getValue("gps-blue-dot").getJSONObject("layout").getString("visibility"))
         assertEquals("visible", layerById.getValue("saved-track-line").getJSONObject("layout").getString("visibility"))
+        assertEquals("visible", layerById.getValue("waypoints-circle").getJSONObject("layout").getString("visibility"))
+        assertEquals("visible", layerById.getValue("waypoints-halo").getJSONObject("layout").getString("visibility"))
+    }
+
+    @Test
+    fun waypointStorePersistsCategoriesExportsValidGpx11AndQuarantinesCorruptFile() {
+        val waypointsDir = temporary.newFolder("waypoints-store")
+        val exportsDir = temporary.newFolder("waypoints-exports")
+        val store = WaypointStore(waypointsDir)
+        assertTrue(store.list().isEmpty())
+
+        assertThrows(IllegalArgumentException::class.java) {
+            store.exportGpx(exportsDir)
+        }
+
+        val t1 = java.time.Instant.parse("2026-12-15T18:00:00Z")
+        val t2 = java.time.Instant.parse("2026-12-15T18:05:00Z")
+        val t3 = java.time.Instant.parse("2026-12-15T18:10:00Z")
+
+        val camp = store.add(
+            name = "Camp & <Creek> \"Ridge\"",
+            latitude = 39.2612,
+            longitude = -106.3145,
+            category = WaypointCategory.CAMP,
+            note = "Flat tent pad & clean 'spring'",
+            elevationMeters = 3132.4,
+            now = t1,
+        )
+        val autoNamedWater = store.add(
+            name = "   ",
+            latitude = 39.2540,
+            longitude = -106.2990,
+            category = WaypointCategory.WATER,
+            note = "Filter before drinking",
+            now = t2,
+        )
+        val hazard = store.add(
+            name = "Washout Rockfall",
+            latitude = 39.2575,
+            longitude = -106.3065,
+            category = WaypointCategory.HAZARD,
+            now = t3,
+        )
+        assertEquals("Water 1", autoNamedWater.name)
+
+        // Reload via fresh WaypointStore instance (cold restart) — sorted newest first
+        val reloaded = WaypointStore(waypointsDir).list()
+        assertEquals(listOf(hazard.id, autoNamedWater.id, camp.id), reloaded.map { it.id })
+        assertEquals(WaypointCategory.CAMP, reloaded.last().category)
+        assertEquals("Flat tent pad & clean 'spring'", reloaded.last().note)
+        assertEquals(3132.4, reloaded.last().elevationMeters ?: 0.0, 0.01)
+
+        // GeoJSON carries category color hex and active target boolean
+        val geoJson = JSONObject(waypointsGeoJson(reloaded, activeId = camp.id))
+        assertEquals("FeatureCollection", geoJson.getString("type"))
+        val features = geoJson.getJSONArray("features")
+        assertEquals(3, features.length())
+        val campProps = (0 until features.length())
+            .map { features.getJSONObject(it).getJSONObject("properties") }
+            .first { it.getString("id") == camp.id }
+        assertTrue(campProps.getBoolean("active"))
+        assertEquals("#34C759", campProps.getString("color"))
+
+        // Export valid GPX 1.1 XML and parse via DOM parser (with XXE disabled)
+        val exported = store.exportGpx(exportsDir, now = java.time.Instant.parse("2026-12-15T19:00:00Z"))
+        assertTrue(exported.isFile)
+        assertEquals("talus-waypoints-20261215-190000.gpx", exported.name)
+        val xml = exported.readText()
+        assertTrue(xml.contains("xmlns=\"http://www.topografix.com/GPX/1/1\""))
+        assertTrue(xml.contains("<name>Camp &amp; &lt;Creek&gt; &quot;Ridge&quot;</name>"))
+        assertTrue(xml.contains("<desc>Flat tent pad &amp; clean &apos;spring&apos;</desc>"))
+        assertTrue(xml.contains("<type>Camp</type>"))
+        assertTrue(xml.contains("<type>Water</type>"))
+        assertTrue(xml.contains("<type>Hazard</type>"))
+        assertTrue(xml.contains("<ele>3132.4</ele>"))
+
+        val dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+        }
+        val doc = dbf.newDocumentBuilder().parse(exported)
+        val wpts = doc.getElementsByTagNameNS("http://www.topografix.com/GPX/1/1", "wpt")
+        assertEquals(3, wpts.length)
+
+        // Delete & verify persistence
+        assertTrue(store.delete(autoNamedWater.id))
+        assertFalse(store.delete("non-existent"))
+        assertEquals(2, WaypointStore(waypointsDir).list().size)
+
+        // Bounds validation
+        assertThrows(IllegalArgumentException::class.java) {
+            store.add("Invalid Lat", latitude = 95.0, longitude = -106.0)
+        }
+
+        // Corrupt JSON recovery preserves unreadable file aside rather than crashing or losing it silently
+        File(waypointsDir, "waypoints.json").writeText("{corrupt-json")
+        assertTrue(WaypointStore(waypointsDir).list().isEmpty())
+        assertTrue(waypointsDir.listFiles().orEmpty().any { it.name.startsWith("waypoints.json.corrupt-") })
+    }
+
+    @Test
+    fun navigationBearingAndDistanceComputeTrueCompassHeadings() {
+        // Cardinal true bearings from Leadville (39.2508, -106.2925)
+        assertEquals(0.0, initialBearingDegrees(39.2508, -106.2925, 40.2508, -106.2925), 1e-3)
+        assertEquals("000° N", formatBearing(initialBearingDegrees(39.2508, -106.2925, 40.2508, -106.2925)))
+
+        assertEquals(180.0, initialBearingDegrees(39.2508, -106.2925, 38.2508, -106.2925), 1e-3)
+        assertEquals("180° S", formatBearing(initialBearingDegrees(39.2508, -106.2925, 38.2508, -106.2925)))
+
+        // Along the equator, due East and due West are exact 090° and 270°
+        assertEquals(90.0, initialBearingDegrees(0.0, -106.0, 0.0, -105.0), 1e-3)
+        assertEquals("090° E", formatBearing(90.0))
+        assertEquals(270.0, initialBearingDegrees(0.0, -106.0, 0.0, -107.0), 1e-3)
+        assertEquals("270° W", formatBearing(270.0))
+
+        // Antimeridian crossing eastward (179.9° E -> -179.9° W)
+        assertEquals(90.0, initialBearingDegrees(0.0, 179.9, 0.0, -179.9), 1e-3)
+
+        // Wrap-around near 360° rounds cleanly to 000° N, never "360° N"
+        assertEquals("000° N", formatBearing(359.7))
+        assertEquals("NW", compassPoint(315.0))
+        assertEquals("NNE", compassPoint(22.5))
+
+        // Live GPS fix -> Leadville northwest trail camp readout
+        val fix = GpsFix(latitude = 39.2508, longitude = -106.2925, elevationMeters = 3094.0)
+        val target = Waypoint(
+            id = "wp-camp",
+            name = "Turquoise Ridge",
+            latitude = 39.2610,
+            longitude = -106.3140,
+            category = WaypointCategory.CAMP,
+        )
+        val readout = navigationReadout(fix, target)
+        assertTrue("Expected ~2.16 km, got ${readout.distanceMeters}", readout.distanceMeters in 2_100.0..2_220.0)
+        assertTrue("Expected ~301.5° WNW bearing, got ${readout.bearingDegrees}", readout.bearingDegrees in 300.0..303.0)
+        assertTrue(readout.summary.contains("km"))
+        assertTrue(readout.summary.contains("mi"))
+        assertTrue(readout.summary.endsWith("WNW"))
+    }
+
+    @Test
+    fun rigLinkParserNormalizesQrPayloadsCustomSchemesBareHostsAndRejectsUnsafeUris() {
+        // Direct HTTP/HTTPS URLs from Talus web QR modal
+        assertEquals(
+            "http://192.168.4.1:8090/trip-pack/manifest.json",
+            parseRigLink("  http://192.168.4.1:8090/trip-pack/manifest.json  "),
+        )
+        assertEquals(
+            "https://rig.example.com/packs/leadville/manifest.json",
+            parseRigLink("https://rig.example.com/packs/leadville/manifest.json"),
+        )
+
+        // Custom talus:// and talus+https:// deep links
+        assertEquals(
+            "http://192.168.4.1:8090/trip-pack/manifest.json",
+            parseRigLink("talus://192.168.4.1:8090/trip-pack/manifest.json"),
+        )
+        assertEquals(
+            "https://talus.example.org:8443/api/library",
+            parseRigLink("TALUS+HTTPS://talus.example.org:8443/api/library"),
+        )
+
+        // Bare LAN host:port and mDNS .local addresses
+        assertEquals(
+            "http://talus.local:8090",
+            parseRigLink("talus.local:8090"),
+        )
+        assertEquals(
+            "http://10.0.2.2:8090/trip-pack/manifest.json",
+            parseRigLink("10.0.2.2:8090/trip-pack/manifest.json"),
+        )
+
+        // Structured QR JSON payloads
+        assertEquals(
+            "http://192.168.4.1:8090/packs/leadville/manifest.json",
+            parseRigLink("""{"manifestUrl":"http://192.168.4.1:8090/packs/leadville/manifest.json","version":1}"""),
+        )
+        assertEquals(
+            "http://talus.local:8090",
+            parseRigLink("""{"rig":"talus://talus.local:8090"}"""),
+        )
+
+        // Free-text message containing a rig link with trailing punctuation
+        assertEquals(
+            "http://192.168.4.1:8090/trip-pack/manifest.json",
+            parseRigLink("Connect to camp rig: talus://192.168.4.1:8090/trip-pack/manifest.json."),
+        )
+
+        // Reject unsafe schemes, credentials, fragments, malformed JSON, and invalid ports
+        val invalidInputs = listOf(
+            "",
+            "   ",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "ftp://192.168.4.1/manifest.json",
+            "http://admin:secret@192.168.4.1:8090/trip-pack/manifest.json",
+            "http://192.168.4.1:8090/trip-pack/manifest.json#frag",
+            "http://192.168.4.1:99999/manifest.json",
+            "{not-json",
+            """{"other":"http://192.168.4.1:8090"}""",
+        )
+        for (bad in invalidInputs) {
+            assertThrows("Expected rejection for: $bad", IllegalArgumentException::class.java) {
+                parseRigLink(bad)
+            }
+        }
     }
 
     private fun syntheticPmtilesHeader(tileType: Int): ByteArray {
