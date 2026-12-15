@@ -68,7 +68,7 @@ public struct PackTransferBannerView: View {
     }
 }
 
-/// Detailed Trip Pack Integrity, Checksum, Coverage, and Attribution sheet with 2-column iPad/Mac grids.
+/// Multi-Pack Switcher, Trip Pack Integrity, Checksum, Coverage, and Attribution sheet with 2-column iPad/Mac grids.
 public struct PackStatusSheet: View {
     @Bindable private var model: TalusAppModel
     private let prefersTwoColumnsOverride: Bool?
@@ -103,13 +103,19 @@ public struct PackStatusSheet: View {
     public var body: some View {
         NavigationStack {
             ScrollView {
-                if let pack = model.installedPack {
-                    VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 18) {
+                    if let pack = model.installedPack {
                         LazyVGrid(columns: cardGridColumns, spacing: 12) {
                             packSummaryCard(pack)
                             integrityCard
                         }
+                    }
 
+                    if model.installedPacks.count > 1 || (model.installedPack == nil && !model.installedPacks.isEmpty) {
+                        installedPacksSwitcherSection
+                    }
+
+                    if let pack = model.installedPack {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("Artifacts & SHA-256 Digests")
                                 .font(.subheadline.weight(.semibold))
@@ -140,16 +146,16 @@ public struct PackStatusSheet: View {
                                 )
                             }
                         }
+                    } else if model.installedPacks.isEmpty {
+                        Text("No verified trip pack is active.")
+                            .foregroundStyle(.secondary)
+                            .padding(8)
                     }
-                    .padding(16)
-                } else {
-                    Text("No verified trip pack is active.")
-                        .foregroundStyle(.secondary)
-                        .padding(24)
                 }
+                .padding(16)
             }
             .background(TalusTheme.parchment.ignoresSafeArea())
-            .navigationTitle("Pack & Attribution")
+            .navigationTitle(model.installedPacks.count > 1 ? "Offline Packs & Integrity" : "Pack & Attribution")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
@@ -161,6 +167,89 @@ public struct PackStatusSheet: View {
                 }
             }
         }
+    }
+
+    private var installedPacksSwitcherSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Installed Offline Packs")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                TalusBadge("\(model.installedPacks.count) on device", systemImage: "internaldrive", monospaced: true)
+            }
+
+            LazyVGrid(columns: cardGridColumns, spacing: 12) {
+                ForEach(model.installedPacks) { candidate in
+                    installedPackCard(candidate)
+                }
+            }
+        }
+    }
+
+    private func installedPackCard(_ candidate: InstalledPack) -> some View {
+        let isActive = model.installedPack?.versionID == candidate.versionID
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(candidate.manifest.map.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(TalusTheme.slateInk)
+                    .lineLimit(1)
+                Spacer()
+                if isActive {
+                    TalusBadge("Active", systemImage: "checkmark.circle.fill", isEmphasized: true)
+                } else {
+                    TalusBadge("Stored")
+                }
+            }
+
+            HStack(spacing: 6) {
+                TalusBadge(
+                    ByteCountFormatter.string(fromByteCount: candidate.manifest.totalBytes, countStyle: .file),
+                    monospaced: true
+                )
+                TalusBadge("\(candidate.manifest.places.count) places", monospaced: true)
+                TalusBadge(String(candidate.versionID.prefix(10)), monospaced: true)
+            }
+
+            if !isActive {
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await model.switchActivePack(to: candidate.versionID) }
+                    } label: {
+                        Label("Activate Pack", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    Spacer()
+
+                    Button(role: .destructive) {
+                        Task { await model.deleteInstalledPack(versionID: candidate.versionID) }
+                    } label: {
+                        Label("Remove", systemImage: "trash")
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(
+                    isActive ? TalusTheme.pine.opacity(0.32) : TalusTheme.glassStroke,
+                    lineWidth: 1
+                )
+        )
     }
 
     private func packSummaryCard(_ pack: InstalledPack) -> some View {

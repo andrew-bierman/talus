@@ -1,0 +1,165 @@
+import Foundation
+
+/// WGS84 geographic coordinate with optional elevation in meters above mean sea level.
+public struct GeoCoordinate: Sendable, Equatable, Hashable, Codable {
+    public let latitude: Double
+    public let longitude: Double
+    public let elevationMeters: Double?
+
+    public init(latitude: Double, longitude: Double, elevationMeters: Double? = nil) {
+        self.latitude = latitude
+        self.longitude = longitude
+        self.elevationMeters = elevationMeters
+    }
+
+    /// Returns `true` when latitude lies within `[-90, 90]`, longitude within `[-180, 180]`, and optional elevation is finite.
+    public var isValid: Bool {
+        guard latitude.isFinite, longitude.isFinite,
+              latitude >= -90.0, latitude <= 90.0,
+              longitude >= -180.0, longitude <= 180.0
+        else {
+            return false
+        }
+        if let elevationMeters, !elevationMeters.isFinite {
+            return false
+        }
+        return true
+    }
+}
+
+/// Display unit system for offline field distance and elevation readouts.
+public enum DistanceUnitSystem: String, Sendable, Equatable, Hashable, CaseIterable, Codable, Identifiable {
+    case metric
+    case imperial
+
+    public var id: String { rawValue }
+
+    public var displayTitle: String {
+        switch self {
+        case .metric:
+            return "Metric (km / m)"
+        case .imperial:
+            return "Imperial (mi / ft)"
+        }
+    }
+}
+
+/// Eight-wind true compass sector derived from a `[0, 360)` forward azimuth.
+public enum CardinalDirection: String, Sendable, Equatable, Hashable, CaseIterable, Codable {
+    case north = "N"
+    case northeast = "NE"
+    case east = "E"
+    case southeast = "SE"
+    case south = "S"
+    case southwest = "SW"
+    case west = "W"
+    case northwest = "NW"
+}
+
+/// Pure WGS84 Haversine distance and forward true azimuth helpers matching Talus web and Android readouts.
+public enum GeoMath {
+    /// IUGG mean Earth radius in meters (`6371.0088 km`), matching Talus web/E2E navigation math.
+    public static let earthMeanRadiusMeters: Double = 6_371_008.8
+    public static let metersPerMile: Double = 1_609.344
+    public static let feetPerMeter: Double = 3.280839895013123
+
+    /// Great-circle Haversine distance in meters between two WGS84 coordinates.
+    public static func distanceMeters(from origin: GeoCoordinate, to destination: GeoCoordinate) -> Double {
+        let lat1 = origin.latitude * .pi / 180.0
+        let lat2 = destination.latitude * .pi / 180.0
+        let deltaLat = (destination.latitude - origin.latitude) * .pi / 180.0
+        let deltaLon = (destination.longitude - origin.longitude) * .pi / 180.0
+
+        let sinHalfLat = sin(deltaLat / 2.0)
+        let sinHalfLon = sin(deltaLon / 2.0)
+        let haversine = sinHalfLat * sinHalfLat
+            + cos(lat1) * cos(lat2) * sinHalfLon * sinHalfLon
+        let clamped = min(1.0, max(0.0, haversine))
+        let centralAngle = 2.0 * atan2(sqrt(clamped), sqrt(1.0 - clamped))
+        return earthMeanRadiusMeters * centralAngle
+    }
+
+    /// Initial forward true bearing in degrees normalized to `[0.0, 360.0)` (`0°` = North, `90°` = East).
+    public static func initialBearingDegrees(from origin: GeoCoordinate, to destination: GeoCoordinate) -> Double {
+        if origin.latitude == destination.latitude && origin.longitude == destination.longitude {
+            return 0.0
+        }
+        let lat1 = origin.latitude * .pi / 180.0
+        let lat2 = destination.latitude * .pi / 180.0
+        let deltaLon = (destination.longitude - origin.longitude) * .pi / 180.0
+
+        let y = sin(deltaLon) * cos(lat2)
+        let x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(deltaLon)
+        if abs(x) < 1e-15 && abs(y) < 1e-15 {
+            return 0.0
+        }
+        let rawDegrees = atan2(y, x) * 180.0 / .pi
+        let normalized = (rawDegrees + 360.0).truncatingRemainder(dividingBy: 360.0)
+        return normalized >= 360.0 ? 0.0 : normalized
+    }
+
+    /// Maps a true bearing in degrees to its nearest 8-wind cardinal compass direction.
+    public static func cardinalDirection(forBearingDegrees degrees: Double) -> CardinalDirection {
+        guard degrees.isFinite else { return .north }
+        let normalized = ((degrees.truncatingRemainder(dividingBy: 360.0)) + 360.0)
+            .truncatingRemainder(dividingBy: 360.0)
+        let sector = Int(((normalized + 22.5) / 45.0).rounded(.down)) % 8
+        return CardinalDirection.allCases[sector]
+    }
+
+    /// Formats a distance in meters for compact single-line HUD badges.
+    public static func formatDistance(meters: Double, units: DistanceUnitSystem = .metric) -> String {
+        let clamped = max(0.0, meters.isFinite ? meters : 0.0)
+        switch units {
+        case .metric:
+            if clamped < 1_000.0 {
+                return "\(Int(clamped.rounded())) m"
+            }
+            let km = clamped / 1_000.0
+            return km < 10.0
+                ? String(format: "%.2f km", km)
+                : String(format: "%.1f km", km)
+        case .imperial:
+            let miles = clamped / metersPerMile
+            if miles < 0.1 {
+                let feet = Int((clamped * feetPerMeter).rounded())
+                return "\(feet) ft"
+            }
+            return miles < 10.0
+                ? String(format: "%.2f mi", miles)
+                : String(format: "%.1f mi", miles)
+        }
+    }
+
+    /// Formats an elevation or ascent value in meters using `m` or `ft`.
+    public static func formatElevation(meters: Double, units: DistanceUnitSystem = .metric) -> String {
+        guard meters.isFinite else { return "0 m" }
+        switch units {
+        case .metric:
+            return "\(Int(meters.rounded())) m"
+        case .imperial:
+            return "\(Int((meters * feetPerMeter).rounded())) ft"
+        }
+    }
+
+    /// Formats a true bearing as a zero-padded 3-digit azimuth and cardinal sector (e.g. `048° NE`).
+    public static func formatBearing(degrees: Double) -> String {
+        guard degrees.isFinite else { return "000° N" }
+        let normalized = ((degrees.truncatingRemainder(dividingBy: 360.0)) + 360.0)
+            .truncatingRemainder(dividingBy: 360.0)
+        let roundedDegrees = Int(normalized.rounded()) % 360
+        let cardinal = cardinalDirection(forBearingDegrees: Double(roundedDegrees))
+        return String(format: "%03d° %@", roundedDegrees, cardinal.rawValue)
+    }
+
+    /// Formats combined distance and initial true bearing between `origin` and `destination` (e.g. `2.45 km · 048° NE`).
+    public static func formatDistanceAndBearing(
+        from origin: GeoCoordinate,
+        to destination: GeoCoordinate,
+        units: DistanceUnitSystem = .metric
+    ) -> String {
+        let distance = distanceMeters(from: origin, to: destination)
+        let bearing = initialBearingDegrees(from: origin, to: destination)
+        return "\(formatDistance(meters: distance, units: units)) · \(formatBearing(degrees: bearing))"
+    }
+}
