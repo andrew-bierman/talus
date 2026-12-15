@@ -1,0 +1,302 @@
+import Foundation
+
+/// Errors emitted by offline waypoint persistence and GPX 1.1 recording/import stores.
+public enum NavigationStoreError: Error, LocalizedError, Sendable, Equatable {
+    case invalidCoordinate(latitude: Double, longitude: Double)
+    case emptyName
+    case waypointNotFound(String)
+    case trackNotFound(String)
+    case recordingAlreadyActive
+    case noActiveRecording
+    case invalidGPXDocument(String)
+    case storageFailure(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidCoordinate(let lat, let lon):
+            return String(format: "Invalid WGS84 coordinates (%.4f, %.4f).", lat, lon)
+        case .emptyName:
+            return "Name cannot be empty."
+        case .waypointNotFound(let id):
+            return "Saved waypoint not found: \(id)."
+        case .trackNotFound(let id):
+            return "Recorded GPX track not found: \(id)."
+        case .recordingAlreadyActive:
+            return "A GPX track recording is already active."
+        case .noActiveRecording:
+            return "No active GPX track recording to finish."
+        case .invalidGPXDocument(let detail):
+            return "Invalid GPX 1.1 file: \(detail)."
+        case .storageFailure(let detail):
+            return "Could not save offline navigation data: \(detail)."
+        }
+    }
+}
+
+/// Offline field waypoint categories matching Talus server (`userdata.go`), web, and Android clients.
+public enum WaypointCategory: String, Sendable, Equatable, Hashable, CaseIterable, Codable, Identifiable {
+    case camp
+    case trailhead
+    case water
+    case hazard
+    case fuel
+    case pass
+
+    public var id: String { rawValue }
+
+    public var displayTitle: String {
+        switch self {
+        case .camp:
+            return "Camp"
+        case .trailhead:
+            return "Trailhead"
+        case .water:
+            return "Water"
+        case .hazard:
+            return "Hazard"
+        case .fuel:
+            return "Fuel"
+        case .pass:
+            return "Pass"
+        }
+    }
+
+    public var systemImageName: String {
+        switch self {
+        case .camp:
+            return "tent.fill"
+        case .trailhead:
+            return "figure.hiking"
+        case .water:
+            return "drop.fill"
+        case .hazard:
+            return "exclamationmark.triangle.fill"
+        case .fuel:
+            return "fuelpump.fill"
+        case .pass:
+            return "mountain.2.fill"
+        }
+    }
+
+    /// Maps an arbitrary OSM place category or GPX `<type>` label to the closest field waypoint category.
+    public static func inferred(from rawCategory: String) -> WaypointCategory {
+        let token = rawCategory.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let exact = WaypointCategory(rawValue: token) {
+            return exact
+        }
+        if token.contains("camp") || token.contains("hut") || token.contains("shelter") || token.contains("biv") {
+            return .camp
+        }
+        if token.contains("pass") || token.contains("saddle") || token.contains("peak") || token.contains("alpine") {
+            return .pass
+        }
+        if token.contains("water") || token.contains("spring") || token.contains("lake") || token.contains("harbour") || token.contains("river") {
+            return .water
+        }
+        if token.contains("fuel") || token.contains("gas") || token.contains("station") {
+            return .fuel
+        }
+        if token.contains("hazard") || token.contains("danger") || token.contains("closure") || token.contains("avalanche") {
+            return .hazard
+        }
+        return .trailhead
+    }
+}
+
+/// Pinned offline field waypoint persisted locally on device and exportable as GPX 1.1 `<wpt>`.
+public struct FieldWaypoint: Sendable, Equatable, Hashable, Codable, Identifiable {
+    public let id: String
+    public var name: String
+    public var category: WaypointCategory
+    public var notes: String
+    public let latitude: Double
+    public let longitude: Double
+    public let elevationMeters: Double?
+    public let createdAt: Date
+
+    public init(
+        id: String = UUID().uuidString.lowercased(),
+        name: String,
+        category: WaypointCategory,
+        notes: String = "",
+        latitude: Double,
+        longitude: Double,
+        elevationMeters: Double? = nil,
+        createdAt: Date = Date()
+    ) throws {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw NavigationStoreError.emptyName
+        }
+        let coord = GeoCoordinate(latitude: latitude, longitude: longitude, elevationMeters: elevationMeters)
+        guard coord.isValid else {
+            throw NavigationStoreError.invalidCoordinate(latitude: latitude, longitude: longitude)
+        }
+        self.id = id
+        self.name = trimmedName
+        self.category = category
+        self.notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.latitude = latitude
+        self.longitude = longitude
+        self.elevationMeters = elevationMeters
+        self.createdAt = createdAt
+    }
+
+    public var coordinate: GeoCoordinate {
+        GeoCoordinate(latitude: latitude, longitude: longitude, elevationMeters: elevationMeters)
+    }
+}
+
+/// Concurrency-safe local store persisting field waypoints via atomic `.pending` + `fsync` + `rename`.
+public actor FieldWaypointStore {
+    public let directoryURL: URL
+
+    private static let storeFileName = "waypoints.json"
+    private static let pendingFileName = ".waypoints.json.pending"
+
+    public init(directoryURL: URL) {
+        self.directoryURL = directoryURL.standardizedFileURL
+    }
+
+    public var waypointsFileURL: URL {
+        directoryURL.appendingPathComponent(Self.storeFileName, isDirectory: false)
+    }
+
+    /// Loads all saved waypoints ordered newest-first.
+    public func listWaypoints() throws -> [FieldWaypoint] {
+        guard FileManager.default.fileExists(atPath: waypointsFileURL.path) else {
+            return []
+        }
+        let data = try Data(contentsOf: waypointsFileURL)
+        let decoder = Self.makeDecoder()
+        let decoded = try decoder.decode([FieldWaypoint].self, from: data)
+        return decoded.sorted { lhs, rhs in
+            if lhs.createdAt != rhs.createdAt {
+                return lhs.createdAt > rhs.createdAt
+            }
+            return lhs.id < rhs.id
+        }
+    }
+
+    /// Pins and atomically persists a new offline waypoint.
+    @discardableResult
+    public func addWaypoint(
+        name: String,
+        category: WaypointCategory,
+        notes: String = "",
+        latitude: Double,
+        longitude: Double,
+        elevationMeters: Double? = nil,
+        createdAt: Date = Date()
+    ) throws -> FieldWaypoint {
+        let waypoint = try FieldWaypoint(
+            name: name,
+            category: category,
+            notes: notes,
+            latitude: latitude,
+            longitude: longitude,
+            elevationMeters: elevationMeters,
+            createdAt: createdAt
+        )
+        var current = try listWaypoints()
+        current.insert(waypoint, at: 0)
+        try saveAll(current)
+        return waypoint
+    }
+
+    /// Updates a saved waypoint's name, category, or notes atomically in place.
+    @discardableResult
+    public func updateWaypoint(
+        id: String,
+        name: String? = nil,
+        category: WaypointCategory? = nil,
+        notes: String? = nil
+    ) throws -> FieldWaypoint {
+        var current = try listWaypoints()
+        guard let index = current.firstIndex(where: { $0.id == id }) else {
+            throw NavigationStoreError.waypointNotFound(id)
+        }
+        let existing = current[index]
+        let updated = try FieldWaypoint(
+            id: existing.id,
+            name: name ?? existing.name,
+            category: category ?? existing.category,
+            notes: notes ?? existing.notes,
+            latitude: existing.latitude,
+            longitude: existing.longitude,
+            elevationMeters: existing.elevationMeters,
+            createdAt: existing.createdAt
+        )
+        current[index] = updated
+        try saveAll(current)
+        return updated
+    }
+
+    /// Removes a saved waypoint by identifier.
+    public func removeWaypoint(id: String) throws {
+        var current = try listWaypoints()
+        guard let index = current.firstIndex(where: { $0.id == id }) else {
+            throw NavigationStoreError.waypointNotFound(id)
+        }
+        current.remove(at: index)
+        try saveAll(current)
+    }
+
+    /// Exports all stored waypoints (and optional tracks) to an atomic `.gpx` file URL suitable for `ShareLink`.
+    public func exportGPXFile(
+        to exportDirectoryURL: URL,
+        tracks: [GPXTrack] = [],
+        fileName: String = "talus-field-export.gpx"
+    ) throws -> URL {
+        let cleanDir = exportDirectoryURL.standardizedFileURL
+        try FileManager.default.createDirectory(at: cleanDir, withIntermediateDirectories: true)
+        let waypoints = try listWaypoints()
+        let document = GPXDocument(waypoints: waypoints, tracks: tracks)
+        let xmlData = document.serializeXMLData()
+        let safeName = Self.sanitizedGPXFileName(fileName)
+        let targetURL = cleanDir.appendingPathComponent(safeName, isDirectory: false)
+        try PackDownloader.writeSyncedFileAtomically(
+            data: xmlData,
+            pendingName: ".\(safeName).pending",
+            targetURL: targetURL,
+            in: cleanDir
+        )
+        return targetURL
+    }
+
+    private func saveAll(_ waypoints: [FieldWaypoint]) throws {
+        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        let encoder = Self.makeEncoder()
+        let data = try encoder.encode(waypoints)
+        try PackDownloader.writeSyncedFileAtomically(
+            data: data,
+            pendingName: Self.pendingFileName,
+            targetURL: waypointsFileURL,
+            in: directoryURL
+        )
+    }
+
+    private static func sanitizedGPXFileName(_ raw: String) -> String {
+        let base = raw
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: "\\", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if base.isEmpty {
+            return "talus-field-export.gpx"
+        }
+        return base.lowercased().hasSuffix(".gpx") ? base : "\(base).gpx"
+    }
+
+    private static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+
+    private static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+}

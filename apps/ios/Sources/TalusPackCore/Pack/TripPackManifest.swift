@@ -21,6 +21,8 @@ public enum PackError: Error, LocalizedError, Sendable, Equatable {
     case transferFailed(String)
     case invalidPMTilesArchive(String)
     case activePackCorrupted(String)
+    case packNotFound(String)
+    case cannotRemoveActivePack(String)
 
     public var errorDescription: String? {
         switch self {
@@ -48,6 +50,10 @@ public enum PackError: Error, LocalizedError, Sendable, Equatable {
             return detail
         case .activePackCorrupted(let detail):
             return "Active trip pack is incomplete or corrupted: \(detail)."
+        case .packNotFound(let versionID):
+            return "Installed trip pack not found: \(versionID)."
+        case .cannotRemoveActivePack:
+            return "Switch to another pack before removing the active trip pack."
         }
     }
 }
