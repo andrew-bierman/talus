@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS waypoints (
 	lat REAL NOT NULL,
 	lon REAL NOT NULL,
 	notes TEXT NOT NULL DEFAULT '',
+	category TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL
 );
 
@@ -86,6 +87,7 @@ type UserWaypoint struct {
 	Lat       float64 `json:"lat"`
 	Lon       float64 `json:"lon"`
 	Notes     string  `json:"notes"`
+	Category  string  `json:"category,omitempty"`
 	CreatedAt string  `json:"createdAt"`
 }
 
@@ -178,8 +180,40 @@ func (s *userStore) openWritable(ctx context.Context) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := ensureWaypointCategoryColumn(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	s.db = db
 	return db, nil
+}
+
+func ensureWaypointCategoryColumn(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(waypoints);`)
+	if err != nil {
+		return err
+	}
+	hasCategory := false
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if strings.EqualFold(name, "category") {
+			hasCategory = true
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if hasCategory {
+		return nil
+	}
+	_, err = db.ExecContext(ctx, `ALTER TABLE waypoints ADD COLUMN category TEXT NOT NULL DEFAULT '';`)
+	return err
 }
 
 // openForRead initializes the DB if writable, or returns (nil, nil) if the DB
@@ -230,12 +264,30 @@ func validWGS84Point(lat, lon float64) bool {
 		!math.IsNaN(lon) && !math.IsInf(lon, 0) && lon >= -180 && lon <= 180
 }
 
+var validWaypointCategories = map[string]bool{
+	"":          true,
+	"camp":      true,
+	"trailhead": true,
+	"water":     true,
+	"hazard":    true,
+	"fuel":      true,
+	"pass":      true,
+}
+
+func normalizeWaypointCategory(raw string) (string, error) {
+	cat := strings.ToLower(strings.TrimSpace(raw))
+	if !validWaypointCategories[cat] {
+		return "", errValidation{"waypoint category must be one of camp, trailhead, water, hazard, fuel, or pass"}
+	}
+	return cat, nil
+}
+
 func (s *userStore) listWaypoints(ctx context.Context) ([]UserWaypoint, error) {
 	db, err := s.openForRead(ctx)
 	if err != nil || db == nil {
 		return []UserWaypoint{}, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT id, name, lat, lon, notes, created_at FROM waypoints ORDER BY created_at DESC, id DESC`)
+	rows, err := db.QueryContext(ctx, `SELECT id, name, lat, lon, notes, category, created_at FROM waypoints ORDER BY created_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +295,7 @@ func (s *userStore) listWaypoints(ctx context.Context) ([]UserWaypoint, error) {
 	out := []UserWaypoint{}
 	for rows.Next() {
 		var w UserWaypoint
-		if err := rows.Scan(&w.ID, &w.Name, &w.Lat, &w.Lon, &w.Notes, &w.CreatedAt); err != nil {
+		if err := rows.Scan(&w.ID, &w.Name, &w.Lat, &w.Lon, &w.Notes, &w.Category, &w.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, w)
@@ -251,7 +303,7 @@ func (s *userStore) listWaypoints(ctx context.Context) ([]UserWaypoint, error) {
 	return out, rows.Err()
 }
 
-func (s *userStore) createWaypoint(ctx context.Context, name string, lat, lon *float64, notes string) (UserWaypoint, error) {
+func (s *userStore) createWaypoint(ctx context.Context, name string, lat, lon *float64, notes, category string) (UserWaypoint, error) {
 	name = strings.TrimSpace(name)
 	notes = strings.TrimSpace(notes)
 	if name == "" || len(name) > 200 {
@@ -259,6 +311,10 @@ func (s *userStore) createWaypoint(ctx context.Context, name string, lat, lon *f
 	}
 	if len(notes) > 4000 {
 		return UserWaypoint{}, errValidation{"waypoint notes must not exceed 4000 characters"}
+	}
+	cat, err := normalizeWaypointCategory(category)
+	if err != nil {
+		return UserWaypoint{}, err
 	}
 	if lat == nil || lon == nil || !validWGS84Point(*lat, *lon) {
 		return UserWaypoint{}, errValidation{"valid WGS84 lat (-90..90) and lon (-180..180) are required"}
@@ -273,11 +329,62 @@ func (s *userStore) createWaypoint(ctx context.Context, name string, lat, lon *f
 		Lat:       *lat,
 		Lon:       *lon,
 		Notes:     notes,
+		Category:  cat,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
 	if _, err := db.ExecContext(ctx,
-		`INSERT INTO waypoints(id, name, lat, lon, notes, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		item.ID, item.Name, item.Lat, item.Lon, item.Notes, item.CreatedAt,
+		`INSERT INTO waypoints(id, name, lat, lon, notes, category, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		item.ID, item.Name, item.Lat, item.Lon, item.Notes, item.Category, item.CreatedAt,
+	); err != nil {
+		return UserWaypoint{}, err
+	}
+	return item, nil
+}
+
+func (s *userStore) updateWaypoint(ctx context.Context, id string, name, notes, category *string) (UserWaypoint, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return UserWaypoint{}, errUserItemNotFound
+	}
+	db, err := s.openWritable(ctx)
+	if err != nil {
+		return UserWaypoint{}, err
+	}
+	var item UserWaypoint
+	err = db.QueryRowContext(ctx,
+		`SELECT id, name, lat, lon, notes, category, created_at FROM waypoints WHERE id = ?`,
+		id,
+	).Scan(&item.ID, &item.Name, &item.Lat, &item.Lon, &item.Notes, &item.Category, &item.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return UserWaypoint{}, errUserItemNotFound
+	}
+	if err != nil {
+		return UserWaypoint{}, err
+	}
+	if name != nil {
+		trimmed := strings.TrimSpace(*name)
+		if trimmed == "" || len(trimmed) > 200 {
+			return UserWaypoint{}, errValidation{"waypoint name must be 1–200 characters"}
+		}
+		item.Name = trimmed
+	}
+	if notes != nil {
+		trimmed := strings.TrimSpace(*notes)
+		if len(trimmed) > 4000 {
+			return UserWaypoint{}, errValidation{"waypoint notes must not exceed 4000 characters"}
+		}
+		item.Notes = trimmed
+	}
+	if category != nil {
+		cat, err := normalizeWaypointCategory(*category)
+		if err != nil {
+			return UserWaypoint{}, err
+		}
+		item.Category = cat
+	}
+	if _, err := db.ExecContext(ctx,
+		`UPDATE waypoints SET name = ?, notes = ?, category = ? WHERE id = ?`,
+		item.Name, item.Notes, item.Category, item.ID,
 	); err != nil {
 		return UserWaypoint{}, err
 	}
@@ -738,10 +845,20 @@ type listWaypointsResponse struct {
 
 type createWaypointInput struct {
 	Body struct {
-		Name  string   `json:"name" doc:"Waypoint display name"`
-		Lat   *float64 `json:"lat" doc:"WGS84 latitude (-90..90)"`
-		Lon   *float64 `json:"lon" doc:"WGS84 longitude (-180..180)"`
-		Notes string   `json:"notes,omitempty" doc:"Optional field notes"`
+		Name     string   `json:"name" doc:"Waypoint display name"`
+		Lat      *float64 `json:"lat" doc:"WGS84 latitude (-90..90)"`
+		Lon      *float64 `json:"lon" doc:"WGS84 longitude (-180..180)"`
+		Notes    string   `json:"notes,omitempty" doc:"Optional field notes"`
+		Category string   `json:"category,omitempty" doc:"Optional waypoint category (camp, trailhead, water, hazard, fuel, pass)"`
+	}
+}
+
+type updateWaypointInput struct {
+	ID   string `path:"id" doc:"Waypoint identifier"`
+	Body struct {
+		Name     *string `json:"name,omitempty" doc:"Updated waypoint display name"`
+		Notes    *string `json:"notes,omitempty" doc:"Updated field notes"`
+		Category *string `json:"category,omitempty" doc:"Updated waypoint category (camp, trailhead, water, hazard, fuel, pass, or empty string to clear)"`
 	}
 }
 
@@ -907,7 +1024,22 @@ func registerUserDataRoutes(api huma.API, root string, opts serveOptions) *userS
 		DefaultStatus: http.StatusCreated,
 		Errors:        []int{http.StatusUnprocessableEntity, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, in *createWaypointInput) (*waypointCreatedResponse, error) {
-		item, err := store.createWaypoint(ctx, in.Body.Name, in.Body.Lat, in.Body.Lon, in.Body.Notes)
+		item, err := store.createWaypoint(ctx, in.Body.Name, in.Body.Lat, in.Body.Lon, in.Body.Notes, in.Body.Category)
+		if err != nil {
+			return nil, mapUserStoreError(err)
+		}
+		return &waypointCreatedResponse{CacheControl: "no-store", Body: item}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "updateUserWaypoint",
+		Method:        http.MethodPatch,
+		Path:          "/api/user/waypoints/{id}",
+		Summary:       "Update a saved waypoint's name, notes, or category",
+		DefaultStatus: http.StatusOK,
+		Errors:        []int{http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable},
+	}, func(ctx context.Context, in *updateWaypointInput) (*waypointCreatedResponse, error) {
+		item, err := store.updateWaypoint(ctx, in.ID, in.Body.Name, in.Body.Notes, in.Body.Category)
 		if err != nil {
 			return nil, mapUserStoreError(err)
 		}

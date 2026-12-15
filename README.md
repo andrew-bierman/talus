@@ -18,10 +18,10 @@ Talus is a single Go binary that serves offline PMTiles maps, 3D terrain, local 
 - **Offline 3D terrain and rasters**: Builds Terrarium RGB 3D elevation tiles, multidirectional hillshade, 20 m contours, and aerial imagery from USGS 3DEP or global AWS Mapzen DEMs.
 - **Portable trip packs**: Slices any bounding box or buffered GPX route into a `trip-pack/` directory (`map.pmtiles` plus SQLite FTS5 and R-Tree `search.sqlite`) with resumable downloads and Ed25519 signature checks.
 - **Global region builder**: Prepares OpenStreetMap basemaps, terrain, public-land overlays, and POIs for built-in presets or any WGS84 bounding box via `scripts/prepare-region.sh` or `/api/operator/regions/acquire`.
-- **Local search, routing, and field notes**: Queries local SQLite place indexes, proxies optional Valhalla `overland_4x4` routing and Kiwix ZIM archives, and stores waypoints, GPX tracks, PDF or Markdown manuals, and advisories in `user.sqlite`.
+- **Local search, routing, and field notes**: Queries local SQLite place indexes, proxies optional Valhalla `overland_4x4` routing with multi-stop legs and ascent or descent totals, measures distance and bearing on the map, and stores waypoints, GPX tracks, PDF or Markdown manuals, and advisories in `user.sqlite`. `GET /api/user/export.gpx` exports them as one GPX 1.1 file.
 - **Atomic collection updates**: Stages, activates, and rolls back versioned `collection.json` releases through `active` and `previous` symlinks without interrupting open map readers.
 - **Web PWA and native apps**: Embeds an installable React offline PWA and pairs over local Wi-Fi or `talus.local` mDNS with native SwiftUI (`apps/ios` for iOS 18+ and macOS 15+) and Jetpack Compose (`apps/android`) clients.
-- **Token-gated operator controls**: Protects region acquisition, collection switches, and archive or pack deletion behind `TALUS_OPERATOR_TOKEN` with no host Docker socket access.
+- **Token-gated operator controls**: Protects region acquisition, collection switches, archive or pack deletion, and `user.sqlite` backups behind `TALUS_OPERATOR_TOKEN` with no host Docker socket access.
 
 ## Quickstart
 

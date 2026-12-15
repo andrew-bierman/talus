@@ -4,6 +4,8 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Application
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -29,6 +31,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +49,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -72,6 +76,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -99,6 +104,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -130,6 +136,7 @@ private const val PREF_SHOW_BASEMAP = "show_basemap"
 private const val PREF_SHOW_GPS_TRACKS = "show_gps_tracks"
 private const val PREF_ENABLED_OVERLAYS = "enabled_overlays"
 private const val PREF_DISPLAYED_TRACK_ID = "displayed_track_id"
+private const val PREF_ACTIVE_WAYPOINT_ID = "active_waypoint_id"
 
 /**
  * Apple Maps / iOS 18 HIG surface, vibrancy, and semantic color tokens.
@@ -227,9 +234,18 @@ private val AppleDarkColorScheme = darkColorScheme(
 
 private enum class DrawerTab {
     PACKS,
+    WAYPOINTS,
     TRACKS,
     RIG_SYNC,
 }
+
+private data class WaypointDraft(
+    val latitude: Double,
+    val longitude: Double,
+    val suggestedName: String = "",
+    val suggestedCategory: WaypointCategory = WaypointCategory.CAMP,
+    val elevationMeters: Double? = null,
+)
 
 class MainActivity : ComponentActivity() {
     private val incomingManifestUrl = MutableStateFlow("")
@@ -238,7 +254,7 @@ class MainActivity : ComponentActivity() {
         applyEdgeToEdge(MapTheme.DAYLIGHT)
         super.onCreate(savedInstanceState)
         MapLibre.getInstance(applicationContext)
-        incomingManifestUrl.value = intent?.getStringExtra("manifest_url").orEmpty()
+        incomingManifestUrl.value = extractIncomingRigAddress(intent)
         setContent {
             val model: TalusViewModel = viewModel()
             val state by model.state.collectAsStateWithLifecycle()
@@ -264,10 +280,18 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val extra = intent.getStringExtra("manifest_url").orEmpty()
-        if (extra.isNotBlank()) {
-            incomingManifestUrl.value = extra
+        val incoming = extractIncomingRigAddress(intent)
+        if (incoming.isNotBlank()) {
+            incomingManifestUrl.value = incoming
         }
+    }
+
+    private fun extractIncomingRigAddress(intent: Intent?): String {
+        if (intent == null) return ""
+        val raw = intent.getStringExtra("manifest_url")?.takeIf { it.isNotBlank() }
+            ?: intent.dataString?.takeIf { intent.action == Intent.ACTION_VIEW && it.isNotBlank() }
+            ?: return ""
+        return runCatching { parseRigLink(raw) }.getOrDefault(raw)
     }
 
     private fun applyEdgeToEdge(theme: MapTheme) {
@@ -327,6 +351,8 @@ internal data class ScreenState(
     val activeTrackDistanceMeters: Double = 0.0,
     val savedTracks: List<SavedTrack> = emptyList(),
     val displayedTrack: SavedTrack? = null,
+    val waypoints: List<Waypoint> = emptyList(),
+    val activeWaypoint: Waypoint? = null,
     val layerSettings: MapLayerSettings = MapLayerSettings(),
     val error: String? = null,
 )
@@ -338,6 +364,8 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
         sharedOverlaysDirectory = File(application.filesDir, "overlays"),
     )
     private val trackRecorder = TrackRecorder(File(application.filesDir, "tracks"))
+    private val waypointStore = WaypointStore(File(application.filesDir, "waypoints"))
+    private val exportsDirectory = File(application.filesDir, "exports")
     private val recorderLock = Any()
 
     private val current = MutableStateFlow(ScreenState(layerSettings = loadLayerSettings()))
@@ -353,7 +381,18 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
                     val savedList = synchronized(recorderLock) { trackRecorder.listSavedTracks() }
                     val persistedTrackId = prefs.getString(PREF_DISPLAYED_TRACK_ID, null)
                     val restoredTrack = persistedTrackId?.let { id -> savedList.firstOrNull { it.id == id } }
-                    StartupSnapshot(activePack, isVerified, installedList, savedList, restoredTrack)
+                    val savedWaypoints = waypointStore.list()
+                    val persistedWaypointId = prefs.getString(PREF_ACTIVE_WAYPOINT_ID, null)
+                    val restoredWaypoint = persistedWaypointId?.let { id -> savedWaypoints.firstOrNull { it.id == id } }
+                    StartupSnapshot(
+                        active = activePack,
+                        verified = isVerified,
+                        allPacks = installedList,
+                        tracks = savedList,
+                        initialTrack = restoredTrack,
+                        waypoints = savedWaypoints,
+                        initialWaypoint = restoredWaypoint,
+                    )
                 }
                 current.update {
                     it.copy(
@@ -362,6 +401,8 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
                         installedPacks = snapshot.allPacks,
                         savedTracks = snapshot.tracks,
                         displayedTrack = snapshot.initialTrack,
+                        waypoints = snapshot.waypoints,
+                        activeWaypoint = snapshot.initialWaypoint,
                     )
                 }
             }
@@ -374,16 +415,32 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
         val allPacks: List<InstalledPack>,
         val tracks: List<SavedTrack>,
         val initialTrack: SavedTrack?,
+        val waypoints: List<Waypoint>,
+        val initialWaypoint: Waypoint?,
     )
 
     fun dismissError() = current.update { it.copy(error = null) }
+
+    fun reportError(message: String) = current.update { it.copy(error = message) }
+
+    fun resolvePastedRigLink(rawText: String, onResolved: (String) -> Unit) {
+        runCatching { parseRigLink(rawText) }
+            .onSuccess { normalized ->
+                current.update { it.copy(error = null) }
+                onResolved(normalized)
+            }
+            .onFailure { error ->
+                current.update { it.copy(error = error.message ?: "Clipboard has no valid Talus rig link.") }
+            }
+    }
 
     fun inspect(address: String) {
         if (current.value.loading || current.value.inspecting) return
         current.update { it.copy(inspecting = true, error = null) }
         viewModelScope.launch {
             attempt {
-                val preview = packs.inspect(address)
+                val normalized = parseRigLink(address)
+                val preview = packs.inspect(normalized)
                 current.update { it.copy(preview = preview, error = null) }
             }
             current.update { it.copy(inspecting = false) }
@@ -397,7 +454,8 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
             var installed: InstalledPack? = null
             var allPacks: List<InstalledPack> = emptyList()
             attempt {
-                installed = packs.fetch(address) { progress ->
+                val normalized = parseRigLink(address)
+                installed = packs.fetch(normalized) { progress ->
                     current.update { it.copy(progress = progress) }
                 }
                 allPacks = withContext(Dispatchers.IO) { packs.listInstalled() }
@@ -631,6 +689,87 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
+    fun addWaypoint(
+        name: String,
+        latitude: Double,
+        longitude: Double,
+        category: WaypointCategory,
+        note: String,
+        elevationMeters: Double? = null,
+    ) {
+        viewModelScope.launch {
+            attempt {
+                val (created, all) = withContext(Dispatchers.IO) {
+                    val wp = waypointStore.add(
+                        name = name,
+                        latitude = latitude,
+                        longitude = longitude,
+                        category = category,
+                        note = note,
+                        elevationMeters = elevationMeters,
+                    )
+                    wp to waypointStore.list()
+                }
+                persistActiveWaypointId(created.id)
+                current.update {
+                    it.copy(
+                        waypoints = all,
+                        activeWaypoint = created,
+                        selected = null,
+                        error = null,
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleActiveWaypoint(waypoint: Waypoint?) {
+        val next = when {
+            waypoint == null -> null
+            current.value.activeWaypoint?.id == waypoint.id -> null
+            else -> waypoint
+        }
+        persistActiveWaypointId(next?.id)
+        current.update {
+            it.copy(
+                activeWaypoint = next,
+                selected = if (next != null) null else it.selected,
+                error = null,
+            )
+        }
+    }
+
+    fun deleteWaypoint(id: String) {
+        viewModelScope.launch {
+            attempt {
+                val remaining = withContext(Dispatchers.IO) {
+                    waypointStore.delete(id)
+                    waypointStore.list()
+                }
+                val wasActive = current.value.activeWaypoint?.id == id
+                if (wasActive) persistActiveWaypointId(null)
+                current.update {
+                    it.copy(
+                        waypoints = remaining,
+                        activeWaypoint = if (wasActive) null else it.activeWaypoint,
+                        error = null,
+                    )
+                }
+            }
+        }
+    }
+
+    fun exportWaypointsGpx(onReady: (File) -> Unit) {
+        viewModelScope.launch {
+            attempt {
+                val exported = withContext(Dispatchers.IO) {
+                    waypointStore.exportGpx(exportsDirectory)
+                }
+                onReady(exported)
+            }
+        }
+    }
+
     fun setTheme(theme: MapTheme) {
         updateLayerSettings { it.copy(theme = theme) }
     }
@@ -696,6 +835,13 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
         prefs.edit().apply {
             if (trackId == null) remove(PREF_DISPLAYED_TRACK_ID)
             else putString(PREF_DISPLAYED_TRACK_ID, trackId)
+        }.apply()
+    }
+
+    private fun persistActiveWaypointId(waypointId: String?) {
+        prefs.edit().apply {
+            if (waypointId == null) remove(PREF_ACTIVE_WAYPOINT_ID)
+            else putString(PREF_ACTIVE_WAYPOINT_ID, waypointId)
         }.apply()
     }
 
@@ -849,8 +995,26 @@ private fun TalusCockpitScreen(
     var showSearchOverlay by rememberSaveable { mutableStateOf(false) }
     var showLayersSheet by rememberSaveable { mutableStateOf(false) }
     var activeDrawerTab by rememberSaveable { mutableStateOf<DrawerTab?>(null) }
+    var waypointDraft by remember { mutableStateOf<WaypointDraft?>(null) }
     var overviewTrigger by remember { mutableIntStateOf(0) }
     var wasLoading by remember { mutableStateOf(false) }
+
+    val pasteFromClipboard: () -> Unit = {
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        val rawClip = clipboard?.primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.coerceToText(context)
+            ?.toString()
+            .orEmpty()
+        if (rawClip.isBlank()) {
+            model.reportError("Clipboard is empty — copy a Talus rig URL or QR text first.")
+        } else {
+            model.resolvePastedRigLink(rawClip) { normalized ->
+                address = normalized
+            }
+        }
+    }
 
     LaunchedEffect(manifestOverride) {
         if (manifestOverride.isNotBlank()) {
@@ -882,6 +1046,25 @@ private fun TalusCockpitScreen(
         )
     }
 
+    waypointDraft?.let { draft ->
+        AppleWaypointComposerSheet(
+            draft = draft,
+            palette = palette,
+            onDismiss = { waypointDraft = null },
+            onSave = { name, category, note ->
+                model.addWaypoint(
+                    name = name,
+                    latitude = draft.latitude,
+                    longitude = draft.longitude,
+                    category = category,
+                    note = note,
+                    elevationMeters = draft.elevationMeters,
+                )
+                waypointDraft = null
+            },
+        )
+    }
+
     activeDrawerTab?.let { tab ->
         AppleFieldDrawerSheet(
             currentTab = tab,
@@ -892,6 +1075,33 @@ private fun TalusCockpitScreen(
             activePackId = state.pack?.id,
             onActivatePack = model::activatePack,
             onDeletePack = model::deletePack,
+            waypoints = state.waypoints,
+            activeWaypointId = state.activeWaypoint?.id,
+            gpsFix = state.gpsFix,
+            onDropPinAtCenter = {
+                val centerLat = state.gpsFix?.latitude ?: state.pack?.manifest?.bounds?.centerLatitude ?: 39.2508
+                val centerLon = state.gpsFix?.longitude ?: state.pack?.manifest?.bounds?.centerLongitude ?: -106.2925
+                activeDrawerTab = null
+                waypointDraft = WaypointDraft(
+                    latitude = centerLat,
+                    longitude = centerLon,
+                    elevationMeters = state.gpsFix?.elevationMeters,
+                )
+            },
+            onToggleTargetWaypoint = { wp ->
+                model.toggleActiveWaypoint(wp)
+                activeDrawerTab = null
+            },
+            onDeleteWaypoint = model::deleteWaypoint,
+            onExportAndShareWaypoints = {
+                model.exportWaypointsGpx { exportedFile ->
+                    runCatching {
+                        shareGpxFile(context, exportedFile, "Share Talus waypoints GPX")
+                    }.onFailure { err ->
+                        model.reportError(err.message ?: "Unable to open Android GPX share sheet.")
+                    }
+                }
+            },
             savedTracks = state.savedTracks,
             displayedTrackId = state.displayedTrack?.id,
             isRecording = state.isRecordingTrack,
@@ -913,9 +1123,17 @@ private fun TalusCockpitScreen(
                 model.toggleSavedTrackDisplay(track)
                 activeDrawerTab = null
             },
+            onShareTrack = { track ->
+                runCatching {
+                    shareGpxFile(context, track.file, "Share ${track.name} GPX")
+                }.onFailure { err ->
+                    model.reportError(err.message ?: "Unable to share GPX track.")
+                }
+            },
             onDeleteTrack = model::deleteSavedTrack,
             address = address,
             onAddressChange = { address = it },
+            onPasteClipboardLink = pasteFromClipboard,
             loading = state.loading,
             inspecting = state.inspecting,
             progress = state.progress,
@@ -952,7 +1170,17 @@ private fun TalusCockpitScreen(
                 followGps = state.followGps,
                 activeTrackPoints = state.activeTrackPoints,
                 displayedTrack = state.displayedTrack,
+                waypoints = state.waypoints,
+                activeWaypoint = state.activeWaypoint,
                 overviewTrigger = overviewTrigger,
+                onMapLongPress = { lat, lon ->
+                    focusManager.clearFocus()
+                    showSearchOverlay = false
+                    waypointDraft = WaypointDraft(
+                        latitude = lat,
+                        longitude = lon,
+                    )
+                },
             )
         } else {
             EmptyCartographicBackdrop(palette = palette)
@@ -1070,6 +1298,17 @@ private fun TalusCockpitScreen(
                         model.select(place)
                         showSearchOverlay = false
                     },
+                    onPinPlace = { place ->
+                        focusManager.clearFocus()
+                        model.select(place)
+                        showSearchOverlay = false
+                        waypointDraft = WaypointDraft(
+                            latitude = place.latitude,
+                            longitude = place.longitude,
+                            suggestedName = place.name,
+                            suggestedCategory = inferWaypointCategory(place.category),
+                        )
+                    },
                     onClose = { showSearchOverlay = false },
                 )
             }
@@ -1091,6 +1330,7 @@ private fun TalusCockpitScreen(
                     RigTransferInsetContent(
                         address = address,
                         onAddressChange = { address = it },
+                        onPasteClipboardLink = pasteFromClipboard,
                         loading = state.loading,
                         inspecting = state.inspecting,
                         progress = state.progress,
@@ -1164,14 +1404,19 @@ private fun TalusCockpitScreen(
                 gpsFix = state.gpsFix,
                 followGps = state.followGps,
                 selected = state.selected,
+                activeWaypoint = state.activeWaypoint,
+                waypointCount = state.waypoints.size,
                 displayedTrack = state.displayedTrack,
                 savedTrackCount = state.savedTracks.size,
                 palette = palette,
                 onExpandPacks = { activeDrawerTab = DrawerTab.PACKS },
+                onExpandWaypoints = { activeDrawerTab = DrawerTab.WAYPOINTS },
                 onExpandTracks = { activeDrawerTab = DrawerTab.TRACKS },
                 onExpandRigSync = { activeDrawerTab = DrawerTab.RIG_SYNC },
+                onClearActiveWaypoint = { model.toggleActiveWaypoint(null) },
                 onResetOverview = {
                     model.select(null)
+                    model.toggleActiveWaypoint(null)
                     model.setFollowGps(false)
                     overviewTrigger++
                 },
@@ -1350,6 +1595,7 @@ private fun AppleSearchDropdownCard(
     palette: ApplePalette,
     onToggleBounds: () -> Unit,
     onSelectPlace: (Place) -> Unit,
+    onPinPlace: (Place) -> Unit,
     onClose: () -> Unit,
 ) {
     Surface(
@@ -1453,15 +1699,32 @@ private fun AppleSearchDropdownCard(
                                     maxLines = 1,
                                 )
                             }
-                            Text(
-                                text = formatCoordinate(place.latitude, place.longitude),
-                                style = TextStyle(
-                                    color = palette.secondaryLabel,
-                                    fontSize = 12.sp,
-                                    fontFeatureSettings = "tnum",
-                                ),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.padding(start = 10.dp),
-                            )
+                            ) {
+                                Text(
+                                    text = formatCoordinate(place.latitude, place.longitude),
+                                    style = TextStyle(
+                                        color = palette.secondaryLabel,
+                                        fontSize = 12.sp,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                )
+                                Text(
+                                    text = "+ Pin",
+                                    color = palette.blue,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(palette.secondaryFill)
+                                        .clickable(role = Role.Button) { onPinPlace(place) }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                        .semantics { contentDescription = "Pin ${place.name} as waypoint" },
+                                )
+                            }
                         }
                     }
                 }
@@ -1610,12 +1873,16 @@ private fun AppleBottomGrabberBar(
     gpsFix: GpsFix?,
     followGps: Boolean,
     selected: Place?,
+    activeWaypoint: Waypoint?,
+    waypointCount: Int,
     displayedTrack: SavedTrack?,
     savedTrackCount: Int,
     palette: ApplePalette,
     onExpandPacks: () -> Unit,
+    onExpandWaypoints: () -> Unit,
     onExpandTracks: () -> Unit,
     onExpandRigSync: () -> Unit,
+    onClearActiveWaypoint: () -> Unit,
     onResetOverview: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1687,15 +1954,21 @@ private fun AppleBottomGrabberBar(
                 }
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(start = 10.dp),
+                    modifier = Modifier.padding(start = 8.dp),
                 ) {
                     AppleCapsuleActionButton(
                         label = "Packs",
                         accessibilityLabel = "Packs ($packCount)",
                         palette = palette,
                         onClick = onExpandPacks,
+                    )
+                    AppleCapsuleActionButton(
+                        label = "Pins",
+                        accessibilityLabel = "Waypoints ($waypointCount)",
+                        palette = palette,
+                        onClick = onExpandWaypoints,
                     )
                     AppleCapsuleActionButton(
                         label = "Tracks",
@@ -1714,6 +1987,62 @@ private fun AppleBottomGrabberBar(
                     ) {
                         RigSyncIcon(color = palette.blue)
                     }
+                }
+            }
+
+            if (activeWaypoint != null) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 18.dp, end = 16.dp),
+                    thickness = 0.5.dp,
+                    color = palette.separator,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.blueTint)
+                        .padding(start = 18.dp, end = 16.dp, top = 7.dp, bottom = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(categoryColor(activeWaypoint.category)),
+                        )
+                        val navText = if (gpsFix != null) {
+                            val nav = navigationReadout(gpsFix, activeWaypoint)
+                            "→ ${activeWaypoint.name} · ${nav.summary}"
+                        } else {
+                            "→ ${activeWaypoint.name} (${activeWaypoint.category.label}) · Awaiting GPS fix"
+                        }
+                        Text(
+                            text = navText,
+                            style = TextStyle(
+                                color = palette.label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { contentDescription = "Active waypoint bearing and distance" },
+                        )
+                    }
+                    Text(
+                        text = "Clear",
+                        color = palette.blue,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .padding(start = 10.dp)
+                            .clickable(role = Role.Button, onClick = onClearActiveWaypoint),
+                    )
                 }
             }
 
@@ -1775,7 +2104,7 @@ private fun AppleBottomGrabberBar(
                     )
                 }
 
-                if (selected != null || followGps || displayedTrack != null) {
+                if (selected != null || followGps || displayedTrack != null || activeWaypoint != null) {
                     Text(
                         text = "Overview",
                         color = palette.blue,
@@ -1805,7 +2134,7 @@ private fun AppleCapsuleActionButton(
             .clip(RoundedCornerShape(999.dp))
             .background(palette.secondaryFill)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 13.dp)
+            .padding(horizontal = 11.dp)
             .semantics { contentDescription = accessibilityLabel },
     ) {
         Text(
@@ -1829,6 +2158,13 @@ private fun AppleFieldDrawerSheet(
     activePackId: String?,
     onActivatePack: (String) -> Unit,
     onDeletePack: (String) -> Unit,
+    waypoints: List<Waypoint>,
+    activeWaypointId: String?,
+    gpsFix: GpsFix?,
+    onDropPinAtCenter: () -> Unit,
+    onToggleTargetWaypoint: (Waypoint) -> Unit,
+    onDeleteWaypoint: (String) -> Unit,
+    onExportAndShareWaypoints: () -> Unit,
     savedTracks: List<SavedTrack>,
     displayedTrackId: String?,
     isRecording: Boolean,
@@ -1837,9 +2173,11 @@ private fun AppleFieldDrawerSheet(
     onStartRecording: () -> Unit,
     onStopRecording: () -> Unit,
     onToggleTrackDisplay: (SavedTrack) -> Unit,
+    onShareTrack: (SavedTrack) -> Unit,
     onDeleteTrack: (String) -> Unit,
     address: String,
     onAddressChange: (String) -> Unit,
+    onPasteClipboardLink: () -> Unit,
     loading: Boolean,
     inspecting: Boolean,
     progress: TransferProgress?,
@@ -1868,8 +2206,9 @@ private fun AppleFieldDrawerSheet(
                 labelFor = { tab ->
                     when (tab) {
                         DrawerTab.PACKS -> "Packs (${packs.size})"
+                        DrawerTab.WAYPOINTS -> "Pins (${waypoints.size})"
                         DrawerTab.TRACKS -> "Tracks (${savedTracks.size})"
-                        DrawerTab.RIG_SYNC -> "Rig Sync"
+                        DrawerTab.RIG_SYNC -> "Rig"
                     }
                 },
                 onSelect = onSelectTab,
@@ -1990,6 +2329,167 @@ private fun AppleFieldDrawerSheet(
                     }
                 }
 
+                DrawerTab.WAYPOINTS -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Offline waypoints (${waypoints.size})",
+                            style = TextStyle(
+                                color = palette.secondaryLabel,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFeatureSettings = "tnum",
+                            ),
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "New Pin",
+                                color = palette.blue,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clickable(role = Role.Button, onClick = onDropPinAtCenter),
+                            )
+                            if (waypoints.isNotEmpty()) {
+                                Text(
+                                    text = "Share GPX",
+                                    color = palette.blue,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clickable(role = Role.Button, onClick = onExportAndShareWaypoints)
+                                        .semantics { contentDescription = "Export and share waypoints GPX" },
+                                )
+                            }
+                        }
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp)
+                            .fillMaxWidth()
+                            .heightIn(max = 300.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.groupedCard),
+                    ) {
+                        if (waypoints.isEmpty()) {
+                            item {
+                                Text(
+                                    text = "Long-press anywhere on the map or tap + Pin in search results to save an offline waypoint.",
+                                    color = palette.secondaryLabel,
+                                    fontSize = 14.sp,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                                )
+                            }
+                        } else {
+                            itemsIndexed(
+                                items = waypoints,
+                                key = { _, wp -> wp.id },
+                            ) { index, wp ->
+                                if (index > 0) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(start = 16.dp),
+                                        thickness = 0.5.dp,
+                                        color = palette.separator,
+                                    )
+                                }
+                                val isTarget = wp.id == activeWaypointId
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(if (isTarget) palette.blueTint else Color.Transparent)
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(categoryColor(wp.category)),
+                                            )
+                                            Text(
+                                                text = wp.name,
+                                                color = palette.label,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                letterSpacing = (-0.2).sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        val detail = if (gpsFix != null) {
+                                            "${wp.category.label} · ${navigationReadout(gpsFix, wp).summary}"
+                                        } else {
+                                            "${wp.category.label} · ${formatCoordinate(wp.latitude, wp.longitude)}"
+                                        }
+                                        Text(
+                                            text = detail,
+                                            style = TextStyle(
+                                                color = palette.secondaryLabel,
+                                                fontSize = 12.sp,
+                                                fontFeatureSettings = "tnum",
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (wp.note.isNotBlank()) {
+                                            Text(
+                                                text = wp.note,
+                                                color = palette.secondaryLabel,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(start = 10.dp),
+                                    ) {
+                                        Text(
+                                            text = if (isTarget) "Active" else "Target",
+                                            color = palette.blue,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clickable(role = Role.Button) { onToggleTargetWaypoint(wp) }
+                                                .padding(vertical = 4.dp),
+                                        )
+                                        Text(
+                                            text = "Delete",
+                                            color = palette.red,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier
+                                                .clickable(role = Role.Button) { onDeleteWaypoint(wp.id) }
+                                                .padding(vertical = 4.dp)
+                                                .semantics { contentDescription = "Delete waypoint ${wp.name}" },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 DrawerTab.TRACKS -> {
                     Row(
                         modifier = Modifier
@@ -2090,9 +2590,9 @@ private fun AppleFieldDrawerSheet(
                                         )
                                     }
                                     Row(
-                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(start = 12.dp),
+                                        modifier = Modifier.padding(start = 10.dp),
                                     ) {
                                         Text(
                                             text = if (isShown) "Showing" else "Show",
@@ -2102,6 +2602,16 @@ private fun AppleFieldDrawerSheet(
                                             modifier = Modifier
                                                 .clickable(role = Role.Button) { onToggleTrackDisplay(track) }
                                                 .padding(vertical = 4.dp),
+                                        )
+                                        Text(
+                                            text = "Share",
+                                            color = palette.blue,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clickable(role = Role.Button) { onShareTrack(track) }
+                                                .padding(vertical = 4.dp)
+                                                .semantics { contentDescription = "Share GPX track ${track.name}" },
                                         )
                                         Text(
                                             text = "Delete",
@@ -2124,6 +2634,7 @@ private fun AppleFieldDrawerSheet(
                     RigTransferInsetContent(
                         address = address,
                         onAddressChange = onAddressChange,
+                        onPasteClipboardLink = onPasteClipboardLink,
                         loading = loading,
                         inspecting = inspecting,
                         progress = progress,
@@ -2146,6 +2657,7 @@ private fun AppleFieldDrawerSheet(
 private fun RigTransferInsetContent(
     address: String,
     onAddressChange: (String) -> Unit,
+    onPasteClipboardLink: () -> Unit,
     loading: Boolean,
     inspecting: Boolean,
     progress: TransferProgress?,
@@ -2163,14 +2675,30 @@ private fun RigTransferInsetContent(
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = "Connect to Talus rig",
-            color = palette.label,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.3).sp,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Connect to Talus rig",
+                color = palette.label,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.3).sp,
+            )
+            Text(
+                text = "Paste QR / Link",
+                color = palette.blue,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clickable(enabled = !loading, role = Role.Button, onClick = onPasteClipboardLink)
+                    .semantics { contentDescription = "Paste Talus rig URL or QR payload from clipboard" },
+            )
+        }
 
         Column(
             modifier = Modifier
@@ -2572,6 +3100,181 @@ private fun AppleInsetSwitchRow(
     }
 }
 
+@Suppress("DEPRECATION")
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AppleWaypointComposerSheet(
+    draft: WaypointDraft,
+    palette: ApplePalette,
+    onDismiss: () -> Unit,
+    onSave: (name: String, category: WaypointCategory, note: String) -> Unit,
+) {
+    var name by rememberSaveable(draft.latitude, draft.longitude, draft.suggestedName) {
+        mutableStateOf(draft.suggestedName)
+    }
+    var category by rememberSaveable(draft.latitude, draft.longitude, draft.suggestedCategory) {
+        mutableStateOf(draft.suggestedCategory)
+    }
+    var note by rememberSaveable(draft.latitude, draft.longitude) {
+        mutableStateOf("")
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = palette.sheetCanvas,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Pin offline waypoint",
+                    color = palette.label,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.35).sp,
+                )
+                Text(
+                    text = formatCoordinate(draft.latitude, draft.longitude),
+                    style = TextStyle(
+                        color = palette.secondaryLabel,
+                        fontSize = 12.sp,
+                        fontFeatureSettings = "tnum",
+                    ),
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (option in WaypointCategory.entries) {
+                    val selected = option == category
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (selected) palette.blueTint else palette.groupedCard)
+                            .border(
+                                width = 0.75.dp,
+                                color = if (selected) palette.blue else palette.glassBorder,
+                                shape = RoundedCornerShape(999.dp),
+                            )
+                            .clickable(role = Role.RadioButton) { category = option }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(categoryColor(option)),
+                        )
+                        Text(
+                            text = option.label,
+                            color = if (selected) palette.blue else palette.label,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.groupedCard)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.secondaryFill)
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                ) {
+                    if (name.isEmpty()) {
+                        Text(
+                            text = "Waypoint name (optional — e.g. ${category.label} 1)",
+                            color = palette.secondaryLabel,
+                            fontSize = 14.sp,
+                        )
+                    }
+                    BasicTextField(
+                        value = name,
+                        onValueChange = { if (it.length <= MAX_WAYPOINT_NAME) name = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = palette.label, fontSize = 14.sp),
+                        cursorBrush = SolidColor(palette.blue),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = "Waypoint name" },
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.secondaryFill)
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                ) {
+                    if (note.isEmpty()) {
+                        Text(
+                            text = "Field note (water status, gate code, hazard…)",
+                            color = palette.secondaryLabel,
+                            fontSize = 14.sp,
+                        )
+                    }
+                    BasicTextField(
+                        value = note,
+                        onValueChange = { if (it.length <= MAX_WAYPOINT_NOTE) note = it },
+                        singleLine = false,
+                        textStyle = TextStyle(color = palette.label, fontSize = 14.sp),
+                        cursorBrush = SolidColor(palette.blue),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = "Waypoint note" },
+                    )
+                }
+
+                Button(
+                    onClick = { onSave(name, category, note) },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.blue,
+                        contentColor = Color.White,
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Save Waypoint",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun FullBleedOfflineMap(
     pack: InstalledPack,
@@ -2581,11 +3284,15 @@ private fun FullBleedOfflineMap(
     followGps: Boolean,
     activeTrackPoints: List<TrackPoint>,
     displayedTrack: SavedTrack?,
+    waypoints: List<Waypoint>,
+    activeWaypoint: Waypoint?,
     overviewTrigger: Int,
+    onMapLongPress: (Double, Double) -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val mapFile = remember(pack.directory) { File(pack.directory, MAP_FILE) }
+    val currentOnLongPress by rememberUpdatedState(onMapLongPress)
 
     val view = remember {
         MapView(context).apply {
@@ -2594,6 +3301,10 @@ private fun FullBleedOfflineMap(
                 map.uiSettings.isAttributionEnabled = false
                 map.uiSettings.isLogoEnabled = false
                 map.uiSettings.isCompassEnabled = false
+                map.addOnMapLongClickListener { latLng ->
+                    currentOnLongPress(latLng.latitude, latLng.longitude)
+                    true
+                }
             }
         }
     }
@@ -2626,6 +3337,8 @@ private fun FullBleedOfflineMap(
             gpsFix = gpsFix,
             activeTrackPoints = activeTrackPoints,
             savedTrackPoints = displayedTrack?.points.orEmpty(),
+            waypoints = waypoints,
+            activeWaypointId = activeWaypoint?.id,
         )
         view.getMapAsync { map ->
             map.setStyle(Style.Builder().fromJson(styleJson))
@@ -2658,6 +3371,8 @@ private fun FullBleedOfflineMap(
         gpsFix,
         activeTrackPoints,
         displayedTrack?.id,
+        waypoints,
+        activeWaypoint?.id,
         layerSettings.showGpsAndTracks,
     ) {
         val placeJson = selectedPlaceGeoJson(selected)
@@ -2666,12 +3381,17 @@ private fun FullBleedOfflineMap(
         val savedJson = trackGeoJson(
             if (layerSettings.showGpsAndTracks) displayedTrack?.points.orEmpty() else emptyList(),
         )
+        val waypointsJson = waypointsGeoJson(
+            if (layerSettings.showGpsAndTracks) waypoints else emptyList(),
+            activeWaypoint?.id,
+        )
         view.getMapAsync { map ->
             val updateSources: (Style) -> Unit = { style ->
                 style.getSourceAs<GeoJsonSource>(SELECTED_PLACE_SOURCE)?.setGeoJson(placeJson)
                 style.getSourceAs<GeoJsonSource>(GPS_LOCATION_SOURCE)?.setGeoJson(gpsJson)
                 style.getSourceAs<GeoJsonSource>(ACTIVE_TRACK_SOURCE)?.setGeoJson(activeJson)
                 style.getSourceAs<GeoJsonSource>(SAVED_TRACK_SOURCE)?.setGeoJson(savedJson)
+                style.getSourceAs<GeoJsonSource>(WAYPOINTS_SOURCE)?.setGeoJson(waypointsJson)
             }
             val currentStyle = map.style
             if (currentStyle != null && currentStyle.isFullyLoaded) {
@@ -2682,7 +3402,7 @@ private fun FullBleedOfflineMap(
         }
     }
 
-    LaunchedEffect(view, selected, followGps, gpsFix, displayedTrack?.id, overviewTrigger) {
+    LaunchedEffect(view, selected, followGps, gpsFix, activeWaypoint?.id, displayedTrack?.id, overviewTrigger) {
         view.getMapAsync { map ->
             when {
                 selected != null -> {
@@ -2695,6 +3415,12 @@ private fun FullBleedOfflineMap(
                     map.cameraPosition = CameraPosition.Builder()
                         .target(LatLng(gpsFix.latitude, gpsFix.longitude))
                         .zoom(13.8)
+                        .build()
+                }
+                activeWaypoint != null -> {
+                    map.cameraPosition = CameraPosition.Builder()
+                        .target(LatLng(activeWaypoint.latitude, activeWaypoint.longitude))
+                        .zoom(13.6)
                         .build()
                 }
                 displayedTrack != null && displayedTrack.points.isNotEmpty() -> {
@@ -2860,4 +3586,43 @@ private fun formatCoordinate(latitude: Double, longitude: Double): String {
     val latHemi = if (latitude >= 0) "N" else "S"
     val lonHemi = if (longitude >= 0) "E" else "W"
     return String.format(Locale.US, "%.4f°%s, %.4f°%s", abs(latitude), latHemi, abs(longitude), lonHemi)
+}
+
+private fun categoryColor(category: WaypointCategory): Color = when (category) {
+    WaypointCategory.CAMP -> Color(0xFF34C759)
+    WaypointCategory.TRAILHEAD -> Color(0xFFFF9500)
+    WaypointCategory.WATER -> Color(0xFF30B0C7)
+    WaypointCategory.HAZARD -> Color(0xFFFFCC00)
+    WaypointCategory.FUEL -> Color(0xFFA2845E)
+    WaypointCategory.PASS -> Color(0xFFAF52DE)
+    WaypointCategory.OTHER -> Color(0xFF8E8E93)
+}
+
+private fun inferWaypointCategory(rawPlaceCategory: String): WaypointCategory {
+    val lower = rawPlaceCategory.lowercase(Locale.US)
+    return when {
+        "camp" in lower || "shelter" in lower || "hut" in lower -> WaypointCategory.CAMP
+        "trail" in lower || "parking" in lower -> WaypointCategory.TRAILHEAD
+        "water" in lower || "spring" in lower || "lake" in lower || "stream" in lower -> WaypointCategory.WATER
+        "hazard" in lower || "danger" in lower || "mine" in lower -> WaypointCategory.HAZARD
+        "fuel" in lower || "gas" in lower -> WaypointCategory.FUEL
+        "pass" in lower || "saddle" in lower || "peak" in lower -> WaypointCategory.PASS
+        else -> WaypointCategory.CAMP
+    }
+}
+
+private fun shareGpxFile(context: Context, file: File, title: String) {
+    require(file.isFile) { "GPX file not found on device storage." }
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "application/gpx+xml"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_SUBJECT, title)
+        clipData = ClipData.newRawUri(title, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    val chooser = Intent.createChooser(send, title).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(chooser)
 }

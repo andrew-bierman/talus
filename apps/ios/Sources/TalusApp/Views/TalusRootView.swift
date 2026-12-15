@@ -2,7 +2,7 @@
 import SwiftUI
 import TalusPackCore
 
-/// Primary offline field screen combining map canvas, transfer progress, place search, and rig connection controls.
+/// Primary offline field screen combining map canvas, GPS puck, GPX track/waypoint HUD, transfer progress, place search, and rig connection controls.
 public struct TalusRootView: View {
     @Bindable private var model: TalusAppModel
     #if os(iOS)
@@ -52,13 +52,21 @@ public struct TalusRootView: View {
                     ZStack(alignment: .bottom) {
                         OfflineMapView(
                             pack: pack,
-                            selectedPlace: model.selectedPlace
+                            selectedPlace: model.selectedPlace,
+                            waypoints: model.waypoints,
+                            selectedWaypoint: model.selectedWaypoint,
+                            displayedTrack: model.displayedTrack,
+                            gpsFix: model.locationManager.currentFix,
+                            showsHardwareUserLocation: model.locationManager.isUpdatingLocation
+                                && model.locationManager.authorizationSummary.isAuthorized
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .padding(12)
 
                         VStack(spacing: 8) {
-                            if let place = model.selectedPlace {
+                            if let waypoint = model.selectedWaypoint {
+                                selectedWaypointOverlay(waypoint)
+                            } else if let place = model.selectedPlace {
                                 selectedPlaceOverlay(place)
                             }
                             attributionFooter(pack.manifest)
@@ -82,6 +90,12 @@ public struct TalusRootView: View {
                 ToolbarItemGroup(placement: .primaryAction) {
                     if model.installedPack != nil {
                         Button {
+                            model.activeSheet = .fieldNavigation
+                        } label: {
+                            Label("Field Navigation", systemImage: "location.north.line")
+                        }
+
+                        Button {
                             model.activeSheet = .placeSearch
                         } label: {
                             Label("Search Places", systemImage: "magnifyingglass")
@@ -90,7 +104,13 @@ public struct TalusRootView: View {
                         Button {
                             model.activeSheet = .packIntegrity
                         } label: {
-                            Label("Pack Integrity", systemImage: "checkmark.shield")
+                            Label("Packs & Integrity", systemImage: "checkmark.shield")
+                        }
+                    } else if !model.installedPacks.isEmpty {
+                        Button {
+                            model.activeSheet = .packIntegrity
+                        } label: {
+                            Label("Offline Packs", systemImage: "square.stack.3d.up")
                         }
                     }
 
@@ -111,6 +131,9 @@ public struct TalusRootView: View {
                 case .packIntegrity:
                     PackStatusSheet(model: model, prefersTwoColumns: usesTwoColumnGrid)
                         .presentationSizing(.page)
+                case .fieldNavigation:
+                    FieldNavigationSheet(model: model, prefersTwoColumns: usesTwoColumnGrid)
+                        .presentationSizing(.page)
                 }
             }
             .task {
@@ -120,34 +143,85 @@ public struct TalusRootView: View {
     }
 
     private var headerStatusStrip: some View {
-        HStack(spacing: 8) {
-            TalusBadge(
-                model.rigBrowser.linkState.rawValue,
-                systemImage: model.rigBrowser.linkState == .offline ? "airplane" : "wifi",
-                isEmphasized: model.rigBrowser.linkState != .offline
-            )
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                TalusBadge(
+                    model.rigBrowser.linkState.rawValue,
+                    systemImage: model.rigBrowser.linkState == .offline ? "airplane" : "wifi",
+                    isEmphasized: model.rigBrowser.linkState != .offline
+                )
 
-            if let pack = model.installedPack {
-                TalusBadge(
-                    "\(pack.manifest.places.count) places",
-                    systemImage: "mappin.and.ellipse",
-                    monospaced: true
-                )
-                TalusBadge(
-                    ByteCountFormatter.string(fromByteCount: pack.manifest.totalBytes, countStyle: .file),
-                    monospaced: true
-                )
-            } else {
-                Text("No verified pack on device")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if let activeTrack = model.activeRecordingTrack {
+                    Button {
+                        model.activeSheet = .fieldNavigation
+                    } label: {
+                        TalusBadge(
+                            "REC · \(GeoMath.formatDistance(meters: activeTrack.distanceMeters, units: model.distanceUnits))",
+                            systemImage: "record.circle.fill",
+                            isEmphasized: true,
+                            monospaced: true
+                        )
+                    }
+                    .buttonStyle(.plain)
+                } else if let fix = model.locationManager.currentFix {
+                    Button {
+                        model.activeSheet = .fieldNavigation
+                    } label: {
+                        TalusBadge(
+                            "GPS ±\(Int(fix.horizontalAccuracyMeters.rounded()))m",
+                            systemImage: "location.fill",
+                            isEmphasized: true,
+                            monospaced: true
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if model.installedPacks.count > 1 {
+                    Button {
+                        model.activeSheet = .packIntegrity
+                    } label: {
+                        TalusBadge(
+                            "\(model.installedPacks.count) packs",
+                            systemImage: "square.stack.3d.up.fill",
+                            monospaced: true
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if let pack = model.installedPack {
+                    TalusBadge(
+                        "\(pack.manifest.places.count) places",
+                        systemImage: "mappin.and.ellipse",
+                        monospaced: true
+                    )
+                    TalusBadge(
+                        ByteCountFormatter.string(fromByteCount: pack.manifest.totalBytes, countStyle: .file),
+                        monospaced: true
+                    )
+                    if !model.waypoints.isEmpty {
+                        Button {
+                            model.activeSheet = .fieldNavigation
+                        } label: {
+                            TalusBadge(
+                                "\(model.waypoints.count) wpt",
+                                systemImage: "flag.fill",
+                                monospaced: true
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else {
+                    Text("No verified pack on device")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
-
-            Spacer(minLength: 0)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
         .background(.ultraThinMaterial)
         .overlay(alignment: .bottom) {
             Divider().opacity(0.5)
@@ -161,7 +235,7 @@ public struct TalusRootView: View {
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(TalusTheme.slateInk)
 
-                Text("Download a regional PMTiles basemap and SQLite place index from your Talus appliance over local Wi-Fi. After SHA-256 verification, maps and search run on device without internet or server access.")
+                Text("Download regional PMTiles basemaps and SQLite place indexes from your Talus appliance over local Wi-Fi. After SHA-256 verification, maps, search, GPS track recording, and waypoints run on device without internet or server access.")
                     .font(.body)
                     .foregroundStyle(TalusTheme.slateInk)
 
@@ -178,13 +252,13 @@ public struct TalusRootView: View {
                     )
                     onboardingCard(
                         icon: "checkmark.shield",
-                        title: "Verify Before Activation",
-                        detail: "Talus checks every SHA-256 digest before replacing an active pack."
+                        title: "Switch Packs Offline",
+                        detail: "Store multiple regional trip packs on device and switch active coverage atomically."
                     )
                     onboardingCard(
-                        icon: "airplane",
-                        title: "Navigate Offline",
-                        detail: "Pan vector maps and query the FTS5 and R-Tree place index with all radios off."
+                        icon: "location.north.line",
+                        title: "Record GPX & Waypoints",
+                        detail: "Follow your live GPS puck, read true bearing to waypoints, and export GPX 1.1 tracks offline."
                     )
                 }
 
@@ -224,24 +298,49 @@ public struct TalusRootView: View {
     }
 
     private func selectedPlaceOverlay(_ place: Place) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
+        let target = GeoCoordinate(latitude: place.latitude, longitude: place.longitude)
+        let navReadout = model.distanceAndBearingReadout(to: target)
+
+        return HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text(place.name)
                     .font(.headline)
                     .foregroundStyle(TalusTheme.slateInk)
                     .lineLimit(1)
-                HStack(spacing: 8) {
-                    if !place.category.isEmpty {
-                        TalusBadge(place.category.capitalized, isEmphasized: true)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        if !place.category.isEmpty {
+                            TalusBadge(place.category.capitalized, isEmphasized: true)
+                        }
+                        if let navReadout {
+                            TalusBadge(
+                                navReadout,
+                                systemImage: "location.north.fill",
+                                monospaced: true
+                            )
+                        }
+                        Text(String(format: "%.5f, %.5f", place.latitude, place.longitude))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    Text(String(format: "%.5f, %.5f", place.latitude, place.longitude))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
+
             Spacer(minLength: 4)
+
+            Button {
+                Task { await model.pinSelectedPlaceAsWaypoint() }
+            } label: {
+                Label("Pin", systemImage: "flag.fill")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
             Button {
                 model.selectedPlace = nil
             } label: {
@@ -251,6 +350,66 @@ public struct TalusRootView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Clear selected place")
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(TalusTheme.glassStroke, lineWidth: 1)
+        )
+    }
+
+    private func selectedWaypointOverlay(_ waypoint: FieldWaypoint) -> some View {
+        let navReadout = model.distanceAndBearingReadout(to: waypoint.coordinate)
+
+        return HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(waypoint.name)
+                    .font(.headline)
+                    .foregroundStyle(TalusTheme.slateInk)
+                    .lineLimit(1)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        TalusBadge(
+                            waypoint.category.displayTitle,
+                            systemImage: waypoint.category.systemImageName,
+                            isEmphasized: true
+                        )
+                        if let navReadout {
+                            TalusBadge(
+                                navReadout,
+                                systemImage: "location.north.fill",
+                                monospaced: true
+                            )
+                        }
+                        Text(String(format: "%.5f, %.5f", waypoint.latitude, waypoint.longitude))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+
+                if !waypoint.notes.isEmpty {
+                    Text(waypoint.notes)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                model.selectedWaypoint = nil
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Clear selected waypoint")
         }
         .padding(12)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))

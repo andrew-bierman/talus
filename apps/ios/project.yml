@@ -7,8 +7,8 @@ options:
 settings:
   base:
     PRODUCT_BUNDLE_IDENTIFIER: com.biermancollective.talus.app
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "2"
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -54,7 +54,7 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        NSLocationWhenInUseUsageDescription: Talus shows your live GPS position on downloaded offline maps while navigating in the field. Location data stays on your device.
+        NSLocationWhenInUseUsageDescription: Talus shows your live GPS position and records offline GPX 1.1 tracks on downloaded maps while navigating in the field. Location data stays on your device.
         NSLocalNetworkUsageDescription: Talus discovers and downloads verified offline trip packs from your local Talus appliance on Wi-Fi.
         NSBonjourServices:
           - _http._tcp
@@ -89,8 +89,8 @@ targets:
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         LSApplicationCategoryType: public.app-category.navigation
         ITSAppUsesNonExemptEncryption: false
-        NSLocationUsageDescription: Talus shows your live GPS position on downloaded offline maps while navigating in the field. Location data stays on your Mac.
-        NSLocationWhenInUseUsageDescription: Talus shows your live GPS position on downloaded offline maps while navigating in the field. Location data stays on your Mac.
+        NSLocationUsageDescription: Talus shows your live GPS position and records offline GPX 1.1 tracks on downloaded maps while navigating in the field. Location data stays on your Mac.
+        NSLocationWhenInUseUsageDescription: Talus shows your live GPS position and records offline GPX 1.1 tracks on downloaded maps while navigating in the field. Location data stays on your Mac.
         NSLocalNetworkUsageDescription: Talus discovers and downloads verified offline trip packs from your local Talus appliance on Wi-Fi or LAN.
         NSBonjourServices:
           - _http._tcp

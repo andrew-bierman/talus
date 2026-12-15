@@ -1,0 +1,439 @@
+import { ArrowDown, ArrowUp, ArrowUpDown, Crosshair, Plus, X } from "lucide-react";
+import { useState, type PointerEvent } from "react";
+import type { LngLat, RouteLeg, RouteResponse } from "@/lib/api";
+import {
+  elevationAtKm,
+  elevationClimb,
+  elevationSparkline,
+  formatDistance,
+  formatDuration,
+  formatElevation,
+  pointAlongPath,
+  type Units,
+} from "@/lib/geo";
+import { cx } from "@/components/ui/primitives";
+
+export type PickMode = "" | "start" | "end" | `via:${string}` | "waypoint";
+
+export interface RouteStopDraft {
+  id: string;
+  text: string;
+}
+
+export const MAX_ROUTE_STOPS = 12;
+
+type RouteManeuver = NonNullable<RouteResponse["maneuvers"]>[number];
+
+export function keyManeuvers(steps: RouteManeuver[]): { key: string; step: RouteManeuver }[] {
+  const counts = new Map<string, number>();
+  return steps.map(step => {
+    const base = `${step.instruction}|${step.distanceKm}|${step.durationSeconds}`;
+    const next = (counts.get(base) ?? 0) + 1;
+    counts.set(base, next);
+    return { key: next === 1 ? base : `${base}#${next}`, step };
+  });
+}
+
+function keyLegs(legs: RouteLeg[]): { key: string; leg: RouteLeg; number: number }[] {
+  const counts = new Map<string, number>();
+  return legs.map((leg, i) => {
+    const base = `${leg.from ?? ""}|${leg.to ?? ""}|${leg.distanceKm}|${leg.durationSeconds}`;
+    const next = (counts.get(base) ?? 0) + 1;
+    counts.set(base, next);
+    return { key: next === 1 ? base : `${base}#${next}`, leg, number: i + 1 };
+  });
+}
+
+function stopRoleMeta(position: "start" | "via" | "end", viaNumber: number, stopId: string) {
+  if (position === "start") {
+    return {
+      inputId: "route-start",
+      name: "start",
+      pickId: "route-pick-start",
+      pickTarget: "start" as PickMode,
+      placeholder: "Start lon, lat",
+      ariaLabel: "Route start (longitude, latitude)",
+      pickLabel: "Pick start on map",
+      dotClass: "bg-ok",
+    };
+  }
+  if (position === "end") {
+    return {
+      inputId: "route-end",
+      name: "end",
+      pickId: "route-pick-end",
+      pickTarget: "end" as PickMode,
+      placeholder: "Destination lon, lat",
+      ariaLabel: "Route destination (longitude, latitude)",
+      pickLabel: "Pick destination on map",
+      dotClass: "bg-danger",
+    };
+  }
+  return {
+    inputId: `route-stop-${viaNumber}`,
+    name: `via:${stopId}`,
+    pickId: `route-pick-stop-${viaNumber}`,
+    pickTarget: `via:${stopId}` as PickMode,
+    placeholder: `Stop ${viaNumber} lon, lat`,
+    ariaLabel: `Intermediate stop ${viaNumber} (longitude, latitude)`,
+    pickLabel: `Pick stop ${viaNumber} on map`,
+    dotClass: "bg-accent",
+  };
+}
+
+export function RouteStopsList({
+  stops,
+  pickMode,
+  onChangeStop,
+  onAddStop,
+  onRemoveStop,
+  onMoveStop,
+  onPick,
+  onSwap,
+}: {
+  stops: RouteStopDraft[];
+  pickMode: PickMode;
+  onChangeStop(id: string, value: string): void;
+  onAddStop(): void;
+  onRemoveStop(id: string): void;
+  onMoveStop(id: string, direction: -1 | 1): void;
+  onPick(mode: PickMode): void;
+  onSwap(): void;
+}) {
+  const multi = stops.length > 2;
+  let viaCounter = 0;
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center gap-2 rounded-[12px] bg-panel-2 p-2">
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          {stops.map((stop, idx) => {
+            const isFirst = idx === 0;
+            const isLast = idx === stops.length - 1;
+            const position = isFirst ? "start" : isLast ? "end" : "via";
+            if (position === "via") viaCounter += 1;
+            const meta = stopRoleMeta(position, viaCounter, stop.id);
+            return (
+              <RouteStopRow
+                key={stop.id}
+                stop={stop}
+                meta={meta}
+                showDivider={!isFirst}
+                canMoveUp={multi && !isFirst}
+                canMoveDown={multi && !isLast}
+                canRemove={position === "via"}
+                picking={pickMode === meta.pickTarget}
+                onChange={next => onChangeStop(stop.id, next)}
+                onPick={() => onPick(pickMode === meta.pickTarget ? "" : meta.pickTarget)}
+                onMoveUp={() => onMoveStop(stop.id, -1)}
+                onMoveDown={() => onMoveStop(stop.id, 1)}
+                onRemove={() => onRemoveStop(stop.id)}
+              />
+            );
+          })}
+        </div>
+
+        <button
+          id="route-swap"
+          type="button"
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-panel-solid text-fg-2 shadow-2xs transition-colors hover:text-fg"
+          onClick={onSwap}
+          aria-label="Reverse route stops"
+          title="Reverse route stops"
+        >
+          <ArrowUpDown size={14} />
+        </button>
+      </div>
+
+      <div className="flex items-center justify-between px-0.5">
+        <button
+          id="route-add-stop"
+          type="button"
+          disabled={stops.length >= MAX_ROUTE_STOPS}
+          onClick={onAddStop}
+          className="btn btn-sm btn-ghost h-6 px-2 text-[11.5px]"
+        >
+          <Plus size={12.5} /> Add Stop
+        </button>
+        {multi && <span className="num text-[11px] text-fg-3">{stops.length} stops</span>}
+      </div>
+    </div>
+  );
+}
+
+function RouteStopRow({
+  stop,
+  meta,
+  showDivider,
+  canMoveUp,
+  canMoveDown,
+  canRemove,
+  picking,
+  onChange,
+  onPick,
+  onMoveUp,
+  onMoveDown,
+  onRemove,
+}: {
+  stop: RouteStopDraft;
+  meta: ReturnType<typeof stopRoleMeta>;
+  showDivider: boolean;
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  canRemove: boolean;
+  picking: boolean;
+  onChange(next: string): void;
+  onPick(): void;
+  onMoveUp(): void;
+  onMoveDown(): void;
+  onRemove(): void;
+}) {
+  return (
+    <div className="contents">
+      {showDivider && <div className="ml-3.5 h-[0.5px] bg-line" />}
+      <div className="flex items-center gap-1">
+        <span className={cx("h-2 w-2 shrink-0 rounded-full", meta.dotClass)} aria-hidden="true" />
+        <input
+          id={meta.inputId}
+          name={meta.name}
+          value={stop.text}
+          onChange={event => onChange(event.currentTarget.value)}
+          placeholder={meta.placeholder}
+          autoComplete="off"
+          aria-label={meta.ariaLabel}
+          className="num h-7 min-w-0 flex-1 border-0 bg-transparent px-1 text-[12.5px] text-fg outline-none placeholder:text-fg-3"
+        />
+        {canMoveUp && (
+          <button
+            type="button"
+            onClick={onMoveUp}
+            aria-label="Move stop up"
+            title="Move stop up"
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-fg-3 hover:bg-panel-3 hover:text-fg"
+          >
+            <ArrowUp size={12} />
+          </button>
+        )}
+        {canMoveDown && (
+          <button
+            type="button"
+            onClick={onMoveDown}
+            aria-label="Move stop down"
+            title="Move stop down"
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-fg-3 hover:bg-panel-3 hover:text-fg"
+          >
+            <ArrowDown size={12} />
+          </button>
+        )}
+        <button
+          id={meta.pickId}
+          type="button"
+          data-picking={String(picking)}
+          aria-label={meta.pickLabel}
+          title={meta.pickLabel}
+          onClick={onPick}
+          className={cx(
+            "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition-colors",
+            picking ? "bg-accent text-accent-fg" : "text-fg-3 hover:bg-panel-3 hover:text-fg",
+          )}
+        >
+          <Crosshair size={13} />
+        </button>
+        {canRemove && (
+          <button
+            type="button"
+            onClick={onRemove}
+            aria-label="Remove intermediate stop"
+            title="Remove stop"
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-fg-3 hover:bg-danger-soft hover:text-danger-fg"
+          >
+            <X size={12.5} />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function resolveRouteClimb(route: RouteResponse): { ascentM: number; descentM: number; visible: boolean } {
+  const derived = elevationClimb(route.elevationProfile);
+  const ascentM = typeof route.ascentMeters === "number" ? route.ascentMeters : derived.ascentM;
+  const descentM = typeof route.descentMeters === "number" ? route.descentMeters : derived.descentM;
+  const hasProfile = Boolean(route.elevationProfile && route.elevationProfile.length >= 2);
+  return { ascentM, descentM, visible: ascentM > 0 || descentM > 0 || hasProfile };
+}
+
+export function RouteSummaryBlock({
+  route,
+  units,
+  keyedSteps,
+  onScrubPoint,
+}: {
+  route: RouteResponse;
+  units: Units;
+  keyedSteps: { key: string; step: RouteManeuver }[];
+  onScrubPoint?(point: LngLat | null): void;
+}) {
+  const keyedLegs = route.legs && route.legs.length > 1 ? keyLegs(route.legs) : [];
+
+  return (
+    <div id="route-summary" className="flex flex-col gap-2 border-t border-line pt-2.5">
+      <RouteMetricsHeader route={route} units={units} keyedLegs={keyedLegs} />
+      {route.profileNote && <p id="route-profile-note" className="m-0 text-[11.5px] text-fg-2">{route.profileNote}</p>}
+      <InteractiveElevationProfile route={route} units={units} onScrubPoint={onScrubPoint} />
+      <RouteCoverageNotices route={route} />
+      {keyedSteps.length > 0 && (
+        <ol id="route-maneuvers" className="m-0 max-h-36 list-decimal space-y-1 overflow-y-auto pl-5 text-[12px] text-fg-2">
+          {keyedSteps.map(({ key, step }) => (
+            <li key={key}>
+              {step.instruction}{" "}
+              <span className="num text-fg-3">{formatDistance(step.distanceKm, units)}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+function RouteMetricsHeader({
+  route,
+  units,
+  keyedLegs,
+}: {
+  route: RouteResponse;
+  units: Units;
+  keyedLegs: { key: string; leg: RouteLeg; number: number }[];
+}) {
+  const miles = (route.distanceKm * 0.621371).toFixed(1);
+  const km = route.distanceKm.toFixed(1);
+  const climb = resolveRouteClimb(route);
+  const primary = units === "imperial" ? `${miles} mi` : `${km} km`;
+  const secondary = units === "imperial" ? `${km} km` : `${miles} mi`;
+
+  return (
+    <>
+      <div className="flex items-baseline justify-between gap-2">
+        <p id="route-metrics" className="num m-0 text-[15px] font-bold tracking-[-0.015em] text-fg">
+          {primary} <span className="text-[12px] font-normal text-fg-3">· {secondary}</span>
+        </p>
+        <span className="num text-[12.5px] font-medium text-fg-2">~{formatDuration(route.durationSeconds)}</span>
+      </div>
+
+      {climb.visible && (
+        <p id="route-ascent" className="num m-0 text-[12px] font-medium text-fg-2">
+          ↑ {formatElevation(climb.ascentM, units)} · ↓ {formatElevation(climb.descentM, units)}
+        </p>
+      )}
+
+      {keyedLegs.length > 1 && (
+        <ul id="route-legs" className="m-0 flex list-none flex-col gap-1 rounded-[10px] bg-panel-2 px-2.5 py-1.5 text-[11.5px] text-fg-2">
+          {keyedLegs.map(({ key, leg, number }) => (
+            <li key={key} className="num flex items-center justify-between gap-2">
+              <span className="font-medium text-fg">Leg {number}</span>
+              <span>{formatDistance(leg.distanceKm, units)} · ~{formatDuration(leg.durationSeconds)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+function RouteCoverageNotices({ route }: { route: RouteResponse }) {
+  if (route.coverageWarning) {
+    return (
+      <p id="route-coverage-warning" className="m-0 rounded-[10px] bg-danger-soft px-3 py-1.5 text-[11.5px] text-danger-fg">
+        {route.coverageWarning}
+      </p>
+    );
+  }
+  if (!route.withinMapBounds) {
+    return (
+      <p id="route-coverage" className="m-0 text-[11.5px] font-medium text-warn-fg">
+        Part of this route leaves the installed basemap bounds.
+      </p>
+    );
+  }
+  return null;
+}
+
+function InteractiveElevationProfile({
+  route,
+  units,
+  onScrubPoint,
+}: {
+  route: RouteResponse;
+  units: Units;
+  onScrubPoint?(point: LngLat | null): void;
+}) {
+  const [scrubState, setScrubState] = useState<{ forRoute: RouteResponse | null; ratio: number | null }>({
+    forRoute: null,
+    ratio: null,
+  });
+  const profile = elevationSparkline(route.elevationProfile);
+  if (!profile) return <div id="route-elevation" hidden />;
+
+  const activeRatio = scrubState.forRoute === route ? scrubState.ratio : null;
+  const totalKm = Math.max(0.001, route.distanceKm);
+  const scrubKm = activeRatio !== null ? activeRatio * totalKm : null;
+  const scrubElevM = scrubKm !== null ? elevationAtKm(route.elevationProfile, scrubKm) : null;
+
+  const pad = 4;
+  const rise = Math.max(10, profile.maxM - profile.minM);
+  const scrubX = activeRatio !== null ? activeRatio * 320 : null;
+  const scrubY = scrubElevM !== null ? 64 - pad - ((scrubElevM - profile.minM) / rise) * (64 - pad * 2) : null;
+
+  const handlePointer = (event: PointerEvent<SVGSVGElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    setScrubState({ forRoute: route, ratio });
+    onScrubPoint?.(pointAlongPath(route.geometry.coordinates, ratio * totalKm));
+  };
+
+  const clearScrub = () => {
+    setScrubState({ forRoute: route, ratio: null });
+    onScrubPoint?.(null);
+  };
+
+  const ft = (m: number) => Math.round(m * 3.28084).toLocaleString();
+  const gainFt = Math.round(profile.gainM * 3.28084).toLocaleString();
+  const gainM = Math.round(profile.gainM);
+  const defaultStats = units === "imperial"
+    ? `${ft(profile.minM)}–${ft(profile.maxM)} ft · +${gainFt} ft (+${gainM} m)`
+    : `${Math.round(profile.minM)}–${Math.round(profile.maxM)} m · +${gainM} m (${ft(profile.minM)}–${ft(profile.maxM)} ft)`;
+
+  return (
+    <div id="route-elevation" className="rounded-[12px] bg-panel-2 p-2.5">
+      <div className="mb-1 flex items-baseline justify-between gap-2">
+        <span className="text-[11.5px] font-medium text-fg-2">Elevation</span>
+        <span id="route-elevation-stats" className="num text-[11px] text-fg-2">
+          {scrubKm !== null && scrubElevM !== null
+            ? `${formatDistance(scrubKm, units)} · ${formatElevation(scrubElevM, units)}`
+            : defaultStats}
+        </span>
+      </div>
+      <svg
+        id="route-elevation-svg"
+        viewBox="0 0 320 64"
+        preserveAspectRatio="none"
+        role="img"
+        aria-label="Route elevation profile (hover or drag to scrub along route)"
+        onPointerMove={handlePointer}
+        onPointerDown={handlePointer}
+        onPointerLeave={clearScrub}
+        className="block h-13 w-full cursor-crosshair touch-none"
+      >
+        <path d={profile.area} className="fill-accent/14" />
+        <path d={profile.line} className="fill-none stroke-accent" strokeWidth={1.9} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+        {scrubX !== null && scrubY !== null && (
+          <>
+            <line x1={scrubX} y1={0} x2={scrubX} y2={64} stroke="var(--warn)" strokeWidth={1.2} vectorEffect="non-scaling-stroke" />
+            <circle cx={scrubX} cy={scrubY} r={3.5} fill="var(--warn)" stroke="#ffffff" strokeWidth={1.5} />
+          </>
+        )}
+      </svg>
+    </div>
+  );
+}

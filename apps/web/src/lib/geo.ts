@@ -108,6 +108,42 @@ export function pathKm(points: LngLat[]): number {
   return total;
 }
 
+// Initial true (compass) bearing from a to b in degrees, 0 = north, clockwise, [0, 360).
+export function bearingDeg(a: LngLat, b: LngLat): number {
+  const rad = (deg: number) => (deg * Math.PI) / 180;
+  const dLon = rad(b[0] - a[0]);
+  const y = Math.sin(dLon) * Math.cos(rad(b[1]));
+  const x = Math.cos(rad(a[1])) * Math.sin(rad(b[1])) - Math.sin(rad(a[1])) * Math.cos(rad(b[1])) * Math.cos(dLon);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+const COMPASS_POINTS = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"] as const;
+
+export function formatBearing(deg: number): string {
+  const normalized = ((Math.round(deg) % 360) + 360) % 360;
+  const point = COMPASS_POINTS[Math.round(normalized / 22.5) % 16]!;
+  return `${String(normalized).padStart(3, "0")}° ${point}`;
+}
+
+// Point at a ground distance along a polyline, clamped to its endpoints.
+export function pointAlongPath(points: LngLat[], km: number): LngLat | null {
+  const first = points[0];
+  if (!first) return null;
+  if (km <= 0) return first;
+  let walked = 0;
+  for (let i = 1; i < points.length; i++) {
+    const from = points[i - 1]!;
+    const to = points[i]!;
+    const leg = haversineKm(from, to);
+    if (walked + leg >= km && leg > 0) {
+      const t = (km - walked) / leg;
+      return [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
+    }
+    walked += leg;
+  }
+  return points[points.length - 1] ?? first;
+}
+
 const round5 = (value: number) => Number(value.toFixed(5));
 
 export function normalizeBounds(a: LngLat, b: LngLat): Bounds {
@@ -143,6 +179,12 @@ export function formatDistance(km: number, units: Units): string {
     return `${mi < 10 ? mi.toFixed(2) : mi.toFixed(1)} mi`;
   }
   return `${km < 10 ? km.toFixed(2) : km.toFixed(1)} km`;
+}
+
+export function formatElevation(meters: number, units: Units): string {
+  return units === "imperial"
+    ? `${Math.round(meters * 3.28084).toLocaleString()} ft`
+    : `${Math.round(meters).toLocaleString()} m`;
 }
 
 export function formatBoxSummary(metrics: { widthKm: number; heightKm: number; areaKm2: number }, units: Units): string {
@@ -294,6 +336,38 @@ export interface ElevationSummary {
   minM: number;
   maxM: number;
   gainM: number;
+}
+
+// Total ascent and descent in meters from a distance-ordered elevation profile.
+export function elevationClimb(profile: ElevationPoint[] | undefined): { ascentM: number; descentM: number } {
+  let ascentM = 0;
+  let descentM = 0;
+  const points = (profile ?? []).filter(p => Number.isFinite(p.elevationM));
+  for (let i = 1; i < points.length; i++) {
+    const delta = points[i]!.elevationM - points[i - 1]!.elevationM;
+    if (delta > 0) ascentM += delta;
+    else descentM -= delta;
+  }
+  return { ascentM, descentM };
+}
+
+// Linear-interpolated elevation at a distance along the route, or null outside the profile.
+export function elevationAtKm(profile: ElevationPoint[] | undefined, km: number): number | null {
+  const points = (profile ?? []).filter(p => Number.isFinite(p.distanceKm) && Number.isFinite(p.elevationM));
+  if (points.length === 0) return null;
+  const first = points[0]!;
+  const last = points[points.length - 1]!;
+  if (km <= first.distanceKm) return first.elevationM;
+  if (km >= last.distanceKm) return last.elevationM;
+  for (let i = 1; i < points.length; i++) {
+    const to = points[i]!;
+    if (km <= to.distanceKm) {
+      const from = points[i - 1]!;
+      const span = to.distanceKm - from.distanceKm;
+      return span > 0 ? from.elevationM + ((to.elevationM - from.elevationM) * (km - from.distanceKm)) / span : to.elevationM;
+    }
+  }
+  return last.elevationM;
 }
 
 // Projects an elevation profile into an SVG path for a width × height viewBox.

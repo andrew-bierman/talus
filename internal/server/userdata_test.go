@@ -292,7 +292,7 @@ func TestUserDataIsolatedAcrossCollectionRollbackAndBackupRestore(t *testing.T) 
 	store := newUserStore(stateDir)
 	t.Cleanup(func() { _ = store.Close() })
 	lat, lon := 39.2508, -106.2925
-	wpt, err := store.createWaypoint(ctx, "Leadville Courthouse", &lat, &lon, "Resupply stop")
+	wpt, err := store.createWaypoint(ctx, "Leadville Courthouse", &lat, &lon, "Resupply stop", "fuel")
 	if err != nil {
 		t.Fatal(err)
 	}

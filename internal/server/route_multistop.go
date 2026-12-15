@@ -1,0 +1,151 @@
+package server
+
+import "math"
+
+// routeLeg summarizes one stop-to-stop segment of a multi-stop route.
+type routeLeg struct {
+	Index           int           `json:"index" doc:"Zero-based leg index between consecutive stops"`
+	From            routeWaypoint `json:"from" doc:"Stop this leg departs from"`
+	To              routeWaypoint `json:"to" doc:"Stop this leg arrives at"`
+	DistanceKm      float64       `json:"distanceKm"`
+	DistanceMeters  float64       `json:"distanceMeters"`
+	DurationSeconds float64       `json:"durationSeconds"`
+	AscentMeters    float64       `json:"ascentMeters" doc:"Cumulative climb along this leg (0 when no elevation data is available)"`
+	DescentMeters   float64       `json:"descentMeters" doc:"Cumulative descent along this leg (0 when no elevation data is available)"`
+}
+
+// routeLegInput is the per-leg data read from a Valhalla trip leg.
+type routeLegInput struct {
+	LengthKm    float64
+	TimeSec     float64
+	ManeuverKm  float64
+	ManeuverSec float64
+	Elevation   []*float64
+}
+
+// buildRouteLegs turns Valhalla legs into stop-to-stop summaries. Valhalla
+// summaries are preferred; maneuver totals, then the trip total (single leg
+// only), fill in when a summary is absent.
+func buildRouteLegs(waypoints []routeWaypoint, in []routeLegInput, tripKm, tripSec float64) []routeLeg {
+	legs := make([]routeLeg, 0, len(in))
+	for i, leg := range in {
+		km, sec := leg.LengthKm, leg.TimeSec
+		if km <= 0 {
+			km = leg.ManeuverKm
+		}
+		if sec <= 0 {
+			sec = leg.ManeuverSec
+		}
+		if len(in) == 1 {
+			if km <= 0 {
+				km = tripKm
+			}
+			if sec <= 0 {
+				sec = tripSec
+			}
+		}
+		legs = append(legs, routeLeg{
+			Index:           i,
+			From:            waypoints[min(i, len(waypoints)-1)],
+			To:              waypoints[min(i+1, len(waypoints)-1)],
+			DistanceKm:      km,
+			DistanceMeters:  math.Round(km * 1000),
+			DurationSeconds: sec,
+		})
+	}
+	return legs
+}
+
+// mergeInlineElevation joins per-leg inline elevation arrays into one profile
+// measured along the whole route. It returns nil unless every leg carries
+// elevation, so callers fall back to the /height endpoint for the full shape.
+func mergeInlineElevation(legs []routeLeg, inputs []routeLegInput) []elevationPoint {
+	if len(legs) == 0 || len(legs) != len(inputs) {
+		return nil
+	}
+	var merged []elevationPoint
+	offset := 0.0
+	for i, leg := range legs {
+		points := extractInlineElevationProfile(leg.DistanceKm, inputs[i].Elevation)
+		if len(points) < 2 {
+			return nil
+		}
+		if i > 0 {
+			points = points[1:] // First point repeats the previous leg's last point.
+		}
+		for _, p := range points {
+			merged = append(merged, elevationPoint{
+				DistanceKm: math.Round((p.DistanceKm+offset)*1000) / 1000,
+				ElevationM: p.ElevationM,
+			})
+		}
+		offset += leg.DistanceKm
+	}
+	return merged
+}
+
+// elevationAt interpolates the profile linearly and clamps outside its range.
+func elevationAt(profile []elevationPoint, km float64) float64 {
+	if km <= profile[0].DistanceKm {
+		return profile[0].ElevationM
+	}
+	for i := 1; i < len(profile); i++ {
+		a, b := profile[i-1], profile[i]
+		if km <= b.DistanceKm {
+			span := b.DistanceKm - a.DistanceKm
+			if span <= 0 {
+				return b.ElevationM
+			}
+			return a.ElevationM + (b.ElevationM-a.ElevationM)*(km-a.DistanceKm)/span
+		}
+	}
+	return profile[len(profile)-1].ElevationM
+}
+
+// sliceElevation returns the profile between two distances, with interpolated
+// end points so adjacent slices share a boundary and their totals add up.
+func sliceElevation(profile []elevationPoint, fromKm, toKm float64) []elevationPoint {
+	out := []elevationPoint{{DistanceKm: fromKm, ElevationM: elevationAt(profile, fromKm)}}
+	for _, p := range profile {
+		if p.DistanceKm > fromKm && p.DistanceKm < toKm {
+			out = append(out, p)
+		}
+	}
+	return append(out, elevationPoint{DistanceKm: toKm, ElevationM: elevationAt(profile, toKm)})
+}
+
+func elevationGainLoss(points []elevationPoint) (gain, loss float64) {
+	for i := 1; i < len(points); i++ {
+		delta := points[i].ElevationM - points[i-1].ElevationM
+		if delta > 0 {
+			gain += delta
+		} else {
+			loss -= delta
+		}
+	}
+	return gain, loss
+}
+
+func roundTenth(v float64) float64 { return math.Round(v*10) / 10 }
+
+// annotateLegElevation fills per-leg ascent/descent from the route profile and
+// returns totals that equal the sum of the rounded legs (0 when no profile is available).
+func annotateLegElevation(legs []routeLeg, profile []elevationPoint) (totalAscent, totalDescent float64) {
+	if len(profile) < 2 || len(legs) == 0 {
+		return 0, 0
+	}
+	var sumGain, sumLoss, start float64
+	for i := range legs {
+		end := start + legs[i].DistanceKm
+		if i == len(legs)-1 {
+			end = max(end, profile[len(profile)-1].DistanceKm)
+		}
+		gain, loss := elevationGainLoss(sliceElevation(profile, start, end))
+		gain, loss = roundTenth(gain), roundTenth(loss)
+		legs[i].AscentMeters, legs[i].DescentMeters = gain, loss
+		sumGain += gain
+		sumLoss += loss
+		start = end
+	}
+	return roundTenth(sumGain), roundTenth(sumLoss)
+}
