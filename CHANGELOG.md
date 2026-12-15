@@ -5,6 +5,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
+Field-complete release: multi-stop routing, an offline measure tool, GPX export, and rig-state backup, plus matching waypoint, track, and pack features in the iOS, macOS, and Android apps.
+
+### Added
+
+- **Multi-stop routing**: `POST /api/route` returns per-leg distance and duration (`legs`) and total `ascentMeters` and `descentMeters` next to the existing elevation profile. The web route panel adds, reorders, and removes intermediate stops, shows total ascent and descent in the active units, and highlights the matching map position while you scrub the elevation profile.
+- **Measure tool**: the `#measure-toggle` map control measures multi-leg distance (`mi` or `km`) and true bearing from map clicks, with no network requests.
+- **GPX export**: `GET /api/user/export.gpx` downloads every saved waypoint and track as one GPX 1.1 file. The Trips panel has an Export GPX button.
+- **Rig-state backup**: `POST /api/operator/backup` (operator token required) writes a `.tar.gz` of an online `user.sqlite` snapshot and `jobs.json` to `<state>/backups/` and returns `{path, sizeBytes, sha256}`. The Field & Rig view has a Backup Rig State button.
+- **Waypoint categories**: Camp, Trailhead, Water, Hazard, Fuel, and Pass icons on map pins and in the waypoint list, plus inline note editing.
+- **iOS and macOS**: multi-pack storage with an active pack switcher, an offline GPS location marker, an atomic GPX 1.1 track recorder and viewer with share export, and offline waypoint pins with distance and bearing.
+- **Android**: offline waypoints (long-press the map or save from search) with Camp, Trailhead, Water, and Hazard categories and GPX 1.1 export, a live distance and bearing readout, Share GPX for recorded tracks, and a rig URL and QR manifest parser.
+- **End-to-end coverage**: `tests/e2e/v020-nav-backup.e2e.test.ts` checks the GPX export, the backup authorization and archive contents, and the measure tool in WAN-blocked headless Chromium.
+
 ### Changed
 
 - Reorganized the Go server package under `internal/server/` (leaving a minimal root `main.go` embed entrypoint), grouped `apps/web/src/features/` by domain (`map`, `trips`, `library`, `rig`), and moved integration tests to `tests/integration/`.
