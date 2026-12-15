@@ -44,6 +44,7 @@ type routeManeuver struct {
 	DistanceKm      float64  `json:"distanceKm"`
 	DurationSeconds float64  `json:"durationSeconds"`
 	StreetNames     []string `json:"streetNames,omitempty"`
+	LegIndex        int      `json:"legIndex" doc:"Zero-based index of the stop-to-stop leg this maneuver belongs to"`
 }
 
 type routeGeometry struct {
@@ -61,6 +62,9 @@ type routeBody struct {
 	DistanceMeters   float64          `json:"distanceMeters"`
 	DurationSeconds  float64          `json:"durationSeconds"`
 	Maneuvers        []routeManeuver  `json:"maneuvers"`
+	Legs             []routeLeg       `json:"legs" doc:"Per-leg distance, duration, ascent, and descent between consecutive stops"`
+	AscentMeters     float64          `json:"ascentMeters" doc:"Cumulative climb for the whole route in meters (0 when no elevation data is available)"`
+	DescentMeters    float64          `json:"descentMeters" doc:"Cumulative descent for the whole route in meters (0 when no elevation data is available)"`
 	ElevationProfile []elevationPoint `json:"elevationProfile,omitempty"`
 	WithinMapBounds  bool             `json:"withinMapBounds"`
 	CoverageWarning  string           `json:"coverageWarning,omitempty"`
@@ -222,6 +226,10 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 					Time   float64 `json:"time"`
 				} `json:"summary"`
 				Legs []struct {
+					Summary struct {
+						Length float64 `json:"length"`
+						Time   float64 `json:"time"`
+					} `json:"summary"`
 					Shape     string     `json:"shape"`
 					Elevation []*float64 `json:"elevation,omitempty"`
 					Maneuvers []struct {
@@ -239,7 +247,9 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 
 		var coordinates [][2]float64
 		maneuvers := []routeManeuver{}
+		legInputs := make([]routeLegInput, 0, len(vResp.Trip.Legs))
 		for legIndex, leg := range vResp.Trip.Legs {
+			legInput := routeLegInput{LengthKm: leg.Summary.Length, TimeSec: leg.Summary.Time, Elevation: leg.Elevation}
 			decoded, err := decodePolyline6(leg.Shape)
 			if err != nil || len(decoded) == 0 {
 				return nil, huma.Error502BadGateway("Invalid route geometry from local Valhalla engine")
@@ -254,9 +264,14 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 					DistanceKm:      m.Length,
 					DurationSeconds: m.Time,
 					StreetNames:     m.StreetNames,
+					LegIndex:        legIndex,
 				})
+				legInput.ManeuverKm += m.Length
+				legInput.ManeuverSec += m.Time
 			}
+			legInputs = append(legInputs, legInput)
 		}
+		legs := buildRouteLegs(input.Body.Waypoints, legInputs, vResp.Trip.Summary.Length, vResp.Trip.Summary.Time)
 		if len(coordinates) < 2 {
 			coordinates = [][2]float64{
 				{input.Body.Waypoints[0].Longitude, input.Body.Waypoints[0].Latitude},
@@ -276,10 +291,11 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 			coverageWarning = "No local basemap is installed to verify map coverage along this route."
 		}
 
-		elevationProfile := extractInlineElevationProfile(vResp.Trip.Summary.Length, vResp.Trip.Legs[0].Elevation)
+		elevationProfile := mergeInlineElevation(legs, legInputs)
 		if len(elevationProfile) == 0 {
 			elevationProfile = fetchValhallaHeightProfile(ctx, cfg.httpClient(), heightURL, coordinates)
 		}
+		totalAscent, totalDescent := annotateLegElevation(legs, elevationProfile)
 		disclaimer := routingMVUMDisclaimer
 		if costing == "overland_4x4" {
 			disclaimer = "High-clearance 4x4 profile favors unpaved OSM tracks (use_tracks=0.9) and does not model technical obstacles, washouts, snowdrifts, width limits, or seasonal USFS MVUM legality. " + routingMVUMDisclaimer
@@ -297,6 +313,9 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 				DistanceMeters:   math.Round(vResp.Trip.Summary.Length * 1000),
 				DurationSeconds:  vResp.Trip.Summary.Time,
 				Maneuvers:        maneuvers,
+				Legs:             legs,
+				AscentMeters:     totalAscent,
+				DescentMeters:    totalDescent,
 				ElevationProfile: elevationProfile,
 				WithinMapBounds:  withinBounds,
 				CoverageWarning:  coverageWarning,
