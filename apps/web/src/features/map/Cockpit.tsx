@@ -1,12 +1,11 @@
-import { ArrowUpDown, Crosshair, Download, Navigation, Route as RouteIcon, Scissors, Search, X } from "lucide-react";
+import { Crosshair, Download, Navigation, Route as RouteIcon, Scissors, Search, X } from "lucide-react";
 import { useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
-import { api, type Bounds, type Capability, type Costing, type Pack, type RouteResponse, type SearchMatch } from "@/lib/api";
-import { elevationSparkline, formatDistance, formatDuration, shortRegionLabel, type QuickRegion, type Units } from "@/lib/geo";
+import { api, type Bounds, type Capability, type Costing, type LngLat, type Pack, type RouteResponse, type SearchMatch } from "@/lib/api";
+import { shortRegionLabel, type QuickRegion, type Units } from "@/lib/geo";
+import { keyManeuvers, RouteStopsList, RouteSummaryBlock, type PickMode, type RouteStopDraft } from "./RouteBuilderParts";
 import { CloseButton, cx, Message, Segmented } from "@/components/ui/primitives";
 
-type RouteManeuver = NonNullable<RouteResponse["maneuvers"]>[number];
-
-export type PickMode = "" | "start" | "end" | "waypoint";
+export { type PickMode, type RouteStopDraft };
 
 const COSTINGS: { value: Costing; label: string }[] = [
   { value: "auto", label: "Road" },
@@ -37,16 +36,6 @@ function keySearchMatches(matches: SearchMatch[]): KeyedSearchMatch[] {
     const next = (counts.get(base) ?? 0) + 1;
     counts.set(base, next);
     return { key: next === 1 ? base : `${base}#${next}`, match };
-  });
-}
-
-function keyManeuvers(steps: RouteManeuver[]): { key: string; step: RouteManeuver }[] {
-  const counts = new Map<string, number>();
-  return steps.map(step => {
-    const base = `${step.instruction}|${step.distanceKm}|${step.durationSeconds}`;
-    const next = (counts.get(base) ?? 0) + 1;
-    counts.set(base, next);
-    return { key: next === 1 ? base : `${base}#${next}`, step };
   });
 }
 
@@ -89,7 +78,6 @@ export function RegionQuickJump({ regions, activeRegionID, onSelect }: {
   );
 }
 
-// Floating capsule search omnibox.
 export function SearchOmnibox({
   capability,
   packs,
@@ -393,10 +381,11 @@ export function RoutePanel({
   costing,
   onCosting,
   units,
-  start,
-  end,
-  onStart,
-  onEnd,
+  stops,
+  onChangeStop,
+  onAddStop,
+  onRemoveStop,
+  onMoveStop,
   pickMode,
   onPick,
   onSubmit,
@@ -404,6 +393,7 @@ export function RoutePanel({
   onClear,
   onExportGPX,
   onSlice,
+  onScrubPoint,
   busy,
   status,
   route,
@@ -413,17 +403,19 @@ export function RoutePanel({
   costing: Costing;
   onCosting(costing: Costing): void;
   units: Units;
-  start: string;
-  end: string;
-  onStart(value: string): void;
-  onEnd(value: string): void;
+  stops: RouteStopDraft[];
+  onChangeStop(id: string, value: string): void;
+  onAddStop(): void;
+  onRemoveStop(id: string): void;
+  onMoveStop(id: string, direction: -1 | 1): void;
   pickMode: PickMode;
   onPick(mode: PickMode): void;
-  onSubmit(startText?: string, endText?: string): void;
+  onSubmit(stopTexts?: string[]): void;
   onSwap(): void;
   onClear(): void;
   onExportGPX(): string;
   onSlice(): void;
+  onScrubPoint?(point: LngLat | null): void;
   busy: boolean;
   status: { text: string; error: boolean };
   route: RouteResponse | null;
@@ -434,20 +426,24 @@ export function RoutePanel({
   const lastExportBytes = lastExport.route === route ? lastExport.bytes : 0;
   const keyedSteps = useMemo(() => (route?.maneuvers ? keyManeuvers(route.maneuvers) : []), [route?.maneuvers]);
 
+  function handleFormSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    const texts = stops.map((stop, idx) => {
+      const fieldName = idx === 0 ? "start" : idx === stops.length - 1 ? "end" : `via:${stop.id}`;
+      const value = String(formData.get(fieldName) ?? stop.text);
+      if (value !== stop.text) onChangeStop(stop.id, value);
+      return value;
+    });
+    onSubmit(texts);
+  }
+
   return (
     <form
       id="route-form"
       className="float-panel liquid-surface flex max-h-[calc(100vh-124px)] flex-col gap-3 overflow-y-auto p-4"
       noValidate
-      onSubmit={event => {
-        event.preventDefault();
-        const formData = new FormData(event.currentTarget);
-        const startText = String(formData.get("start") ?? start);
-        const endText = String(formData.get("end") ?? end);
-        onStart(startText);
-        onEnd(endText);
-        onSubmit(startText, endText);
-      }}
+      onSubmit={handleFormSubmit}
     >
       <div className="flex items-center justify-between gap-2">
         <span className="text-[15px] font-semibold tracking-[-0.015em] text-fg">Directions</span>
@@ -464,53 +460,16 @@ export function RoutePanel({
         options={COSTINGS}
       />
 
-      <div className="flex items-center gap-2 rounded-[12px] bg-panel-2 p-2">
-        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-          {(["start", "end"] as const).map((stop, idx) => (
-            <div key={stop} className="contents">
-              {idx > 0 && <div className="ml-3.5 h-[0.5px] bg-line" />}
-              <div className="flex items-center gap-1.5">
-                <span className={cx("h-2 w-2 shrink-0 rounded-full", stop === "start" ? "bg-ok" : "bg-danger")} aria-hidden="true" />
-                <input
-                  id={`route-${stop}`}
-                  name={stop}
-                  value={stop === "start" ? start : end}
-                  onChange={event => (stop === "start" ? onStart : onEnd)(event.currentTarget.value)}
-                  placeholder={stop === "start" ? "Start lon, lat" : "Destination lon, lat"}
-                  autoComplete="off"
-                  aria-label={stop === "start" ? "Route start (longitude, latitude)" : "Route destination (longitude, latitude)"}
-                  className="num h-7 min-w-0 flex-1 border-0 bg-transparent px-1 text-[12.5px] text-fg outline-none placeholder:text-fg-3"
-                />
-                <button
-                  id={`route-pick-${stop}`}
-                  type="button"
-                  data-picking={String(pickMode === stop)}
-                  aria-label={`Pick ${stop === "start" ? "start" : "destination"} on map`}
-                  title={`Pick ${stop === "start" ? "start" : "destination"} on map`}
-                  onClick={() => onPick(pickMode === stop ? "" : stop)}
-                  className={cx(
-                    "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition-colors",
-                    pickMode === stop ? "bg-accent text-accent-fg" : "text-fg-3 hover:bg-panel-3 hover:text-fg",
-                  )}
-                >
-                  <Crosshair size={13} />
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        <button
-          id="route-swap"
-          type="button"
-          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-panel-solid text-fg-2 shadow-2xs transition-colors hover:text-fg"
-          onClick={onSwap}
-          aria-label="Swap start and destination"
-          title="Swap start and destination"
-        >
-          <ArrowUpDown size={14} />
-        </button>
-      </div>
+      <RouteStopsList
+        stops={stops}
+        pickMode={pickMode}
+        onChangeStop={onChangeStop}
+        onAddStop={onAddStop}
+        onRemoveStop={onRemoveStop}
+        onMoveStop={onMoveStop}
+        onPick={onPick}
+        onSwap={onSwap}
+      />
 
       <div className="flex flex-wrap items-center gap-1.5">
         <button id="route-submit" type="submit" className="btn btn-sm btn-primary flex-1" disabled={busy}>
@@ -545,90 +504,17 @@ export function RoutePanel({
       <Message id="route-status" text={status.text} error={status.error} />
 
       {route && (
-        <RouteSummaryBlock route={route} units={units} keyedSteps={keyedSteps} />
+        <RouteSummaryBlock
+          route={route}
+          units={units}
+          keyedSteps={keyedSteps}
+          onScrubPoint={onScrubPoint}
+        />
       )}
 
       <p id="route-disclaimer" className="m-0 border-t border-line pt-2 text-[11px] leading-snug text-fg-3">
         {disclaimer}
       </p>
     </form>
-  );
-}
-
-function RouteSummaryBlock({
-  route,
-  units,
-  keyedSteps,
-}: {
-  route: RouteResponse;
-  units: Units;
-  keyedSteps: { key: string; step: RouteManeuver }[];
-}) {
-  const miles = (route.distanceKm * 0.621371).toFixed(1);
-  const km = route.distanceKm.toFixed(1);
-  return (
-    <div id="route-summary" className="flex flex-col gap-2 border-t border-line pt-2.5">
-      <div className="flex items-baseline justify-between gap-2">
-        <p id="route-metrics" className="num m-0 text-[15px] font-bold tracking-[-0.015em] text-fg">
-          {units === "imperial" ? (
-            <>
-              {miles} mi <span className="text-[12px] font-normal text-fg-3">· {km} km</span>
-            </>
-          ) : (
-            <>
-              {km} km <span className="text-[12px] font-normal text-fg-3">· {miles} mi</span>
-            </>
-          )}
-        </p>
-        <span className="num text-[12.5px] font-medium text-fg-2">~{formatDuration(route.durationSeconds)}</span>
-      </div>
-
-      {route.profileNote && <p id="route-profile-note" className="m-0 text-[11.5px] text-fg-2">{route.profileNote}</p>}
-      <ElevationProfile route={route} units={units} />
-      {route.coverageWarning && (
-        <p id="route-coverage-warning" className="m-0 rounded-[10px] bg-danger-soft px-3 py-1.5 text-[11.5px] text-danger-fg">
-          {route.coverageWarning}
-        </p>
-      )}
-      {!route.withinMapBounds && !route.coverageWarning && (
-        <p id="route-coverage" className="m-0 text-[11.5px] font-medium text-warn-fg">
-          Part of this route leaves the installed basemap bounds.
-        </p>
-      )}
-      {keyedSteps.length > 0 && (
-        <ol id="route-maneuvers" className="m-0 max-h-36 list-decimal space-y-1 overflow-y-auto pl-5 text-[12px] text-fg-2">
-          {keyedSteps.map(({ key, step }) => (
-            <li key={key}>
-              {step.instruction}{" "}
-              <span className="num text-fg-3">{formatDistance(step.distanceKm, units)}</span>
-            </li>
-          ))}
-        </ol>
-      )}
-    </div>
-  );
-}
-
-function ElevationProfile({ route, units }: { route: RouteResponse; units: Units }) {
-  const profile = elevationSparkline(route.elevationProfile);
-  if (!profile) return <div id="route-elevation" hidden />;
-  const ft = (m: number) => Math.round(m * 3.28084).toLocaleString();
-  const gainFt = Math.round(profile.gainM * 3.28084).toLocaleString();
-  const gainM = Math.round(profile.gainM);
-  return (
-    <div id="route-elevation" className="rounded-[12px] bg-panel-2 p-2.5">
-      <div className="mb-1 flex items-baseline justify-between gap-2">
-        <span className="text-[11.5px] font-medium text-fg-2">Elevation</span>
-        <span id="route-elevation-stats" className="num text-[11px] text-fg-2">
-          {units === "imperial"
-            ? `${ft(profile.minM)}–${ft(profile.maxM)} ft · +${gainFt} ft (+${gainM} m)`
-            : `${Math.round(profile.minM)}–${Math.round(profile.maxM)} m · +${gainM} m (${ft(profile.minM)}–${ft(profile.maxM)} ft)`}
-        </span>
-      </div>
-      <svg id="route-elevation-svg" viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="Route elevation profile" className="block h-13 w-full">
-        <path d={profile.area} className="fill-accent/14" />
-        <path d={profile.line} className="fill-none stroke-accent" strokeWidth={1.9} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
-      </svg>
-    </div>
   );
 }

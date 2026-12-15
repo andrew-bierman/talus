@@ -1,4 +1,4 @@
-import { ChevronRight, Crosshair, Layers, MapPin, Moon, Navigation, Sun, X } from "lucide-react";
+import { ChevronRight, Crosshair, Layers, MapPin, Moon, Navigation, Ruler, Sun, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { Bounds, LibraryEntry } from "@/lib/api";
 import type { Theme } from "@/lib/cartography";
@@ -37,6 +37,7 @@ export function LayersPopover({
   onTheme,
   terrain3d = false,
   onTerrain3d,
+  measure,
   locate,
   follow,
 }: {
@@ -60,6 +61,7 @@ export function LayersPopover({
   onTheme(theme: Theme): void;
   terrain3d?: boolean;
   onTerrain3d?(next: boolean): void;
+  measure?: { active: boolean; onToggle(): void };
   locate: { pending: boolean; active: boolean; onLocate(): void; onClear(): void };
   follow: { active: boolean; onToggle(): void };
 }) {
@@ -114,6 +116,7 @@ export function LayersPopover({
         terrain3d={terrain3d}
         demAvailable={effective.dems.length > 0}
         onTerrain3d={onTerrain3d}
+        measure={measure}
         locate={locate}
         follow={follow}
         theme={theme}
@@ -221,6 +224,7 @@ function MapControlStacks({
   terrain3d,
   demAvailable,
   onTerrain3d,
+  measure,
   locate,
   follow,
   theme,
@@ -231,6 +235,7 @@ function MapControlStacks({
   terrain3d: boolean;
   demAvailable: boolean;
   onTerrain3d?(next: boolean): void;
+  measure?: { active: boolean; onToggle(): void };
   locate: { pending: boolean; active: boolean; onLocate(): void; onClear(): void };
   follow: { active: boolean; onToggle(): void };
   theme: Theme;
@@ -239,6 +244,7 @@ function MapControlStacks({
   const terrainTitle = terrain3d ? "Switch to 2D map" : demAvailable ? "Enable 3D terrain (1.35× relief)" : "Enable 3D perspective tilt";
   const clearLabel = locate.active ? "Clear location" : "Cancel";
   const isDay = theme === "day";
+  const measuring = Boolean(measure?.active);
 
   return (
     <div className="flex flex-col items-end gap-2">
@@ -267,6 +273,18 @@ function MapControlStacks({
           className="glass-stack-btn num text-[11.5px] font-bold tracking-[-0.02em]"
         >
           3D
+        </button>
+        <button
+          id="measure-toggle"
+          type="button"
+          aria-pressed={measuring}
+          data-active={String(measuring)}
+          aria-label="Measure distance and bearing"
+          title={measuring ? "Stop measuring" : "Measure distance and bearing"}
+          onClick={() => measure?.onToggle()}
+          className="glass-stack-btn"
+        >
+          <Ruler size={16.5} strokeWidth={1.9} />
         </button>
       </LiquidSurface>
 

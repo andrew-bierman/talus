@@ -11,6 +11,7 @@ import {
   NO_STATUS,
   useGpxTrackController,
   useMapFieldSync,
+  useMeasureController,
   usePackSlicerController,
   useRouteController,
   useWaypointAndRecorderController,
@@ -74,6 +75,7 @@ export function App() {
   const [searchPin, setSearchPin] = useState<SearchMatch | null>(null);
   const [previewOverride, setPreviewOverride] = useState<{ bounds: Bounds; title: string } | null>(null);
 
+  const measureCtrl = useMeasureController();
   const geo = useGeolocation(
     useCallback((position: LngLat, follow: boolean) => {
       if (follow) engineRef.current?.jumpTo(position, 13);
@@ -104,23 +106,10 @@ export function App() {
 
   const drawHandlerRef = useRef<(bounds: Bounds, complete: boolean) => void>(() => {});
   const engine = useMapEngineLifecycle({
-    mapContainer,
-    engineRef,
-    demsRef,
-    terrain3dRef,
-    entries: data.library?.entries,
-    hasLibrary: Boolean(data.library),
-    packs: data.packs,
-    advisories: data.advisories,
-    theme,
-    units,
-    pickMode,
-    setPickMode,
-    onPickRouteCoord: (stop, text) => {
-      if (stop === "start") routeCtrl.setRouteStart(text);
-      else routeCtrl.setRouteEnd(text);
-      routeCtrl.setRouteStatus(NO_STATUS);
-    },
+    mapContainer, engineRef, demsRef, terrain3dRef,
+    entries: data.library?.entries, hasLibrary: Boolean(data.library), packs: data.packs, advisories: data.advisories,
+    theme, units, measureActive: measureCtrl.active, onMeasurePoint: measureCtrl.addPoint,
+    pickMode, setPickMode, onPickRouteCoord: routeCtrl.setPickedCoord,
     onPickWaypointCoord: lngLat => {
       wpCtrl.setPickedWaypoint(lngLat);
       wpCtrl.setWaypointStatus(NO_STATUS);
@@ -134,13 +123,8 @@ export function App() {
   });
 
   const slicerCtrl = usePackSlicerController({
-    basemap: engine.lib.basemap,
-    viewState: engine.viewState,
-    gpx: gpxCtrl.gpx,
-    route: routeCtrl.route,
-    searchPackID,
-    setSearchPackID,
-    showPreview,
+    basemap: engine.lib.basemap, viewState: engine.viewState,
+    gpx: gpxCtrl.gpx, route: routeCtrl.route, searchPackID, setSearchPackID, showPreview,
   });
 
   const selectView = useCallback((next: View) => {
@@ -148,10 +132,11 @@ export function App() {
     if (next !== "map") engine.setInspection(null);
     if (next === "library" || next === "reference") {
       slicerCtrl.setDrawingBBox(false);
+      measureCtrl.stop();
       setPickMode("");
     }
     setView(next);
-  }, [engine, setLayersOpen, setView, slicerCtrl]);
+  }, [engine, measureCtrl, setLayersOpen, setView, slicerCtrl]);
 
   const handleLayersOpenChange = useCallback((next: boolean) => {
     if (next) {
@@ -160,6 +145,15 @@ export function App() {
     }
     setLayersOpen(next);
   }, [engine, routeCtrl, setLayersOpen]);
+
+  const handleToggleMeasure = useCallback(() => {
+    if (!measureCtrl.active) {
+      slicerCtrl.setDrawingBBox(false);
+      setPickMode("");
+      engine.setInspection(null);
+    }
+    measureCtrl.toggle();
+  }, [engine, measureCtrl, slicerCtrl]);
 
   const activeDraw = slicerCtrl.drawingBBox && (view === "map" || view === "trips");
   const effectivePreview = useMemo(
@@ -172,14 +166,16 @@ export function App() {
   useMapFieldSync({
     engineRef, demsRef, terrain3dRef, theme, units, dems: engine.lib.dems, terrain3d, activeDraw,
     gpx: gpxCtrl.gpx, geoPosition: geo.position, searchPin, inspection: engine.inspection,
-    route: routeCtrl.route, routeStart: routeCtrl.routeStart, routeEnd: routeCtrl.routeEnd,
-    recorded: wpCtrl.recorded, waypoints: data.waypoints, preview: effectivePreview, drawnBounds: slicerCtrl.drawnBounds,
+    route: routeCtrl.route, routeStops: routeCtrl.stops, scrubPoint: routeCtrl.scrubPoint,
+    measurePoints: measureCtrl.points, recorded: wpCtrl.recorded, waypoints: data.waypoints,
+    preview: effectivePreview, drawnBounds: slicerCtrl.drawnBounds,
   });
 
   useExplorerShortcuts({
     view, selectView, qrTarget, setQRTarget, layersOpen, setLayersOpen, legendOpen, setLegendOpen,
-    drawingBBox: slicerCtrl.drawingBBox, setDrawingBBox: slicerCtrl.setDrawingBBox, pickMode, setPickMode,
-    inspection: engine.inspection, setInspection: engine.setInspection,
+    drawingBBox: slicerCtrl.drawingBBox, setDrawingBBox: slicerCtrl.setDrawingBBox,
+    measureActive: measureCtrl.active, onStopMeasure: measureCtrl.stop,
+    pickMode, setPickMode, inspection: engine.inspection, setInspection: engine.setInspection,
     routeOpen: routeCtrl.routeOpen, setRouteOpen: routeCtrl.setRouteOpen, searchInputRef,
     onCycleTheme: () => setTheme(current => (current === "day" ? "night" : "day")),
   });
@@ -204,6 +200,7 @@ export function App() {
     engine.setInspection(null);
     routeCtrl.setRouteStop("end", lngLat);
   };
+  const crosshairActive = Boolean(pickMode || activeDraw || measureCtrl.active);
 
   return (
     <div data-active-view={view} className="relative h-full w-full overflow-hidden bg-[var(--map-bg)]">
@@ -214,68 +211,33 @@ export function App() {
           id="map"
           ref={mapContainer}
           data-picking={String(Boolean(pickMode))}
+          data-measuring={String(measureCtrl.active)}
           data-drawing-bbox={String(activeDraw)}
-          className={cx("absolute inset-0", (pickMode || activeDraw) && "[&_canvas]:cursor-crosshair")}
+          className={cx("absolute inset-0", crosshairActive && "[&_canvas]:cursor-crosshair")}
         />
 
         <MapChromeStage
-          view={view}
-          lib={engine.lib}
-          basemapID={engine.basemapID}
-          viewState={engine.viewState}
-          cursor={engine.cursor}
+          view={view} lib={engine.lib} basemapID={engine.basemapID} viewState={engine.viewState} cursor={engine.cursor}
           bannerMessage={data.libraryError || engine.mapMessage || engine.lib.emptyMessage}
-          activeDraw={activeDraw}
-          drawnBounds={slicerCtrl.drawnBounds}
-          drawnArea={slicerCtrl.drawnArea}
-          effectivePreview={effectivePreview}
-          onDismissPreview={() => setPreviewOverride(null)}
-          onFinishDraw={() => slicerCtrl.setDrawingBBox(false)}
-          onStartRedraw={() => slicerCtrl.setDrawingBBox(true)}
-          onClearDraw={() => {
-            slicerCtrl.setDrawnBounds(null);
-            slicerCtrl.setDrawingBBox(false);
-          }}
-          layersOpen={layersOpen}
-          onLayersOpenChange={handleLayersOpenChange}
-          legendOpen={legendOpen}
-          onToggleLegend={() => setLegendOpen(!legendOpen)}
-          theme={theme}
-          onTheme={setTheme}
-          units={units}
-          onUnits={setUnits}
-          terrain3d={terrain3d}
-          onTerrain3d={setTerrain3d}
-          pickMode={pickMode}
-          onPickMode={setPickMode}
-          searchPackID={searchPackID}
-          onSearchPackID={setSearchPackID}
-          searchInputRef={searchInputRef}
-          searchCapability={data.capabilities?.search}
-          packs={data.packs}
-          onSelectSearchMatch={match => {
-            setSearchPin(match);
-            engineRef.current?.jumpTo([match.longitude, match.latitude], 13.2);
-          }}
-          onPinMatch={wpCtrl.pinSearchResult}
-          routeCtrl={routeCtrl}
-          onSliceRoute={() => {
-            slicerCtrl.setSliceMode(gpxCtrl.gpx || routeCtrl.route ? "corridor" : "viewport");
-            selectView("trips");
-          }}
-          geo={geo}
-          coverageNotice={coverageNotice}
-          recorder={wpCtrl.recorder}
-          inspection={engine.inspection}
-          onDismissInspector={() => engine.setInspection(null)}
-          onRouteToDestination={routeToDestination}
-          onSaveInspectedWaypoint={wpCtrl.saveInspectedWaypoint}
-          onMountBasemap={entry => void engine.mountBasemap(entry)}
-          onControl={engine.setControl}
-          onSelectRegion={region => {
-            setPreviewOverride(null);
-            engine.handleRegionJump(region);
-          }}
+          measureCtrl={measureCtrl} onToggleMeasure={handleToggleMeasure}
+          activeDraw={activeDraw} drawnBounds={slicerCtrl.drawnBounds} drawnArea={slicerCtrl.drawnArea}
+          effectivePreview={effectivePreview} onDismissPreview={() => setPreviewOverride(null)}
+          onFinishDraw={() => slicerCtrl.setDrawingBBox(false)} onStartRedraw={() => slicerCtrl.setDrawingBBox(true)}
+          onClearDraw={() => { slicerCtrl.setDrawnBounds(null); slicerCtrl.setDrawingBBox(false); }}
+          layersOpen={layersOpen} onLayersOpenChange={handleLayersOpenChange}
+          legendOpen={legendOpen} onToggleLegend={() => setLegendOpen(!legendOpen)}
+          theme={theme} onTheme={setTheme} units={units} onUnits={setUnits} terrain3d={terrain3d} onTerrain3d={setTerrain3d}
+          pickMode={pickMode} onPickMode={mode => { if (mode) measureCtrl.stop(); setPickMode(mode); }}
+          searchPackID={searchPackID} onSearchPackID={setSearchPackID} searchInputRef={searchInputRef}
+          searchCapability={data.capabilities?.search} packs={data.packs}
+          onSelectSearchMatch={match => { setSearchPin(match); engineRef.current?.jumpTo([match.longitude, match.latitude], 13.2); }}
+          onPinMatch={wpCtrl.pinSearchResult} routeCtrl={routeCtrl}
+          onSliceRoute={() => { slicerCtrl.setSliceMode(gpxCtrl.gpx || routeCtrl.route ? "corridor" : "viewport"); selectView("trips"); }}
+          geo={geo} coverageNotice={coverageNotice} recorder={wpCtrl.recorder}
+          inspection={engine.inspection} onDismissInspector={() => engine.setInspection(null)}
+          onRouteToDestination={routeToDestination} onSaveInspectedWaypoint={wpCtrl.saveInspectedWaypoint}
+          onMountBasemap={entry => void engine.mountBasemap(entry)} onControl={engine.setControl}
+          onSelectRegion={region => { setPreviewOverride(null); engine.handleRegionJump(region); }}
         />
 
         {view === "trips" && (
@@ -283,7 +245,10 @@ export function App() {
             engineRef={engineRef}
             activeDraw={activeDraw}
             pickMode={pickMode}
-            setPickMode={setPickMode}
+            setPickMode={mode => {
+              if (mode) measureCtrl.stop();
+              setPickMode(mode);
+            }}
             packs={data.packs}
             waypoints={data.waypoints}
             tracks={data.tracks}
@@ -311,6 +276,7 @@ export function App() {
               drawnBounds={slicerCtrl.drawnBounds}
               onStartBBoxDraw={() => {
                 selectView("map");
+                measureCtrl.stop();
                 slicerCtrl.setSliceMode("bbox");
                 setPickMode("");
                 slicerCtrl.setDrawingBBox(true);

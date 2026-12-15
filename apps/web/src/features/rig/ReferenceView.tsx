@@ -3,11 +3,10 @@ import type { Advisory, Capabilities, Discovery, UserDocument } from "@/lib/api"
 import { FieldAdvisoriesSection } from "./FieldAdvisoriesSection";
 import { OfflineManualsSection } from "./OfflineManualsSection";
 import type { QRTarget } from "./QrModal";
-import { ENGINE_ROWS, EngineDiagnosticsSection, RigPairingSection } from "./RigDiagnosticsSection";
+import { ENGINE_ROWS, EngineDiagnosticsSection, RigBackupSection, RigPairingSection } from "./RigDiagnosticsSection";
 
 export { ENGINE_ROWS };
 
-// Inset grouped Field & Rig workspace with 2-column responsive tablet/desktop layout.
 export function ReferenceView({ advisories, documents, discovery, capabilities, onShowQR, onClose }: {
   advisories: Advisory[] | null;
   documents: UserDocument[] | null;
@@ -22,7 +21,7 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
         <header className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             <h1 className="display-title">Field &amp; Rig</h1>
-            <p className="m-0 mt-1 text-[13.5px] text-fg-3">Field advisories, manuals, cabin Wi-Fi pairing, and service health.</p>
+            <p className="m-0 mt-1 text-[13.5px] text-fg-3">Field advisories, manuals, cabin Wi-Fi pairing, state backups, and service health.</p>
           </div>
           <button type="button" className="btn btn-sm mt-0.5 shrink-0" onClick={onClose} aria-label="Back to Map">
             <ChevronRight size={14} className="rotate-180" />
@@ -38,6 +37,7 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
 
           <div className="flex min-w-0 flex-col gap-6 lg:gap-7">
             <RigPairingSection discovery={discovery} onShowQR={onShowQR} />
+            <RigBackupSection />
             <EngineDiagnosticsSection capabilities={capabilities} />
           </div>
         </div>
