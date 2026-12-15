@@ -8,6 +8,7 @@ internal const val SELECTED_PLACE_SOURCE = "selected-place"
 internal const val GPS_LOCATION_SOURCE = "gps-location"
 internal const val ACTIVE_TRACK_SOURCE = "active-track"
 internal const val SAVED_TRACK_SOURCE = "saved-track"
+internal const val WAYPOINTS_SOURCE = "waypoints"
 
 internal enum class MapTheme(val label: String) {
     DAYLIGHT("Daylight"),
@@ -31,6 +32,8 @@ internal fun mapStyle(
     gpsFix: GpsFix? = null,
     activeTrackPoints: List<TrackPoint> = emptyList(),
     savedTrackPoints: List<TrackPoint> = emptyList(),
+    waypoints: List<Waypoint> = emptyList(),
+    activeWaypointId: String? = null,
 ): String {
     val night = settings.theme == MapTheme.NIGHT_CABIN
     val archiveUrl = "pmtiles://${file.toPath().toUri()}"
@@ -55,6 +58,10 @@ internal fun mapStyle(
         .put(
             SAVED_TRACK_SOURCE,
             JSONObject().put("type", "geojson").put("data", JSONObject(trackGeoJson(if (settings.showGpsAndTracks) savedTrackPoints else emptyList()))),
+        )
+        .put(
+            WAYPOINTS_SOURCE,
+            JSONObject().put("type", "geojson").put("data", JSONObject(waypointsGeoJson(if (settings.showGpsAndTracks) waypoints else emptyList(), activeWaypointId))),
         )
 
     val layers = JSONArray()
@@ -349,6 +356,38 @@ internal fun mapStyle(
                     .put("circle-color", appleRed)
                     .put("circle-stroke-width", 2.6)
                     .put("circle-stroke-color", "#FFFFFF"),
+            ),
+    )
+
+    // Saved waypoints: category-colored pins, with a soft halo on the active navigation target.
+    layers.put(
+        JSONObject()
+            .put("id", "waypoints-halo")
+            .put("type", "circle")
+            .put("source", WAYPOINTS_SOURCE)
+            .put("filter", JSONArray("""["==",["get","active"],true]"""))
+            .put("layout", gpsVis)
+            .put(
+                "paint",
+                JSONObject()
+                    .put("circle-radius", 16.0)
+                    .put("circle-color", JSONArray("""["get","color"]"""))
+                    .put("circle-opacity", 0.28),
+            ),
+    )
+    layers.put(
+        JSONObject()
+            .put("id", "waypoints-circle")
+            .put("type", "circle")
+            .put("source", WAYPOINTS_SOURCE)
+            .put("layout", gpsVis)
+            .put(
+                "paint",
+                JSONObject()
+                    .put("circle-radius", JSONArray("""["case",["==",["get","active"],true],8.5,6.5]"""))
+                    .put("circle-color", JSONArray("""["get","color"]"""))
+                    .put("circle-stroke-width", 2.4)
+                    .put("circle-stroke-color", if (night) "#0B0E13" else "#FFFFFF"),
             ),
     )
 
