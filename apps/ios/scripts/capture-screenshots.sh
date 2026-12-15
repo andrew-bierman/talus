@@ -167,6 +167,7 @@ capture_scene() {
   local query="$3"
   local select_first="$4"
   local verify_integrity="$5"
+  local seed_nav="${6:-0}"
 
   xcrun simctl terminate "${SIMULATOR_UDID}" "${BUNDLE_ID}" >/dev/null 2>&1 || true
   sleep 0.5
@@ -175,6 +176,7 @@ capture_scene() {
   SIMCTL_CHILD_TALUS_INITIAL_SEARCH="${query}" \
   SIMCTL_CHILD_TALUS_SELECT_FIRST_RESULT="${select_first}" \
   SIMCTL_CHILD_TALUS_RUN_INTEGRITY_ON_LAUNCH="${verify_integrity}" \
+  SIMCTL_CHILD_TALUS_SEED_DEMO_NAV="${seed_nav}" \
     xcrun simctl launch "${SIMULATOR_UDID}" "${BUNDLE_ID}" >/dev/null
 
   sleep 2.5
@@ -183,7 +185,7 @@ capture_scene() {
 }
 
 echo "==> Capturing 6.9\" App Store screenshots into ${OUTPUT_DIR}..."
-capture_scene "${OUTPUT_DIR}/01-onboarding-6.9in.png" "" "" "0" "0"
+capture_scene "${OUTPUT_DIR}/01-onboarding-6.9in.png" "" "" "0" "0" "0"
 
 # Seed a real SHA-256-verified PMTiles v3 + SQLite FTS5/R-Tree trip pack inside the Simulator data container
 DATA_CONTAINER="$(xcrun simctl get_app_container "${SIMULATOR_UDID}" "${BUNDLE_ID}" data)"
@@ -288,20 +290,59 @@ pack_dir.mkdir(parents=True, exist_ok=True)
 (pack_dir / "map.pmtiles").write_bytes(map_bytes)
 (pack_dir / "search.sqlite").write_bytes(search_bytes)
 (pack_dir / "manifest.json").write_bytes(canonical_manifest)
+
+# Seed a second verified regional pack on device so the multi-pack switcher renders in PackStatusSheet
+lv_header = bytearray(header)
+struct.pack_into("<iiii", lv_header, 102, -1065500000, 391300000, -1061400000, 394000000)
+struct.pack_into("<Bii", lv_header, 118, 11, -1062925000, 392508000)
+lv_map_bytes = bytes(lv_header) + root_dir + meta + tile_bytes
+lv_map_sha = hashlib.sha256(lv_map_bytes).hexdigest()
+lv_manifest = {
+    "version": 1,
+    "map": {
+        "id": lv_map_sha,
+        "title": "Leadville & Sawatch Range",
+        "source": "https://build.protomaps.com/20261210.pmtiles",
+        "attribution": "© OpenStreetMap contributors · Protomaps",
+        "license": "ODbL-1.0",
+        "bytes": len(lv_map_bytes),
+        "sha256": lv_map_sha,
+        "bounds": [-106.55, 39.13, -106.14, 39.40],
+    },
+    "files": [
+        {"name": "map.pmtiles", "bytes": len(lv_map_bytes), "sha256": lv_map_sha},
+        {"name": "search.sqlite", "bytes": len(search_bytes), "sha256": search_sha},
+    ],
+    "places": {
+        "count": len(places),
+        "source": "https://planet.openstreetmap.org/",
+        "license": "ODbL-1.0",
+        "attribution": "© OpenStreetMap contributors",
+    },
+}
+lv_canonical = json.dumps(lv_manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
+lv_version_id = hashlib.sha256(lv_canonical).hexdigest()
+lv_dir = packs_root / lv_version_id
+lv_dir.mkdir(parents=True, exist_ok=True)
+(lv_dir / "map.pmtiles").write_bytes(lv_map_bytes)
+(lv_dir / "search.sqlite").write_bytes(search_bytes)
+(lv_dir / "manifest.json").write_bytes(lv_canonical)
+
 (packs_root / "active").write_text(version_id, encoding="utf-8")
 PY
 
-capture_scene "${OUTPUT_DIR}/02-offline-map-6.9in.png" "" "Queenstown" "1" "0"
-capture_scene "${OUTPUT_DIR}/03-offline-search-6.9in.png" "placeSearch" "Alpine" "0" "0"
-capture_scene "${OUTPUT_DIR}/04-pack-integrity-6.9in.png" "packIntegrity" "" "0" "1"
+capture_scene "${OUTPUT_DIR}/02-offline-map-6.9in.png" "" "Queenstown" "1" "0" "1"
+capture_scene "${OUTPUT_DIR}/03-offline-search-6.9in.png" "placeSearch" "Alpine" "0" "0" "0"
+capture_scene "${OUTPUT_DIR}/04-pack-integrity-6.9in.png" "packIntegrity" "" "0" "1" "0"
+capture_scene "${OUTPUT_DIR}/05-field-navigation-6.9in.png" "fieldNavigation" "" "0" "0" "1"
 
 echo "==> Verifying captured PNG dimensions..."
 python3 - "${OUTPUT_DIR}" <<'PY'
 import pathlib, struct, sys
 out = pathlib.Path(sys.argv[1])
 pngs = sorted(out.glob("*.png"))
-if len(pngs) < 4:
-    raise SystemExit(f"ERROR: Expected 4 screenshots in {out}, found {len(pngs)}")
+if len(pngs) < 5:
+    raise SystemExit(f"ERROR: Expected 5 screenshots in {out}, found {len(pngs)}")
 for p in pngs:
     raw = p.read_bytes()
     assert raw[:8] == b"\x89PNG\r\n\x1a\n", f"{p} is not a valid PNG"

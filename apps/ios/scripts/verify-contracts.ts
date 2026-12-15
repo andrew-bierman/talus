@@ -225,6 +225,10 @@ function verifySwiftSourceHygiene(): void {
   const appSwift = readFileSync(join(iosRoot, "Sources/TalusApp/TalusApp.swift"), "utf8");
   const packSheetSwift = readFileSync(join(iosRoot, "Sources/TalusApp/Views/PackStatusCard.swift"), "utf8");
   const searchSheetSwift = readFileSync(join(iosRoot, "Sources/TalusApp/Views/PlaceSearchSheet.swift"), "utf8");
+  const navSheetSwift = readFileSync(join(iosRoot, "Sources/TalusApp/Views/FieldNavigationSheet.swift"), "utf8");
+  const packStoreSwift = readFileSync(join(iosRoot, "Sources/TalusPackCore/Pack/PackStore.swift"), "utf8");
+  const geoMathSwift = readFileSync(join(iosRoot, "Sources/TalusPackCore/Navigation/GeoMath.swift"), "utf8");
+  const gpxStoreSwift = readFileSync(join(iosRoot, "Sources/TalusPackCore/Navigation/GPXTrackStore.swift"), "utf8");
 
   if (!rootViewSwift.includes(".toolbarBackground(.ultraThinMaterial, for: .navigationBar)")) {
     fail("TalusRootView.swift must set .toolbarBackground(.ultraThinMaterial, for: .navigationBar)");
@@ -232,11 +236,28 @@ function verifySwiftSourceHygiene(): void {
   if (!appSwift.includes(".lineLimit(1)") || !appSwift.includes(".fixedSize(horizontal: true, vertical: false)")) {
     fail("TalusBadge in TalusApp.swift must enforce .lineLimit(1) and .fixedSize(horizontal: true, vertical: false)");
   }
-  if (!packSheetSwift.includes("LazyVGrid") || !rootViewSwift.includes("LazyVGrid")) {
+  if (!packSheetSwift.includes("LazyVGrid") || !rootViewSwift.includes("LazyVGrid") || !navSheetSwift.includes("LazyVGrid")) {
     fail("TalusApp views must use adaptive 2-column LazyVGrid on regular horizontal size class / macOS");
   }
-  if (!searchSheetSwift.includes("ScrollView(.horizontal")) {
-    fail("PlaceSearchSheet.swift must use horizontally scrollable capsule chips on compact iPhone");
+  if (!searchSheetSwift.includes("ScrollView(.horizontal") || !navSheetSwift.includes("ScrollView(.horizontal")) {
+    fail("PlaceSearchSheet.swift and FieldNavigationSheet.swift must use horizontally scrollable capsule chips");
+  }
+  if (!navSheetSwift.includes("ShareLink(") || !navSheetSwift.includes("WaypointCategory.allCases")) {
+    fail("FieldNavigationSheet.swift must expose ShareLink GPX 1.1 export and 6-category waypoint chips");
+  }
+  for (const method of ["listInstalledPacks", "activatePack", "removePack"]) {
+    if (!packStoreSwift.includes(`func ${method}(`)) {
+      fail(`PackStore.swift missing multi-pack method '${method}'`);
+    }
+  }
+  if (!geoMathSwift.includes("earthMeanRadiusMeters") || !geoMathSwift.includes("initialBearingDegrees")) {
+    fail("GeoMath.swift missing Haversine distance or initial true bearing implementation");
+  }
+  if (
+    !gpxStoreSwift.includes("http://www.topografix.com/GPX/1/1") ||
+    !gpxStoreSwift.includes("shouldResolveExternalEntities = false")
+  ) {
+    fail("GPXTrackStore.swift must serialize GPX 1.1 XML and disable external XML entities");
   }
   console.log(`PASS: Audited ${swiftFiles.length} Swift 6 files for platform guards, Apple HIG craft rules, and preprocessor balance.`);
 }
@@ -362,8 +383,8 @@ function verifyAppStoreReadiness(): void {
     'macOS: "15.0"',
     "TalusIOS:",
     "TalusMac:",
-    'MARKETING_VERSION: "0.1.0"',
-    'CURRENT_PROJECT_VERSION: "1"',
+    'MARKETING_VERSION: "0.2.0"',
+    'CURRENT_PROJECT_VERSION: "2"',
     "ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon",
     "ITSAppUsesNonExemptEncryption: false",
     "NSLocationWhenInUseUsageDescription:",
