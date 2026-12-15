@@ -2,7 +2,7 @@ import { type ReactNode, type RefObject, Suspense } from "react";
 import type { View } from "@/components/chrome/Rail";
 import type { QRTarget } from "@/features/rig/QrModal";
 import { TripsPanel } from "@/features/trips/TripsPanel";
-import { RoutePanel, SearchOmnibox, type PickMode } from "./Cockpit";
+import { RoutePanel, SearchOmnibox, type PickMode, type RouteStopDraft } from "./Cockpit";
 import type { LayerControl, MapEngine, ViewState } from "./engine";
 import { FeatureInspector } from "./FeatureInspector";
 import { FieldHud, type RecorderView } from "./FieldHud";
@@ -12,6 +12,7 @@ import {
   NO_STATUS,
   type Status,
   type useGpxTrackController,
+  type useMeasureController,
   type usePackSlicerController,
   type useRouteController,
   type useWaypointAndRecorderController,
@@ -19,7 +20,7 @@ import {
 import type { useGeolocation } from "./useGeolocation";
 import type { Bounds, Capability, Costing, LibraryEntry, LngLat, Pack, RouteResponse, SearchMatch, Track, Waypoint } from "@/lib/api";
 import type { Theme } from "@/lib/cartography";
-import { boundsMetrics, contains, formatBoxSummary, type QuickRegion, type Units } from "@/lib/geo";
+import { bearingDeg, boundsMetrics, contains, formatBearing, formatBoxSummary, formatDistance, pathKm, type QuickRegion, type Units } from "@/lib/geo";
 import type { FeatureInspection } from "@/lib/inspector";
 import { cx } from "@/components/ui/primitives";
 
@@ -41,10 +42,11 @@ export function MapTopLeftOverlay({
   costing,
   onCosting,
   units,
-  start,
-  end,
-  onStart,
-  onEnd,
+  stops,
+  onChangeStop,
+  onAddStop,
+  onRemoveStop,
+  onMoveStop,
   pickMode,
   onPick,
   onSubmitRoute,
@@ -52,6 +54,7 @@ export function MapTopLeftOverlay({
   onClearRoute,
   onExportGPX,
   onSliceRoute,
+  onScrubPoint,
   onCloseRoute,
   routeBusy,
   routeStatus,
@@ -73,17 +76,19 @@ export function MapTopLeftOverlay({
   costing: Costing;
   onCosting(costing: Costing): void;
   units: Units;
-  start: string;
-  end: string;
-  onStart(next: string): void;
-  onEnd(next: string): void;
+  stops: RouteStopDraft[];
+  onChangeStop(id: string, next: string): void;
+  onAddStop(): void;
+  onRemoveStop(id: string): void;
+  onMoveStop(id: string, direction: -1 | 1): void;
   pickMode: PickMode;
   onPick(mode: PickMode): void;
-  onSubmitRoute(startText?: string, endText?: string): void;
+  onSubmitRoute(stopTexts?: string[]): void;
   onSwapStops(): void;
   onClearRoute(): void;
   onExportGPX(): string;
   onSliceRoute(): void;
+  onScrubPoint(point: LngLat | null): void;
   onCloseRoute(): void;
   routeBusy: boolean;
   routeStatus: Status;
@@ -111,10 +116,11 @@ export function MapTopLeftOverlay({
           costing={costing}
           onCosting={onCosting}
           units={units}
-          start={start}
-          end={end}
-          onStart={onStart}
-          onEnd={onEnd}
+          stops={stops}
+          onChangeStop={onChangeStop}
+          onAddStop={onAddStop}
+          onRemoveStop={onRemoveStop}
+          onMoveStop={onMoveStop}
           pickMode={pickMode}
           onPick={onPick}
           onSubmit={onSubmitRoute}
@@ -122,6 +128,7 @@ export function MapTopLeftOverlay({
           onClear={onClearRoute}
           onExportGPX={onExportGPX}
           onSlice={onSliceRoute}
+          onScrubPoint={onScrubPoint}
           onClose={onCloseRoute}
           busy={routeBusy}
           status={routeStatus}
@@ -229,6 +236,7 @@ export function ConnectedTripsWorkspace({
           if (pickMode === "waypoint") setPickMode("");
         },
         onCreate: wpCtrl.createWaypoint,
+        onUpdate: wpCtrl.updateWaypoint,
         onFly: waypoint => engineRef.current?.jumpTo([waypoint.lon, waypoint.lat], 13.4),
         onRouteTo: waypoint => onRouteToEnd([waypoint.lon, waypoint.lat]),
         onDelete: wpCtrl.deleteWaypoint,
@@ -256,6 +264,8 @@ export function MapStatusBanners({
   mapChrome,
   shiftedForTrips,
   bannerMessage,
+  measurePoints,
+  onClearMeasure,
   activeDraw,
   drawnBounds,
   drawnArea,
@@ -271,6 +281,8 @@ export function MapStatusBanners({
   mapChrome: boolean;
   shiftedForTrips: boolean;
   bannerMessage: string;
+  measurePoints: LngLat[];
+  onClearMeasure(): void;
   activeDraw: boolean;
   drawnBounds: Bounds | null;
   drawnArea: BoundsMetrics | null;
@@ -295,6 +307,7 @@ export function MapStatusBanners({
           <p id="map-message" role="status" hidden={!bannerMessage} className="glass-capsule pointer-events-auto m-0 px-3.5 py-1.5 text-[12px] font-medium text-fg">
             {bannerMessage}
           </p>
+          <MeasureReadoutBanner points={measurePoints} units={units} onClear={onClearMeasure} />
           {(activeDraw || drawnBounds) && (
             <BBoxDrawBanner
               activeDraw={activeDraw}
@@ -335,6 +348,40 @@ export function MapStatusBanners({
         <span id="credit" hidden />
       )}
     </>
+  );
+}
+
+function MeasureReadoutBanner({
+  points,
+  units,
+  onClear,
+}: {
+  points: LngLat[];
+  units: Units;
+  onClear(): void;
+}) {
+  if (points.length < 2) return null;
+  const legs = points.length - 1;
+  const totalKm = pathKm(points);
+  const lastBearing = bearingDeg(points[points.length - 2]!, points[points.length - 1]!);
+  return (
+    <div
+      id="measure-readout"
+      role="status"
+      data-leg-count={String(legs)}
+      data-distance-km={totalKm.toFixed(6)}
+      data-bearing-deg={lastBearing.toFixed(2)}
+      data-units={units}
+      className="glass-capsule pointer-events-auto flex max-w-full items-center gap-2 px-3.5 py-1.5 text-[12px]"
+    >
+      <span className="num min-w-0 truncate font-medium text-fg">
+        {formatDistance(totalKm, units)} · {formatBearing(lastBearing)}
+        <span className="ml-1.5 font-normal text-fg-3">({legs} {legs === 1 ? "leg" : "legs"})</span>
+      </span>
+      <button id="measure-clear" type="button" className="btn btn-sm btn-subtle" onClick={onClear}>
+        Clear
+      </button>
+    </div>
   );
 }
 
@@ -398,6 +445,8 @@ export function MapChromeStage({
   viewState,
   cursor,
   bannerMessage,
+  measureCtrl,
+  onToggleMeasure,
   activeDraw,
   drawnBounds,
   drawnArea,
@@ -444,6 +493,8 @@ export function MapChromeStage({
   viewState: ViewState | null;
   cursor: LngLat | null;
   bannerMessage: string;
+  measureCtrl: ReturnType<typeof useMeasureController>;
+  onToggleMeasure(): void;
   activeDraw: boolean;
   drawnBounds: Bounds | null;
   drawnArea: BoundsMetrics | null;
@@ -518,10 +569,11 @@ export function MapChromeStage({
           costing={routeCtrl.costing}
           onCosting={routeCtrl.setCosting}
           units={units}
-          start={routeCtrl.routeStart}
-          end={routeCtrl.routeEnd}
-          onStart={routeCtrl.setRouteStart}
-          onEnd={routeCtrl.setRouteEnd}
+          stops={routeCtrl.stops}
+          onChangeStop={routeCtrl.changeStop}
+          onAddStop={routeCtrl.addStop}
+          onRemoveStop={routeCtrl.removeStop}
+          onMoveStop={routeCtrl.moveStop}
           pickMode={pickMode}
           onPick={onPickMode}
           onSubmitRoute={routeCtrl.submitRoute}
@@ -529,6 +581,7 @@ export function MapChromeStage({
           onClearRoute={routeCtrl.clearRoute}
           onExportGPX={routeCtrl.exportRouteGPX}
           onSliceRoute={onSliceRoute}
+          onScrubPoint={routeCtrl.setScrubPoint}
           onCloseRoute={() => routeCtrl.setRouteOpen(false)}
           routeBusy={routeCtrl.routeBusy}
           routeStatus={routeCtrl.effectiveStatus}
@@ -560,6 +613,7 @@ export function MapChromeStage({
             onTheme={onTheme}
             terrain3d={terrain3d}
             onTerrain3d={onTerrain3d}
+            measure={{ active: measureCtrl.active, onToggle: onToggleMeasure }}
             locate={{ pending: geo.pending, active: Boolean(geo.position), onLocate: geo.locate, onClear: geo.clear }}
             follow={{ active: geo.follow, onToggle: geo.toggleFollow }}
           />
@@ -570,6 +624,8 @@ export function MapChromeStage({
         mapChrome={mapChrome}
         shiftedForTrips={view === "trips"}
         bannerMessage={bannerMessage}
+        measurePoints={measureCtrl.points}
+        onClearMeasure={measureCtrl.clear}
         activeDraw={activeDraw}
         drawnBounds={drawnBounds}
         drawnArea={drawnArea}

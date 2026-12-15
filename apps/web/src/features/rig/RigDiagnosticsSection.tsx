@@ -1,7 +1,12 @@
-import { QrCode, Wifi } from "lucide-react";
-import type { Capabilities, Capability, Discovery } from "@/lib/api";
+import { useAtom } from "jotai";
+import { Archive, QrCode, Wifi } from "lucide-react";
+import { useRef, useState, type FormEvent } from "react";
+import { APIError, readOperatorToken, type Capabilities, type Capability, type Discovery, type RigBackupResult } from "@/lib/api";
+import { operatorTokenAtom } from "@/lib/atoms";
+import { formatBytes } from "@/lib/geo";
+import { useBackupRigStateMutation } from "@/lib/queries";
 import type { QRTarget } from "./QrModal";
-import { Badge, CopyChip, SectionHeader, StatusDot } from "@/components/ui/primitives";
+import { Badge, CopyChip, Message, SectionHeader, StatusDot } from "@/components/ui/primitives";
 
 export const ENGINE_ROWS: { key: keyof Capabilities; label: string }[] = [
   { key: "basemap", label: "Basemap" },
@@ -92,6 +97,110 @@ export function RigPairingSection({ discovery, onShowQR }: {
           )}
           <a className="btn btn-sm btn-ghost" href="/docs">OpenAPI</a>
         </div>
+      </div>
+    </div>
+  );
+}
+
+export function RigBackupSection() {
+  const [operatorToken, setOperatorToken] = useAtom(operatorTokenAtom);
+  const backupMutation = useBackupRigStateMutation();
+  const [tokenPromptOpen, setTokenPromptOpen] = useState(false);
+  const [tokenDraft, setTokenDraft] = useState<string>(() => readOperatorToken() || operatorToken);
+  const [status, setStatus] = useState<{ text: string; error: boolean }>({ text: "", error: false });
+  const [lastBackup, setLastBackup] = useState<RigBackupResult | null>(null);
+  const backingUpRef = useRef(false);
+  const busy = backupMutation.isPending;
+
+  async function runBackup(authToken = readOperatorToken() || operatorToken) {
+    if (busy || backingUpRef.current) return;
+    const trimmed = authToken.trim();
+    if (!trimmed) {
+      setTokenPromptOpen(true);
+      setStatus({ text: "Enter TALUS_OPERATOR_TOKEN to create a rig backup.", error: false });
+      return;
+    }
+    backingUpRef.current = true;
+    setStatus({ text: "Snapshotting user.sqlite and jobs.json…", error: false });
+    try {
+      const result = await backupMutation.mutateAsync(trimmed);
+      setLastBackup(result);
+      setTokenPromptOpen(false);
+      setStatus({ text: `Saved ${result.path} (${formatBytes(result.sizeBytes)})`, error: false });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not back up rig state.";
+      if (error instanceof APIError && (error.status === 401 || error.status === 403)) {
+        setTokenPromptOpen(true);
+      }
+      setStatus({ text: message, error: true });
+    } finally {
+      backingUpRef.current = false;
+    }
+  }
+
+  function submitToken(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmed = tokenDraft.trim();
+    if (!trimmed) return;
+    setOperatorToken(trimmed);
+    void runBackup(trimmed);
+  }
+
+  return (
+    <div>
+      <SectionHeader title="Rig State Backup" />
+      <div id="rig-backup-card" className="inset-group flex flex-col gap-2.5 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <p className="m-0 min-w-0 flex-1 text-[12.5px] leading-snug text-fg-2">
+            Snapshot waypoints, tracks, advisories, and operator job history into a verified archive on rig storage.
+          </p>
+          <button
+            id="rig-backup-btn"
+            type="button"
+            disabled={busy}
+            onClick={() => void runBackup()}
+            className="btn btn-sm shrink-0"
+          >
+            <Archive size={13.5} /> {busy ? "Backing up…" : "Backup Rig State"}
+          </button>
+        </div>
+
+        {tokenPromptOpen && (
+          <form id="rig-operator-token-form" onSubmit={submitToken} noValidate className="flex flex-wrap items-center gap-1.5 rounded-[10px] bg-panel-2 p-2.5">
+            <input
+              id="rig-operator-token-input"
+              type="password"
+              value={tokenDraft}
+              onChange={event => setTokenDraft(event.currentTarget.value)}
+              placeholder="TALUS_OPERATOR_TOKEN"
+              autoComplete="off"
+              aria-label="Operator bearer token for rig backup"
+              className="field-input num min-w-[160px] flex-1"
+            />
+            <button id="rig-operator-token-submit" type="submit" disabled={busy} className="btn btn-sm btn-primary">
+              Authorize
+            </button>
+            <button
+              type="button"
+              onClick={() => setTokenPromptOpen(false)}
+              className="btn btn-sm btn-subtle"
+            >
+              Cancel
+            </button>
+          </form>
+        )}
+
+        <Message id="rig-backup-status" text={status.text} error={status.error} />
+
+        {lastBackup && (
+          <div id="rig-backup-result" className="flex flex-col gap-1.5 rounded-[10px] bg-panel-2 p-2.5 text-[11.5px]">
+            <div className="num flex items-center justify-between gap-2 text-fg-2">
+              <span className="truncate font-medium text-fg">{lastBackup.path}</span>
+              <span className="shrink-0 text-fg-3">{formatBytes(lastBackup.sizeBytes)}</span>
+            </div>
+            <CopyChip text={lastBackup.sha256} label="Copy backup SHA-256" />
+          </div>
+        )}
       </div>
     </div>
   );

@@ -37,6 +37,8 @@ export function useMapEngineLifecycle({
   advisories,
   theme,
   units,
+  measureActive,
+  onMeasurePoint,
   pickMode,
   setPickMode,
   onPickRouteCoord,
@@ -55,9 +57,11 @@ export function useMapEngineLifecycle({
   advisories: Advisory[] | null;
   theme: Theme;
   units: Units;
+  measureActive: boolean;
+  onMeasurePoint(lngLat: LngLat): void;
   pickMode: PickMode;
   setPickMode(mode: PickMode): void;
-  onPickRouteCoord(stop: "start" | "end", text: string): void;
+  onPickRouteCoord(stop: "start" | "end" | `via:${string}`, text: string): void;
   onPickWaypointCoord(lngLat: LngLat): void;
   onDrawBBox(bounds: Bounds, complete: boolean): void;
   onCloseSheetsForInspect(): void;
@@ -95,8 +99,12 @@ export function useMapEngineLifecycle({
       view: setViewState,
       cursor: setCursor,
       click: (lngLat, inspected) => {
-        if (pickMode === "start" || pickMode === "end") {
-          onPickRouteCoord(pickMode, `${lngLat[0]}, ${lngLat[1]}`);
+        if (measureActive) {
+          onMeasurePoint(lngLat);
+          return;
+        }
+        if (pickMode === "start" || pickMode === "end" || pickMode.startsWith("via:")) {
+          onPickRouteCoord(pickMode as "start" | "end" | `via:${string}`, `${lngLat[0]}, ${lngLat[1]}`);
           setPickMode("");
           return;
         }
@@ -228,6 +236,8 @@ export function useExplorerShortcuts({
   setLegendOpen,
   drawingBBox,
   setDrawingBBox,
+  measureActive,
+  onStopMeasure,
   pickMode,
   setPickMode,
   inspection,
@@ -247,6 +257,8 @@ export function useExplorerShortcuts({
   setLegendOpen(next: boolean): void;
   drawingBBox: boolean;
   setDrawingBBox(next: boolean): void;
+  measureActive: boolean;
+  onStopMeasure(): void;
   pickMode: PickMode;
   setPickMode(next: PickMode): void;
   inspection: FeatureInspection | null;
@@ -261,6 +273,7 @@ export function useExplorerShortcuts({
     if (view === "library" || view === "reference") return selectView("map");
     if (layersOpen) return setLayersOpen(false);
     if (legendOpen) return setLegendOpen(false);
+    if (measureActive) return onStopMeasure();
     if (drawingBBox) return setDrawingBBox(false);
     if (pickMode) return setPickMode("");
     if (inspection) return setInspection(null);

@@ -78,6 +78,17 @@ export interface ElevationPoint {
   elevationM: number;
 }
 
+export interface RouteLeg {
+  index?: number;
+  from?: string;
+  to?: string;
+  distanceKm: number;
+  distanceMeters?: number;
+  durationSeconds: number;
+  ascentMeters?: number;
+  descentMeters?: number;
+}
+
 export interface RouteResponse {
   costing: Costing;
   profileNote: string;
@@ -85,6 +96,9 @@ export interface RouteResponse {
   bounds: Bounds;
   distanceKm: number;
   durationSeconds: number;
+  legs?: RouteLeg[];
+  ascentMeters?: number;
+  descentMeters?: number;
   maneuvers: { instruction: string; distanceKm: number; durationSeconds: number }[] | null;
   elevationProfile?: ElevationPoint[];
   withinMapBounds: boolean;
@@ -92,13 +106,22 @@ export interface RouteResponse {
   disclaimer: string;
 }
 
+export type WaypointCategory = "camp" | "trailhead" | "water" | "hazard" | "fuel" | "pass";
+
 export interface Waypoint {
   id: string;
   name: string;
   lat: number;
   lon: number;
   notes: string;
+  category?: WaypointCategory | "";
   createdAt: string;
+}
+
+export interface RigBackupResult {
+  path: string;
+  sizeBytes: number;
+  sha256: string;
 }
 
 export interface Track {
@@ -315,10 +338,23 @@ export const api = {
     request<RouteResponse>("/api/route", json(body), "Local routing is unavailable."),
   slicePack: (body: { name: string; archiveId?: string; bbox?: Bounds; gpx?: string; bufferKm?: number }) =>
     request<Pack>("/api/packs/slice", json(body), "Pack slicer is unavailable on this rig."),
-  createWaypoint: (body: { name: string; lat: number; lon: number; notes: string }) =>
+  createWaypoint: (body: { name: string; lat: number; lon: number; notes: string; category?: WaypointCategory | "" }) =>
     request<Waypoint>("/api/user/waypoints", json(body), "Could not save waypoint."),
+  updateWaypoint: (id: string, body: { name?: string; notes?: string; category?: WaypointCategory | "" }) =>
+    request<Waypoint>(
+      `/api/user/waypoints/${encodeURIComponent(id)}`,
+      { method: "PATCH", body: JSON.stringify(body) },
+      "Could not update waypoint.",
+    ),
   deleteWaypoint: (id: string) =>
     request<void>(`/api/user/waypoints/${encodeURIComponent(id)}`, { method: "DELETE" }, "Could not delete waypoint."),
+  exportUserGpxURL: "/api/user/export.gpx",
+  backupRigState: (token: string) =>
+    request<RigBackupResult>(
+      "/api/operator/backup",
+      { method: "POST", headers: bearer(token) },
+      "Could not back up rig state.",
+    ),
   createTrack: (body: { name: string; gpx: string }) =>
     request<Track>("/api/user/tracks", json(body), "Rig track store is unavailable."),
   deleteTrack: (id: string) =>

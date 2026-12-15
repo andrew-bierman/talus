@@ -1,10 +1,11 @@
 import { useAtom } from "jotai";
-import { Download, MapPin, Scissors, Search, Trash, X } from "lucide-react";
-import { useMemo, useRef, useState, type FormEvent } from "react";
-import { APIError, readOperatorToken, type Bounds, type LngLat, type Pack, type Track, type Waypoint } from "@/lib/api";
+import { Download, Scissors, Trash } from "lucide-react";
+import { useRef, useState, type FormEvent } from "react";
+import { api, APIError, readOperatorToken, type Bounds, type LngLat, type Pack, type Track, type Waypoint, type WaypointCategory } from "@/lib/api";
 import { operatorTokenAtom } from "@/lib/atoms";
 import { boundsMetrics, formatAreaKm2, formatBounds, formatBytes } from "@/lib/geo";
 import { LiquidSheet } from "@/components/liquid";
+import { WaypointForm, WaypointListBody } from "./WaypointParts";
 import { Badge, CloseButton, CopyChip, cx, Message, SectionHeader, Segmented, Slider } from "@/components/ui/primitives";
 
 export type SliceMode = "viewport" | "corridor" | "bbox";
@@ -36,7 +37,8 @@ export interface WaypointProps {
   picking: boolean;
   onPick(): void;
   onCancelPick?(): void;
-  onCreate(input: { name: string; coords: string; notes: string }): Promise<boolean>;
+  onCreate(input: { name: string; coords: string; notes: string; category?: WaypointCategory | "" }): Promise<boolean>;
+  onUpdate?(waypoint: Waypoint, patch: { notes: string; category: WaypointCategory | "" }): Promise<boolean>;
   onFly(waypoint: Waypoint): void;
   onRouteTo(waypoint: Waypoint): void;
   onDelete(waypoint: Waypoint): void;
@@ -58,7 +60,6 @@ export interface TrackProps {
   onDelete(track: Track): void;
 }
 
-// Floating Liquid Glass sheet on desktop; Vaul draggable bottom sheet on mobile.
 export function TripsPanel({ onClose, slicer, waypoints, tracks }: {
   onClose(): void;
   slicer: SlicerProps;
@@ -79,12 +80,23 @@ export function TripsPanel({ onClose, slicer, waypoints, tracks }: {
       desktopClassName="absolute bottom-16 left-4 top-3.5 z-30 flex w-[min(392px,calc(100vw-32px))] flex-col overflow-hidden rounded-[20px] lg:bottom-4 lg:top-16 xl:top-3.5"
       mobileClassName="pb-6"
     >
-      <header className="flex items-center justify-between border-b border-line px-4 py-3">
-        <div>
+      <header className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
+        <div className="min-w-0">
           <h2 className="m-0 text-[17px] font-bold tracking-[-0.02em] text-fg">Trips &amp; Packs</h2>
-          <p className="m-0 text-[12px] text-fg-3">Offline pack slices, saved pins, and GPX tracks.</p>
+          <p className="m-0 truncate text-[12px] text-fg-3">Offline pack slices, saved pins, and GPX tracks.</p>
         </div>
-        <CloseButton onClick={onClose} label="Close trips panel" />
+        <div className="flex shrink-0 items-center gap-1.5">
+          <a
+            id="trips-export-gpx"
+            href={api.exportUserGpxURL}
+            download="talus-export.gpx"
+            className="btn btn-sm px-2.5 text-[12px]"
+            title="Export all saved waypoints and GPX tracks as GPX 1.1"
+          >
+            <Download size={13} /> Export GPX
+          </a>
+          <CloseButton onClick={onClose} label="Close trips panel" />
+        </div>
       </header>
       <div className="flex flex-1 flex-col gap-3.5 overflow-y-auto px-3.5 py-3">
         <Slicer {...slicer} />
@@ -399,6 +411,7 @@ function Waypoints(props: WaypointProps) {
   const [open, setOpen] = useState(true);
   const [formOpen, setFormOpen] = useState(false);
   const [filterQuery, setFilterQuery] = useState("");
+  const [category, setCategory] = useState<WaypointCategory | "">("");
 
   const hasMapPick = Boolean(props.picked) || props.picking;
   const isSectionOpen = open || hasMapPick;
@@ -413,9 +426,11 @@ function Waypoints(props: WaypointProps) {
       name: String(data.get("name") ?? "").trim(),
       coords: String(data.get("coords") ?? ""),
       notes: String(data.get("notes") ?? "").trim(),
+      category,
     });
     if (created) {
       form.reset();
+      setCategory("");
       setFormOpen(false);
     }
   }
@@ -463,6 +478,8 @@ function Waypoints(props: WaypointProps) {
         hidden={!showForm}
         pickedCoordsText={pickedCoordsText}
         picking={props.picking}
+        category={category}
+        onCategoryChange={setCategory}
         onPick={props.onPick}
         onSubmit={submit}
         onCancel={closeForm}
@@ -476,166 +493,11 @@ function Waypoints(props: WaypointProps) {
           onFilterQuery={setFilterQuery}
           onFly={props.onFly}
           onRouteTo={props.onRouteTo}
+          onUpdate={props.onUpdate}
           onDelete={props.onDelete}
         />
       </div>
     </section>
-  );
-}
-
-function WaypointForm({
-  hidden,
-  pickedCoordsText,
-  picking,
-  onPick,
-  onSubmit,
-  onCancel,
-}: {
-  hidden: boolean;
-  pickedCoordsText: string;
-  picking: boolean;
-  onPick(): void;
-  onSubmit(event: FormEvent<HTMLFormElement>): void;
-  onCancel(): void;
-}) {
-  return (
-    <form
-      id="waypoint-form"
-      hidden={hidden}
-      onSubmit={onSubmit}
-      noValidate
-      className="inset-group mb-2.5 flex flex-col gap-2 p-3"
-    >
-      <input
-        id="waypoint-name"
-        name="name"
-        className="field-input"
-        placeholder="Name, e.g. Camp or trailhead"
-        maxLength={120}
-        autoComplete="off"
-        aria-label="Waypoint name"
-      />
-      <div className="flex gap-1.5">
-        <input
-          id="waypoint-coords"
-          key={pickedCoordsText}
-          name="coords"
-          defaultValue={pickedCoordsText}
-          className="field-input num"
-          placeholder="lon, lat"
-          autoComplete="off"
-          aria-label="Waypoint longitude, latitude"
-        />
-        <button
-          id="waypoint-pick-map"
-          type="button"
-          data-picking={String(picking)}
-          className={cx("btn btn-icon shrink-0", picking && "btn-primary")}
-          onClick={onPick}
-          aria-label="Pick waypoint on map"
-          title="Pick on map"
-        >
-          <MapPin size={14} />
-        </button>
-      </div>
-      <input
-        id="waypoint-notes"
-        name="notes"
-        className="field-input"
-        placeholder="Note: clearance, water, signal…"
-        maxLength={280}
-        autoComplete="off"
-        aria-label="Waypoint note"
-      />
-      <div className="flex items-center justify-end gap-1.5">
-        <button type="button" className="btn btn-sm btn-subtle" onClick={onCancel}>Cancel</button>
-        <button id="waypoint-submit" type="submit" className="btn btn-sm btn-primary">Save Pin</button>
-      </div>
-    </form>
-  );
-}
-
-function WaypointListBody({
-  waypoints,
-  filterQuery,
-  onFilterQuery,
-  onFly,
-  onRouteTo,
-  onDelete,
-}: {
-  waypoints: Waypoint[] | null;
-  filterQuery: string;
-  onFilterQuery(next: string): void;
-  onFly(waypoint: Waypoint): void;
-  onRouteTo(waypoint: Waypoint): void;
-  onDelete(waypoint: Waypoint): void;
-}) {
-  const normalizedFilter = filterQuery.trim().toLowerCase();
-  const visibleWaypoints = useMemo(() => {
-    if (!waypoints) return null;
-    if (!normalizedFilter) return waypoints;
-    return waypoints.filter(wp =>
-      `${wp.name} ${wp.notes ?? ""} ${wp.lat.toFixed(4)} ${wp.lon.toFixed(4)}`.toLowerCase().includes(normalizedFilter),
-    );
-  }, [waypoints, normalizedFilter]);
-
-  if (waypoints === null) {
-    return <p className="m-0 px-1 text-[12.5px] text-fg-3">The waypoint store is not enabled on this rig.</p>;
-  }
-  if (waypoints.length === 0) {
-    return <p className="m-0 px-1 text-[12.5px] text-fg-3">No saved pins yet. Tap + New to record a location.</p>;
-  }
-
-  return (
-    <>
-      {waypoints.length > 3 && (
-        <div className="relative mb-2">
-          <Search size={13.5} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-3" />
-          <input
-            id="waypoint-filter"
-            type="search"
-            value={filterQuery}
-            onChange={event => onFilterQuery(event.currentTarget.value)}
-            placeholder="Filter waypoints…"
-            aria-label="Filter waypoints"
-            className="field-input rounded-full pl-8 pr-7 text-[12.5px]"
-          />
-          {filterQuery && (
-            <button
-              type="button"
-              aria-label="Clear waypoint filter"
-              onClick={() => onFilterQuery("")}
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-fg-3 hover:text-fg"
-            >
-              <X size={12.5} />
-            </button>
-          )}
-        </div>
-      )}
-
-      {visibleWaypoints && visibleWaypoints.length === 0 ? (
-        <p className="m-0 px-1 text-[12.5px] text-fg-3">No waypoints match “{filterQuery}”.</p>
-      ) : (
-        <ul id="waypoint-list" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
-          {(visibleWaypoints ?? []).map(waypoint => (
-            <li key={waypoint.id} className="waypoint-item group flex items-center gap-2.5 px-3.5 py-2.5">
-              <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-warn" aria-hidden="true" />
-              <button type="button" className="waypoint-fly min-w-0 flex-1 text-left" onClick={() => onFly(waypoint)}>
-                <span className="block truncate text-[13.5px] font-medium tracking-[-0.01em] text-fg">{waypoint.name}</span>
-                <span className="block truncate text-[11.5px] text-fg-3">
-                  <span className="num">{waypoint.lat.toFixed(4)}, {waypoint.lon.toFixed(4)}</span>
-                  {waypoint.notes && ` · ${waypoint.notes}`}
-                </span>
-              </button>
-              <button type="button" className="btn btn-sm btn-ghost px-2.5" onClick={() => onRouteTo(waypoint)}>Go</button>
-              <button type="button" className="waypoint-delete btn btn-sm btn-subtle btn-icon text-fg-3 hover:text-danger" aria-label={`Delete ${waypoint.name}`} onClick={() => onDelete(waypoint)}>
-                <Trash size={13} />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </>
   );
 }
 
