@@ -21,6 +21,7 @@ import {
   type Track,
   type UserDocument,
   type Waypoint,
+  type WaypointCategory,
 } from "./api";
 
 export const DEFAULT_JOB_POLL_MS = 900;
@@ -217,9 +218,38 @@ export function useJobLogsQuery(jobId: string | null, token: string, enabled = t
 export function useCreateWaypointMutation() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (body: { name: string; lat: number; lon: number; notes: string }) => api.createWaypoint(body),
+    mutationFn: (body: { name: string; lat: number; lon: number; notes: string; category?: WaypointCategory | "" }) =>
+      api.createWaypoint(body),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.waypoints });
+    },
+  });
+}
+
+export function useUpdateWaypointMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      id,
+      body,
+    }: {
+      id: string;
+      body: { name?: string; notes?: string; category?: WaypointCategory | "" };
+    }) => api.updateWaypoint(id, body),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.waypoints });
+    },
+  });
+}
+
+export function useBackupRigStateMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (token: string) => api.backupRigState(token),
+    onSuccess: async (_res, token) => {
+      if (token.trim()) {
+        await queryClient.invalidateQueries({ queryKey: queryKeys.operatorJobs(token) });
+      }
     },
   });
 }

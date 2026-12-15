@@ -480,11 +480,13 @@ export function selectDemForView(
 }
 
 export type FieldSourceID =
-  | "field-preview" | "field-bbox" | "field-route" | "field-route-stops" | "field-gpx" | "field-recorded"
+  | "field-preview" | "field-bbox" | "field-route" | "field-route-stops" | "field-route-scrub"
+  | "field-measure" | "field-gpx" | "field-recorded"
   | "field-waypoints" | "field-search" | "field-inspect" | "field-location";
 
 export const FIELD_SOURCES: FieldSourceID[] = [
-  "field-preview", "field-bbox", "field-route", "field-route-stops", "field-gpx", "field-recorded",
+  "field-preview", "field-bbox", "field-route", "field-route-stops", "field-route-scrub",
+  "field-measure", "field-gpx", "field-recorded",
   "field-waypoints", "field-search", "field-inspect", "field-location",
 ];
 
@@ -493,11 +495,23 @@ export function fieldLayers(): LayerSpecification[] {
   const blue = "#007aff";
   const indigo = "#5856d6";
   const poly = filter(["==", ["geometry-type"], "Polygon"]);
+  const ln = filter(["==", ["geometry-type"], "LineString"]);
   const pt = filter(["==", ["geometry-type"], "Point"]);
   const dot = (id: string, source: FieldSourceID, r: number, color: unknown, sw: number, sc = halo, f?: FilterSpecification) =>
     ({ id, source, type: "circle", ...(f ? { filter: f } : {}), paint: { "circle-radius": r, "circle-color": color, "circle-stroke-width": sw, "circle-stroke-color": sc } });
   const stroke = (id: string, source: FieldSourceID, w: number, color: string, dash?: number[], f?: FilterSpecification) =>
     ({ id, source, type: "line", ...(f ? { filter: f } : {}), paint: { "line-width": w, "line-color": color, ...(dash ? { "line-dasharray": dash } : {}) } });
+  const waypointColor = expr([
+    "match",
+    ["get", "category"],
+    "camp", "#34c759",
+    "trailhead", "#007aff",
+    "water", "#32ade6",
+    "hazard", "#ff3b30",
+    "fuel", "#ff9500",
+    "pass", "#af52de",
+    "#ff9500",
+  ]);
   return [
     { id: "preview-box-fill", source: "field-preview", type: "fill", paint: { "fill-color": blue, "fill-opacity": 0.09 } },
     stroke("preview-box-outline", "field-preview", 2, blue, [3, 1.8]),
@@ -506,14 +520,18 @@ export function fieldLayers(): LayerSpecification[] {
     dot("bbox-draw-corners", "field-bbox", 4.2, blue, 2, halo, pt),
     stroke("route-outline", "field-route", 7.5, halo),
     stroke("route-line", "field-route", 4.5, blue),
-    dot("route-stops", "field-route-stops", 6, expr(["match", ["get", "stop"], "start", "#34c759", "#ff3b30"]), 2.5),
+    dot("route-stops", "field-route-stops", 6, expr(["match", ["get", "stop"], "start", "#34c759", "end", "#ff3b30", blue]), 2.5),
+    dot("route-scrub-point", "field-route-scrub", 7, "#ff9500", 3, halo),
+    stroke("measure-outline", "field-measure", 5.5, halo, undefined, ln),
+    stroke("measure-line", "field-measure", 2.8, "#ff9500", [2.2, 1.4], ln),
+    dot("measure-vertices", "field-measure", 5, "#ff9500", 2.2, halo, pt),
     stroke("gpx-outline", "field-gpx", 6.5, halo),
     stroke("gpx-line", "field-gpx", 4, indigo),
     dot("gpx-point", "field-gpx", 5.5, indigo, 2),
     stroke("recorded-outline", "field-recorded", 6.5, halo),
     stroke("recorded-line", "field-recorded", 4, blue),
     dot("recorded-point", "field-recorded", 4.5, blue, 1.8),
-    dot("waypoint-point", "field-waypoints", 6.5, "#ff9500", 2.5),
+    dot("waypoint-point", "field-waypoints", 6.5, waypointColor, 2.5),
     dot("search-pin", "field-search", 7.5, "#ff3b30", 2.8),
     dot("inspect-pin", "field-inspect", 7, "rgba(0, 122, 255, 0.14)", 2.5, blue),
     dot("location-point", "field-location", 7.5, blue, 3),
