@@ -1,0 +1,285 @@
+#if canImport(SwiftUI)
+import Foundation
+import Observation
+import TalusPackCore
+#if canImport(CoreLocation)
+import CoreLocation
+#endif
+
+/// Snapshot of a live or simulated device GPS fix for offline puck rendering and GPX 1.1 recording.
+public struct FieldGPSFix: Sendable, Equatable, Hashable {
+    public let coordinate: GeoCoordinate
+    public let horizontalAccuracyMeters: Double
+    public let courseDegrees: Double?
+    public let speedMetersPerSecond: Double?
+    public let timestamp: Date
+
+    public init(
+        coordinate: GeoCoordinate,
+        horizontalAccuracyMeters: Double,
+        courseDegrees: Double? = nil,
+        speedMetersPerSecond: Double? = nil,
+        timestamp: Date = Date()
+    ) {
+        self.coordinate = coordinate
+        self.horizontalAccuracyMeters = horizontalAccuracyMeters
+        self.courseDegrees = courseDegrees
+        self.speedMetersPerSecond = speedMetersPerSecond
+        self.timestamp = timestamp
+    }
+}
+
+/// Cross-platform summary of `CoreLocation` authorization without leaking platform-unavailable enum cases.
+public enum LocationAuthorizationSummary: String, Sendable, Equatable {
+    case notDetermined = "Permission Needed"
+    case authorized = "GPS Ready"
+    case denied = "Location Denied"
+    case restricted = "Location Restricted"
+    case unavailable = "GPS Unavailable"
+
+    public var isAuthorized: Bool {
+        self == .authorized
+    }
+}
+
+/// Swift 6 strict-concurrency-clean `CoreLocation` manager feeding the offline GPS puck and GPX track recorder.
+@MainActor
+@Observable
+public final class FieldLocationManager {
+    public private(set) var authorizationSummary: LocationAuthorizationSummary = .notDetermined
+    public private(set) var currentFix: FieldGPSFix?
+    public private(set) var isUpdatingLocation = false
+    public private(set) var lastLocationError: String?
+
+    @ObservationIgnored
+    public var onFixReceived: (@MainActor (FieldGPSFix) -> Void)?
+
+    #if canImport(CoreLocation)
+    @ObservationIgnored
+    private let manager: CLLocationManager
+    @ObservationIgnored
+    private var delegateProxy: LocationDelegateProxy?
+    #endif
+
+    public init() {
+        #if canImport(CoreLocation)
+        let clManager = CLLocationManager()
+        clManager.desiredAccuracy = kCLLocationAccuracyBest
+        clManager.distanceFilter = 2.0
+        self.manager = clManager
+        self.authorizationSummary = Self.mapAuthorization(clManager.authorizationStatus)
+
+        let proxy = LocationDelegateProxy { [weak self] event in
+            guard let self else { return }
+            self.handleDelegateEvent(event)
+        }
+        self.delegateProxy = proxy
+        clManager.delegate = proxy
+        #else
+        self.authorizationSummary = .unavailable
+        #endif
+    }
+
+    /// Requests When-In-Use permission if undetermined and starts hardware GPS updates.
+    public func startUpdating() {
+        lastLocationError = nil
+        #if canImport(CoreLocation)
+        let status = manager.authorizationStatus
+        authorizationSummary = Self.mapAuthorization(status)
+        switch authorizationSummary {
+        case .notDetermined:
+            isUpdatingLocation = true
+            manager.requestWhenInUseAuthorization()
+        case .authorized:
+            isUpdatingLocation = true
+            manager.startUpdatingLocation()
+            #if os(iOS)
+            if CLLocationManager.headingAvailable() {
+                manager.startUpdatingHeading()
+            }
+            #endif
+        case .denied:
+            isUpdatingLocation = false
+            lastLocationError = "Location access is disabled in Settings. Saved packs, place search, and manual waypoints still work offline."
+        case .restricted, .unavailable:
+            isUpdatingLocation = false
+            lastLocationError = "Location services are unavailable on this device."
+        }
+        #else
+        authorizationSummary = .unavailable
+        isUpdatingLocation = false
+        #endif
+    }
+
+    /// Stops live `CoreLocation` hardware updates while preserving any last known fix until cleared.
+    public func stopUpdating() {
+        isUpdatingLocation = false
+        #if canImport(CoreLocation)
+        manager.stopUpdatingLocation()
+        #if os(iOS)
+        manager.stopUpdatingHeading()
+        #endif
+        #endif
+    }
+
+    /// Injects a deterministic GPS fix (used by headless Simulator verification and offline demo scenes).
+    public func applySimulatedFix(_ fix: FieldGPSFix) {
+        guard fix.coordinate.isValid else { return }
+        authorizationSummary = .authorized
+        currentFix = fix
+        lastLocationError = nil
+        onFixReceived?(fix)
+    }
+
+    /// Parses a comma-separated `"lat,lon[,ele[,course]]"` launch fixture string into a `FieldGPSFix`.
+    public static func parseSimulatedFix(_ raw: String) -> FieldGPSFix? {
+        let parts = raw
+            .split(separator: ",", omittingEmptySubsequences: true)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard parts.count >= 2,
+              let lat = Double(parts[0]),
+              let lon = Double(parts[1])
+        else {
+            return nil
+        }
+        let ele = parts.count >= 3 ? Double(parts[2]) : nil
+        let course = parts.count >= 4 ? Double(parts[3]) : nil
+        let coord = GeoCoordinate(latitude: lat, longitude: lon, elevationMeters: ele)
+        guard coord.isValid else { return nil }
+        return FieldGPSFix(
+            coordinate: coord,
+            horizontalAccuracyMeters: 4.5,
+            courseDegrees: course,
+            speedMetersPerSecond: 1.3
+        )
+    }
+
+    #if canImport(CoreLocation)
+    fileprivate enum DelegateEvent: Sendable {
+        case authorizationChanged(Int32)
+        case fix(FieldGPSFix)
+        case heading(Double)
+        case failed(String)
+    }
+
+    private func handleDelegateEvent(_ event: DelegateEvent) {
+        switch event {
+        case .authorizationChanged(let rawStatus):
+            if let status = CLAuthorizationStatus(rawValue: rawStatus) {
+                let mapped = Self.mapAuthorization(status)
+                authorizationSummary = mapped
+                if mapped == .authorized && isUpdatingLocation {
+                    manager.startUpdatingLocation()
+                    #if os(iOS)
+                    if CLLocationManager.headingAvailable() {
+                        manager.startUpdatingHeading()
+                    }
+                    #endif
+                } else if mapped == .denied {
+                    isUpdatingLocation = false
+                    lastLocationError = "Location access is disabled in Settings."
+                }
+            }
+        case .fix(let fix):
+            currentFix = fix
+            lastLocationError = nil
+            onFixReceived?(fix)
+        case .heading(let trueHeading):
+            guard let existing = currentFix, trueHeading >= 0, trueHeading.isFinite else { return }
+            currentFix = FieldGPSFix(
+                coordinate: existing.coordinate,
+                horizontalAccuracyMeters: existing.horizontalAccuracyMeters,
+                courseDegrees: trueHeading,
+                speedMetersPerSecond: existing.speedMetersPerSecond,
+                timestamp: existing.timestamp
+            )
+        case .failed(let message):
+            lastLocationError = message
+        }
+    }
+
+    private static func mapAuthorization(_ status: CLAuthorizationStatus) -> LocationAuthorizationSummary {
+        switch status {
+        case .notDetermined:
+            return .notDetermined
+        case .restricted:
+            return .restricted
+        case .denied:
+            return .denied
+        case .authorizedAlways:
+            return .authorized
+        #if os(iOS)
+        case .authorizedWhenInUse:
+            return .authorized
+        #endif
+        @unknown default:
+            return .unavailable
+        }
+    }
+    #endif
+}
+
+#if canImport(CoreLocation)
+private final class LocationDelegateProxy: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
+    private let emit: @MainActor @Sendable (FieldLocationManager.DelegateEvent) -> Void
+
+    init(emit: @escaping @MainActor @Sendable (FieldLocationManager.DelegateEvent) -> Void) {
+        self.emit = emit
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let raw = manager.authorizationStatus.rawValue
+        let callback = emit
+        Task { @MainActor in
+            callback(.authorizationChanged(raw))
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let latest = locations.last, latest.horizontalAccuracy >= 0 else { return }
+        let elevation: Double? = latest.verticalAccuracy >= 0 ? latest.altitude : nil
+        let course: Double? = latest.course >= 0 ? latest.course : nil
+        let speed: Double? = latest.speed >= 0 ? latest.speed : nil
+        let coord = GeoCoordinate(
+            latitude: latest.coordinate.latitude,
+            longitude: latest.coordinate.longitude,
+            elevationMeters: elevation
+        )
+        guard coord.isValid else { return }
+        let fix = FieldGPSFix(
+            coordinate: coord,
+            horizontalAccuracyMeters: latest.horizontalAccuracy,
+            courseDegrees: course,
+            speedMetersPerSecond: speed,
+            timestamp: latest.timestamp
+        )
+        let callback = emit
+        Task { @MainActor in
+            callback(.fix(fix))
+        }
+    }
+
+    #if os(iOS)
+    func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
+        let heading = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
+        guard heading >= 0 else { return }
+        let callback = emit
+        Task { @MainActor in
+            callback(.heading(heading))
+        }
+    }
+    #endif
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: any Error) {
+        if let clError = error as? CLError, clError.code == .locationUnknown {
+            return
+        }
+        let message = error.localizedDescription
+        let callback = emit
+        Task { @MainActor in
+            callback(.failed(message))
+        }
+    }
+}
+#endif
+#endif
