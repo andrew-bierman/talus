@@ -27,7 +27,8 @@ Home workstations prepare heavyweight datasets (`scripts/prepare-region.sh` or `
 - Zero external runtime calls in the field: no CDN scripts, hosted fonts, external tile requests, or telemetry.
 - Content-addressed archives (`PMTiles v3` and `RFC 7946` WGS84 GeoJSON) published atomically by `rename(2)` and served over HTTP `206 Partial Content` byte ranges with strong `ETag`s.
 - Versioned `collection.json` staging, activation, and `rollback` (`active` and `previous` symlinks), with optional offline `Ed25519` detached signatures (`.sig`).
-- Separate WAL `user.sqlite` store for mutable waypoints, GPX 1.1 tracks, `nosniff` manuals, and expiring trail advisories that persist across collection rollbacks.
+- Separate WAL `user.sqlite` store for mutable waypoints, GPX 1.1 tracks, `nosniff` manuals, and expiring trail advisories that persist across collection rollbacks. All saved waypoints and tracks export as one GPX 1.1 file, and an operator can snapshot `user.sqlite` and `jobs.json` into a verified `.tar.gz` backup.
+- Multi-stop routing reports per-leg distance and duration plus total ascent and descent; a measure tool reports multi-leg distance and true bearing from map clicks without any network access.
 - Narrow operator boundary: `/api/operator/*` mutations require constant-time `TALUS_OPERATOR_TOKEN` authorization (`503` when unconfigured) and never mount or access the host Docker socket.
 - Honest access reporting: OpenStreetMap and Valhalla routing do not enforce USFS MVUM vehicle classes, seasonal dates, or emergency closure orders; the interface states source vintages, licenses, coverage edges, and offline companion engines where the user encounters them.
 
