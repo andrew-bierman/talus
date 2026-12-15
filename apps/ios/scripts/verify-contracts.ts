@@ -383,8 +383,6 @@ function verifyAppStoreReadiness(): void {
     'macOS: "15.0"',
     "TalusIOS:",
     "TalusMac:",
-    'MARKETING_VERSION: "0.2.0"',
-    'CURRENT_PROJECT_VERSION: "2"',
     "ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon",
     "ITSAppUsesNonExemptEncryption: false",
     "NSLocationWhenInUseUsageDescription:",
@@ -394,6 +392,12 @@ function verifyAppStoreReadiness(): void {
     if (!projectYml.includes(requiredToken)) {
       fail(`project.yml missing App Store requirement: '${requiredToken}'`);
     }
+  }
+  if (!/^\s*MARKETING_VERSION:\s*"\d+\.\d+\.\d+"/m.test(projectYml)) {
+    fail('project.yml missing valid SemVer MARKETING_VERSION: "X.Y.Z"');
+  }
+  if (!/^\s*CURRENT_PROJECT_VERSION:\s*"\d+"/m.test(projectYml)) {
+    fail('project.yml missing numeric CURRENT_PROJECT_VERSION: "N"');
   }
 
   const privacyPath = join(iosRoot, "AppHost/PrivacyInfo.xcprivacy");
