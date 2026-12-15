@@ -425,7 +425,7 @@ internal fun trackGeoJson(points: List<TrackPoint>): String {
         .toString()
 }
 
-private fun escapeXml(raw: String): String = buildString(raw.length) {
+internal fun escapeXml(raw: String): String = buildString(raw.length) {
     for (ch in raw) {
         when (ch) {
             '&' -> append("&amp;")
