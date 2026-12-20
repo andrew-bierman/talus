@@ -97,3 +97,39 @@ Both recipes ran on December 20, 2026, under `scripts/prep-metrics.sh` inside th
 The 3DEP rerun reproduced the November 29 file sizes and its own hashes across two independent runs. Both `scripts/terrain.test.sh` and `scripts/naip.test.sh` passed with container networking disabled. After import, `talus verify` passed for both archives. Talus answered a `Range` request for the NAIP archive with HTTP 206, and a PMTiles client read the zoom-17 tile at 26836/49975 (downtown Leadville) as a 256 × 256 RGB JPEG.
 
 NAIP costs about 15 MB of input per km² at this resolution, so a pilot-wide (about 1,050 km²) zoom-17 NAIP layer would need roughly 15 GB of input and, at the measured density, about 550 MB of PMTiles. Keep NAIP to bounded areas of interest and use the 15 m cache for the full rectangle.
+
+## Regional search trial
+
+`scripts/photon-region.sh` filters the Photon USA JSON dump to Colorado, imports it with Photon 1.3.0, and probes ten Leadville-area queries against a loopback server. The dump and the database stay under `~/.cache/talus-pilot-data/` and are not committed. The run on December 20, 2026 used `scripts/prep-metrics.sh` with a 2 GB JVM heap. Network received is null because the container had no counted interface; the recipe does not fetch anything after the dump is on disk. Peak memory is cgroup anonymous memory. Peak scratch is the working directory, including the imported database.
+
+| Item | Value |
+| --- | ---: |
+| Dump | `photon-dump-usa-1.0-latest.jsonl.zst`, 5,176,208,789 bytes |
+| Photon | 1.3.0, jar 98,219,380 bytes |
+| Colorado places | 749,790 |
+| Filtered JSON | 1,560,432,990 bytes |
+| Import | 197.8 s |
+| Database | 220,291,804 bytes |
+| Wall time | 491.6 s |
+| Peak memory | 2,247,086,080 bytes (2.09 GiB) |
+| Peak scratch | 2,609,980,803 bytes (2.43 GiB) |
+| Exit | 0 |
+
+Each probe is biased to Leadville (`lat=39.2508`, `lon=-106.2925`, `limit=3`). Cold is the first request. Warm median is the middle of the next five. Every top hit is the place that was asked for, including the typo `Leadvile`.
+
+| Query | Cold | Warm median | Top hit |
+| --- | ---: | ---: | --- |
+| Leadville | 513 ms | 71 ms | Leadville |
+| Mount Elbert | 124 ms | 59 ms | Mount Elbert |
+| Turquoise Lake | 119 ms | 81 ms | Turquoise Lake |
+| Mineral Belt Trail | 51 ms | 51 ms | Mineral Belt Trail |
+| Independence Pass | 119 ms | 26 ms | Independence Pass |
+| Tennessee Pass | 46 ms | 26 ms | Tennessee Pass |
+| Twin Lakes | 32 ms | 26 ms | Twin Lakes |
+| Harrison Avenue | 56 ms | 23 ms | Harrison Avenue |
+| Leadvile | 22 ms | 22 ms | Leadville |
+| Ouray | 60 ms | 19 ms | Ouray |
+
+Photon place data is OpenStreetMap, licensed ODbL. Credit OpenStreetMap contributors. A statewide Photon database of this size is a home-rig search index, not a phone pack. The embedded Talus FTS5 comparison uses the same Colorado subset and the same ten probes (`scripts/regional-search-baseline.sh`).
+
+Verifying basemap, imagery, terrain, knowledge, search, and routing from a second physical device on a WAN-disconnected LAN is still the field gate in [field-deployment.md](field-deployment.md).
