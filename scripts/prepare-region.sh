@@ -19,6 +19,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 # shellcheck source=scripts/lib/tmpdir.sh
 . "$REPO_ROOT/scripts/lib/tmpdir.sh"
+# shellcheck source=scripts/lib/poi-classes.sh
+. "$REPO_ROOT/scripts/lib/poi-classes.sh"
 
 if [ -x "$HOME/.local/share/mise/installs/go/1.27.4/bin/go" ]; then
   unset GOROOT
@@ -1687,8 +1689,13 @@ XML
     printf '==> [Stage 4] Extracting regional POIs from %s with Osmium\n' "$(basename "$OSM_PBF_SOURCE")"
     POI_SOURCE_MODE="osmium-local-pbf"
     run_gis osmium extract --overwrite --bbox="$BBOX" "$OSM_PBF_SOURCE" -o "$STAGE_DIR/raw/region.osm.pbf"
+    osmium_node_filters=""
+    for poi_key in $TALUS_OSMIUM_NODE_KEYS; do
+      osmium_node_filters="$osmium_node_filters n/$poi_key"
+    done
+    # shellcheck disable=SC2086
     run_gis osmium tags-filter --overwrite --omit-referenced "$STAGE_DIR/raw/region.osm.pbf" \
-      n/amenity n/tourism n/leisure n/place n/shop n/natural n/information \
+      $osmium_node_filters \
       -o "$STAGE_DIR/raw/pois.osm.pbf"
     run_gis osmium export --overwrite --geometry-types=point "$STAGE_DIR/raw/pois.osm.pbf" -o "$POIS_FILE"
     rm -f "$STAGE_DIR/raw/pois.osm.pbf"
