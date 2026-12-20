@@ -201,20 +201,13 @@ func extractOperatorToken(authHeader, fallbackHeader string) string {
 	return strings.TrimSpace(fallbackHeader)
 }
 
-func registerOperatorRoutes(api huma.API, root string, services map[string]string, opts serveOptions, acquirers ...*regionAcquirer) {
-	registerOperatorRoutesWithServices(api, root, func() map[string]string { return services }, opts, acquirers...)
-}
-
-func registerOperatorRoutesWithServices(api huma.API, root string, resolveServices func() map[string]string, opts serveOptions, acquirers ...*regionAcquirer) {
+func registerOperatorRoutes(api huma.API, root string, services map[string]string, opts serveOptions, cfg serverConfig, acquirers ...*regionAcquirer) {
 	var acquirer *regionAcquirer
 	if len(acquirers) > 0 {
 		acquirer = acquirers[0]
 	}
 	liveServices := func() map[string]string {
-		if resolveServices != nil {
-			return resolveServices()
-		}
-		return nil
+		return cfg.resolveServices(services)
 	}
 	spec := api.OpenAPI()
 	if spec.Components == nil {
@@ -376,14 +369,9 @@ func registerOperatorRoutesWithServices(api huma.API, root string, resolveServic
 			transport.ResponseHeaderTimeout = 3 * time.Second
 			defer transport.CloseIdleConnections()
 			client = &http.Client{
-				Transport: transport,
-				Timeout:   3 * time.Second,
-				CheckRedirect: func(req *http.Request, via []*http.Request) error {
-					if len(via) >= 2 || req.URL.Host != via[0].URL.Host {
-						return http.ErrUseLastResponse
-					}
-					return nil
-				},
+				Transport:     transport,
+				Timeout:       3 * time.Second,
+				CheckRedirect: sameHostProbeRedirect,
 			}
 		}
 
@@ -650,6 +638,12 @@ func probeSingleHTTPService(ctx context.Context, client *http.Client, name, conf
 }
 
 func buildServiceProbeCandidates(name string, base *url.URL) []string {
+	if name == "ROUTING" {
+		if statusURL, _, err := valhallaEndpoints(base.String()); err == nil {
+			return []string{statusURL}
+		}
+		return []string{base.String()}
+	}
 	if base.Path != "" && base.Path != "/" {
 		return []string{base.String()}
 	}
@@ -659,8 +653,6 @@ func buildServiceProbeCandidates(name string, base *url.URL) []string {
 		return clone.String()
 	}
 	switch name {
-	case "ROUTING":
-		return []string{withPath("/status"), withPath("/")}
 	case "MARTIN", "ATLAS", "SEARCH":
 		return []string{withPath("/health"), withPath("/")}
 	default:

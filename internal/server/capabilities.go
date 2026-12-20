@@ -53,7 +53,7 @@ func resolveServerConfig(opts []serverOption) serverConfig {
 }
 
 var defaultProbeClient = &http.Client{
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	CheckRedirect: sameHostProbeRedirect,
 }
 
 func (cfg serverConfig) httpClient() *http.Client {

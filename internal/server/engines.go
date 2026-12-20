@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -43,7 +44,7 @@ var allowlistedEngines = []engineSpec{
 		Capability:        "tiles",
 		Description:       "Serves PMTiles archives over standard HTTP tile endpoints for multi-device LAN map clients.",
 		EnvKey:            "MARTIN",
-		DefaultManagedURL: "http://martin:3000",
+		DefaultManagedURL: "http://tiles:3000",
 		ComposeProfile:    "compose.pilot.yaml (service: tiles)",
 	},
 	{
@@ -52,7 +53,7 @@ var allowlistedEngines = []engineSpec{
 		Capability:        "reference",
 		Description:       "Serves offline ZIM encyclopedias, Wikivoyage travel guides, and field reference archives.",
 		EnvKey:            "KIWIX",
-		DefaultManagedURL: "http://kiwix:8080",
+		DefaultManagedURL: "http://knowledge:8080",
 		ComposeProfile:    "compose.pilot.yaml (service: knowledge)",
 	},
 	{
@@ -61,7 +62,7 @@ var allowlistedEngines = []engineSpec{
 		Capability:        "routing",
 		Description:       "Computes offline turn-by-turn overland, auto, truck, bicycle, and pedestrian routes from local OSM tiles.",
 		EnvKey:            "ROUTING",
-		DefaultManagedURL: "http://valhalla:8002",
+		DefaultManagedURL: "http://routing:8002",
 		ComposeProfile:    "compose.pilot.yaml (--profile routing, service: routing)",
 	},
 }
@@ -187,6 +188,7 @@ type engineStore struct {
 	stateDir    string
 	envServices map[string]string
 	records     map[string]enginePersistedRecord
+	loadErr     error
 	now         func() time.Time
 }
 
@@ -215,11 +217,25 @@ func (s *engineStore) loadFromDisk() {
 	}
 	path := filepath.Join(filepath.Clean(s.stateDir), enginesStateFilename)
 	data, err := os.ReadFile(path)
-	if err != nil || len(bytes.TrimSpace(data)) == 0 {
+	if err != nil {
+		if os.IsNotExist(err) {
+			return
+		}
+		s.mu.Lock()
+		s.loadErr = fmt.Errorf("read %s: %w", enginesStateFilename, err)
+		s.mu.Unlock()
+		log.Printf("warning: failed to read %s: %v", path, err)
+		return
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
 		return
 	}
 	var parsed enginesStateFile
 	if err := json.Unmarshal(data, &parsed); err != nil {
+		s.mu.Lock()
+		s.loadErr = fmt.Errorf("parse %s: %w", enginesStateFilename, err)
+		s.mu.Unlock()
+		log.Printf("warning: failed to parse %s: %v", path, err)
 		return
 	}
 	if parsed.Engines == nil {
@@ -314,15 +330,12 @@ func (s *engineStore) resolveEngine(spec engineSpec) resolvedEngineConfig {
 	return s.resolveEngineLocked(spec)
 }
 
-// effectiveServices returns a fresh map combining startup env services with any
-// live operator engine overrides from <state>/engines.json.
+// effectiveServices returns a fresh non-nil map combining startup env services
+// with any live operator engine overrides from <state>/engines.json.
 func (s *engineStore) effectiveServices() map[string]string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	if len(s.envServices) == 0 && len(s.records) == 0 {
-		return nil
-	}
 	merged := make(map[string]string, len(s.envServices)+len(allowlistedEngines))
 	for k, v := range s.envServices {
 		merged[k] = v
@@ -342,6 +355,9 @@ func (s *engineStore) effectiveServices() map[string]string {
 }
 
 func (s *engineStore) persistLocked() error {
+	if s.loadErr != nil {
+		return fmt.Errorf("existing %s is unreadable or corrupt; repair or remove it before saving: %w", enginesStateFilename, s.loadErr)
+	}
 	if s.stateDir == "" {
 		return nil
 	}
@@ -475,6 +491,16 @@ func (s *engineStore) resolveTargetConfig(spec engineSpec, rawMode, rawURL strin
 	}
 }
 
+func sameHostProbeRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 2 ||
+		(req.URL.Scheme != "http" && req.URL.Scheme != "https") ||
+		req.URL.User != nil ||
+		req.URL.Host != via[0].URL.Host {
+		return http.ErrUseLastResponse
+	}
+	return nil
+}
+
 func engineProbeClient(base *http.Client) (*http.Client, func()) {
 	if base != nil {
 		return base, func() {}
@@ -482,14 +508,9 @@ func engineProbeClient(base *http.Client) (*http.Client, func()) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = 3 * time.Second
 	client := &http.Client{
-		Transport: transport,
-		Timeout:   3 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 2 || req.URL.Host != via[0].URL.Host {
-				return http.ErrUseLastResponse
-			}
-			return nil
-		},
+		Transport:     transport,
+		Timeout:       3 * time.Second,
+		CheckRedirect: sameHostProbeRedirect,
 	}
 	return client, transport.CloseIdleConnections
 }
@@ -550,22 +571,21 @@ func (s *engineStore) measureEngineStorage(ctx context.Context, spec engineSpec,
 	case "kiwix":
 		seen := map[string]bool{}
 		var zimBytes int64
-		for _, candidate := range []string{
-			filepath.Join(parentDir, "zim"),
-			filepath.Join(cleanRoot, "zim"),
-		} {
-			if cleanRoot == "" || candidate == "zim" {
-				continue
+		if cleanRoot != "" {
+			for _, candidate := range []string{
+				filepath.Join(parentDir, "zim"),
+				filepath.Join(cleanRoot, "zim"),
+			} {
+				abs, err := filepath.Abs(candidate)
+				if err != nil {
+					abs = candidate
+				}
+				if seen[abs] {
+					continue
+				}
+				seen[abs] = true
+				zimBytes += measureDirBytesIfPresent(abs)
 			}
-			abs, err := filepath.Abs(candidate)
-			if err != nil {
-				abs = candidate
-			}
-			if seen[abs] {
-				continue
-			}
-			seen[abs] = true
-			zimBytes += measureDirBytesIfPresent(abs)
 		}
 		manualCount, manualBytes := userStore.documentStorageStats(ctx)
 		total := zimBytes + manualBytes
@@ -841,6 +861,9 @@ func registerEnginesAPI(
 			}
 			return 0, fmt.Sprintf("configured %s (%s: %s)", spec.Name, mode, targetURL), nil
 		}); err != nil {
+			if strings.Contains(err.Error(), "unreadable or corrupt") {
+				return nil, huma.Error500InternalServerError("Unable to persist engine configuration: existing engines.json is unreadable or corrupt")
+			}
 			return nil, huma.Error500InternalServerError("Unable to persist engine configuration")
 		}
 

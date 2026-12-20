@@ -140,8 +140,259 @@ func TestEnginesDefaultEnvPreservationAndStorageImpact(t *testing.T) {
 
 	valhalla := engines["valhalla"]
 	if valhalla.Mode != "disabled" || valhalla.Source != "default" || valhalla.Status != "unconfigured" ||
-		valhalla.ManagedDefaultURL != "http://valhalla:8002" || valhalla.StorageBytes != int64(len(routingPayload)) {
+		valhalla.ManagedDefaultURL != "http://routing:8002" || valhalla.StorageBytes != int64(len(routingPayload)) {
 		t.Fatalf("unexpected valhalla default/storage: %+v (want storage=%d)", valhalla, len(routingPayload))
+	}
+}
+
+func TestEnginesEdgeCasesContractsProbesAndCorruptState(t *testing.T) {
+	libRoot, _, _ := createTestFlatLibrary(t, "Engines Edge Cases", -1061_000_000)
+	stateDir := filepath.Join(t.TempDir(), "state")
+
+	const token = "edge-cases-operator-token"
+	srv := handlerWithOptions(libRoot, "", nil, serveOptions{
+		StateDir:      stateDir,
+		OperatorToken: token,
+	})
+
+	callJSON := func(h http.Handler, method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var reader *bytes.Reader
+		if body != nil {
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader = bytes.NewReader(raw)
+		} else {
+			reader = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, reader)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. GET /api/library returns "services":{} (never null) when unconfigured, and default managed URLs match compose.pilot.yaml.
+	libRec := httptest.NewRecorder()
+	srv.ServeHTTP(libRec, httptest.NewRequest(http.MethodGet, "/api/library", nil))
+	if libRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/library = %d: %s", libRec.Code, libRec.Body.String())
+	}
+	if !strings.Contains(libRec.Body.String(), `"services":{}`) {
+		t.Fatalf("expected non-null empty services object in /api/library, got %s", libRec.Body.String())
+	}
+	listRec := httptest.NewRecorder()
+	srv.ServeHTTP(listRec, httptest.NewRequest(http.MethodGet, "/api/engines", nil))
+	defaults, _ := decodeEngineList(t, listRec)
+	if defaults["martin"].ManagedDefaultURL != "http://tiles:3000" ||
+		defaults["kiwix"].ManagedDefaultURL != "http://knowledge:8080" ||
+		defaults["valhalla"].ManagedDefaultURL != "http://routing:8002" {
+		t.Fatalf("managedDefaultUrl mismatch with compose.pilot.yaml: %+v", defaults)
+	}
+
+	// 2. POST .../verify returns HTTP 200 with reachable:false on 500 server and status:"unconfigured" for mode:"disabled".
+	failingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer failingSrv.Close()
+
+	verifyFailRec := callJSON(srv, http.MethodPost, "/api/operator/engines/martin/verify", map[string]any{
+		"mode": "external",
+		"url":  failingSrv.URL,
+	})
+	if verifyFailRec.Code != http.StatusOK {
+		t.Fatalf("verify 500 server = %d: %s", verifyFailRec.Code, verifyFailRec.Body.String())
+	}
+	var verifyFail EngineVerifyResult
+	if err := json.Unmarshal(verifyFailRec.Body.Bytes(), &verifyFail); err != nil {
+		t.Fatal(err)
+	}
+	if verifyFail.Reachable || verifyFail.Status != "unhealthy" || verifyFail.HTTPStatus != http.StatusInternalServerError {
+		t.Fatalf("unexpected verify result for 500 server: %+v", verifyFail)
+	}
+
+	verifyOffRec := callJSON(srv, http.MethodPost, "/api/operator/engines/martin/verify", map[string]any{
+		"mode": "disabled",
+	})
+	if verifyOffRec.Code != http.StatusOK {
+		t.Fatalf("verify disabled = %d: %s", verifyOffRec.Code, verifyOffRec.Body.String())
+	}
+	var verifyOff EngineVerifyResult
+	if err := json.Unmarshal(verifyOffRec.Body.Bytes(), &verifyOff); err != nil {
+		t.Fatal(err)
+	}
+	if verifyOff.Reachable || verifyOff.Status != "unconfigured" || verifyOff.Mode != "disabled" {
+		t.Fatalf("unexpected verify result for disabled mode: %+v", verifyOff)
+	}
+
+	// 3. Managed mode: default Compose URL fallback (verifyFirst:false) + explicit managed URL (verify + PUT).
+	managedUnreachable := callJSON(srv, http.MethodPut, "/api/operator/engines/martin", map[string]any{
+		"mode":        "managed",
+		"verifyFirst": false,
+	})
+	if managedUnreachable.Code != http.StatusOK {
+		t.Fatalf("PUT managed default with verifyFirst:false = %d: %s", managedUnreachable.Code, managedUnreachable.Body.String())
+	}
+	var managedDefaultStatus EngineStatus
+	if err := json.Unmarshal(managedUnreachable.Body.Bytes(), &managedDefaultStatus); err != nil {
+		t.Fatal(err)
+	}
+	if managedDefaultStatus.Mode != "managed" || managedDefaultStatus.URL != "http://tiles:3000" {
+		t.Fatalf("expected managed default fallback http://tiles:3000, got %+v", managedDefaultStatus)
+	}
+
+	// Explicit managed URL verified and saved.
+	managedTileSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer managedTileSrv.Close()
+
+	verifyManagedRec := callJSON(srv, http.MethodPost, "/api/operator/engines/martin/verify", map[string]any{
+		"mode": "managed",
+		"url":  managedTileSrv.URL,
+	})
+	if verifyManagedRec.Code != http.StatusOK || !strings.Contains(verifyManagedRec.Body.String(), `"reachable":true`) {
+		t.Fatalf("verify explicit managed URL = %d: %s", verifyManagedRec.Code, verifyManagedRec.Body.String())
+	}
+	putManagedRec := callJSON(srv, http.MethodPut, "/api/operator/engines/martin", map[string]any{
+		"mode": "managed",
+		"url":  managedTileSrv.URL,
+	})
+	if putManagedRec.Code != http.StatusOK || !strings.Contains(putManagedRec.Body.String(), `"status":"healthy"`) {
+		t.Fatalf("PUT explicit managed URL = %d: %s", putManagedRec.Code, putManagedRec.Body.String())
+	}
+
+	// PUT with verifyFirst:false against an unreachable endpoint persists config without failing.
+	closedSrv := httptest.NewServer(http.NotFoundHandler())
+	closedURL := closedSrv.URL
+	closedSrv.Close()
+	putSkipVerify := callJSON(srv, http.MethodPut, "/api/operator/engines/kiwix", map[string]any{
+		"mode":        "external",
+		"url":         closedURL,
+		"verifyFirst": false,
+	})
+	if putSkipVerify.Code != http.StatusOK {
+		t.Fatalf("PUT verifyFirst:false unreachable = %d: %s", putSkipVerify.Code, putSkipVerify.Body.String())
+	}
+	var skippedStatus EngineStatus
+	if err := json.Unmarshal(putSkipVerify.Body.Bytes(), &skippedStatus); err != nil {
+		t.Fatal(err)
+	}
+	if skippedStatus.Mode != "external" || skippedStatus.URL != closedURL || skippedStatus.Status != "unhealthy" {
+		t.Fatalf("unexpected status for verifyFirst:false unreachable: %+v", skippedStatus)
+	}
+
+	// 4. Valhalla probe rejects non-Valhalla server returning 404 on /status and 200 on /, and succeeds on /valhalla subpath (/valhalla/status).
+	notValhalla := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer notValhalla.Close()
+
+	rejectNonValhalla := callJSON(srv, http.MethodPut, "/api/operator/engines/valhalla", map[string]any{
+		"mode": "external",
+		"url":  notValhalla.URL,
+	})
+	if rejectNonValhalla.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("non-Valhalla 404 /status + 200 / must fail verification with 422, got %d: %s", rejectNonValhalla.Code, rejectNonValhalla.Body.String())
+	}
+
+	subpathValhalla := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/valhalla/status" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"version":"3.5.1"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer subpathValhalla.Close()
+
+	putSubpathValhalla := callJSON(srv, http.MethodPut, "/api/operator/engines/valhalla", map[string]any{
+		"mode": "external",
+		"url":  subpathValhalla.URL + "/valhalla",
+	})
+	if putSubpathValhalla.Code != http.StatusOK {
+		t.Fatalf("subpath /valhalla PUT = %d: %s", putSubpathValhalla.Code, putSubpathValhalla.Body.String())
+	}
+	capRec := httptest.NewRecorder()
+	srv.ServeHTTP(capRec, httptest.NewRequest(http.MethodGet, "/api/capabilities", nil))
+	var caps capabilitiesBody
+	if err := json.Unmarshal(capRec.Body.Bytes(), &caps); err != nil {
+		t.Fatal(err)
+	}
+	if caps.Routing.State != "ready" || !caps.Routing.Available {
+		t.Fatalf("expected /api/capabilities routing ready for /valhalla subpath, got %+v", caps.Routing)
+	}
+
+	// 5. Corrupt engines.json refuses silent overwrite on subsequent update.
+	corruptState := t.TempDir()
+	corruptPath := filepath.Join(corruptState, enginesStateFilename)
+	corruptContent := []byte(`{"schemaVersion": 1, "engines": { INVALID JSON`)
+	if err := os.WriteFile(corruptPath, corruptContent, 0600); err != nil {
+		t.Fatal(err)
+	}
+	corruptSrv := handlerWithOptions(libRoot, "", nil, serveOptions{
+		StateDir:      corruptState,
+		OperatorToken: token,
+	})
+	corruptPut := callJSON(corruptSrv, http.MethodPut, "/api/operator/engines/martin", map[string]any{
+		"mode": "disabled",
+	})
+	if corruptPut.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 when refusing to overwrite corrupt engines.json, got %d: %s", corruptPut.Code, corruptPut.Body.String())
+	}
+	afterDisk, err := os.ReadFile(corruptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(afterDisk, corruptContent) {
+		t.Fatalf("corrupt engines.json was overwritten: %q", string(afterDisk))
+	}
+
+	// 6. Relative -library ./library measures sibling ./zim directory cleanly.
+	relWork := t.TempDir()
+	relLib := filepath.Join(relWork, "library")
+	relZim := filepath.Join(relWork, "zim")
+	if err := os.MkdirAll(relLib, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(relZim, 0755); err != nil {
+		t.Fatal(err)
+	}
+	zimBytes := bytes.Repeat([]byte("K"), 2048)
+	if err := os.WriteFile(filepath.Join(relZim, "field.zim"), zimBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(relWork); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	relSrv := handlerWithOptions("./library", "", nil, serveOptions{
+		StateDir:      filepath.Join(relWork, "state"),
+		OperatorToken: token,
+	})
+	relRec := httptest.NewRecorder()
+	relSrv.ServeHTTP(relRec, httptest.NewRequest(http.MethodGet, "/api/engines", nil))
+	relEngines, _ := decodeEngineList(t, relRec)
+	if relEngines["kiwix"].StorageBytes != int64(len(zimBytes)) {
+		t.Fatalf("expected relative ./library to measure sibling ./zim (%d bytes), got %+v", len(zimBytes), relEngines["kiwix"])
 	}
 }
 

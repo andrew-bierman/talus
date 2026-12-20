@@ -67,7 +67,7 @@ func registerAPIWithOptions(router *chi.Mux, root string, services map[string]st
 	registerCapabilitiesAPI(api, root, services, cfg)
 	registerSearchAPI(api, cfg, stateDir)
 	registerRouteAPI(api, root, services, cfg)
-	registerOperatorRoutesWithServices(api, root, engines.effectiveServices, opts, acquirer)
+	registerOperatorRoutes(api, root, services, opts, cfg, acquirer)
 	userStore := registerUserDataRoutes(api, root, opts)
 	registerEnginesAPI(api, engines, userStore, opts)
 	registerGPXExportRoute(api, userStore, opts.Now)
