@@ -32,7 +32,7 @@ scripts/demo.sh     # downloads a 6.6 MB Florence sample
 
 Open `http://127.0.0.1:8090`. After the import, it runs with no internet.
 
-Prepare your own region with `scripts/prepare-region.sh --region <preset-or-bbox> --out <dir>` (see [regional preparation](docs/regional-prep.md)). For Docker Compose with optional routing and reference services, see [field deployment](docs/field-deployment.md).
+Prepare your own region with `scripts/prepare-region.sh --region <preset> --out <dir>` (or `--region custom --bbox <w,s,e,n>`; see [regional preparation](docs/regional-prep.md)). For Docker Compose with optional routing and reference services, see [field deployment](docs/field-deployment.md).
 
 ## Docs
 
