@@ -19,6 +19,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
+import android.graphics.RectF
 import android.provider.Settings
 import android.util.Log
 import androidx.activity.ComponentActivity
@@ -123,8 +124,13 @@ import kotlinx.coroutines.withContext
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillLayer
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import java.io.File
 import java.util.Locale
@@ -3327,6 +3333,22 @@ private fun AppleWaypointComposerSheet(
     }
 }
 
+// Counts features drawn from the trip pack basemap source so the offline proof can tell
+// a rendered pack map from an empty canvas.
+private fun renderedPackFeatureCount(map: MapLibreMap, width: Int, height: Int): Int {
+    val packLayers = map.style?.layers.orEmpty().filter { layer ->
+        when (layer) {
+            is FillLayer -> layer.sourceId == "pack"
+            is LineLayer -> layer.sourceId == "pack"
+            is CircleLayer -> layer.sourceId == "pack"
+            is SymbolLayer -> layer.sourceId == "pack"
+            else -> false
+        }
+    }.map { it.id }
+    if (packLayers.isEmpty() || width <= 0 || height <= 0) return 0
+    return map.queryRenderedFeatures(RectF(0f, 0f, width.toFloat(), height.toFloat()), *packLayers.toTypedArray()).size
+}
+
 @Composable
 private fun FullBleedOfflineMap(
     pack: InstalledPack,
@@ -3349,11 +3371,13 @@ private fun FullBleedOfflineMap(
     val view = remember {
         MapView(context).apply {
             onCreate(null)
-            addOnDidFinishRenderingMapListener { fully ->
-                if (fully) Log.i(PROOF_TAG, "map_rendered fully=true")
-            }
             addOnDidFailLoadingMapListener { message -> Log.w(PROOF_TAG, "map_failed $message") }
             getMapAsync { map ->
+                addOnDidFinishRenderingMapListener { fully ->
+                    if (fully) {
+                        Log.i(PROOF_TAG, "map_rendered fully=true pack_features=${renderedPackFeatureCount(map, width, height)}")
+                    }
+                }
                 map.uiSettings.isAttributionEnabled = false
                 map.uiSettings.isLogoEnabled = false
                 map.uiSettings.isCompassEnabled = false

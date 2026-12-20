@@ -216,6 +216,8 @@ mkdir -p "$TMPDIR" "$OUTPUT_DIR"
 
 TALUS_PID=""
 EMU_PID=""
+LOGCAT_PID=""
+PROOF_LOG_FILE=""
 EMU_STARTED=0
 
 stop_process_bounded() {
@@ -236,6 +238,7 @@ stop_process_bounded() {
 }
 
 cleanup() {
+  stop_process_bounded "$LOGCAT_PID"
   stop_process_bounded "$TALUS_PID"
   if [ "$EMU_STARTED" -eq 1 ]; then
     "$ADB" -s "$SERIAL" emu kill >/dev/null 2>&1 || true
@@ -382,8 +385,17 @@ push_app_file() {
   "$ADB" -s "$SERIAL" shell rm -f /data/local/tmp/talus-seed
 }
 
+# Stream TalusProof lines to a file so early markers survive logcat ring-buffer eviction.
+start_proof_log() {
+  stop_process_bounded "$LOGCAT_PID"
+  "$ADB" -s "$SERIAL" logcat -c
+  PROOF_LOG_FILE="$1"
+  "$ADB" -s "$SERIAL" logcat -s TalusProof:V >"$PROOF_LOG_FILE" 2>/dev/null &
+  LOGCAT_PID=$!
+}
+
 proof_log() {
-  "$ADB" -s "$SERIAL" logcat -d -s TalusProof:V 2>/dev/null | tr -d '\r' || true
+  tr -d '\r' < "$PROOF_LOG_FILE" 2>/dev/null || true
 }
 
 # Wait until a TalusProof logcat line matching an extended regex appears; print it.
@@ -403,6 +415,17 @@ wait_for_proof() {
   return 1
 }
 
+echo "==> Waiting for the package manager on $SERIAL..."
+pm_waited=0
+until "$ADB" -s "$SERIAL" shell pm path android >/dev/null 2>&1; do
+  if [ "$pm_waited" -ge 120 ]; then
+    echo "ERROR: package manager not ready after boot" >&2
+    exit 1
+  fi
+  sleep 2
+  pm_waited=$((pm_waited + 2))
+done
+
 echo "==> Installing debug APK and resetting app state..."
 "$ADB" -s "$SERIAL" install -r -g "$APK_PATH"
 "$ADB" -s "$SERIAL" shell pm clear "$APP_ID" >/dev/null
@@ -421,7 +444,7 @@ if [ "$SEEDED_BYTES" != "$RESUME_OFFSET" ]; then
 fi
 
 echo "==> Triggering pack download (resume) from the rig..."
-"$ADB" -s "$SERIAL" logcat -c
+start_proof_log "$OUTPUT_DIR/logcat-download.txt"
 "$ADB" -s "$SERIAL" shell am start -W -n "$ACTIVITY_COMPONENT" \
   --es manifest_url "http://10.0.2.2:$SERVE_PORT/trip-pack/manifest.json" \
   --ez auto_download true
@@ -434,7 +457,6 @@ DEVICE_MAP_SHA256="$(app_sha256 "files/packs/$EXPECTED_PACK_ID/map.pmtiles")"
 DEVICE_SEARCH_SHA256="$(app_sha256 "files/packs/$EXPECTED_PACK_ID/search.sqlite")"
 PARTIAL_LEFT="$(device_shell run-as "$APP_ID" ls -d "$PARTIAL_DIR" 2>/dev/null || true)"
 "$ADB" -s "$SERIAL" exec-out screencap -p > "$OUTPUT_DIR/online-installed.png"
-proof_log > "$OUTPUT_DIR/logcat-download.txt"
 
 echo "==> Disconnecting from rig (stopping talus serve) and enabling Airplane Mode..."
 stop_process_bounded "$TALUS_PID"
@@ -447,14 +469,14 @@ fi
 
 echo "==> Cold-restarting Talus completely offline with Leadville place search..."
 "$ADB" -s "$SERIAL" shell am force-stop "$APP_ID"
-"$ADB" -s "$SERIAL" logcat -c
+start_proof_log "$OUTPUT_DIR/logcat-offline.txt"
 sleep 1
 "$ADB" -s "$SERIAL" shell am start -W -n "$ACTIVITY_COMPONENT" \
   --es initial_search "Leadville"
 
 STARTUP_LINE="$(wait_for_proof "startup active=$EXPECTED_PACK_ID sha256_verified=true" 60 || true)"
 SEARCH_LINE="$(wait_for_proof "search query=\"Leadville\" pack=$EXPECTED_PACK_ID hits=[1-9][0-9]* names=.*Leadville" 60 || true)"
-RENDER_LINE="$(wait_for_proof 'map_rendered fully=true' 90 || true)"
+RENDER_LINE="$(wait_for_proof 'map_rendered fully=true pack_features=[1-9]' 120 || true)"
 sleep 2
 
 PERSISTED_PACK_ID="$(app_cat files/packs/active)"
@@ -473,7 +495,7 @@ fi
 SCREENSHOT_PATH="$OUTPUT_DIR/offline-playback.png"
 "$ADB" -s "$SERIAL" exec-out screencap -p > "$SCREENSHOT_PATH"
 "$ADB" -s "$SERIAL" exec-out uiautomator dump /dev/tty > "$OUTPUT_DIR/offline-ui.xml" 2>/dev/null || true
-proof_log > "$OUTPUT_DIR/logcat-offline.txt"
+OFFLINE_ERRORS="$(proof_log | grep -E 'TalusProof.*(map_failed|error )' || true)"
 
 REPORT_PATH="$OUTPUT_DIR/device-report.txt"
 {
@@ -501,6 +523,7 @@ REPORT_PATH="$OUTPUT_DIR/device-report.txt"
   echo "Startup Log:        ${STARTUP_LINE:-<none>}"
   echo "Search Log:         ${SEARCH_LINE:-<none>}"
   echo "Render Log:         ${RENDER_LINE:-<none>}"
+  echo "Offline Errors:     ${OFFLINE_ERRORS:-<none>}"
   echo "map.pmtiles Ready:  $MAP_ASSET_OK"
   echo "search.sqlite Ready:$SEARCH_ASSET_OK"
   echo "Screenshots:        $OUTPUT_DIR/online-installed.png $SCREENSHOT_PATH"
@@ -526,7 +549,8 @@ check "airplane mode on" '[ "$AIRPLANE_STATE" = "1" ]'
 check "active pack persisted after offline restart" '[ "$PERSISTED_PACK_ID" = "$EXPECTED_PACK_ID" ]'
 check "offline startup re-verified pack" '[ -n "$STARTUP_LINE" ]'
 check "offline Leadville search hit" '[ -n "$SEARCH_LINE" ]'
-check "offline map fully rendered" '[ -n "$RENDER_LINE" ]'
+check "offline map fully rendered pack features" '[ -n "$RENDER_LINE" ]'
+check "no map or app errors after offline relaunch" '[ -z "$OFFLINE_ERRORS" ]'
 check "map.pmtiles present" '[ "$MAP_ASSET_OK" -eq 1 ]'
 check "search.sqlite present" '[ "$SEARCH_ASSET_OK" -eq 1 ]'
 
