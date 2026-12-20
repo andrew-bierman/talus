@@ -123,10 +123,9 @@ partial_probe_state() {
 }
 
 classify_device_connect() {
-  local status="$1"
   local out="$2"
   case "$out" in
-    *HTTP/*)
+    *"HTTP/1.0 "[0-9][0-9][0-9]*|*"HTTP/1.1 "[0-9][0-9][0-9]*)
       printf 'connected\n'
       return 0
       ;;
@@ -137,10 +136,6 @@ classify_device_connect() {
       return 0
       ;;
   esac
-  if [ "$status" -eq 0 ]; then
-    printf 'connected\n'
-    return 0
-  fi
   printf 'unreachable\n'
 }
 
@@ -198,6 +193,8 @@ capture_device_connect() {
   out="$(timeout 8 "$ADB" -s "$SERIAL" shell "printf 'GET /health HTTP/1.0\r\n\r\n' | toybox nc -w 3 127.0.0.1 $SERVE_PORT" 2>&1 | tr -d '\r')"
   status=$?
   set -e
+  out="$(printf '%s' "$out" | tr '\n' ' ')"
+  DEVICE_PROBE="$(printf 'status=%s %s' "$status" "$out" | cut -c1-180)"
   DEVICE_REACH="$(classify_device_connect "$status" "$out")"
 }
 
@@ -230,8 +227,19 @@ run_proof_guard_self_test() {
 
   state="$(classify_device_connect 1 "nc: connect: Connection refused")"
   [ "$state" = "unreachable" ] || guard_fail "refused connect state=$state"
+  state="$(classify_device_connect 0 "nc: connect: Connection refused")"
+  [ "$state" = "unreachable" ] || guard_fail "refused connect with status 0 state=$state"
   state="$(classify_device_connect 0 "HTTP/1.0 200 OK")"
   [ "$state" = "connected" ] || guard_fail "http 200 state=$state"
+  state="$(classify_device_connect 1 "HTTP/1.1 200 OK")"
+  [ "$state" = "connected" ] || guard_fail "http 200 with nonzero status state=$state"
+  cr="$(printf '\r')"
+  state="$(classify_device_connect 0 "HTTP/1.1 200 OK${cr}")"
+  [ "$state" = "connected" ] || guard_fail "http 200 with carriage return state=$state"
+  state="$(classify_device_connect 0 "GET /health HTTP/1.0")"
+  [ "$state" = "unreachable" ] || guard_fail "request echo state=$state"
+  state="$(classify_device_connect 0 "printf 'GET /health HTTP/1.0' | toybox nc -w 3 127.0.0.1 42731")"
+  [ "$state" = "unreachable" ] || guard_fail "command echo state=$state"
   state="$(classify_device_connect 1 "toybox: nc: not found")"
   [ "$state" = "inconclusive" ] || guard_fail "missing nc state=$state"
   state="$(classify_device_connect 127 "nc: inaccessible or not found")"
@@ -241,7 +249,7 @@ run_proof_guard_self_test() {
   state="$(classify_device_connect 124 "")"
   [ "$state" = "unreachable" ] || guard_fail "timeout state=$state"
   state="$(classify_device_connect 0 "")"
-  [ "$state" = "connected" ] || guard_fail "empty success connect state=$state"
+  [ "$state" = "unreachable" ] || guard_fail "silent connect state=$state"
 
   printf '%s\n' \
     "GET /health status=200 range=-" \
@@ -771,6 +779,7 @@ REPORT_PATH="$OUTPUT_DIR/device-report.txt"
   echo "Active Pack Before: ${ACTIVE_PACK_ID:-<none>}"
   echo "Server Down:        $SERVER_DOWN"
   echo "Device Reach:       ${DEVICE_REACH:-<none>}"
+  echo "Device Probe:       ${DEVICE_PROBE:-<none>}"
   echo "Airplane Before:    ${AIRPLANE_BEFORE:-<none>}"
   echo "Airplane Mode On:   ${AIRPLANE_STATE:-unknown}"
   echo "Active Pack After:  ${PERSISTED_PACK_ID:-<none>}"
