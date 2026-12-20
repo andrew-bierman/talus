@@ -160,6 +160,12 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
      | Search | `hits=7 names=Leadville\|Leadville Junction\|...` |
      | Render | `map_rendered fully=true pack_features=185` |
 
+30. **Leadville NAIP, 3DEP cost, and Colorado search trial (Issue #2)**:
+   - `scripts/naip.sh` builds a downtown Leadville NAIP crop (capture 2023-09-07, public domain, EPSG:26913 source, EPSG:3857 output). Measured under `scripts/prep-metrics.sh`: wall 153.6 s, network 194,103,434 B, peak anonymous memory 301.5 MiB, peak scratch 87.2 MiB. `scripts/terrain.sh` on the same day: wall 86.1 s, network 11,751,988 B, peak memory 53.8 MiB, peak scratch 34.5 MiB. Both offline tests passed. A zoom-17 tile of downtown Leadville was read over HTTP Range after import. Details are in [`docs/terrain.md`](terrain.md).
+   - Photon 1.3.0 imported the Colorado subset of `photon-dump-usa-1.0-latest.jsonl.zst` (5,176,208,789 bytes): 749,790 places, database 220,291,804 bytes, import 197.8 s, wall 491.6 s, peak anonymous memory 2,247,086,080 bytes, peak scratch 2,609,980,803 bytes, exit 0. All ten Leadville-biased probes returned the asked-for place first, including the typo `Leadvile` (warm median 19–81 ms).
+   - `scripts/regional-search-baseline.sh` kept 23,515 named nodes in the seven osmium classes and built `search.sqlite` (3,903,488 bytes) in 45.0 s. `talus pack find` includes process start. It does not contain the town of Leadville (a `place=town` relation), Turquoise Lake (`water=reservoir` way), Mineral Belt Trail, or Harrison Avenue (`highway` ways). `Leadvile` returns nothing. Mount Elbert, Tennessee Pass, and Twin Lakes match.
+   - The second physical device on a WAN-disconnected LAN is still open (entry under remaining gates, Issue #3).
+
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):

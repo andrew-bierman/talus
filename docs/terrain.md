@@ -130,6 +130,42 @@ Each probe is biased to Leadville (`lat=39.2508`, `lon=-106.2925`, `limit=3`). C
 | Leadvile | 22 ms | 22 ms | Leadville |
 | Ouray | 60 ms | 19 ms | Ouray |
 
-Photon place data is OpenStreetMap, licensed ODbL. Credit OpenStreetMap contributors. A statewide Photon database of this size is a home-rig search index, not a phone pack. The embedded Talus FTS5 comparison uses the same Colorado subset and the same ten probes (`scripts/regional-search-baseline.sh`).
+Photon place data is OpenStreetMap, licensed ODbL. Credit OpenStreetMap contributors. A statewide Photon database of this size is a home-rig search index, not a phone pack.
+
+### Talus FTS5 baseline
+
+`scripts/regional-search-baseline.sh` keeps named OSM nodes whose key is `amenity`, `tourism`, `leisure`, `place`, `shop`, `natural`, or `information`. That is the same node filter `scripts/prepare-region.sh` uses with osmium. It builds a trip pack from a placeholder statewide archive and times `talus pack find` on the same ten strings. Each sample includes process start. The host load average was about 20, so 45 s is an upper bound for the build.
+
+| Item | Value |
+| --- | ---: |
+| Places kept | 23,515 |
+| GeoJSON | 3,467,802 bytes |
+| `talus pack build` | 45.0 s |
+| `search.sqlite` | 3,903,488 bytes |
+| Exit | 0 |
+
+| Query | Cold | Warm median | Top hit |
+| --- | ---: | ---: | --- |
+| Leadville | 30 ms | 8 ms | Leadville Junction |
+| Mount Elbert | 8 ms | 9 ms | Mount Elbert |
+| Turquoise Lake | 7 ms | 10 ms | none |
+| Mineral Belt Trail | 8 ms | 7 ms | none |
+| Independence Pass | 11 ms | 8 ms | Independence Pass Viewpoint |
+| Tennessee Pass | 7 ms | 10 ms | Tennessee Pass |
+| Twin Lakes | 8 ms | 7 ms | Twin Lakes |
+| Harrison Avenue | 9 ms | 9 ms | none |
+| Leadvile | 6 ms | 10 ms | none |
+| Ouray | 7 ms | 6 ms | Mount Ouray |
+
+The index has no row named exactly Leadville, Turquoise Lake, Mineral Belt Trail, Harrison Avenue, or Ouray. In the Colorado subset those features are not named nodes in the seven classes:
+
+- Leadville the town is a relation (`place=town`). A node named Leadville is `railway=station`, which this filter drops.
+- Ouray the village is a way (`place=village`). The relation named Ouray is `place=county`.
+- Turquoise Lake is a way (`water=reservoir`).
+- Mineral Belt Trail and Harrison Avenue are ways tagged `highway`.
+
+Photon stores those ways and relations and the probe passes a Leadville lat/lon, so the asked-for place ranks first, including the typo `Leadvile`. FTS5 orders with `bm25` and does not correct typos. Mount Elbert, Tennessee Pass, and Twin Lakes are kept nodes and come back as the top hit. Independence Pass comes back as Independence Pass Viewpoint.
+
+These clocks are not a speed ranking against Photon. Photon warm time is an HTTP request to a running server. The FTS5 time starts a `talus` process for every sample.
 
 Verifying basemap, imagery, terrain, knowledge, search, and routing from a second physical device on a WAN-disconnected LAN is still the field gate in [field-deployment.md](field-deployment.md).
