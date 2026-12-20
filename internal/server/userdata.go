@@ -253,6 +253,29 @@ func (s *userStore) Close() error {
 	return err
 }
 
+func (s *userStore) documentStorageStats(ctx context.Context) (int, int64) {
+	if s == nil {
+		return 0, 0
+	}
+	path, err := s.dbPath()
+	if err != nil {
+		return 0, 0
+	}
+	if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
+		return 0, 0
+	}
+	db, err := s.openForRead(ctx)
+	if err != nil || db == nil {
+		return 0, 0
+	}
+	var count int
+	var totalBytes int64
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM documents`).Scan(&count, &totalBytes); err != nil {
+		return 0, 0
+	}
+	return count, totalBytes
+}
+
 func newRecordID(prefix string) string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])

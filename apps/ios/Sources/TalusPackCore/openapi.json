@@ -739,6 +739,221 @@
                 ],
                 "type": "object"
             },
+            "EngineOperatorBoundary": {
+                "additionalProperties": false,
+                "properties": {
+                    "allowedEngines": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": [
+                            "array",
+                            "null"
+                        ]
+                    },
+                    "composeFile": {
+                        "type": "string"
+                    },
+                    "summary": {
+                        "type": "string"
+                    },
+                    "tokenGatedMutations": {
+                        "type": "boolean"
+                    },
+                    "zeroHostContainerSocket": {
+                        "type": "boolean"
+                    }
+                },
+                "required": [
+                    "zeroHostContainerSocket",
+                    "tokenGatedMutations",
+                    "allowedEngines",
+                    "composeFile",
+                    "summary"
+                ],
+                "type": "object"
+            },
+            "EngineStatus": {
+                "additionalProperties": false,
+                "properties": {
+                    "canRollback": {
+                        "type": "boolean"
+                    },
+                    "capability": {
+                        "enum": [
+                            "tiles",
+                            "reference",
+                            "routing"
+                        ],
+                        "type": "string"
+                    },
+                    "composeProfile": {
+                        "type": "string"
+                    },
+                    "description": {
+                        "type": "string"
+                    },
+                    "error": {
+                        "type": "string"
+                    },
+                    "httpStatus": {
+                        "format": "int64",
+                        "type": "integer"
+                    },
+                    "id": {
+                        "enum": [
+                            "martin",
+                            "kiwix",
+                            "valhalla"
+                        ],
+                        "type": "string"
+                    },
+                    "latencyMs": {
+                        "format": "int64",
+                        "type": "integer"
+                    },
+                    "managedDefaultUrl": {
+                        "type": "string"
+                    },
+                    "mode": {
+                        "enum": [
+                            "disabled",
+                            "managed",
+                            "external"
+                        ],
+                        "type": "string"
+                    },
+                    "name": {
+                        "type": "string"
+                    },
+                    "previousMode": {
+                        "type": "string"
+                    },
+                    "previousUrl": {
+                        "type": "string"
+                    },
+                    "probeUrl": {
+                        "type": "string"
+                    },
+                    "source": {
+                        "enum": [
+                            "env",
+                            "operator",
+                            "default"
+                        ],
+                        "type": "string"
+                    },
+                    "status": {
+                        "enum": [
+                            "healthy",
+                            "unhealthy",
+                            "unconfigured"
+                        ],
+                        "type": "string"
+                    },
+                    "storageBytes": {
+                        "format": "int64",
+                        "type": "integer"
+                    },
+                    "storageNote": {
+                        "type": "string"
+                    },
+                    "updatedAt": {
+                        "type": "string"
+                    },
+                    "url": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "id",
+                    "name",
+                    "capability",
+                    "description",
+                    "mode",
+                    "managedDefaultUrl",
+                    "composeProfile",
+                    "source",
+                    "status",
+                    "storageBytes",
+                    "storageNote",
+                    "canRollback"
+                ],
+                "type": "object"
+            },
+            "EngineVerifyResult": {
+                "additionalProperties": false,
+                "properties": {
+                    "engine": {
+                        "type": "string"
+                    },
+                    "error": {
+                        "type": "string"
+                    },
+                    "httpStatus": {
+                        "format": "int64",
+                        "type": "integer"
+                    },
+                    "latencyMs": {
+                        "format": "int64",
+                        "type": "integer"
+                    },
+                    "mode": {
+                        "enum": [
+                            "disabled",
+                            "managed",
+                            "external"
+                        ],
+                        "type": "string"
+                    },
+                    "probeUrl": {
+                        "type": "string"
+                    },
+                    "reachable": {
+                        "type": "boolean"
+                    },
+                    "status": {
+                        "enum": [
+                            "healthy",
+                            "unhealthy",
+                            "unconfigured"
+                        ],
+                        "type": "string"
+                    },
+                    "url": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "engine",
+                    "mode",
+                    "reachable",
+                    "status"
+                ],
+                "type": "object"
+            },
+            "EnginesListResponseBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "engines": {
+                        "items": {
+                            "$ref": "#/components/schemas/EngineStatus"
+                        },
+                        "type": [
+                            "array",
+                            "null"
+                        ]
+                    },
+                    "operatorBoundary": {
+                        "$ref": "#/components/schemas/EngineOperatorBoundary"
+                    }
+                },
+                "required": [
+                    "engines",
+                    "operatorBoundary"
+                ],
+                "type": "object"
+            },
             "Entry": {
                 "additionalProperties": false,
                 "properties": {
@@ -1815,6 +2030,32 @@
                 ],
                 "type": "object"
             },
+            "UpdateEngineInputBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "mode": {
+                        "description": "Target deployment mode",
+                        "enum": [
+                            "disabled",
+                            "managed",
+                            "external"
+                        ],
+                        "type": "string"
+                    },
+                    "url": {
+                        "description": "Target HTTP(S) endpoint URL (required for external mode; defaults to managed endpoint in managed mode)",
+                        "type": "string"
+                    },
+                    "verifyFirst": {
+                        "description": "Probe the target endpoint before persisting (defaults to true for managed and external modes)",
+                        "type": "boolean"
+                    }
+                },
+                "required": [
+                    "mode"
+                ],
+                "type": "object"
+            },
             "UpdateWaypointInputBody": {
                 "additionalProperties": false,
                 "properties": {
@@ -1978,6 +2219,28 @@
                     "lon",
                     "notes",
                     "createdAt"
+                ],
+                "type": "object"
+            },
+            "VerifyEngineInputBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "mode": {
+                        "description": "Target deployment mode",
+                        "enum": [
+                            "disabled",
+                            "managed",
+                            "external"
+                        ],
+                        "type": "string"
+                    },
+                    "url": {
+                        "description": "Target HTTP(S) endpoint URL (required for external mode; defaults to managed endpoint in managed mode)",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "mode"
                 ],
                 "type": "object"
             }
@@ -2144,6 +2407,41 @@
                     }
                 },
                 "summary": "Inspect local mDNS advertisement and manual LAN connection URLs"
+            }
+        },
+        "/api/engines": {
+            "get": {
+                "operationId": "listEngines",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/EnginesListResponseBody"
+                                }
+                            }
+                        },
+                        "description": "OK",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "default": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Error"
+                    }
+                },
+                "summary": "List optional engines (Martin, Kiwix, Valhalla) with live health, storage impact, and rollback state"
             }
         },
         "/api/library": {
@@ -2659,6 +2957,416 @@
                     }
                 ],
                 "summary": "Verify and atomically promote a staged or installed collection"
+            }
+        },
+        "/api/operator/engines/{engine}": {
+            "put": {
+                "operationId": "updateOperatorEngine",
+                "parameters": [
+                    {
+                        "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "Authorization",
+                        "schema": {
+                            "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "X-Talus-Operator-Token",
+                        "schema": {
+                            "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Allowlisted optional engine ID (martin, kiwix, valhalla)",
+                        "in": "path",
+                        "name": "engine",
+                        "required": true,
+                        "schema": {
+                            "description": "Allowlisted optional engine ID (martin, kiwix, valhalla)",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/UpdateEngineInputBody"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/EngineStatus"
+                                }
+                            }
+                        },
+                        "description": "OK",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Bad Request"
+                    },
+                    "401": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "operatorBearer": []
+                    }
+                ],
+                "summary": "Verify and atomically update an optional engine mode and endpoint with rollback snapshot"
+            }
+        },
+        "/api/operator/engines/{engine}/rollback": {
+            "post": {
+                "operationId": "rollbackOperatorEngine",
+                "parameters": [
+                    {
+                        "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "Authorization",
+                        "schema": {
+                            "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "X-Talus-Operator-Token",
+                        "schema": {
+                            "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Allowlisted optional engine ID (martin, kiwix, valhalla)",
+                        "in": "path",
+                        "name": "engine",
+                        "required": true,
+                        "schema": {
+                            "description": "Allowlisted optional engine ID (martin, kiwix, valhalla)",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/EngineStatus"
+                                }
+                            }
+                        },
+                        "description": "OK",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Conflict"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "operatorBearer": []
+                    }
+                ],
+                "summary": "Atomically restore the previous verified configuration for an optional engine"
+            }
+        },
+        "/api/operator/engines/{engine}/verify": {
+            "post": {
+                "operationId": "verifyOperatorEngine",
+                "parameters": [
+                    {
+                        "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "Authorization",
+                        "schema": {
+                            "description": "Bearer token matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                        "in": "header",
+                        "name": "X-Talus-Operator-Token",
+                        "schema": {
+                            "description": "Optional fallback header matching TALUS_OPERATOR_TOKEN",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Allowlisted optional engine ID (martin, kiwix, valhalla)",
+                        "in": "path",
+                        "name": "engine",
+                        "required": true,
+                        "schema": {
+                            "description": "Allowlisted optional engine ID (martin, kiwix, valhalla)",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/VerifyEngineInputBody"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/EngineVerifyResult"
+                                }
+                            }
+                        },
+                        "description": "OK",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Bad Request"
+                    },
+                    "401": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "operatorBearer": []
+                    }
+                ],
+                "summary": "Dry-run verify an optional engine endpoint without mutating persisted rig configuration"
             }
         },
         "/api/operator/jobs": {

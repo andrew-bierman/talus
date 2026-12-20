@@ -317,6 +317,10 @@ func TestOpenAPIAndZeroDockerSocketExposure(t *testing.T) {
 		"deleteOperatorPack",
 		"listCollections",
 		"getDiscovery",
+		"listEngines",
+		"verifyOperatorEngine",
+		"updateOperatorEngine",
+		"rollbackOperatorEngine",
 		"operatorBearer",
 	} {
 		if !strings.Contains(doc, needle) {
