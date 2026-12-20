@@ -92,7 +92,7 @@ func runPackSlice(ctx context.Context, args []string) error {
 	license := flags.String("license", "", "optional place data license")
 	attribution := flags.String("attribution", "", "optional place data attribution")
 	out := flags.String("out", "", "destination pack directory")
-	if err := flags.Parse(args); err != nil {
+	if err := parseCommandFlags(flags, args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 || strings.TrimSpace(*out) == "" {

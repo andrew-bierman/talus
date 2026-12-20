@@ -10,6 +10,9 @@ const IOS_MARKETING_VERSION_RE =
 const ANDROID_VERSION_NAME_RE =
   /^([ \t]*versionName[ \t]*=[ \t]*)"([^"\r\n]*)"([ \t]*(?:\/\/[^\r\n]*)?)$/gm;
 
+const GO_VERSION_RE =
+  /^([ \t]*var[ \t]+Version[ \t]*=[ \t]*)"([^"\r\n]*)"([ \t]*(?:\/\/[^\r\n]*)?)$/gm;
+
 export interface BumpFileChange {
   relativePath: string;
   previous: string;
@@ -161,6 +164,25 @@ function updateAndroidGradleContent(raw: string, nextVersion: string): { updated
   return { updated, previous };
 }
 
+function updateGoVersionContent(raw: string, nextVersion: string): { updated: string; previous: string } {
+  let matchCount = 0;
+  let previous = "";
+  const updated = raw.replace(
+    GO_VERSION_RE,
+    (_full, prefix: string, current: string, suffix = "") => {
+      matchCount++;
+      if (matchCount === 1) {
+        previous = current;
+      }
+      return `${prefix}"${nextVersion}"${suffix}`;
+    },
+  );
+  if (matchCount === 0) {
+    throw new Error('Could not locate var Version = "..." in internal/server/version.go.');
+  }
+  return { updated, previous };
+}
+
 export function bumpRepositoryVersion(opts: {
   rootDir: string;
   version: string;
@@ -174,6 +196,7 @@ export function bumpRepositoryVersion(opts: {
     transform: (raw: string, nextVersion: string) => { updated: string; previous: string };
   }> = [
     { relativePath: "package.json", transform: updatePackageJsonContent },
+    { relativePath: "internal/server/version.go", transform: updateGoVersionContent },
     { relativePath: "apps/ios/project.yml", transform: updateIosProjectYmlContent },
     { relativePath: "apps/android/app/build.gradle.kts", transform: updateAndroidGradleContent },
   ];
@@ -225,6 +248,7 @@ function printUsage(): void {
   console.log("");
   console.log("Updates Talus release versions across:");
   console.log("  - package.json (version)");
+  console.log("  - internal/server/version.go (Version)");
   console.log("  - apps/ios/project.yml (MARKETING_VERSION)");
   console.log("  - apps/android/app/build.gradle.kts (versionName)");
 }

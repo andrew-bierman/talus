@@ -42,9 +42,23 @@ type packManifest struct {
 
 func runPack(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: talus pack build|slice|verify|sign|find|fetch")
+		return cliUsageError{msg: strings.TrimRight(packUsageText(), "\n")}
 	}
-	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	if isHelpArg(args[0]) {
+		_, err := fmt.Fprint(os.Stdout, packUsageText())
+		return err
+	}
+	if args[0] == "help" {
+		if len(args) == 1 || isHelpArg(args[1]) || args[1] == "help" {
+			_, err := fmt.Fprint(os.Stdout, packUsageText())
+			return err
+		}
+		if len(args) == 2 && isValidPackSubcommand(args[1]) {
+			return runPack(ctx, []string{args[1], "-h"})
+		}
+		return cliUsageError{msg: fmt.Sprintf("unknown pack command %q\nRun 'talus pack --help' for usage.", strings.Join(args[1:], " "))}
+	}
+	flags := flag.NewFlagSet("pack "+args[0], flag.ContinueOnError)
 	switch args[0] {
 	case "build":
 		root := flags.String("library", "./library", "source library")
@@ -54,7 +68,7 @@ func runPack(ctx context.Context, args []string) error {
 		source := flags.String("source", "", "place data source URL")
 		license := flags.String("license", "", "place data license")
 		credit := flags.String("attribution", "", "place data attribution")
-		if err := flags.Parse(args[1:]); err != nil {
+		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 0 || *pois == "" || *out == "" || !webURL(*source) || strings.TrimSpace(*license) == "" || strings.TrimSpace(*credit) == "" {
@@ -70,7 +84,7 @@ func runPack(ctx context.Context, args []string) error {
 		return runPackSlice(ctx, args[1:])
 	case "fetch":
 		out := flags.String("out", "", "destination pack directory")
-		if err := flags.Parse(args[1:]); err != nil {
+		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 1 || *out == "" {
@@ -79,7 +93,7 @@ func runPack(ctx context.Context, args []string) error {
 		return fetchPack(ctx, flags.Arg(0), *out)
 	case "sign":
 		key := flags.String("key", "", "Ed25519 private key file (.key)")
-		if err := flags.Parse(args[1:]); err != nil {
+		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 1 || strings.TrimSpace(*key) == "" {
@@ -92,7 +106,7 @@ func runPack(ctx context.Context, args []string) error {
 		return json.NewEncoder(os.Stdout).Encode(sig)
 	case "verify":
 		pubkey := flags.String("pubkey", "", "optional trusted Ed25519 public key file (.pub)")
-		if err := flags.Parse(args[1:]); err != nil {
+		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 1 {
@@ -101,7 +115,7 @@ func runPack(ctx context.Context, args []string) error {
 		return verifySignedPackDirectory(flags.Arg(0), *pubkey)
 	case "find":
 		bbox := flags.String("bbox", "", "optional west,south,east,north search bounds")
-		if err := flags.Parse(args[1:]); err != nil {
+		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 2 {
@@ -117,7 +131,7 @@ func runPack(ctx context.Context, args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(results)
 	default:
-		return fmt.Errorf("unknown pack command %q", args[0])
+		return cliUsageError{msg: fmt.Sprintf("unknown pack command %q\nRun 'talus pack --help' for usage.", args[0])}
 	}
 }
 

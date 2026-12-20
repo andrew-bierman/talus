@@ -63,7 +63,7 @@ func canonicalManifestSignBytes(manifestName string, manifestBytes int64, manife
 func runKeygen(args []string) error {
 	flags := flag.NewFlagSet("keygen", flag.ContinueOnError)
 	outPrefix := flags.String("out", "", "output path prefix (<prefix>.key and <prefix>.pub)")
-	if err := flags.Parse(args); err != nil {
+	if err := parseCommandFlags(flags, args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 || strings.TrimSpace(*outPrefix) == "" {

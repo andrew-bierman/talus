@@ -263,7 +263,21 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 		break
 	}
 	if len(args) == 0 {
-		return errors.New("usage: talus collection list|inspect|build|sign|stage|sync|activate|rollback [options]")
+		return cliUsageError{msg: strings.TrimRight(collectionUsageText(), "\n")}
+	}
+	if isHelpArg(args[0]) {
+		_, err := fmt.Fprint(os.Stdout, collectionUsageText())
+		return err
+	}
+	if args[0] == "help" {
+		if len(args) == 1 || isHelpArg(args[1]) || args[1] == "help" {
+			_, err := fmt.Fprint(os.Stdout, collectionUsageText())
+			return err
+		}
+		if len(args) == 2 && isValidCollectionSubcommand(args[1]) {
+			return runCollection(ctx, preRoot, []string{args[1], "-h"})
+		}
+		return cliUsageError{msg: fmt.Sprintf("unknown collection command %q\nRun 'talus collection --help' for usage.", strings.Join(args[1:], " "))}
 	}
 
 	sub := args[0]
@@ -273,7 +287,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 
 	switch sub {
 	case "list":
-		if err := flags.Parse(args[1:]); err != nil {
+		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 0 {
@@ -289,7 +303,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 
 	case "inspect":
 		pubkey := flags.String("pubkey", "", "optional trusted Ed25519 public key (.pub)")
-		if err := flags.Parse(args[1:]); err != nil {
+		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() > 1 {
@@ -309,7 +323,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 
 	case "sign":
 		key := flags.String("key", "", "Ed25519 private key (.key)")
-		if err := flags.Parse(args[1:]); err != nil {
+		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 1 || strings.TrimSpace(*key) == "" {
@@ -336,7 +350,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 		attribution := flags.String("attribution", "", "attribution summary")
 		requireServices := flags.String("services", "", "comma-separated service dependencies (e.g. ROUTING,KIWIX)")
 		out := flags.String("out", "", "output collection directory")
-		if err := flags.Parse(args[1:]); err != nil {
+		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 0 || *fromLib == "" || *out == "" {
@@ -381,7 +395,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 		src := flags.String("src", "", "source collection directory")
 		pubkey := flags.String("pubkey", "", "optional trusted Ed25519 public key (.pub)")
 		activate := flags.Bool("activate", false, "immediately activate after staging passes verification")
-		if err := flags.Parse(args[1:]); err != nil {
+		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
 		sourceDir := *src
@@ -412,7 +426,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 		method := flags.String("method", "auto", "transfer method: auto, rsync, or copy")
 		pubkey := flags.String("pubkey", "", "optional trusted Ed25519 public key (.pub)")
 		activate := flags.Bool("activate", false, "immediately activate after sync passes verification")
-		if err := flags.Parse(args[1:]); err != nil {
+		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 1 {
@@ -434,7 +448,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 		return enc.Encode(summary)
 
 	case "activate":
-		if err := flags.Parse(args[1:]); err != nil {
+		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 1 {
@@ -450,7 +464,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 		return enc.Encode(summary)
 
 	case "rollback":
-		if err := flags.Parse(args[1:]); err != nil {
+		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 0 {
@@ -466,7 +480,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 		return enc.Encode(summary)
 
 	default:
-		return fmt.Errorf("unknown collection command %q", sub)
+		return cliUsageError{msg: fmt.Sprintf("unknown collection command %q\nRun 'talus collection --help' for usage.", sub)}
 	}
 }
 
