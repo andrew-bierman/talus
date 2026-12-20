@@ -35,16 +35,22 @@ trap 'rm -rf -- "$stage"' EXIT
 millis() { echo $(( ($(date +%s%N) - $1) / 1000000 )); }
 
 # Named point features in Talus's tag classes, as GeoJSON for `talus pack build`.
-zstd -dc "$subset" | jq -c --slurp '
+# Stream one feature per line. Slurping the Colorado subset (about 1.5 GB of
+# JSON) into jq holds several times that in RAM on a shared machine.
+zstd -dc "$subset" | jq -c '
   def keys: ["amenity","tourism","leisure","place","shop","natural","information"];
-  { type: "FeatureCollection",
-    features: [ .[] | select(.type == "Place") | .content[]
-      | select(.object_type == "N" and (.osm_key | IN(keys[])) and ((.name.name // "") != ""))
-      | { type: "Feature",
-          geometry: { type: "Point", coordinates: .centroid },
-          properties: ({ name: .name.name } + { (.osm_key): .osm_value }) } ] }' \
-  > "$stage/pois.geojson"
-places=$(jq '.features | length' "$stage/pois.geojson")
+  select(.type == "Place") | .content[]
+  | select(.object_type == "N" and (.osm_key | IN(keys[])) and ((.name.name // "") != ""))
+  | { type: "Feature",
+      geometry: { type: "Point", coordinates: .centroid },
+      properties: ({ name: .name.name } + { (.osm_key): .osm_value }) }' \
+  > "$stage/features.jsonl"
+places=$(wc -l < "$stage/features.jsonl" | tr -d ' ')
+awk 'BEGIN { printf "{\"type\":\"FeatureCollection\",\"features\":[" }
+     NR > 1 { printf "," }
+     { printf "%s", $0 }
+     END { printf "]}\n" }' "$stage/features.jsonl" > "$stage/pois.geojson"
+rm -f "$stage/features.jsonl"
 geojson_bytes=$(wc -c < "$stage/pois.geojson")
 
 # Talus takes map coverage from the library entry. The archive bytes are not
