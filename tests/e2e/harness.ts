@@ -820,7 +820,7 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
 
   const debuggerOrigin = `http://127.0.0.1:${port}`;
   let ready = false;
-  for (let i = 0; i < 90; i++) {
+  for (let i = 0; i < 250; i++) {
     try {
       const res = await fetch(`${debuggerOrigin}/json/version`);
       if (res.ok) {
