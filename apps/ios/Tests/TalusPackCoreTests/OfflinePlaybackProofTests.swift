@@ -109,6 +109,7 @@ struct OfflinePlaybackProofTests {
         let directHits = try index.find(query: "Leadville")
         #expect(!directHits.isEmpty)
         #expect(directHits.contains { $0.name == "Leadville" && $0.category == "town" })
+        #expect(directHits.contains { $0.name == "Leadville South Pass" })
 
         let boundedHits = try await coldRestartedStore.search(
             in: restored,
@@ -116,6 +117,7 @@ struct OfflinePlaybackProofTests {
             bounds: expectedBounds
         )
         #expect(boundedHits.contains { $0.name == "Leadville" })
+        #expect(!boundedHits.contains { $0.name == "Leadville South Pass" })
         #expect(boundedHits.allSatisfy { expectedBounds.contains(longitude: $0.longitude, latitude: $0.latitude) })
 
         // Confirm zero network calls occurred after disconnecting from the rig.
@@ -283,6 +285,7 @@ struct OfflinePlaybackProofTests {
           ('Leadville', 'town', -106.2925, 39.2508),
           ('Leadville Ranger District', 'information', -106.2861, 39.2422),
           ('Leadville Campground', 'camp site', -106.4000, 39.2100),
+          ('Leadville South Pass', 'mountain pass', -106.7000, 39.0200),
           ('Twin Lakes', 'water', -106.3817, 39.0825);
         INSERT INTO place_search(place_search) VALUES ('rebuild');
         INSERT INTO place_bounds SELECT id, longitude, longitude, latitude, latitude FROM places;
@@ -508,7 +511,7 @@ private final class OfflineProofRigTransport: HTTPTransport, @unchecked Sendable
             }
           ],
           "places": {
-            "count": 4,
+            "count": 5,
             "source": "https://download.geofabrik.de/north-america/us/colorado.html",
             "license": "ODbL-1.0",
             "attribution": "© OpenStreetMap contributors"

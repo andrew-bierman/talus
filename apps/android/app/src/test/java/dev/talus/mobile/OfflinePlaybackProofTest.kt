@@ -189,6 +189,14 @@ class OfflinePlaybackProofTest {
         assertFalse(styleJson.contains("http://"))
         assertFalse(styleJson.contains("https://"))
 
+        val styleLayers = styleDoc.getJSONArray("layers")
+        val packSourceLayers = (0 until styleLayers.length())
+            .map { styleLayers.getJSONObject(it) }
+            .filter { it.optString("source") == "pack" }
+            .mapNotNull { it.optString("source-layer").takeIf(String::isNotBlank) }
+            .toSet()
+        assertEquals(setOf("earth", "water", "roads"), packSourceLayers)
+
         // 7. Verify local search.sqlite schema/integrity and return Leadville offline with zero network access.
         BundledSQLiteDriver().open(searchFile.absolutePath, SQLITE_OPEN_READONLY).use { conn ->
             conn.prepare("PRAGMA user_version").use { stmt ->
@@ -204,9 +212,11 @@ class OfflinePlaybackProofTest {
         val hits = offlineStore.search(restored, "Leadville")
         assertTrue(hits.isNotEmpty())
         assertTrue(hits.any { it.name == "Leadville" && it.category == "town" })
+        assertTrue(hits.any { it.name == "Leadville South Pass" })
 
         val boundedHits = offlineStore.search(restored, "Leadville", expectedBounds)
         assertTrue(boundedHits.any { it.name == "Leadville" })
+        assertFalse(boundedHits.any { it.name == "Leadville South Pass" })
         assertTrue(boundedHits.all { expectedBounds.contains(it.longitude, it.latitude) })
         assertFalse(boundedHits.any { it.name == "Twin Lakes" })
     }
@@ -338,6 +348,7 @@ class OfflinePlaybackProofTest {
                 Triple("Leadville", "town", -106.2925 to 39.2508),
                 Triple("Leadville Ranger District", "information", -106.2861 to 39.2422),
                 Triple("Leadville Campground", "camp site", -106.4000 to 39.2100),
+                Triple("Leadville South Pass", "mountain pass", -106.7000 to 39.0200),
                 Triple("Twin Lakes", "water", -106.3817 to 39.0825),
             )
             for ((name, category, coords) in rows) {
@@ -369,7 +380,7 @@ class OfflinePlaybackProofTest {
             "bounds": [-106.55, 39.13, -106.14, 39.40]
           },
           "places": {
-            "count": 4,
+            "count": 5,
             "source": "https://download.geofabrik.de/north-america/us/colorado.html",
             "license": "ODbL-1.0",
             "attribution": "© OpenStreetMap contributors"
