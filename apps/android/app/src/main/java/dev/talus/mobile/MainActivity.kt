@@ -19,7 +19,9 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
+import android.graphics.RectF
 import android.provider.Settings
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -122,8 +124,13 @@ import kotlinx.coroutines.withContext
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillLayer
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import java.io.File
 import java.util.Locale
@@ -131,6 +138,9 @@ import kotlin.math.abs
 
 private const val DEFAULT_EMULATOR_MANIFEST_URL = "http://10.0.2.2:8090/trip-pack/manifest.json"
 private const val PREFS_NAME = "talus_prefs"
+
+// Logcat tag read by apps/android/scripts/verify-offline-playback.sh as offline playback evidence.
+private const val PROOF_TAG = "TalusProof"
 private const val PREF_THEME = "map_theme"
 private const val PREF_SHOW_BASEMAP = "show_basemap"
 private const val PREF_SHOW_GPS_TRACKS = "show_gps_tracks"
@@ -411,6 +421,7 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
                         initialWaypoint = restoredWaypoint,
                     )
                 }
+                Log.i(PROOF_TAG, "startup active=${snapshot.active?.id ?: "none"} sha256_verified=${snapshot.verified}")
                 current.update {
                     it.copy(
                         pack = snapshot.active,
@@ -472,13 +483,22 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
             var allPacks: List<InstalledPack> = emptyList()
             attempt {
                 val normalized = parseRigLink(address)
+                val startedAssets = mutableSetOf<String>()
                 installed = packs.fetch(normalized) { progress ->
+                    if (startedAssets.add(progress.currentAsset)) {
+                        Log.i(PROOF_TAG, "transfer_start asset=${progress.currentAsset} progress=${progress.bytes} total=${progress.total}")
+                    }
                     current.update { it.copy(progress = progress) }
                 }
                 allPacks = withContext(Dispatchers.IO) { packs.listInstalled() }
             }
             val activated = installed
             if (activated != null) {
+                Log.i(
+                    PROOF_TAG,
+                    "pack_installed id=${activated.id} sha256_verified=true " +
+                        activated.manifest.assets.joinToString(" ") { "${it.name}=${it.sha256}" },
+                )
                 current.update {
                     it.copy(
                         pack = activated,
@@ -555,6 +575,11 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
             attempt {
                 val bounds = if (snapshot.filterInBounds) pack.manifest.bounds else null
                 val results = packs.search(pack, query, bounds)
+                Log.i(
+                    PROOF_TAG,
+                    "search query=\"$query\" pack=${pack.id} hits=${results.size} names=" +
+                        results.take(5).joinToString("|") { it.name },
+                )
                 current.update { state ->
                     if (state.pack?.id == pack.id) {
                         state.copy(
@@ -868,6 +893,7 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
+            Log.w(PROOF_TAG, "error ${error.message}")
             current.update { it.copy(error = error.message ?: "The operation failed.") }
         }
     }
@@ -3307,6 +3333,22 @@ private fun AppleWaypointComposerSheet(
     }
 }
 
+// Counts features drawn from the trip pack basemap source so the offline proof can tell
+// a rendered pack map from an empty canvas.
+private fun renderedPackFeatureCount(map: MapLibreMap, width: Int, height: Int): Int {
+    val packLayers = map.style?.layers.orEmpty().filter { layer ->
+        when (layer) {
+            is FillLayer -> layer.sourceId == "pack"
+            is LineLayer -> layer.sourceId == "pack"
+            is CircleLayer -> layer.sourceId == "pack"
+            is SymbolLayer -> layer.sourceId == "pack"
+            else -> false
+        }
+    }.map { it.id }
+    if (packLayers.isEmpty() || width <= 0 || height <= 0) return 0
+    return map.queryRenderedFeatures(RectF(0f, 0f, width.toFloat(), height.toFloat()), *packLayers.toTypedArray()).size
+}
+
 @Composable
 private fun FullBleedOfflineMap(
     pack: InstalledPack,
@@ -3329,7 +3371,13 @@ private fun FullBleedOfflineMap(
     val view = remember {
         MapView(context).apply {
             onCreate(null)
+            addOnDidFailLoadingMapListener { message -> Log.w(PROOF_TAG, "map_failed $message") }
             getMapAsync { map ->
+                addOnDidFinishRenderingMapListener { fully ->
+                    if (fully) {
+                        Log.i(PROOF_TAG, "map_rendered fully=true pack_features=${renderedPackFeatureCount(map, width, height)}")
+                    }
+                }
                 map.uiSettings.isAttributionEnabled = false
                 map.uiSettings.isLogoEnabled = false
                 map.uiSettings.isCompassEnabled = false
