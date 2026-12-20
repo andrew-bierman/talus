@@ -1,6 +1,6 @@
 import { useAtom } from "jotai";
 import { CheckCircle2, ChevronRight, HardDrive, RotateCcw, ShieldCheck } from "lucide-react";
-import { useRef, useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent, type RefObject } from "react";
 import {
   APIError,
   readOperatorToken,
@@ -46,8 +46,9 @@ const MODE_LABELS: Record<EngineMode, string> = {
   external: "External",
 };
 
-type EngineFeedback = { text: string; error: boolean };
+export type EngineFeedback = { text: string; error: boolean };
 type PendingAction = "verify" | "save" | "rollback";
+type EngineDraft = { mode?: EngineMode; url?: string };
 
 export function engineDotState(engine: Pick<EngineStatus, "mode" | "status">): "ok" | "error" | "off" {
   if (engine.mode === "disabled" || engine.status === "unconfigured") return "off";
@@ -67,7 +68,7 @@ export function describeRollbackTarget(engine: Pick<EngineStatus, "previousMode"
   return engine.previousUrl ? `${modeLabel} (${engine.previousUrl})` : modeLabel;
 }
 
-function formatVerifyFeedback(result: EngineVerifyResult): EngineFeedback {
+export function formatVerifyFeedback(result: EngineVerifyResult): EngineFeedback {
   if (result.reachable) {
     const latency = typeof result.latencyMs === "number" ? ` · ${result.latencyMs} ms` : "";
     const code = result.httpStatus ? `HTTP ${result.httpStatus}` : "OK";
@@ -82,9 +83,12 @@ function formatVerifyFeedback(result: EngineVerifyResult): EngineFeedback {
   };
 }
 
-function formatSaveFeedback(updated: EngineStatus): EngineFeedback {
+export function formatSaveFeedback(updated: EngineStatus): EngineFeedback {
   if (updated.mode === "disabled") {
-    return { text: `${updated.name} disabled. Rollback remains available.`, error: false };
+    return {
+      text: updated.canRollback ? `${updated.name} disabled. Rollback remains available.` : `${updated.name} disabled.`,
+      error: false,
+    };
   }
   const latency = typeof updated.latencyMs === "number" ? ` · ${updated.latencyMs} ms` : "";
   return {
@@ -93,7 +97,7 @@ function formatSaveFeedback(updated: EngineStatus): EngineFeedback {
   };
 }
 
-function formatRollbackFeedback(restored: EngineStatus): EngineFeedback {
+export function formatRollbackFeedback(restored: EngineStatus): EngineFeedback {
   if (restored.mode === "disabled") {
     return { text: `Rolled back ${restored.name} to Off.`, error: false };
   }
@@ -127,7 +131,7 @@ function EngineTokenPrompt({
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const trimmed = tokenDraft.trim();
-    if (!trimmed) return;
+    if (!trimmed || busy) return;
     onAuthorize(trimmed);
   }
 
@@ -141,6 +145,7 @@ function EngineTokenPrompt({
       <input
         id={`engine-token-input-${engine.id}`}
         type="password"
+        disabled={busy}
         value={tokenDraft}
         onChange={event => setTokenDraft(event.currentTarget.value)}
         placeholder="TALUS_OPERATOR_TOKEN"
@@ -156,7 +161,7 @@ function EngineTokenPrompt({
       >
         Authorize
       </button>
-      <button type="button" onClick={onCancel} className="btn btn-sm btn-subtle">
+      <button type="button" disabled={busy} onClick={onCancel} className="btn btn-sm btn-subtle">
         Cancel
       </button>
     </form>
@@ -184,11 +189,13 @@ function EngineEndpointField({
   engine,
   mode,
   urlValue,
+  disabled,
   onChange,
 }: {
   engine: EngineStatus;
   mode: EngineMode;
   urlValue: string;
+  disabled: boolean;
   onChange(nextUrl: string): void;
 }) {
   if (mode === "disabled") return null;
@@ -201,6 +208,7 @@ function EngineEndpointField({
       <input
         id={urlInputId}
         type="url"
+        disabled={disabled}
         value={urlValue}
         onChange={event => onChange(event.currentTarget.value)}
         placeholder={mode === "managed" ? engine.managedDefaultUrl : "http://192.168.4.2:3000"}
@@ -285,13 +293,17 @@ function useEngineActionController({
   engine,
   mode,
   urlValue,
-  onClearDraft,
+  inFlightRef,
+  requestGenRef,
+  onClearMatchingDraft,
   onFeedback,
 }: {
   engine: EngineStatus;
   mode: EngineMode;
   urlValue: string;
-  onClearDraft(): void;
+  inFlightRef: RefObject<Partial<Record<EngineID, boolean>>>;
+  requestGenRef: RefObject<Partial<Record<EngineID, number>>>;
+  onClearMatchingDraft(submittedMode: EngineMode, submittedUrl: string): void;
   onFeedback(next: EngineFeedback): void;
 }) {
   const [operatorToken, setOperatorToken] = useAtom(operatorTokenAtom);
@@ -303,11 +315,17 @@ function useEngineActionController({
   const pendingActionRef = useRef<PendingAction | null>(null);
   const busy = verifyMutation.isPending || updateMutation.isPending || rollbackMutation.isPending;
 
-  async function dispatchAction(action: PendingAction, token: string, effectiveURL: string) {
+  async function dispatchAction(
+    action: PendingAction,
+    token: string,
+    effectiveURL: string,
+    gen: number,
+  ) {
+    const isLatest = () => requestGenRef.current[engine.id] === gen;
     if (action === "verify") {
       onFeedback({ text: `Probing ${engine.name}…`, error: false });
       const result = await verifyMutation.mutateAsync({ engine: engine.id, mode, url: effectiveURL, token });
-      onFeedback(formatVerifyFeedback(result));
+      if (isLatest()) onFeedback(formatVerifyFeedback(result));
       return;
     }
     if (action === "save") {
@@ -322,18 +340,22 @@ function useEngineActionController({
         verifyFirst: mode !== "disabled",
         token,
       });
-      onClearDraft();
-      onFeedback(formatSaveFeedback(updated));
+      if (isLatest()) {
+        onClearMatchingDraft(mode, urlValue);
+        onFeedback(formatSaveFeedback(updated));
+      }
       return;
     }
     onFeedback({ text: `Restoring previous ${engine.name} configuration…`, error: false });
     const restored = await rollbackMutation.mutateAsync({ engine: engine.id, token });
-    onClearDraft();
-    onFeedback(formatRollbackFeedback(restored));
+    if (isLatest()) {
+      onClearMatchingDraft(mode, urlValue);
+      onFeedback(formatRollbackFeedback(restored));
+    }
   }
 
   async function execute(action: PendingAction, authToken = readOperatorToken() || operatorToken) {
-    if (busy) return;
+    if (busy || inFlightRef.current[engine.id]) return;
     const trimmedToken = authToken.trim();
     if (!trimmedToken) {
       pendingActionRef.current = action;
@@ -348,21 +370,32 @@ function useEngineActionController({
       return;
     }
 
+    inFlightRef.current[engine.id] = true;
+    const gen = (requestGenRef.current[engine.id] ?? 0) + 1;
+    requestGenRef.current[engine.id] = gen;
+
     try {
-      await dispatchAction(action, trimmedToken, effectiveURL);
-      setTokenPromptOpen(false);
-      pendingActionRef.current = null;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : `Could not ${action} ${engine.name}.`;
-      if (error instanceof APIError && (error.status === 401 || error.status === 403)) {
-        pendingActionRef.current = action;
-        setTokenPromptOpen(true);
+      await dispatchAction(action, trimmedToken, effectiveURL, gen);
+      if (requestGenRef.current[engine.id] === gen) {
+        setTokenPromptOpen(false);
+        pendingActionRef.current = null;
       }
-      onFeedback({ text: message, error: true });
+    } catch (error) {
+      if (requestGenRef.current[engine.id] === gen) {
+        const message = error instanceof Error ? error.message : `Could not ${action} ${engine.name}.`;
+        if (error instanceof APIError && (error.status === 401 || error.status === 403)) {
+          pendingActionRef.current = action;
+          setTokenPromptOpen(true);
+        }
+        onFeedback({ text: message, error: true });
+      }
+    } finally {
+      inFlightRef.current[engine.id] = false;
     }
   }
 
   function authorize(trimmed: string) {
+    if (busy || inFlightRef.current[engine.id]) return;
     setOperatorToken(trimmed);
     void execute(pendingActionRef.current ?? "save", trimmed);
   }
@@ -387,26 +420,44 @@ function useEngineActionController({
 
 function EngineConfigEditor({
   engine,
+  expanded,
   feedback,
+  inFlightRef,
+  requestGenRef,
   onFeedback,
 }: {
   engine: EngineStatus;
+  expanded: boolean;
   feedback: EngineFeedback;
+  inFlightRef: RefObject<Partial<Record<EngineID, boolean>>>;
+  requestGenRef: RefObject<Partial<Record<EngineID, number>>>;
   onFeedback(next: EngineFeedback): void;
 }) {
-  const [draft, setDraft] = useState<{ mode?: EngineMode; url?: string }>({});
+  const [draft, setDraft] = useState<EngineDraft>({});
   const mode = draft.mode ?? engine.mode;
   const urlValue = draft.url ?? defaultUrlForMode(engine, mode);
   const actions = useEngineActionController({
     engine,
     mode,
     urlValue,
-    onClearDraft: () => setDraft({}),
+    inFlightRef,
+    requestGenRef,
+    onClearMatchingDraft: (submittedMode, submittedUrl) => {
+      setDraft(current => {
+        const currentMode = current.mode ?? engine.mode;
+        const currentUrl = current.url ?? defaultUrlForMode(engine, currentMode);
+        return currentMode === submittedMode && currentUrl === submittedUrl ? {} : current;
+      });
+    },
     onFeedback,
   });
 
   return (
-    <div id={`engine-panel-${engine.id}`} className="flex flex-col gap-3 border-t border-line px-3.5 py-3.5 sm:px-4">
+    <div
+      id={`engine-panel-${engine.id}`}
+      hidden={!expanded}
+      className={cx("flex-col gap-3 border-t border-line px-3.5 py-3.5 sm:px-4", expanded ? "flex" : "hidden")}
+    >
       <p className="m-0 text-[12.5px] leading-snug text-fg-2">{engine.description}</p>
       <EngineStorageBanner engine={engine} />
 
@@ -417,6 +468,7 @@ function EngineConfigEditor({
           label={`${engine.name} connection mode`}
           value={mode}
           options={MODE_OPTIONS}
+          disabled={actions.busy}
           onChange={next => setDraft({ mode: next, url: defaultUrlForMode(engine, next) })}
           compact
         />
@@ -426,6 +478,7 @@ function EngineConfigEditor({
         engine={engine}
         mode={mode}
         urlValue={urlValue}
+        disabled={actions.busy}
         onChange={url => setDraft({ mode, url })}
       />
 
@@ -464,6 +517,8 @@ export function EnginesSection() {
   const enginesQuery = useEnginesQuery();
   const [expandedId, setExpandedId] = useState<EngineID | null>("martin");
   const [feedbackByEngine, setFeedbackByEngine] = useState<Partial<Record<EngineID, EngineFeedback>>>({});
+  const inFlightRef = useRef<Partial<Record<EngineID, boolean>>>({});
+  const requestGenRef = useRef<Partial<Record<EngineID, number>>>({});
 
   const data = enginesQuery.data ?? null;
   const engines = data?.engines ?? [];
@@ -519,13 +574,14 @@ export function EnginesSection() {
                   </div>
                 </button>
 
-                {expanded && (
-                  <EngineConfigEditor
-                    engine={engine}
-                    feedback={feedback}
-                    onFeedback={next => setEngineFeedback(engine.id, next)}
-                  />
-                )}
+                <EngineConfigEditor
+                  engine={engine}
+                  expanded={expanded}
+                  feedback={feedback}
+                  inFlightRef={inFlightRef}
+                  requestGenRef={requestGenRef}
+                  onFeedback={next => setEngineFeedback(engine.id, next)}
+                />
               </div>
             );
           })

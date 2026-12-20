@@ -312,6 +312,7 @@ export function useUpdateEngineMutation() {
         queryClient.invalidateQueries({ queryKey: queryKeys.engines }),
         queryClient.invalidateQueries({ queryKey: queryKeys.capabilities }),
         queryClient.invalidateQueries({ queryKey: queryKeys.library }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.collections }),
         ...(token.trim() ? [queryClient.invalidateQueries({ queryKey: queryKeys.operatorJobs(token) })] : []),
       ]);
     },
@@ -327,6 +328,7 @@ export function useRollbackEngineMutation() {
         queryClient.invalidateQueries({ queryKey: queryKeys.engines }),
         queryClient.invalidateQueries({ queryKey: queryKeys.capabilities }),
         queryClient.invalidateQueries({ queryKey: queryKeys.library }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.collections }),
         ...(token.trim() ? [queryClient.invalidateQueries({ queryKey: queryKeys.operatorJobs(token) })] : []),
       ]);
     },
