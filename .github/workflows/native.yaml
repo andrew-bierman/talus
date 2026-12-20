@@ -32,13 +32,15 @@ jobs:
           done
 
   ios-swift:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
+    container:
+      image: swift:6.0-noble
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Capture macOS, Xcode & Swift SDK versions
+      - name: Install SQLite3 headers and capture Swift toolchain version
         run: |
-          sw_vers
-          xcodebuild -version
+          apt-get update -qq
+          apt-get install -y -qq libsqlite3-dev pkg-config
           swift --version
       - name: Run Swift 6 TalusPackCoreTests
         working-directory: apps/ios
