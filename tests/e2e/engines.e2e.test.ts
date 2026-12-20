@@ -5,6 +5,7 @@ import {
   ensureTalusBinary,
   startHeadlessBrowser,
   startTalusServer,
+  type E2EPage,
   type HeadlessBrowserCluster,
 } from "./harness";
 
@@ -60,9 +61,10 @@ describe("Optional engines operator workflow E2E", () => {
       const failingURL = `http://127.0.0.1:${failingMock.port}`;
 
       const server = await startTalusServer({ operatorToken });
-      const page = await browser.openPage({ width: 1440, height: 900 });
+      let page: E2EPage | null = null;
 
       try {
+        page = await browser.openPage({ width: 1440, height: 900 });
         await page.goto(server.baseURL);
         await page.waitForMapReady();
 
@@ -89,7 +91,7 @@ describe("Optional engines operator workflow E2E", () => {
         await page.submit("#engine-token-form-martin");
 
         await page.until(
-          '(() => { const el = document.querySelector("#engine-status-martin"); return Boolean(el && !el.hidden && el.dataset.error === "false" && /Verified/i.test(el.textContent ?? "")); })()',
+          '(() => { const el = document.querySelector("#engine-status-martin"); const btn = document.querySelector("#engine-verify-martin"); return Boolean(el && !el.hidden && el.dataset.error === "false" && /Verified/i.test(el.textContent ?? "") && btn && !btn.disabled); })()',
           "dry-run verify succeeds",
         );
 
@@ -99,11 +101,23 @@ describe("Optional engines operator workflow E2E", () => {
         };
         assert.equal(capsBeforeSave.martin.state, "unconfigured");
 
-        // 3. Click Save & Verify -> active & /api/capabilities reports Martin ready.
+        // 3. Click Save & Verify -> wait for card state, Saved status message, and button idle before editing next URL.
         await page.click("#engine-save-martin");
         await page.until(
-          'document.querySelector(\'[data-engine-card="martin"]\')?.dataset.mode === "external" && document.querySelector(\'[data-engine-card="martin"]\')?.dataset.status === "healthy"',
-          "Martin card reflects external healthy state",
+          `(() => {
+            const card = document.querySelector('[data-engine-card="martin"]');
+            const msg = document.querySelector("#engine-status-martin");
+            const btn = document.querySelector("#engine-save-martin");
+            return Boolean(
+              card?.dataset.mode === "external" &&
+              card?.dataset.status === "healthy" &&
+              msg && !msg.hidden && msg.dataset.error === "false" &&
+              /Saved/i.test(msg.textContent ?? "") &&
+              (msg.textContent ?? "").includes(${JSON.stringify(healthyAURL)}) &&
+              btn && !btn.disabled
+            );
+          })()`,
+          "Martin card reflects external healthy state and mutation settled",
         );
 
         const capsAfterA = (await (await fetch(`${server.origin}/api/capabilities`)).json()) as {
@@ -117,7 +131,7 @@ describe("Optional engines operator workflow E2E", () => {
         await page.fill("#engine-url-martin", failingURL);
         await page.click("#engine-save-martin");
         await page.until(
-          '(() => { const el = document.querySelector("#engine-status-martin"); return Boolean(el && !el.hidden && el.dataset.error === "true" && /500|verification failed/i.test(el.textContent ?? "")); })()',
+          '(() => { const el = document.querySelector("#engine-status-martin"); const btn = document.querySelector("#engine-save-martin"); return Boolean(el && !el.hidden && el.dataset.error === "true" && /500|verification failed/i.test(el.textContent ?? "") && btn && !btn.disabled); })()',
           "failing endpoint rejected with error status",
         );
 
@@ -133,10 +147,20 @@ describe("Optional engines operator workflow E2E", () => {
         await page.fill("#engine-url-martin", healthyBURL);
         await page.click("#engine-save-martin");
         await page.until(
-          `(() => { const el = document.querySelector("#engine-status-martin"); return Boolean(el && !el.hidden && el.dataset.error === "false" && (el.textContent ?? "").includes(${JSON.stringify(healthyBURL)})); })()`,
-          "Martin updated to healthyBURL",
+          `(() => {
+            const el = document.querySelector("#engine-status-martin");
+            const saveBtn = document.querySelector("#engine-save-martin");
+            const rbBtn = document.querySelector("#engine-rollback-martin");
+            return Boolean(
+              el && !el.hidden && el.dataset.error === "false" &&
+              /Saved/i.test(el.textContent ?? "") &&
+              (el.textContent ?? "").includes(${JSON.stringify(healthyBURL)}) &&
+              saveBtn && !saveBtn.disabled &&
+              rbBtn && !rbBtn.disabled
+            );
+          })()`,
+          "Martin updated to healthyBURL and Rollback button ready",
         );
-        await page.until('Boolean(document.querySelector("#engine-rollback-martin"))', "Rollback button visible");
 
         // 6. Click Rollback -> restores previous healthy mock A URL!
         await page.click("#engine-rollback-martin");
@@ -163,7 +187,7 @@ describe("Optional engines operator workflow E2E", () => {
         // 7. Zero console errors, zero page errors, zero CSP violations, zero WAN leaks.
         await page.assertZeroErrorsAndWANLeaks(server.origin);
       } finally {
-        await page.close();
+        if (page) await page.close();
         await server.stop();
         martinHealthyA.stop(true);
         martinHealthyB.stop(true);
