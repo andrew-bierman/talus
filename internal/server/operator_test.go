@@ -300,6 +300,88 @@ func TestOperatorServicesHealthProbesHTTPBoundaries(t *testing.T) {
 	}
 }
 
+func TestOperatorServicesHealthInProcessPackSearch(t *testing.T) {
+	martinSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer martinSrv.Close()
+
+	kiwixSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("<html>Kiwix</html>"))
+	}))
+	defer kiwixSrv.Close()
+
+	valhallaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/status" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"version":"3.5.1"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer valhallaSrv.Close()
+
+	fieldRoot, _, _ := createTestFlatLibrary(t, "Pack Search Health Lib", -1061_000_000)
+	const token = "pack-search-health-token"
+
+	// Mirrors `talus serve -pack ...`, which wires services["SEARCH"] = "/api/search".
+	srv := handlerWithOptions(fieldRoot, "", map[string]string{
+		"MARTIN":  martinSrv.URL + "/catalog",
+		"KIWIX":   kiwixSrv.URL,
+		"ROUTING": valhallaSrv.URL,
+		"SEARCH":  "/api/search",
+	}, serveOptions{
+		ListenAddr:    "127.0.0.1:8090",
+		StateDir:      t.TempDir(),
+		OperatorToken: token,
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/operator/services/health", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("services/health = %d %s", rec.Code, rec.Body.String())
+	}
+
+	var body struct {
+		Status   string                `json:"status"`
+		Services []ServiceHealthStatus `json:"services"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Status != "healthy" {
+		t.Fatalf("expected overall status healthy with in-process /api/search, got %q (%+v)", body.Status, body.Services)
+	}
+	byName := make(map[string]ServiceHealthStatus, len(body.Services))
+	for _, svc := range body.Services {
+		byName[svc.Name] = svc
+	}
+	for _, name := range []string{"MARTIN", "KIWIX", "ROUTING", "SEARCH"} {
+		svc, ok := byName[name]
+		if !ok || !svc.Configured || svc.Status != "healthy" {
+			t.Fatalf("expected %s healthy, got %+v", name, svc)
+		}
+	}
+	searchSvc := byName["SEARCH"]
+	if searchSvc.ProbeURL != "/api/search" || searchSvc.HTTPStatus != http.StatusOK {
+		t.Fatalf("expected SEARCH probeUrl=/api/search httpStatus=200, got %+v", searchSvc)
+	}
+
+	// Non-/api/search relative URLs must still fail validation as unhealthy.
+	bad := probeSingleHTTPService(t.Context(), http.DefaultClient, "SEARCH", "/not-search")
+	if bad.Status != "unhealthy" || !strings.Contains(bad.Error, "invalid HTTP(S) service URL") {
+		t.Fatalf("expected invalid relative SEARCH URL to be unhealthy, got %+v", bad)
+	}
+	badOther := probeSingleHTTPService(t.Context(), http.DefaultClient, "MARTIN", "/api/search")
+	if badOther.Status != "unhealthy" || !strings.Contains(badOther.Error, "invalid HTTP(S) service URL") {
+		t.Fatalf("expected relative URL for non-SEARCH service to be unhealthy, got %+v", badOther)
+	}
+}
+
 func TestOpenAPIAndZeroDockerSocketExposure(t *testing.T) {
 	srv := handler(t.TempDir(), "", nil)
 	rec := httptest.NewRecorder()

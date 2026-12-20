@@ -35,7 +35,7 @@ The Leadville run indexed 133 named places into a 69,632-byte database alongside
 - **map.pmtiles** contains the original regional archive bytes.
 - **search.sqlite** contains the places table and FTS5 and R-Tree indexes. Its SQLite user version is 1.
 
-This slice packages a map that is already regional. The app still needs corridor selection, automatic map slicing, and native-device proof. A later manifest can add style resources, GPX, terrain, imagery and additional field artifacts when the client can consume them.
+`talus pack build` packages a map that is already regional, while `talus pack slice` (and the Trips & packs UI backed by `POST /api/packs/slice`) supports viewport bounding-box selection and GPX/route corridor slicing with configurable buffer radius and FTS5/R-Tree place subsetting. Packs also support Ed25519 manifest signing and verification (`talus pack sign` / `talus pack verify -pubkey`). Physical two-host WAN-disconnected Wi-Fi and native-device field proof remain open hardware verification gates; a later manifest can add style resources, GPX, terrain, imagery, and additional field artifacts when clients consume them directly.
 
 
 ## Transfer between devices

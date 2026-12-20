@@ -12,6 +12,22 @@ if [ -e "$output" ] || [ -L "$output" ]; then
   exit 1
 fi
 
+required_tools="gdalwarp gdaldem gdal_translate gdaladdo gdalinfo jq pmtiles sha256sum"
+if [ -z "$inputs" ]; then
+  required_tools="$required_tools curl"
+fi
+missing_tools=""
+for tool in $required_tools; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    missing_tools="${missing_tools:+$missing_tools }$tool"
+  fi
+done
+if [ -n "$missing_tools" ]; then
+  echo "Missing required raster preparation tools on PATH: $missing_tools" >&2
+  echo "Install GDAL CLI utilities, jq, curl, and go-pmtiles (see docs/terrain.md) and retry." >&2
+  exit 1
+fi
+
 # The pilot crosses neither a one-degree DEM boundary nor a UTM zone boundary.
 bounds='-106.55 39.13 -106.14 39.40'
 dem=https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1/TIFF/current/n40w107/USGS_1_n40w107.tif
@@ -24,7 +40,7 @@ stage=$(mktemp -d "$(dirname "$output")/.terrain-XXXXXX")
 trap 'rm -r -- "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 export GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR GDAL_HTTP_TIMEOUT=30 PROJ_NETWORK=OFF
-export CPL_TMPDIR="$stage"
+export CPL_TMPDIR="$stage" TMPDIR="$stage"
 
 if [ -n "$inputs" ]; then
   # Rebuild from retained crops without contacting upstream.

@@ -520,12 +520,19 @@ func TestCheckLocalRepoHygieneGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tmpdirLibSrc, err := os.ReadFile(filepath.Join(repoRootDir(t), "scripts", "lib", "tmpdir.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	repo := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(repo, "scripts"), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Join(repo, "scripts", "lib"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	scriptDst := filepath.Join(repo, "scripts", "check-local.sh")
 	if err := os.WriteFile(scriptDst, scriptSrc, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "scripts", "lib", "tmpdir.sh"), tmpdirLibSrc, 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(repo, "bun.lock"), []byte("lock\n"), 0644); err != nil {

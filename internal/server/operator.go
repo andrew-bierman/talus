@@ -597,6 +597,12 @@ func probeSingleHTTPService(ctx context.Context, client *http.Client, name, conf
 		Status:     "unhealthy",
 		URL:        configuredURL,
 	}
+	if name == "SEARCH" && configuredURL == "/api/search" {
+		status.Status = "healthy"
+		status.ProbeURL = "/api/search"
+		status.HTTPStatus = http.StatusOK
+		return status
+	}
 	parsed, err := url.Parse(configuredURL)
 	if err != nil || !webURL(configuredURL) {
 		status.Error = "invalid HTTP(S) service URL"

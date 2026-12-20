@@ -17,6 +17,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
+# shellcheck source=scripts/lib/tmpdir.sh
+. "$REPO_ROOT/scripts/lib/tmpdir.sh"
 
 if [ -x "$HOME/.local/share/mise/installs/go/1.27.4/bin/go" ]; then
   unset GOROOT
@@ -439,8 +441,7 @@ if [ -n "$TEST_TERRARIUM_BBOX" ] && [ -n "$TEST_TERRARIUM_DIR" ]; then
 fi
 
 if [ "$SELF_TEST" -eq 1 ]; then
-  TMP_BASE="${XDG_CACHE_HOME:-$HOME/.cache}"
-  mkdir -p "$TMP_BASE"
+  TMP_BASE="$(talus_select_tmp_base 524288 52 "$REPO_ROOT")"
   SCRATCH="$(mktemp -d "$TMP_BASE/talus-prep-selftest.XXXXXX")"
   trap 'rm -rf "$SCRATCH"' EXIT
   SELF_SCRIPT="${BASH_SOURCE[0]}"
@@ -743,12 +744,7 @@ ROUTING_BBOX="$(printf '%s' "$PARSED_META" | jq -r '.routingBbox')"
 COLLECTION_ID="$(printf '%s' "$PARSED_META" | jq -r '.collectionId')"
 
 # Ensure a writable short-path TMPDIR (>= 1 GiB free for regional GDAL/Tippecanoe scratch).
-TMP_CANDIDATE="${TMPDIR:-/tmp}"
-AVAIL_KIB="$(df -Pk "$TMP_CANDIDATE" 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)"
-if [ "${AVAIL_KIB:-0}" -lt 1048576 ] || [ "${#TMP_CANDIDATE}" -gt 52 ]; then
-  TMP_CANDIDATE="${XDG_CACHE_HOME:-$HOME/.cache}"
-  mkdir -p "$TMP_CANDIDATE"
-fi
+TMP_CANDIDATE="$(talus_select_tmp_base 1048576 52 "$REPO_ROOT")"
 
 mkdir -p "$(dirname "$OUT_DIR")"
 OUT_ABS="$(python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$OUT_DIR")"

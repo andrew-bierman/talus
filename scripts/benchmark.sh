@@ -24,12 +24,9 @@ if [ ! -f "$ROOT_DIR/ui/vendor/maplibre-gl.mjs" ]; then
   bun run assets >/dev/null
 fi
 
-BENCH_TMP_BASE="${TMPDIR:-/tmp}"
-AVAIL_KIB="$(df -Pk "$BENCH_TMP_BASE" 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)"
-if [ "${AVAIL_KIB:-0}" -lt 524288 ]; then
-  BENCH_TMP_BASE="$ROOT_DIR/.local-tmp"
-  mkdir -p "$BENCH_TMP_BASE"
-fi
+# shellcheck source=scripts/lib/tmpdir.sh
+. "$ROOT_DIR/scripts/lib/tmpdir.sh"
+BENCH_TMP_BASE="$(talus_select_tmp_base 524288 52 "$ROOT_DIR")"
 WORK_DIR="$(mktemp -d "$BENCH_TMP_BASE/talus-bench.XXXXXX")"
 export TMPDIR="$WORK_DIR/gotmp"
 mkdir -p "$TMPDIR"

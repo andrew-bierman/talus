@@ -6,8 +6,8 @@ set -euo pipefail
 # workflow on a single machine using two isolated node directories and loopback servers:
 #   Phase 1: Home Rig preparation & serving (5-layer Leadville library, trip pack, v1 collection)
 #   Phase 2: Selective transfer to Field Rig (resumable HTTP pack fetch + staged collection sync/activate)
-#   Phase 3: Home Rig disconnect & WAN-blocked Field Rig operation (APIs + headless Chromium UI)
-#   Phase 4: Corrupted + SIGKILL-interrupted v2 update & cold restart recovery (v1 intact + jobs.json)
+#   Phase 3: Home Rig disconnect & WAN-blocked Field Rig operation (all 6 services + headless Chromium UI)
+#   Phase 4: Corrupted + deterministic SIGKILL-interrupted v2 update, cold restart, v2 promotion & rollback
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -20,19 +20,24 @@ if [ -x "$HOME/.local/share/mise/installs/bun/1.4.5/bin/bun" ]; then
   export PATH="$HOME/.local/share/mise/installs/bun/1.4.5/bin:$PATH"
 fi
 
-# Ensure a writable short-path TMPDIR (>= 512 MiB free, <= 52 chars for Chrome UNIX sockets).
-TMP_CANDIDATE="${TMPDIR:-/tmp}"
-AVAIL_KIB="$(df -Pk "$TMP_CANDIDATE" 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)"
-if [ "${AVAIL_KIB:-0}" -lt 524288 ] || [ "${#TMP_CANDIDATE}" -gt 52 ]; then
-  TMP_CANDIDATE="${XDG_CACHE_HOME:-$HOME/.cache}"
-  mkdir -p "$TMP_CANDIDATE"
-fi
+# Ensure a writable disk-backed short-path TMPDIR (>= 512 MiB free, <= 52 chars for Chrome UNIX sockets).
+# shellcheck source=scripts/lib/tmpdir.sh
+. "$REPO_ROOT/scripts/lib/tmpdir.sh"
+TMP_CANDIDATE="$(talus_select_tmp_base 524288 52 "$REPO_ROOT")"
 WORK_TMP="$(mktemp -d "$TMP_CANDIDATE/tfs.XXXXXX")"
 export TMPDIR="$WORK_TMP/t"
 mkdir -p "$TMPDIR"
 
 BG_PIDS=()
+INFLIGHT_PID_FILE=""
 cleanup() {
+  if [ -n "${INFLIGHT_PID_FILE:-}" ] && [ -r "$INFLIGHT_PID_FILE" ]; then
+    local shim_pid
+    shim_pid="$(cat "$INFLIGHT_PID_FILE" 2>/dev/null || true)"
+    if [ -n "$shim_pid" ] && kill -0 "$shim_pid" 2>/dev/null; then
+      kill -9 "$shim_pid" 2>/dev/null || true
+    fi
+  fi
   for pid in "${BG_PIDS[@]:-}"; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       kill -9 "$pid" 2>/dev/null || true
@@ -147,7 +152,7 @@ FIELD_RIG="$WORK_TMP/field-rig"
 mkdir -p "$HOME_RIG/flat-library" "$HOME_RIG/library" "$HOME_RIG/state" "$HOME_RIG/collections"
 mkdir -p "$FIELD_RIG/library" "$FIELD_RIG/state"
 
-read -r PORT_HOME PORT_FIELD PORT_CDP PORT_RECOVERY < <(alloc_ports 4)
+read -r PORT_HOME PORT_FIELD PORT_CDP PORT_RECOVERY PORT_VALHALLA PORT_KIWIX PORT_MARTIN < <(alloc_ports 7)
 
 # =============================================================================
 # Phase 1 — Home Rig Preparation & Serving
@@ -471,8 +476,238 @@ if curl -fsS "http://127.0.0.1:$PORT_HOME/health" >/dev/null 2>&1; then
   exit 1
 fi
 
+# Start local loopback offline companion service stubs for Valhalla routing,
+# Kiwix reference, and Martin tile catalog (all cleaned up in trap cleanup EXIT).
+VALHALLA_URL="http://127.0.0.1:$PORT_VALHALLA"
+KIWIX_URL="http://127.0.0.1:$PORT_KIWIX"
+MARTIN_BASE_URL="http://127.0.0.1:$PORT_MARTIN"
+MARTIN_URL="$MARTIN_BASE_URL/catalog"
+
+STUB_SERVERS_PY="$WORK_TMP/offline-service-stubs.py"
+cat > "$STUB_SERVERS_PY" <<'PY'
+import json
+import math
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def parse_lat_lon_list(items):
+    if not isinstance(items, list) or len(items) < 2:
+        return None
+    parsed = []
+    for item in items:
+        if not isinstance(item, dict) or "lat" not in item or "lon" not in item:
+            return None
+        try:
+            lat = float(item["lat"])
+            lon = float(item["lon"])
+        except (TypeError, ValueError):
+            return None
+        if not (math.isfinite(lat) and math.isfinite(lon) and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            return None
+        parsed.append((lat, lon))
+    return parsed
+
+
+def encode_polyline6(coords_lat_lon):
+    out = []
+    prev_lat = 0
+    prev_lon = 0
+    for lat, lon in coords_lat_lon:
+        lat_i = int(round(lat * 1_000_000))
+        lon_i = int(round(lon * 1_000_000))
+        for delta in (lat_i - prev_lat, lon_i - prev_lon):
+            val = ~(delta << 1) if delta < 0 else (delta << 1)
+            while val >= 0x20:
+                out.append(chr((0x20 | (val & 0x1F)) + 63))
+                val >>= 5
+            out.append(chr(val + 63))
+        prev_lat = lat_i
+        prev_lon = lon_i
+    return "".join(out)
+
+
+class ValhallaHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        return
+
+    def _send_json(self, code, obj):
+        body = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path.rstrip("/") in ("", "/status"):
+            self._send_json(200, {"version": "3.1.4", "tileset_last_modified": 1732924800})
+            return
+        self._send_json(404, {"error": "not found"})
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            payload = json.loads(raw.decode("utf-8") or "{}")
+        except json.JSONDecodeError:
+            self._send_json(400, {"error": "invalid json"})
+            return
+
+        path = self.path.rstrip("/")
+        if path == "/route":
+            parsed_locs = parse_lat_lon_list(payload.get("locations"))
+            if parsed_locs is None:
+                self._send_json(400, {"error_code": 120, "error": "locations must contain at least 2 valid lat/lon objects"})
+                return
+            start, end = parsed_locs[0], parsed_locs[-1]
+            mid = ((start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0)
+            pts = [start, mid, end]
+            shape = encode_polyline6(pts)
+            self._send_json(
+                200,
+                {
+                    "trip": {
+                        "summary": {"length": 16.42, "time": 1245},
+                        "legs": [
+                            {
+                                "summary": {"length": 16.42, "time": 1245},
+                                "shape": shape,
+                                "maneuvers": [
+                                    {
+                                        "instruction": "Head southwest on Harrison Ave / US 24.",
+                                        "length": 4.22,
+                                        "time": 325,
+                                        "street_names": ["Harrison Ave", "US 24"],
+                                    },
+                                    {
+                                        "instruction": "Turn right onto CO 300 / Halfmoon Creek Rd.",
+                                        "length": 12.20,
+                                        "time": 920,
+                                        "street_names": ["CO 300", "Halfmoon Creek Rd"],
+                                    },
+                                    {
+                                        "instruction": "Arrive at destination inside Leadville corridor.",
+                                        "length": 0.0,
+                                        "time": 0,
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                },
+            )
+            return
+
+        if path == "/height":
+            if parse_lat_lon_list(payload.get("shape")) is None:
+                self._send_json(400, {"error_code": 120, "error": "shape must contain at least 2 valid lat/lon objects"})
+                return
+            self._send_json(
+                200,
+                {
+                    "range_height": [
+                        [0.0, 3094.0],
+                        [8.21, 3148.5],
+                        [16.42, 3060.0],
+                    ]
+                },
+            )
+            return
+
+        self._send_json(404, {"error": "not found"})
+
+
+class KiwixHandler(BaseHTTPRequestHandler):
+    HTML = (
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<title>Leadville - Wikivoyage Offline Reference</title></head>"
+        "<body><h1>Leadville</h1>"
+        "<p>Offline Wikivoyage reference for Leadville, Colorado (10,152 ft), "
+        "San Isabel National Forest, Halfmoon Creek, and Twin Lakes.</p></body></html>"
+    ).encode("utf-8")
+
+    def log_message(self, format, *args):
+        return
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(self.HTML)))
+        self.end_headers()
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(self.HTML)))
+        self.end_headers()
+        self.wfile.write(self.HTML)
+
+
+class MartinHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        return
+
+    def do_GET(self):
+        path = self.path.rstrip("/")
+        if path in ("", "/health"):
+            body = b"OK\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/catalog":
+            body = b"{}"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+
+def main():
+    port_valhalla, port_kiwix, port_martin = (int(p) for p in sys.argv[1:4])
+    servers = [
+        ThreadingHTTPServer(("127.0.0.1", port_valhalla), ValhallaHandler),
+        ThreadingHTTPServer(("127.0.0.1", port_kiwix), KiwixHandler),
+        ThreadingHTTPServer(("127.0.0.1", port_martin), MartinHandler),
+    ]
+    threads = [threading.Thread(target=s.serve_forever, daemon=True) for s in servers]
+    for t in threads:
+        t.start()
+    try:
+        for t in threads:
+            t.join()
+    except KeyboardInterrupt:
+        for s in servers:
+            s.shutdown()
+
+
+if __name__ == "__main__":
+    main()
+PY
+
+python3 "$STUB_SERVERS_PY" "$PORT_VALHALLA" "$PORT_KIWIX" "$PORT_MARTIN" >/dev/null 2>&1 &
+STUBS_PID=$!
+BG_PIDS+=("$STUBS_PID")
+
+wait_http_ok "$VALHALLA_URL/status"
+wait_http_ok "$KIWIX_URL/"
+wait_http_ok "$MARTIN_BASE_URL/health"
+wait_http_ok "$MARTIN_URL"
+
 FIELD_TOKEN="field-rig-operator-secret-token"
-TALUS_OPERATOR_TOKEN="$FIELD_TOKEN" "$TALUS_BIN" serve \
+TALUS_OPERATOR_TOKEN="$FIELD_TOKEN" \
+  TALUS_ROUTING_URL="$VALHALLA_URL" \
+  TALUS_KIWIX_URL="$KIWIX_URL" \
+  TALUS_MARTIN_URL="$MARTIN_URL" \
+  "$TALUS_BIN" serve \
   -library "$FIELD_RIG/library" \
   -state "$FIELD_RIG/state" \
   -pack "$FIELD_RIG/pack" \
@@ -483,7 +718,7 @@ BG_PIDS+=("$FIELD_PID")
 wait_http_ok "http://127.0.0.1:$PORT_FIELD/health"
 
 API_AUDIT="$(python3 - "$PORT_FIELD" "$FIELD_TOKEN" <<'PY'
-import json, sys, urllib.error, urllib.request
+import json, sys, urllib.error, urllib.parse, urllib.request
 
 port, token = sys.argv[1:3]
 base = f"http://127.0.0.1:{port}"
@@ -493,23 +728,66 @@ def get_json(path, headers=None):
     with urllib.request.urlopen(req, timeout=5) as r:
         return r.status, json.loads(r.read().decode())
 
+def post_json(path, payload):
+    req = urllib.request.Request(
+        base + path,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return r.status, json.loads(r.read().decode())
+
 st, health = get_json("/health")
 assert st == 200 and health["status"] == "ready", health
 
 st, lib = get_json("/api/library")
 assert st == 200 and len(lib["entries"]) >= 5 and lib["unavailable"] == [], lib
+for svc_key in ("ROUTING", "KIWIX", "MARTIN", "PACK", "SEARCH"):
+    assert svc_key in lib.get("services", {}), (svc_key, lib.get("services"))
 
 st, caps = get_json("/api/capabilities")
 cap_map = caps.get("capabilities", caps)
-for key in ("basemap", "terrain", "imagery", "overlays", "search", "tripPack"):
+for key in ("basemap", "terrain", "imagery", "overlays", "search", "routing", "martin", "kiwix", "tripPack"):
     item = cap_map[key]
     state = item["state"] if isinstance(item, dict) else item
     assert state == "ready", (key, item)
-assert cap_map["routing"]["state"] == "unconfigured", cap_map["routing"]
 
 st, search = get_json("/api/search?q=Leadville&bbox=-106.55,39.13,-106.14,39.40")
 assert st == 200 and len(search["results"]) >= 1, search
 assert any("leadville" in hit["name"].lower() for hit in search["results"]), search
+
+st, route = post_json(
+    "/api/route",
+    {
+        "costing": "auto",
+        "waypoints": [
+            {"longitude": -106.2925, "latitude": 39.2508, "name": "Leadville"},
+            {"longitude": -106.4250, "latitude": 39.1605, "name": "Halfmoon"},
+        ],
+    },
+)
+assert st == 200, st
+assert route["geometry"]["type"] == "LineString" and len(route["geometry"]["coordinates"]) >= 2, route
+assert route["distanceKm"] > 0 and len(route["maneuvers"]) >= 2, route
+assert len(route.get("elevationProfile") or []) >= 2, route
+assert route.get("ascentMeters", 0) > 0 and route.get("descentMeters", 0) > 0, route
+assert route["withinMapBounds"] is True, route
+assert "MVUM" in route.get("disclaimer", ""), route
+
+# Probe the Kiwix and Martin URLs advertised by Talus via /api/library.
+advertised_kiwix = lib["services"]["KIWIX"]
+advertised_martin = lib["services"]["MARTIN"]
+with urllib.request.urlopen(advertised_kiwix, timeout=5) as r:
+    kiwix_html = r.read().decode("utf-8")
+    assert r.status == 200 and "Leadville" in kiwix_html, (r.status, kiwix_html[:120])
+
+with urllib.request.urlopen(advertised_martin, timeout=5) as r:
+    assert r.status == 200 and isinstance(json.loads(r.read().decode("utf-8")), dict), r.status
+martin_parsed = urllib.parse.urlparse(advertised_martin)
+martin_health_url = f"{martin_parsed.scheme}://{martin_parsed.netloc}/health"
+with urllib.request.urlopen(martin_health_url, timeout=5) as r:
+    assert r.status == 200 and "OK" in r.read().decode("utf-8"), r.status
 
 st, cols = get_json("/api/collections")
 assert st == 200 and cols["active"]["key"] == "leadville@2026.11.01", cols
@@ -517,7 +795,7 @@ assert st == 200 and cols["active"]["key"] == "leadville@2026.11.01", cols
 st, disc = get_json("/api/discovery")
 assert st == 200 and str(port) in json.dumps(disc), disc
 
-# Verify unauthenticated operator probe is rejected with 401 and Bearer token succeeds.
+# Verify unauthenticated operator probe is rejected with 401 and Bearer token succeeds with all services healthy.
 try:
     urllib.request.urlopen(f"{base}/api/operator/services/health", timeout=5)
     raise AssertionError("expected 401 without operator token")
@@ -525,9 +803,17 @@ except urllib.error.HTTPError as err:
     assert err.code == 401, err.code
 
 st, op_health = get_json("/api/operator/services/health", {"Authorization": f"Bearer {token}"})
-assert st == 200 and op_health["libraryReady"] is True and op_health["archiveCount"] >= 5, op_health
+assert st == 200 and op_health["status"] == "healthy", op_health
+assert op_health["libraryReady"] is True and op_health["archiveCount"] >= 5, op_health
+svc_by_name = {svc["name"]: svc for svc in op_health.get("services", [])}
+for svc_name in ("MARTIN", "KIWIX", "ROUTING", "SEARCH"):
+    assert svc_by_name.get(svc_name, {}).get("status") == "healthy", (svc_name, svc_by_name)
 
-print(f"{len(lib['entries'])} archives, {len(search['results'])} search hits")
+print(
+    f"{len(lib['entries'])} archives, 9/9 capabilities ready, op=healthy, "
+    f"{len(search['results'])} search hits, route={route['distanceKm']:.2f}km ({len(route['maneuvers'])} steps, "
+    f"+{route['ascentMeters']:.0f}m/-{route['descentMeters']:.0f}m), kiwix+martin ok"
+)
 PY
 )"
 
@@ -566,8 +852,8 @@ BG_PIDS+=("$CHROME_PID")
 
 wait_http_ok "http://127.0.0.1:$PORT_CDP/json/version"
 
-CDP_CHECK_JS="$WORK_TMP/cdp-field-check.mjs"
-cat > "$CDP_CHECK_JS" <<'EOF'
+CDP_CHECK_TS="$WORK_TMP/cdp-field-check.ts"
+cat > "$CDP_CHECK_TS" <<'EOF'
 import assert from "node:assert/strict";
 
 const fieldBase = process.env.TALUS_FIELD_URL;
@@ -671,6 +957,36 @@ try {
   assert.ok(hitCount >= 1, "Expected offline search results in UI");
   await evaluate('document.querySelector("#search-results button, #search-results .search-hit")?.click()');
 
+  // Exercise interactive offline Valhalla routing drawer and verify maneuvers + MVUM disclaimer.
+  await evaluate('document.querySelector("#route-toggle")?.click()');
+  await until('Boolean(document.querySelector("#route-form"))');
+  await evaluate(`(() => {
+    const start = document.querySelector("#route-start");
+    const end = document.querySelector("#route-end");
+    const form = document.querySelector("#route-form");
+    start.value = "-106.2925, 39.2508";
+    end.value = "-106.4250, 39.1605";
+    form.requestSubmit();
+  })()`);
+
+  const routeSteps = await until('document.querySelectorAll("#route-maneuvers li").length');
+  assert.ok(routeSteps >= 2, `Expected >=2 rendered route maneuvers, got ${routeSteps}`);
+  const routeCheck = await evaluate(`({
+    statusError: document.querySelector("#route-status")?.dataset?.error ?? "",
+    summaryText: document.querySelector("#route-summary")?.textContent ?? "",
+    disclaimer: document.querySelector("#route-disclaimer")?.textContent ?? "",
+    elevationHidden: document.querySelector("#route-elevation")?.hidden ?? true,
+    elevationSvgWidth: document.querySelector("#route-elevation-svg")?.getBoundingClientRect().width ?? 0,
+    elevationSvgHeight: document.querySelector("#route-elevation-svg")?.getBoundingClientRect().height ?? 0
+  })`);
+  assert.notEqual(routeCheck.statusError, "true", `Unexpected route error state: ${routeCheck.summaryText}`);
+  assert.match(routeCheck.disclaimer, /MVUM/, `Expected MVUM legality disclaimer in UI, got: ${routeCheck.disclaimer}`);
+  assert.equal(routeCheck.elevationHidden, false, "Expected #route-elevation profile to be visible in UI");
+  assert.ok(
+    routeCheck.elevationSvgWidth > 0 && routeCheck.elevationSvgHeight > 0,
+    `Expected rendered #route-elevation-svg, got ${routeCheck.elevationSvgWidth}x${routeCheck.elevationSvgHeight}`,
+  );
+
   const cspViolations = await evaluate("window.__talusCspViolations ?? []");
   assert.equal(cspViolations.length, 0, `Blocked external CSP violations attempted: ${cspViolations.join(", ")}`);
 
@@ -678,7 +994,12 @@ try {
   const external = netUrls.filter(u => new URL(u).origin !== expectedOrigin);
   assert.equal(external.length, 0, `Unexpected non-Field-Rig network requests: ${external.join(", ")}`);
 
-  console.log(JSON.stringify({ localRequests: netUrls.length, externalRequests: external.length, searchHits: hitCount }));
+  console.log(JSON.stringify({
+    localRequests: netUrls.length,
+    externalRequests: external.length,
+    searchHits: hitCount,
+    routeSteps,
+  }));
 } finally {
   socket.close();
   await fetch(`${debuggerOrigin}/json/close/${tab.id}`);
@@ -688,7 +1009,7 @@ EOF
 CDP_RESULT="$(env -u DISPLAY -u WAYLAND_DISPLAY \
   TALUS_FIELD_URL="http://127.0.0.1:$PORT_FIELD/" \
   TALUS_CDP_URL="http://127.0.0.1:$PORT_CDP" \
-  bun "$CDP_CHECK_JS")"
+  bun "$CDP_CHECK_TS")"
 
 kill "$CHROME_PID" 2>/dev/null || true
 wait "$CHROME_PID" 2>/dev/null || true
@@ -768,22 +1089,108 @@ if [ "$CORRUPT_RC" -eq 0 ]; then
   exit 1
 fi
 
-# 4b: Start a clean v2 copy sync and send SIGKILL mid-flight to both sync and Field Rig server.
-"$TALUS_BIN" collection sync \
+# 4b: Start a clean v2 sync with a deterministic mid-transfer synchronization gate so
+# SIGKILL always strikes while talus collection sync holds the partial staging lock and has
+# written a truncated artifact prefix (never racing fast NVMe completion).
+SHIM_DIR="$WORK_TMP/sigkill-shim"
+INFLIGHT_PID_FILE="$WORK_TMP/v2-sync-inflight.pid"
+TRUNCATED_REL_FILE="$WORK_TMP/v2-truncated-rel.txt"
+mkdir -p "$SHIM_DIR"
+cat > "$SHIM_DIR/rsync" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+src=""
+dst=""
+for arg in "$@"; do
+  src="$dst"
+  dst="$arg"
+done
+# Remove any stale copied payload from 4a, keep .manifest.lock, and write a partial 64 KiB prefix.
+find "$dst" -mindepth 1 -maxdepth 1 ! -name '.manifest.lock' -exec rm -rf -- {} +
+cp "$src/collection.json" "$dst/collection.json"
+first_pm="$(find "$src" -type f -name '*.pmtiles' -size +64k -print -quit)"
+if [ -z "$first_pm" ]; then
+  echo "FAIL: Expected at least one .pmtiles file >64 KiB in $src" >&2
+  exit 1
+fi
+rel="${first_pm#"$src"}"
+rel="${rel#/}"
+mkdir -p "$dst/$(dirname "$rel")"
+dd if="$first_pm" of="$dst/$rel" bs=1024 count=64 status=none
+printf '%s\n' "$rel" > "$TALUS_SIGKILL_TRUNC_REL.tmp"
+mv "$TALUS_SIGKILL_TRUNC_REL.tmp" "$TALUS_SIGKILL_TRUNC_REL"
+printf '%s\n' "$$" > "$TALUS_SIGKILL_MARKER.tmp"
+mv "$TALUS_SIGKILL_MARKER.tmp" "$TALUS_SIGKILL_MARKER"
+exec sleep 60
+EOF
+chmod +x "$SHIM_DIR/rsync"
+
+TALUS_SIGKILL_MARKER="$INFLIGHT_PID_FILE" TALUS_SIGKILL_TRUNC_REL="$TRUNCATED_REL_FILE" PATH="$SHIM_DIR:$PATH" "$TALUS_BIN" collection sync \
   -library "$FIELD_RIG/library" \
   -state "$FIELD_RIG/state" \
-  -method copy \
+  -method rsync \
   "$BUNDLE_V2" >/dev/null 2>&1 &
 V2_SYNC_PID=$!
-sleep 0.01
-disown "$V2_SYNC_PID" "$FIELD_PID" 2>/dev/null || true
+BG_PIDS+=("$V2_SYNC_PID")
+
+SHIM_WAIT_OK=0
+for _ in $(seq 1 250); do
+  if [ -f "$INFLIGHT_PID_FILE" ]; then
+    SHIM_WAIT_OK=1
+    break
+  fi
+  if ! kill -0 "$V2_SYNC_PID" 2>/dev/null; then
+    echo "FAIL: v2 collection sync exited before mid-transfer SIGKILL gate" >&2
+    exit 1
+  fi
+  sleep 0.02
+done
+if [ "$SHIM_WAIT_OK" -ne 1 ]; then
+  echo "FAIL: Timed out waiting for deterministic mid-transfer sync gate" >&2
+  exit 1
+fi
+if ! kill -0 "$V2_SYNC_PID" 2>/dev/null; then
+  echo "FAIL: v2 collection sync was not live when SIGKILL arrived" >&2
+  exit 1
+fi
+SHIM_PID="$(cat "$INFLIGHT_PID_FILE")"
 kill -9 "$V2_SYNC_PID" 2>/dev/null || true
+kill -9 "$SHIM_PID" 2>/dev/null || true
 kill -9 "$FIELD_PID" 2>/dev/null || true
 wait "$V2_SYNC_PID" 2>/dev/null || true
 wait "$FIELD_PID" 2>/dev/null || true
+for _ in $(seq 1 50); do
+  if ! kill -0 "$SHIM_PID" 2>/dev/null; then
+    break
+  fi
+  sleep 0.01
+done
+
+PARTIAL_V2_DIR="$FIELD_RIG/library/staging/leadville@2026.11.29.partial"
+if [ ! -d "$PARTIAL_V2_DIR" ] || [ -e "$FIELD_RIG/library/staging/leadville@2026.11.29" ]; then
+  echo "FAIL: Expected interrupted leadville@2026.11.29.partial without promoted v2 staging dir" >&2
+  exit 1
+fi
+TRUNC_REL="$(cat "$TRUNCATED_REL_FILE")"
+PARTIAL_FILE="$PARTIAL_V2_DIR/$TRUNC_REL"
+SOURCE_FILE="$BUNDLE_V2/$TRUNC_REL"
+if [ ! -f "$PARTIAL_FILE" ] || [ ! -f "$SOURCE_FILE" ]; then
+  echo "FAIL: Missing truncated partial artifact ($PARTIAL_FILE) or source ($SOURCE_FILE)" >&2
+  exit 1
+fi
+PARTIAL_SIZE="$(stat -c '%s' "$PARTIAL_FILE")"
+SOURCE_SIZE="$(stat -c '%s' "$SOURCE_FILE")"
+if [ "$PARTIAL_SIZE" -ne 65536 ] || [ "$PARTIAL_SIZE" -ge "$SOURCE_SIZE" ]; then
+  echo "FAIL: Expected truncated partial file of 65536 B (< source $SOURCE_SIZE B), got $PARTIAL_SIZE B" >&2
+  exit 1
+fi
 
 # Cold-restart Field Rig on ephemeral port C and verify v1 remains active, verified, and serving maps + search.
-TALUS_OPERATOR_TOKEN="$FIELD_TOKEN" "$TALUS_BIN" serve \
+TALUS_OPERATOR_TOKEN="$FIELD_TOKEN" \
+  TALUS_ROUTING_URL="$VALHALLA_URL" \
+  TALUS_KIWIX_URL="$KIWIX_URL" \
+  TALUS_MARTIN_URL="$MARTIN_URL" \
+  "$TALUS_BIN" serve \
   -library "$FIELD_RIG/library" \
   -state "$FIELD_RIG/state" \
   -pack "$FIELD_RIG/pack" \
@@ -792,6 +1199,41 @@ RECOVERY_PID=$!
 BG_PIDS+=("$RECOVERY_PID")
 
 wait_http_ok "http://127.0.0.1:$PORT_RECOVERY/health"
+"$TALUS_BIN" verify -library "$FIELD_RIG/library" >/dev/null
+
+# Verify immediately after cold boot (before any v2 resume) that v1 remained active and healthy.
+python3 - "$PORT_RECOVERY" <<'PY'
+import json, sys, urllib.request
+base = f"http://127.0.0.1:{sys.argv[1]}"
+cols = json.loads(urllib.request.urlopen(f"{base}/api/collections", timeout=5).read().decode())
+assert cols["active"]["key"] == "leadville@2026.11.01", cols
+lib = json.loads(urllib.request.urlopen(f"{base}/api/library", timeout=5).read().decode())
+assert len(lib["entries"]) >= 5 and lib["unavailable"] == [], lib
+search = json.loads(urllib.request.urlopen(f"{base}/api/search?q=Leadville", timeout=5).read().decode())
+assert len(search["results"]) >= 1, search
+PY
+
+# 4c: Resume clean v2 promotion over the SIGKILL-interrupted partial workspace, verify v2 active,
+# then execute `talus collection rollback` and verify atomic restoration of v1.
+"$TALUS_BIN" collection sync \
+  -library "$FIELD_RIG/library" \
+  -state "$FIELD_RIG/state" \
+  -method "$SYNC_METHOD" \
+  -activate "$BUNDLE_V2" >/dev/null
+
+python3 - "$PORT_RECOVERY" <<'PY'
+import json, sys, urllib.request
+base = f"http://127.0.0.1:{sys.argv[1]}"
+cols = json.loads(urllib.request.urlopen(f"{base}/api/collections", timeout=5).read().decode())
+assert cols["active"]["key"] == "leadville@2026.11.29", cols
+assert any(c["key"] == "leadville@2026.11.01" and c["state"] == "previous" for c in cols["collections"]), cols
+lib = json.loads(urllib.request.urlopen(f"{base}/api/library", timeout=5).read().decode())
+assert len(lib["entries"]) >= 6 and lib["unavailable"] == [], lib
+PY
+
+"$TALUS_BIN" collection rollback \
+  -library "$FIELD_RIG/library" \
+  -state "$FIELD_RIG/state" >/dev/null
 "$TALUS_BIN" verify -library "$FIELD_RIG/library" >/dev/null
 
 RECOVERY_SUMMARY="$(python3 - "$PORT_RECOVERY" "$FIELD_TOKEN" "$FIELD_RIG/state/jobs.json" <<'PY'
@@ -803,12 +1245,13 @@ base = f"http://127.0.0.1:{port}"
 cols = json.loads(urllib.request.urlopen(f"{base}/api/collections", timeout=5).read().decode())
 assert cols["active"]["key"] == "leadville@2026.11.01", cols
 assert cols["active"]["state"] == "active", cols
+assert any(c["key"] == "leadville@2026.11.29" and c["state"] == "previous" for c in cols["collections"]), cols
 
 lib = json.loads(urllib.request.urlopen(f"{base}/api/library", timeout=5).read().decode())
 assert len(lib["entries"]) >= 5 and lib["unavailable"] == [], lib
 basemap = next(e for e in lib["entries"] if e.get("format", "") == "")
 
-# Verify live HTTP 206 Range tile read from the recovered v1 archive.
+# Verify live HTTP 206 Range tile read from the recovered & rolled-back v1 archive.
 end_b = min(4095, basemap["bytes"] - 1)
 req = urllib.request.Request(f"{base}/archives/{basemap['id']}", headers={"Range": f"bytes=0-{end_b}"})
 with urllib.request.urlopen(req, timeout=5) as r:
@@ -825,8 +1268,13 @@ statuses = [j["status"] for j in jobs]
 assert "succeeded" in statuses and "failed" in statuses, jobs
 failed_v2 = [j for j in jobs if j["status"] == "failed" and "2026.11.29" in j.get("target", "")]
 assert len(failed_v2) >= 1, jobs
+rollback_jobs = [j for j in jobs if j.get("action") == "rollback" and j.get("status") == "succeeded"]
+assert len(rollback_jobs) >= 1, jobs
 
-print(f"active=leadville@2026.11.01, jobs={len(jobs)} ({len(failed_v2)} failed v2 recorded)")
+print(
+    f"SIGKILL+cold-boot preserved v1, v2 promoted & rolled back to leadville@2026.11.01, "
+    f"jobs={len(jobs)} ({len(failed_v2)} failed v2, {len(rollback_jobs)} rollback)"
+)
 PY
 )"
 

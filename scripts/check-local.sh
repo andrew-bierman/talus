@@ -37,10 +37,12 @@ if [ -x "$HOME/.local/share/mise/installs/bun/1.4.5/bin/bun" ]; then
   export PATH="$HOME/.local/share/mise/installs/bun/1.4.5/bin:$PATH"
 fi
 
-# Ensure a writable short TMPDIR with >= 256 MiB free (short path avoids Linux 108-byte UNIX sun_path limit in Chrome/Gradle).
-TMP_CANDIDATE="${TMPDIR:-/tmp}"
-AVAIL_KIB="$(df -Pk "$TMP_CANDIDATE" 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)"
-if [ "${AVAIL_KIB:-0}" -lt 262144 ] || [ "${#TMP_CANDIDATE}" -gt 52 ]; then
+# Ensure a writable short TMPDIR with >= 512 MiB free (short path avoids Linux 108-byte UNIX sun_path limit in Chrome/Gradle).
+if [ -f "$REPO_ROOT/scripts/lib/tmpdir.sh" ]; then
+  # shellcheck source=scripts/lib/tmpdir.sh
+  . "$REPO_ROOT/scripts/lib/tmpdir.sh"
+  TMP_CANDIDATE="$(talus_select_tmp_base 524288 52 "$REPO_ROOT")"
+else
   TMP_CANDIDATE="${XDG_CACHE_HOME:-$HOME/.cache}"
   mkdir -p "$TMP_CANDIDATE"
 fi
