@@ -48,7 +48,7 @@ Measured workstation and constrained-cgroup baselines against the Leadville pilo
 
 Use region and version as the selection unit. A publisher produces a manifest with relative paths, byte lengths, SHA-256 hashes, provenance, release and format versions, and any required reader compatibility. Accept only regular files under the staging root. Treat checksums as integrity evidence and require a trusted source or a separately authenticated manifest for authenticity. Transfer into an inbox and activate atomically within the library filesystem after checking hashes, compatibility and any smoke probes. Keep the prior working version until the replacement serves successfully. Use explicit sender and receiver storage paths and a volume marker so a missing external drive cannot redirect large writes to the system disk. Copy SQLite-based files in a closed or consistently snapshotted state. Keep mutable personal notes and tracks outside shared dataset release trees. [rsync manual](https://download.samba.org/pub/rsync/rsync.1), [Syncthing folder types](https://docs.syncthing.net/users/foldertypes.html), [Syncthing configuration](https://docs.syncthing.net/users/config.html), [rclone check](https://rclone.org/commands/rclone_check/), [Restic documentation](https://restic.readthedocs.io/).
 
-Test interruption during download, a bad digest, disk exhaustion, crash before and after activation, offline reboot, missing drive, and restoring an old release after clearing the app index (covered locally by `bun run drill:faults` in [`scripts/fault-drill.sh`](../scripts/fault-drill.sh)). In each case inspect the last verified map from a second client, then verify that progress and the error are visible in `state/jobs.json` or `/api/operator/jobs`. A resumed HTTP download needs a matching source validator or a restart to avoid combining bytes from different upstream versions. Discovery can start with a DHCP reservation and displayed address or QR code. Add optional mDNS after testing clients and segmented networks. Keep admin access private, serve guest browsing read-only, and avoid publishing private routes or documents on guest networks.
+Test interruption during transfer, a bad digest, disk exhaustion, missing drive, crash during staging/serving, and rollback — all locally automated by `bun run drill:faults` in [`scripts/fault-drill.sh`](../scripts/fault-drill.sh) (missing mountpoint `503 -> 200`, `EFBIG` write exhaustion, bit-flipped SHA-256 digest mismatch, deterministic mid-transfer `SIGKILL` + cold restart, and CLI/HTTP rollback). Run offline OS reboot, crash immediately after activation, and restoring an old release after clearing the app index as manual field checks on target hardware. In each case inspect the last verified map from a second client, then verify that progress and the error are visible in `state/jobs.json` or `/api/operator/jobs`. A resumed HTTP download needs a matching source validator or a restart to avoid combining bytes from different upstream versions. Discovery can start with a DHCP reservation and displayed address or QR code. Add optional mDNS after testing clients and segmented networks. Keep admin access private, serve guest browsing read-only, and avoid publishing private routes or documents on guest networks.
 
 ## Operator workflow runbook
 
@@ -80,16 +80,21 @@ talus collection build \
 talus collection sign \
   -key ./keys/publisher.key \
   ./releases/leadville@2026.11.29
+
+# Record total release size before transferring to the field SSD
+du -sh ./releases/leadville@2026.11.29
 ```
 
-### 2. Verify disk headroom and selectively stage via `rsync` (field host)
+### 2. Verify mountpoint, volume marker, and disk headroom, then stage via `rsync` (field host)
 
-Before transferring a release, verify that the destination volume is mounted and has **2x–3x** active collection capacity available (`2x` for active + rollback or active + staging; `3x` when staging a new release while retaining both active and `previous` rollback targets):
+Before transferring or staging a release, confirm `/mnt/talus-ssd` is actually mounted and carries its volume marker (preventing accidental writes to the system root disk), and verify sufficient free capacity:
+
+- **2x–3x** active collection size when staging directly from a separate transfer volume (`2x` for active + rollback or active + staging; `3x` when staging a new release while retaining both active and `previous` rollback targets).
+- **3x–4x** peak capacity when first copying the bundle into an on-SSD `/mnt/talus-ssd/inbox/` directory (`+1x` for the inbox copy alongside active, staging, and optional `previous` rollback target). Remove the inbox copy after activation to reclaim that `1x`.
 
 ```bash
-# Confirm target SSD free space against bundle size
-du -sh ./releases/leadville@2026.11.29
-df -h /mnt/talus-ssd
+# Guard against an unmounted SSD redirecting large writes to the system disk
+mountpoint -q /mnt/talus-ssd && test -f /mnt/talus-ssd/.talus-volume && df -h /mnt/talus-ssd
 ```
 
 If syncing from a home workstation over SSH first, copy the release bundle into a non-live inbox on the SSD with resumable `rsync`, then stage with signature verification:
@@ -121,7 +126,7 @@ talus collection stage \
 
 Add `-activate` to either command to promote atomically once verification succeeds, or keep staging and activation separate so you can inspect first.
 
-### 3. Inspect, activate, and roll back via CLI
+### 3. Inspect, activate, clean up inbox, and roll back via CLI
 
 ```bash
 # List installed (active/previous) and staged collections
@@ -139,8 +144,9 @@ talus collection activate \
   -state /mnt/talus-ssd/state \
   leadville@2026.11.29
 
-# Re-verify the active collection on disk
+# Re-verify the active collection on disk and reclaim the on-SSD inbox copy
 talus verify -library /mnt/talus-ssd/library
+rm -rf /mnt/talus-ssd/inbox/leadville@2026.11.29
 
 # Atomically restore the previous verified collection if a release misbehaves
 talus collection rollback \
@@ -193,8 +199,8 @@ curl -fsS \
 
 | Incident | Expected behavior | Operator recovery steps |
 | --- | --- | --- |
-| **Interrupted transfer (`SIGKILL`, SSH drop, power loss during `sync`)** | Active collection (`active` symlink) is untouched; partial bytes remain isolated in `staging/<id>@<ver>.partial` with `.manifest.lock`. | Re-run the exact same `talus collection sync` command against the same source bundle. Talus re-locks `.partial`, resumes remaining bytes, re-verifies every SHA-256 digest, and promotes only after full verification passes. If switching to a different manifest for the same version key, remove the stale `.partial` directory first. |
-| **Digest or signature mismatch** | `talus collection stage`, `sync`, and `activate` abort without modifying `active`, refuse to publish the corrupt candidate, and record a `failed` job with the mismatch reason in `state/jobs.json`. | Inspect `/api/operator/jobs` (or `state/jobs.json`) to identify the failing artifact path, verify `active` is still healthy with `talus verify -library /mnt/talus-ssd/library`, re-transfer the bundle from the home host, and re-run `sync` with `-pubkey`. |
+| **Interrupted transfer (`SIGKILL`, SSH drop, power loss during `sync`)** | Active collection (`active` symlink) is untouched; partial bytes remain isolated in `staging/<id>@<ver>.partial` with `.manifest.lock`. | Re-run the exact same `talus collection sync` command against the same source bundle. Once the lock is acquired, Talus reconciles any orphaned `"running"` CLI job for that target to `"failed"`, resumes remaining bytes in `.partial`, re-verifies every SHA-256 digest, and promotes only after full verification passes. If switching to a different manifest for the same version key, remove the stale `.partial` directory first. |
+| **Digest or signature mismatch** | `stage -pubkey`, `sync -pubkey`, and `inspect -pubkey` enforce Ed25519 signature verification; `stage`, `sync`, and `activate` verify SHA-256 artifact digests against `collection.json`, abort without modifying `active`, refuse to publish the corrupt candidate, and record a `failed` job with the mismatch reason in `state/jobs.json`. | Inspect `/api/operator/jobs` (or `state/jobs.json`) to identify the failing artifact path, confirm `active` is still healthy with `talus verify -library /mnt/talus-ssd/library`, remove any leftover `staging/<id>@<ver>.partial` directory (`rm -rf /mnt/talus-ssd/library/staging/<id>@<ver>.partial`), re-transfer with `rsync -a --checksum --inplace` (or remove the corrupt inbox copy first), and re-run `talus collection sync -pubkey /etc/talus/publisher.pub ...`. |
 | **Surprise storage disconnect (USB cable bumped / SSD unmounted)** | Running `talus serve` stays up without panicking and immediately returns HTTP `503` on `/health` and `/api/library`, and `status: "unavailable"` (`libraryReady: false`) on `/api/operator/services/health`. | Reconnect and remount the SSD at the same mount path (`/mnt/talus-ssd`). Confirm `/health` returns HTTP `200` (no server restart required) and run `talus verify -library /mnt/talus-ssd/library` to verify filesystem integrity after mount recovery. |
 | **Storage exhaustion (`ENOSPC` / `EFBIG` / read-only remount)** | Staging fails mid-write, temp staging workspaces are cleaned up or left outside `active`, `active` stays intact, and a `failed` job is appended to `state/jobs.json` (when state volume remains writable). | Free disk space on the SSD (remove unused inbox bundles, stale `staging/*.partial` workspaces, or obsolete `versions/` entries other than `active` and `previous`), verify `df -h /mnt/talus-ssd` shows `>= 2x–3x` headroom, run `talus verify -library /mnt/talus-ssd/library`, and retry `talus collection sync`. |
 
