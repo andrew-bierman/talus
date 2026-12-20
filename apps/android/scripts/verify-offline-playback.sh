@@ -16,6 +16,7 @@
 #   --wait-seconds <n>   Seconds to wait for pack activation in app (default: 90)
 #   --skip-build         Skip Gradle unit tests and APK build
 #   --dry-run            Validate configuration and exit without booting emulator
+#   --self-test          Check proof guards against fixture evidence and exit
 #   -h, --help           Show this help message
 set -euo pipefail
 
@@ -34,12 +35,13 @@ BOOT_TIMEOUT="${TALUS_BOOT_TIMEOUT:-180}"
 WAIT_SECONDS="${TALUS_WAIT_SECONDS:-90}"
 SKIP_BUILD=0
 DRY_RUN=0
+SELF_TEST=0
 
 APP_ID="com.biermancollective.talus.app"
 ACTIVITY_COMPONENT="$APP_ID/dev.talus.mobile.MainActivity"
 
 usage() {
-  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ "$#" -gt 0 ]; do
@@ -84,6 +86,10 @@ while [ "$#" -gt 0 ]; do
       DRY_RUN=1
       shift
       ;;
+    --self-test)
+      SELF_TEST=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -102,6 +108,181 @@ case "${TMPDIR:-}" in
     export TMPDIR="$CACHE_ROOT/tmp"
     ;;
 esac
+
+partial_probe_state() {
+  local status="$1"
+  local listing="$2"
+  if [ "$status" -ne 0 ]; then
+    printf 'unreadable\n'
+    return 0
+  fi
+  case "$listing" in
+    present|absent) printf '%s\n' "$listing" ;;
+    *) printf 'unreadable\n' ;;
+  esac
+}
+
+classify_device_connect() {
+  local out="$2"
+  case "$out" in
+    *"HTTP/1.0 "[0-9][0-9][0-9]*|*"HTTP/1.1 "[0-9][0-9][0-9]*)
+      printf 'connected\n'
+      return 0
+      ;;
+  esac
+  case "$out" in
+    *not\ found*|*inaccessible*|*Unknown\ option*|*unknown\ option*|*no\ devices*|*device\ offline*|*error:*)
+      printf 'inconclusive\n'
+      return 0
+      ;;
+  esac
+  printf 'unreachable\n'
+}
+
+airplane_ready() {
+  [ "$1" = "1" ]
+}
+
+resume_confirmed() {
+  local line="$1"
+  local offset="$2"
+  local log="$3"
+  if ! printf '%s\n' "$line" | grep -q "progress=${offset} "; then
+    return 1
+  fi
+  if [ ! -f "$log" ]; then
+    return 1
+  fi
+  if ! grep -q "GET /trip-pack/map.pmtiles status=206 range=bytes=${offset}-" "$log"; then
+    return 1
+  fi
+  return 0
+}
+
+capture_partial_probe() {
+  local dir="$1"
+  local listing=""
+  local status=0
+  set +e
+  listing="$(device_shell "run-as $APP_ID sh -c 'if [ -d \"$dir\" ]; then printf present; else printf absent; fi'")"
+  status=$?
+  set -e
+  listing="$(printf '%s' "$listing" | tr -d '[:space:]')"
+  PARTIAL_STATE="$(partial_probe_state "$status" "$listing")"
+}
+
+capture_airplane_before() {
+  local raw=""
+  local status=0
+  set +e
+  raw="$(device_shell settings get global airplane_mode_on)"
+  status=$?
+  set -e
+  raw="$(printf '%s' "$raw" | tr -d '[:space:]')"
+  if [ "$status" -ne 0 ] || [ -z "$raw" ]; then
+    AIRPLANE_BEFORE="unreadable"
+  else
+    AIRPLANE_BEFORE="$raw"
+  fi
+}
+
+capture_device_connect() {
+  local out=""
+  local status=0
+  set +e
+  out="$(timeout 8 "$ADB" -s "$SERIAL" shell "printf 'GET /health HTTP/1.0\r\n\r\n' | toybox nc -w 3 127.0.0.1 $SERVE_PORT" 2>&1 | tr -d '\r')"
+  status=$?
+  set -e
+  out="$(printf '%s' "$out" | tr '\n' ' ')"
+  DEVICE_PROBE="$(printf 'status=%s %s' "$status" "$out" | cut -c1-180)"
+  DEVICE_REACH="$(classify_device_connect "$status" "$out")"
+}
+
+guard_fail() {
+  echo "android offline proof guard self-test failed: $1" >&2
+  rm -rf "${GUARD_ROOT:-}"
+  exit 1
+}
+
+run_proof_guard_self_test() {
+  local state=""
+  local log="$GUARD_ROOT/serve.log"
+  mkdir -p "$GUARD_ROOT"
+
+  state="$(partial_probe_state 0 absent)"
+  [ "$state" = "absent" ] || guard_fail "absent listing state=$state"
+  state="$(partial_probe_state 0 present)"
+  [ "$state" = "present" ] || guard_fail "present listing state=$state"
+  state="$(partial_probe_state 1 "")"
+  [ "$state" = "unreadable" ] || guard_fail "failed probe state=$state"
+  state="$(partial_probe_state 0 "")"
+  [ "$state" = "unreadable" ] || guard_fail "empty success state=$state"
+  state="$(partial_probe_state 0 "run-as: package not debuggable")"
+  [ "$state" = "unreadable" ] || guard_fail "run-as error text state=$state"
+
+  airplane_ready 1 || guard_fail "airplane 1 rejected"
+  airplane_ready "" && guard_fail "empty airplane accepted"
+  airplane_ready 0 && guard_fail "airplane 0 accepted"
+  airplane_ready unreadable && guard_fail "unreadable airplane accepted"
+
+  state="$(classify_device_connect 1 "nc: connect: Connection refused")"
+  [ "$state" = "unreachable" ] || guard_fail "refused connect state=$state"
+  state="$(classify_device_connect 0 "nc: connect: Connection refused")"
+  [ "$state" = "unreachable" ] || guard_fail "refused connect with status 0 state=$state"
+  state="$(classify_device_connect 0 "HTTP/1.0 200 OK")"
+  [ "$state" = "connected" ] || guard_fail "http 200 state=$state"
+  state="$(classify_device_connect 1 "HTTP/1.1 200 OK")"
+  [ "$state" = "connected" ] || guard_fail "http 200 with nonzero status state=$state"
+  cr="$(printf '\r')"
+  state="$(classify_device_connect 0 "HTTP/1.1 200 OK${cr}")"
+  [ "$state" = "connected" ] || guard_fail "http 200 with carriage return state=$state"
+  state="$(classify_device_connect 0 "GET /health HTTP/1.0")"
+  [ "$state" = "unreachable" ] || guard_fail "request echo state=$state"
+  state="$(classify_device_connect 0 "printf 'GET /health HTTP/1.0' | toybox nc -w 3 127.0.0.1 42731")"
+  [ "$state" = "unreachable" ] || guard_fail "command echo state=$state"
+  state="$(classify_device_connect 1 "toybox: nc: not found")"
+  [ "$state" = "inconclusive" ] || guard_fail "missing nc state=$state"
+  state="$(classify_device_connect 127 "nc: inaccessible or not found")"
+  [ "$state" = "inconclusive" ] || guard_fail "inaccessible nc state=$state"
+  state="$(classify_device_connect 1 "adb: device offline")"
+  [ "$state" = "inconclusive" ] || guard_fail "offline adb state=$state"
+  state="$(classify_device_connect 124 "")"
+  [ "$state" = "unreachable" ] || guard_fail "timeout state=$state"
+  state="$(classify_device_connect 0 "")"
+  [ "$state" = "unreachable" ] || guard_fail "silent connect state=$state"
+
+  printf '%s\n' \
+    "GET /health status=200 range=-" \
+    "GET /trip-pack/map.pmtiles status=206 range=bytes=100-" \
+    > "$log"
+  resume_confirmed "TalusProof: transfer_start asset=map.pmtiles progress=100 " 100 "$log" \
+    || guard_fail "matching 206 rejected"
+  resume_confirmed "TalusProof: transfer_start asset=map.pmtiles progress=1000 " 100 "$log" \
+    && guard_fail "progress 1000 matched offset 100"
+  resume_confirmed "" 100 "$log" && guard_fail "missing app line accepted"
+  printf '%s\n' "GET /trip-pack/map.pmtiles status=200 range=bytes=100-" > "$log"
+  resume_confirmed "TalusProof: transfer_start asset=map.pmtiles progress=100 " 100 "$log" \
+    && guard_fail "status 200 accepted as resume"
+  printf '%s\n' "GET /trip-pack/map.pmtiles status=206 range=bytes=50-" > "$log"
+  resume_confirmed "TalusProof: transfer_start asset=map.pmtiles progress=100 " 100 "$log" \
+    && guard_fail "206 for a different offset accepted"
+  printf '%s\n' "GET /health status=206 range=bytes=100-" > "$log"
+  resume_confirmed "TalusProof: transfer_start asset=map.pmtiles progress=100 " 100 "$log" \
+    && guard_fail "206 for a different path accepted"
+  : > "$log"
+  resume_confirmed "TalusProof: transfer_start asset=map.pmtiles progress=100 " 100 "$log" \
+    && guard_fail "app progress accepted with an empty serve log"
+
+  rm -rf "$GUARD_ROOT"
+  echo "android offline proof guard self-test passed"
+}
+
+if [ "$SELF_TEST" -eq 1 ]; then
+  GUARD_ROOT="$CACHE_ROOT/guard-self-test"
+  rm -rf "$GUARD_ROOT"
+  run_proof_guard_self_test
+  exit 0
+fi
 
 # Auto-discover workspace-local JDK/SDK toolchain when unset.
 LOCAL_ANDROID_ROOT="$REPO_ROOT/.local-tmp/android"
@@ -205,7 +386,7 @@ for bin in "$ADB" "$EMULATOR_BIN"; do
     exit 1
   fi
 done
-for tool in curl python3; do
+for tool in curl python3 timeout; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "ERROR: Required host tool '$tool' is not installed." >&2
     exit 1
@@ -215,6 +396,7 @@ done
 mkdir -p "$TMPDIR" "$OUTPUT_DIR"
 
 TALUS_PID=""
+PROXY_PID=""
 EMU_PID=""
 LOGCAT_PID=""
 PROOF_LOG_FILE=""
@@ -239,6 +421,7 @@ stop_process_bounded() {
 
 cleanup() {
   stop_process_bounded "$LOGCAT_PID"
+  stop_process_bounded "$PROXY_PID"
   stop_process_bounded "$TALUS_PID"
   if [ "$EMU_STARTED" -eq 1 ]; then
     "$ADB" -s "$SERIAL" emu kill >/dev/null 2>&1 || true
@@ -279,12 +462,15 @@ if [ ! -x "$TALUS_BIN" ]; then
 fi
 
 echo "==> Starting local talus serve on 127.0.0.1:$SERVE_PORT..."
+# The relay appends to this log while talus still has it open. A plain
+# truncate leaves talus writing at its old offset, which erases those lines.
+: > "$OUTPUT_DIR/talus-serve.log"
 "$TALUS_BIN" serve \
   -listen "127.0.0.1:$SERVE_PORT" \
   -library "$LIBRARY_DIR" \
   -pack "$PACK_DIR" \
   -state "$CACHE_ROOT/talus-state" \
-  >"$OUTPUT_DIR/talus-serve.log" 2>&1 &
+  >>"$OUTPUT_DIR/talus-serve.log" 2>&1 &
 TALUS_PID=$!
 
 READY=0
@@ -444,13 +630,79 @@ if [ "$SEEDED_BYTES" != "$RESUME_OFFSET" ]; then
 fi
 
 echo "==> Triggering pack download (resume) from the rig..."
+# The relay records the status and Range the app actually sent. talus itself
+# does not log HTTP responses, so the 206 check reads this same serve log.
+PROXY_PORT="$(pick_free_port)"
+python3 - "$SERVE_PORT" "$PROXY_PORT" "$OUTPUT_DIR/talus-serve.log" >"$OUTPUT_DIR/rig-relay.stderr" 2>&1 <<'PY' &
+import http.client, http.server, sys, threading
+
+upstream_port, listen_port, log_path = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+log_lock = threading.Lock()
+forward = ("Range", "If-Match", "If-None-Match", "Accept", "Accept-Encoding")
+hop_by_hop = {"connection", "transfer-encoding", "keep-alive"}
+
+class Relay(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def relay(self, send_body):
+        upstream = http.client.HTTPConnection("127.0.0.1", upstream_port, timeout=30)
+        headers = {k: self.headers[k] for k in forward if self.headers.get(k)}
+        upstream.request(self.command, self.path, headers=headers)
+        resp = upstream.getresponse()
+        with log_lock, open(log_path, "a", encoding="utf-8") as log:
+            log.write(f"{self.command} {self.path} status={resp.status} range={self.headers.get('Range', '-')}\n")
+        self.send_response(resp.status)
+        for key, value in resp.getheaders():
+            if key.lower() not in hop_by_hop:
+                self.send_header(key, value)
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        if not send_body:
+            upstream.close()
+            return
+        try:
+            while True:
+                chunk = resp.read(16384)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            upstream.close()
+
+    def do_GET(self):
+        self.relay(True)
+
+    def do_HEAD(self):
+        self.relay(False)
+
+http.server.ThreadingHTTPServer(("127.0.0.1", listen_port), Relay).serve_forever()
+PY
+PROXY_PID=$!
+i=0
+until curl -fsS "http://127.0.0.1:$PROXY_PORT/health" >/dev/null 2>&1; do
+  i=$((i + 1))
+  if [ "$i" -ge 40 ] || ! kill -0 "$PROXY_PID" 2>/dev/null; then
+    echo "ERROR: rig relay did not start on 127.0.0.1:$PROXY_PORT:" >&2
+    cat "$OUTPUT_DIR/rig-relay.stderr" >&2 || true
+    exit 1
+  fi
+  sleep 0.25
+done
 # Two GitHub-hosted runs refused 10.0.2.2 while talus listened on 127.0.0.1
 # and netsim cancelled its Wi-Fi DNS stream. Reverse the device loopback to
-# that listener so the download does not depend on the virtual NIC.
+# the relay, and also to talus so the offline probe can see that listener die.
+"$ADB" -s "$SERIAL" reverse "tcp:$PROXY_PORT" "tcp:$PROXY_PORT"
 "$ADB" -s "$SERIAL" reverse "tcp:$SERVE_PORT" "tcp:$SERVE_PORT"
 start_proof_log "$OUTPUT_DIR/logcat-download.txt"
 "$ADB" -s "$SERIAL" shell am start -W -n "$ACTIVITY_COMPONENT" \
-  --es manifest_url "http://127.0.0.1:$SERVE_PORT/trip-pack/manifest.json" \
+  --es manifest_url "http://127.0.0.1:$PROXY_PORT/trip-pack/manifest.json" \
   --ez auto_download true
 
 echo "==> Waiting up to ${WAIT_SECONDS}s for verified active pack ($EXPECTED_PACK_ID)..."
@@ -459,17 +711,21 @@ RESUME_LINE="$(proof_log | grep -E 'transfer_start asset=map\.pmtiles ' | tail -
 ACTIVE_PACK_ID="$(app_cat files/packs/active)"
 DEVICE_MAP_SHA256="$(app_sha256 "files/packs/$EXPECTED_PACK_ID/map.pmtiles")"
 DEVICE_SEARCH_SHA256="$(app_sha256 "files/packs/$EXPECTED_PACK_ID/search.sqlite")"
-PARTIAL_LEFT="$(device_shell run-as "$APP_ID" ls -d "$PARTIAL_DIR" 2>/dev/null || true)"
+capture_partial_probe "$PARTIAL_DIR"
 "$ADB" -s "$SERIAL" exec-out screencap -p > "$OUTPUT_DIR/online-installed.png"
 
 echo "==> Disconnecting from rig (stopping talus serve) and enabling Airplane Mode..."
 stop_process_bounded "$TALUS_PID"
 TALUS_PID=""
+stop_process_bounded "$PROXY_PID"
+PROXY_PID=""
 SERVER_DOWN=0
 if ! curl -fsS --max-time 3 "http://127.0.0.1:$SERVE_PORT/health" >/dev/null 2>&1; then
   SERVER_DOWN=1
 fi
 "$ADB" -s "$SERIAL" shell 'cmd connectivity airplane-mode enable; svc wifi disable; svc data disable'
+capture_airplane_before
+capture_device_connect
 
 echo "==> Cold-restarting Talus completely offline with Leadville place search..."
 "$ADB" -s "$SERIAL" shell am force-stop "$APP_ID"
@@ -517,11 +773,14 @@ REPORT_PATH="$OUTPUT_DIR/device-report.txt"
   echo "Resume Offset:      $RESUME_OFFSET of $MAP_BYTES bytes seeded"
   echo "Resume Log:         ${RESUME_LINE:-<none>}"
   echo "Install Log:        ${INSTALL_LINE:-<none>}"
-  echo "Partial Dir Left:   ${PARTIAL_LEFT:-<none>}"
+  echo "Partial Probe:      ${PARTIAL_STATE:-<none>}"
   echo "map.pmtiles SHA256: device=${DEVICE_MAP_SHA256:-<none>} manifest=$MAP_SHA256"
   echo "search.sqlite SHA:  device=${DEVICE_SEARCH_SHA256:-<none>} manifest=$SEARCH_SHA256"
   echo "Active Pack Before: ${ACTIVE_PACK_ID:-<none>}"
   echo "Server Down:        $SERVER_DOWN"
+  echo "Device Reach:       ${DEVICE_REACH:-<none>}"
+  echo "Device Probe:       ${DEVICE_PROBE:-<none>}"
+  echo "Airplane Before:    ${AIRPLANE_BEFORE:-<none>}"
   echo "Airplane Mode On:   ${AIRPLANE_STATE:-unknown}"
   echo "Active Pack After:  ${PERSISTED_PACK_ID:-<none>}"
   echo "Startup Log:        ${STARTUP_LINE:-<none>}"
@@ -542,14 +801,15 @@ check() {
   fi
 }
 check "transfer resumed at byte $RESUME_OFFSET" \
-  '[ -n "$RESUME_LINE" ] && printf "%s" "$RESUME_LINE" | grep -q "progress=$RESUME_OFFSET "'
+  'resume_confirmed "$RESUME_LINE" "$RESUME_OFFSET" "$OUTPUT_DIR/talus-serve.log"'
 check "app logged SHA-256 verified install" '[ -n "$INSTALL_LINE" ]'
-check "partial transfer directory removed" '[ -z "$PARTIAL_LEFT" ]'
+check "partial transfer directory removed" '[ "$PARTIAL_STATE" = "absent" ]'
 check "device map.pmtiles SHA-256 matches manifest" '[ "$DEVICE_MAP_SHA256" = "$MAP_SHA256" ]'
 check "device search.sqlite SHA-256 matches manifest" '[ "$DEVICE_SEARCH_SHA256" = "$SEARCH_SHA256" ]'
 check "active pack after download" '[ "$ACTIVE_PACK_ID" = "$EXPECTED_PACK_ID" ]'
 check "talus serve stopped before relaunch" '[ "$SERVER_DOWN" -eq 1 ]'
-check "airplane mode on" '[ "$AIRPLANE_STATE" = "1" ]'
+check "device could not reach talus before relaunch" '[ "$DEVICE_REACH" = "unreachable" ]'
+check "airplane mode on before offline relaunch" 'airplane_ready "$AIRPLANE_BEFORE"'
 check "active pack persisted after offline restart" '[ "$PERSISTED_PACK_ID" = "$EXPECTED_PACK_ID" ]'
 check "offline startup re-verified pack" '[ -n "$STARTUP_LINE" ]'
 check "offline Leadville search hit" '[ -n "$SEARCH_LINE" ]'

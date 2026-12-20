@@ -32,6 +32,8 @@ jobs:
           done
       - name: Check iOS partial-map lookup
         run: bash apps/ios/scripts/verify-offline-playback.sh --self-test
+      - name: Check Android offline proof guards
+        run: bash apps/android/scripts/verify-offline-playback.sh --self-test
 
   ios-swift:
     runs-on: ubuntu-latest
