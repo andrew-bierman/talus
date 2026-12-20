@@ -22,6 +22,7 @@
 #   --interrupt-at <n>   Staged map.pmtiles bytes that trigger the interruption (default: 524288)
 #   --skip-build         Reuse existing DerivedData build and skip xcodebuild
 #   --dry-run            Validate configuration and exit without invoking Xcode/Simulator
+#   --self-test          Look up a staged partial map in a fixture directory and exit
 #   -h, --help           Show this help message
 set -euo pipefail
 
@@ -43,9 +44,10 @@ THROTTLE_BYTES_PER_SECOND="${TALUS_RELAY_THROTTLE:-262144}"
 INTERRUPT_AFTER_BYTES="${TALUS_INTERRUPT_AFTER_BYTES:-524288}"
 SKIP_BUILD=0
 DRY_RUN=0
+SELF_TEST=0
 
 usage() {
-  sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ "$#" -gt 0 ]; do
@@ -94,6 +96,10 @@ while [ "$#" -gt 0 ]; do
       DRY_RUN=1
       shift
       ;;
+    --self-test)
+      SELF_TEST=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -112,6 +118,90 @@ case "${TMPDIR:-}" in
     export TMPDIR="$CACHE_ROOT/tmp"
     ;;
 esac
+
+first_line() {
+  local nl="
+"
+  printf '%s' "${1%%"$nl"*}"
+}
+
+first_partial_map() {
+  # A pipe to head exits 141 under pipefail while find is still writing,
+  # and a missing packs directory makes find itself exit 1. Either one
+  # aborts the interrupt wait. Take the first path after find finishes.
+  local found=""
+  found="$(find "$1" -maxdepth 2 -path '*.partial/map.pmtiles' 2>/dev/null || true)"
+  first_line "$found"
+}
+
+capture_partial_map() {
+  set +e
+  LOOKUP_PATH="$(
+    set -euo pipefail
+    first_partial_map "$1"
+  )"
+  LOOKUP_STATUS=$?
+  set -e
+}
+
+run_partial_map_self_test() {
+  local root="$CACHE_ROOT/lookup-self-test"
+  local many="$root/many"
+  local n=0
+  local listed=""
+  local want=""
+  rm -rf "$root"
+  mkdir -p "$root/only.partial" "$root/empty-packs" "$many"
+  printf 'pmtiles' > "$root/only.partial/map.pmtiles"
+  while [ "$n" -lt 100 ]; do
+    mkdir -p "$many/p$n.partial"
+    printf 'pmtiles' > "$many/p$n.partial/map.pmtiles"
+    n=$((n + 1))
+  done
+
+  capture_partial_map "$root"
+  if [ "$LOOKUP_STATUS" -ne 0 ] || [ "$LOOKUP_PATH" != "$root/only.partial/map.pmtiles" ]; then
+    echo "single partial map lookup status=$LOOKUP_STATUS path='${LOOKUP_PATH:-<empty>}'" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+
+  listed="$(find "$many" -maxdepth 2 -path '*.partial/map.pmtiles' 2>/dev/null || true)"
+  want=""
+  while IFS= read -r want; do
+    break
+  done <<EOF
+$listed
+EOF
+  capture_partial_map "$many"
+  if [ "$LOOKUP_STATUS" -ne 0 ] || [ "$LOOKUP_PATH" != "$want" ] || [ ! -f "$LOOKUP_PATH" ]; then
+    echo "partial map lookup failed with status $LOOKUP_STATUS" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+
+  capture_partial_map "$root/empty-packs"
+  if [ "$LOOKUP_STATUS" -ne 0 ] || [ -n "$LOOKUP_PATH" ]; then
+    echo "empty packs root status=$LOOKUP_STATUS path='${LOOKUP_PATH:-<empty>}'" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+
+  capture_partial_map "$root/missing"
+  if [ "$LOOKUP_STATUS" -ne 0 ] || [ -n "$LOOKUP_PATH" ]; then
+    echo "missing packs root status=$LOOKUP_STATUS path='${LOOKUP_PATH:-<empty>}'" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+
+  rm -rf "$root"
+  echo "partial map lookup self-test passed"
+}
+
+if [ "$SELF_TEST" -eq 1 ]; then
+  run_partial_map_self_test
+  exit 0
+fi
 
 pick_free_port() {
   python3 - <<'PY'
@@ -427,7 +517,7 @@ echo "==> Interrupting the transfer once map.pmtiles has at least $INTERRUPT_AFT
 STAGED_MAP_BYTES=0
 waited=0
 while [ "$waited" -lt "$((WAIT_SECONDS * 4))" ]; do
-  partial_map="$(find "$PACKS_ROOT" -maxdepth 2 -path '*.partial/map.pmtiles' 2>/dev/null | head -n 1)"
+  partial_map="$(first_partial_map "$PACKS_ROOT")"
   if [ -n "$partial_map" ]; then
     STAGED_MAP_BYTES="$(stat -f %z "$partial_map")"
     if [ "$STAGED_MAP_BYTES" -ge "$INTERRUPT_AFTER_BYTES" ]; then
@@ -439,7 +529,7 @@ while [ "$waited" -lt "$((WAIT_SECONDS * 4))" ]; do
 done
 xcrun simctl terminate "$SIMULATOR_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
 sleep 1
-partial_map="$(find "$PACKS_ROOT" -maxdepth 2 -path '*.partial/map.pmtiles' 2>/dev/null | head -n 1)"
+partial_map="$(first_partial_map "$PACKS_ROOT")"
 INTERRUPTED_MAP_BYTES="$( [ -n "$partial_map" ] && stat -f %z "$partial_map" || echo 0)"
 INTERRUPT_OK=0
 if [ "$INTERRUPTED_MAP_BYTES" -gt 0 ] && [ "$INTERRUPTED_MAP_BYTES" -lt "$MAP_BYTES" ] && [ ! -s "$ACTIVE_POINTER" ]; then

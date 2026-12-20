@@ -30,6 +30,8 @@ jobs:
           for s in apps/ios/scripts/verify-offline-playback.sh apps/android/scripts/verify-offline-playback.sh; do
             sh -n "$s" && bash -n "$s"
           done
+      - name: Check iOS partial-map lookup
+        run: bash apps/ios/scripts/verify-offline-playback.sh --self-test
 
   ios-swift:
     runs-on: ubuntu-latest

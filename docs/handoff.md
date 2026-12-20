@@ -185,11 +185,17 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - Before the filter change the same test exited 1: `probes missed: Main Street=><none> Ouray=><none> Turquoise Lake=><none> Mineral Belt Trail=><none> Harrison Avenue=><none> Buena Vista=><none>`.
    - Scratch copies, with the test left as written, exited 1. Nodes only: `probes missed: Ouray=><none> Turquoise Lake=><none> Mineral Belt Trail=><none> Harrison Avenue=><none> Buena Vista=><none>`. Seven keys only: `probes missed: Main Street=><none> Turquoise Lake=><none> Mineral Belt Trail=><none> Harrison Avenue=><none>`.
 
+32. **iOS proof interrupt wait survives a staged partial map (Issue #5)**:
+   - The 2026-12-20 Mac run of `apps/ios/scripts/verify-offline-playback.sh` (`proof/ios-offline-playback-sim` at `055e358`) exited 1 after `Interrupting the transfer once map.pmtiles has at least 524288 staged bytes...`. Swift tests had passed (20 tests). The simulator was not started again.
+   - That wait assigned `find ... -path '*.partial/map.pmtiles' | head -n 1` under `set -o pipefail`. On GNU find, 100 matching files make that pipeline exit 141. A missing packs directory makes find exit 1, which also aborts the script. `first_partial_map` reads find's full list and keeps the first path.
+   - `bash apps/ios/scripts/verify-offline-playback.sh --self-test` passed on 2026-12-20. It checks one staged map, 100 staged maps, an empty packs directory, and a missing packs directory. `scripts/check-local.sh` runs it from `gate_ios_contracts`, and `.github/workflows/native.yaml` runs it in `ios-contracts`.
+   - Scratch copies of the fixed script, with the self-test left as written, exited 1. Restoring `| head -n 1` printed `partial map lookup failed with status 141`. Removing `|| true` printed `missing packs root status=1`.
+
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):
 
 1. **Optional physical mini-PC / SBC power & thermal profiling (`FL-04`, `talus-04`)**: Wall-plug DC/AC watts and passive enclosure thermals when target 12V mini-PC or ARM64 SBC hardware is available (`scripts/fault-drill.sh` already covers local cgroup memory/CPU limits and crash/disconnect/exhaustion fault injection).
 2. **GitHub-hosted Actions CI (`talus-00`)**: Active on the public repository. `native.yaml` now includes the Android emulator offline playback proof (entry 29). `bun run check` remains the local gate.
-3. **Physical iPhone / iPad airplane-mode device gate and TestFlight (`FL-10`, `talus-10b`, Issue #5)**: `swift test`, iOS Simulator (`TalusIOS`), signed `.ipa`, and native macOS (`TalusMac`) builds + 6.9" screenshots are verified on macOS; physical iPhone/iPad airplane-mode trip-pack playback remains open, and TestFlight upload is blocked until the App record for `com.biermancollective.talus.app` is created in the App Store Connect web UI.
+3. **Physical iPhone / iPad airplane-mode device gate and TestFlight (`FL-10`, `talus-10b`, Issue #5)**: `swift test`, an earlier iOS Simulator build, signed `.ipa`, and native macOS (`TalusMac`) builds + 6.9" screenshots are verified on macOS. The 2026-12-20 interrupted-resume simulator run exited 1 in the staged-map wait and has not been re-run (entry 32). Physical iPhone/iPad airplane-mode trip-pack playback remains open, and TestFlight upload is blocked until the App record for `com.biermancollective.talus.app` is created in the App Store Connect web UI.
 4. **Physical two-host WAN-disconnected Leadville field acceptance (`talus-12`, Issues #2 & #3)** (single-host multi-process simulation verified via `bun run test:field-sim`) and **parked vehicle Wi-Fi / CarPlay / Android Auto trials (`talus-10c`, Issue #5)**.
