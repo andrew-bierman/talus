@@ -112,6 +112,12 @@ public final class TalusAppModel {
         await reloadNavigationState()
 
         let env = ProcessInfo.processInfo.environment
+        if env["TALUS_AUTO_DOWNLOAD"] == "1",
+           installedPack == nil,
+           !customManifestURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            startOrResumePackDownload()
+        }
         if let rawFix = env["TALUS_SIMULATED_GPS"],
            let fix = FieldLocationManager.parseSimulatedFix(rawFix)
         {

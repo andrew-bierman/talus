@@ -47,7 +47,8 @@ struct ManifestAndOpenAPITests {
         #expect(manifest.places.count == 133)
         #expect(manifest.mapFile.etag == "\"299a834d56199013543687ab93f44ac3df0b245fc436e141378b4af1b31a7999\"")
         let bounds = try #require(manifest.map.bounds)
-        #expect(bounds == (try BoundingBox(west: -106.55, south: 39.13, east: -106.14, north: 39.4)))
+        let expectedBounds = try BoundingBox(west: -106.55, south: 39.13, east: -106.14, north: 39.4)
+        #expect(bounds == expectedBounds)
         #expect(bounds.contains(longitude: -106.2925, latitude: 39.2508))
     }
 
@@ -120,7 +121,8 @@ struct ManifestAndOpenAPITests {
         #expect(parsed.tileType == .mvt)
         #expect(parsed.minZoom == 0)
         #expect(parsed.maxZoom == 14)
-        #expect(parsed.bounds == (try BoundingBox(west: -106.55, south: 39.13, east: -106.14, north: 39.4)))
+        let expectedBounds = try BoundingBox(west: -106.55, south: 39.13, east: -106.14, north: 39.4)
+        #expect(parsed.bounds == expectedBounds)
     }
 
     @Test("TalusAPIClient decodes /health, /api/library, and 503 RFC 9457 ProblemDetails")
