@@ -59,6 +59,7 @@ export function useApplianceData(view: View) {
     if (view === "reference") {
       void Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.capabilities }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.engines }),
         queryClient.invalidateQueries({ queryKey: queryKeys.discovery }),
         queryClient.invalidateQueries({ queryKey: queryKeys.collections }),
         queryClient.invalidateQueries({ queryKey: queryKeys.documents }),

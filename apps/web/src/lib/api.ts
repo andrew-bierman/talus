@@ -124,6 +124,58 @@ export interface RigBackupResult {
   sha256: string;
 }
 
+export type EngineID = "martin" | "kiwix" | "valhalla";
+export type EngineMode = "disabled" | "managed" | "external";
+export type EngineCapability = "tiles" | "reference" | "routing";
+
+export interface EngineOperatorBoundary {
+  zeroHostContainerSocket: boolean;
+  tokenGatedMutations: boolean;
+  allowedEngines: EngineID[];
+  composeFile: string;
+  summary: string;
+}
+
+export interface EngineStatus {
+  id: EngineID;
+  name: string;
+  capability: EngineCapability;
+  description: string;
+  mode: EngineMode;
+  url?: string;
+  managedDefaultUrl: string;
+  composeProfile: string;
+  source: "env" | "operator" | "default";
+  status: "healthy" | "unhealthy" | "unconfigured";
+  probeUrl?: string;
+  httpStatus?: number;
+  latencyMs?: number;
+  error?: string;
+  storageBytes: number;
+  storageNote: string;
+  canRollback: boolean;
+  previousMode?: EngineMode;
+  previousUrl?: string;
+  updatedAt?: string;
+}
+
+export interface EnginesResponse {
+  engines: EngineStatus[];
+  operatorBoundary: EngineOperatorBoundary;
+}
+
+export interface EngineVerifyResult {
+  engine: EngineID;
+  mode: EngineMode;
+  url?: string;
+  reachable: boolean;
+  status: "healthy" | "unhealthy" | "unconfigured";
+  probeUrl?: string;
+  httpStatus?: number;
+  latencyMs?: number;
+  error?: string;
+}
+
 export interface Track {
   id: string;
   name: string;
@@ -324,6 +376,7 @@ const bearer = (token: string): HeadersInit => (token.trim() ? { Authorization: 
 export const api = {
   library: () => request<Library>("/api/library", {}, "Library unavailable"),
   capabilities: () => optional<Capabilities>("/api/capabilities"),
+  engines: () => optional<EnginesResponse>("/api/engines"),
   discovery: () => optional<Discovery>("/api/discovery"),
   collections: () => optional<{ active?: CollectionSummary; collections: CollectionSummary[] | null }>("/api/collections"),
   catalog: () => optional<{ regions: CatalogRegion[] | null }>("/api/catalog"),
@@ -354,6 +407,24 @@ export const api = {
       "/api/operator/backup",
       { method: "POST", headers: bearer(token) },
       "Could not back up rig state.",
+    ),
+  verifyEngine: (engine: EngineID, body: { mode: EngineMode; url?: string }, token: string) =>
+    request<EngineVerifyResult>(
+      `/api/operator/engines/${encodeURIComponent(engine)}/verify`,
+      { method: "POST", headers: bearer(token), body: JSON.stringify(body) },
+      "Could not verify engine endpoint.",
+    ),
+  updateEngine: (engine: EngineID, body: { mode: EngineMode; url?: string; verifyFirst?: boolean }, token: string) =>
+    request<EngineStatus>(
+      `/api/operator/engines/${encodeURIComponent(engine)}`,
+      { method: "PUT", headers: bearer(token), body: JSON.stringify(body) },
+      "Could not update engine configuration.",
+    ),
+  rollbackEngine: (engine: EngineID, token: string) =>
+    request<EngineStatus>(
+      `/api/operator/engines/${encodeURIComponent(engine)}/rollback`,
+      { method: "POST", headers: bearer(token) },
+      "Could not rollback engine configuration.",
     ),
   createTrack: (body: { name: string; gpx: string }) =>
     request<Track>("/api/user/tracks", json(body), "Rig track store is unavailable."),

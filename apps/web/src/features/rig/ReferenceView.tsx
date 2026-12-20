@@ -1,5 +1,6 @@
 import { ChevronRight } from "lucide-react";
 import type { Advisory, Capabilities, Discovery, UserDocument } from "@/lib/api";
+import { EnginesSection } from "./EnginesSection";
 import { FieldAdvisoriesSection } from "./FieldAdvisoriesSection";
 import { OfflineManualsSection } from "./OfflineManualsSection";
 import type { QRTarget } from "./QrModal";
@@ -37,6 +38,7 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
 
           <div className="flex min-w-0 flex-col gap-6 lg:gap-7">
             <RigPairingSection discovery={discovery} onShowQR={onShowQR} />
+            <EnginesSection />
             <RigBackupSection />
             <EngineDiagnosticsSection capabilities={capabilities} />
           </div>
