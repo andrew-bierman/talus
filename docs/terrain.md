@@ -59,3 +59,113 @@ GDAL fetched 9,221,226 elevation bytes in four range responses from a 52,617,344
 Both archives passed `pmtiles verify` and Talus import and verification in an independent library. Talus returned HTTP 206 and the correct PMTiles headers for both. A PMTiles client read a 256 × 256 tile over HTTP from each archive and identified the expected grayscale PNG and RGB JPEG encodings. A rebuild with container networking disabled reproduced the four file hashes. A Byte RGB substitution for the Float32 DEM failed validation and left no output directory. The 30 m hillshade and zoom-13 aerial archive support broad terrain and vegetation interpretation. Higher apparent zoom in a viewer can only enlarge the prepared pixels.
 
 Run `scripts/terrain.test.sh reference-data/pilot/rasters` with the preparation tools to repeat the checksum, existing-output and invalid-input checks. The test uses the retained crop and can run with networking disabled.
+
+## NAIP sample
+
+The aerial layer above comes from the USGS imagery cache, which mixes vintages and has no capture date per tile. `scripts/naip.sh` adds a bounded sample of true USDA NAIP with a known capture date. It covers downtown Leadville and the Mineral Belt Trail edge, from 106.315°W to 106.270°W and 39.235°N to 39.265°N. The recipe queries the Microsoft Planetary Computer NAIP STAC collection and keeps the newest year covering the window. It reads only the intersecting blocks of the source Cloud Optimized GeoTIFFs and writes a zoom-17 RGB crop and a z12–z17 JPEG PMTiles archive. The short-lived Planetary Computer access token is never written to the output. [Planetary Computer NAIP](https://planetarycomputer.microsoft.com/dataset/naip) · [USDA NAIP](https://www.fsa.usda.gov/resources/programs/naip)
+
+```sh
+scripts/naip.sh reference-data/pilot/naip
+scripts/naip.test.sh reference-data/pilot/naip   # offline rebuild, no-clobber and invalid-crop checks
+
+./talus import -library "$library" -title 'Leadville NAIP 2023' -role imagery -vintage 2023-09-07 \
+  -source https://planetarycomputer.microsoft.com/api/stac/v1/collections/naip \
+  -attribution 'USDA FPAC Business Center · National Agriculture Imagery Program' \
+  -license 'Public domain' reference-data/pilot/naip/naip.pmtiles
+```
+
+GDAL's MBTiles writer drops custom metadata, so pass `-vintage` at import. Talus then reports `vintage: 2023-09-07` and `role: imagery` in `/api/library`.
+
+| Property | Value |
+| --- | --- |
+| Vintage | 2023 NAIP. Four quarter quads (`m_3910646_se/sw`, `m_3910654_ne/nw`), all captured September 7, 2023. Published January 4, 2024. |
+| Source datum | NAD83 / UTM zone 13N (EPSG:26913), 0.3 m ground sample distance, 4 bands (RGB plus near infrared). The recipe keeps RGB only. |
+| Output datum | WGS 84 / Pseudo-Mercator (EPSG:3857), 1.194 m pixels (zoom 17), 4,194 × 3,611 pixels |
+| Rights | NAIP is public domain (USDA). Credit USDA FPAC Business Center. Planetary Computer only hosts the copy and adds no license terms. |
+| `naip-z17.tif` | 34,120,991 bytes |
+| `naip.pmtiles` | 7,147,050 bytes, 383 JPEG tiles, zoom 12–17 |
+
+## Measured preparation cost
+
+Both recipes ran on December 20, 2026, under `scripts/prep-metrics.sh` inside the `ghcr.io/osgeo/gdal:ubuntu-small-3.10.3` image (plus jq, curl and go-pmtiles 1.31.2), limited to 3 CPUs. The host was shared, with a load average near 20, so wall times are upper bounds. Network bytes are counted on the container interface and include TLS and HTTP overhead. Peak memory is the cgroup's anonymous memory, which excludes page cache. Peak scratch is the largest sampled size of the working directory, including outputs.
+
+| Recipe | Wall time | Network received | Peak memory | Peak scratch | Output |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `scripts/terrain.sh` (3DEP hillshade + USGS aerial) | 86.1 s | 11,751,988 B | 53.8 MiB | 34.5 MiB | 17.9 MB directory |
+| `scripts/naip.sh` (2023 NAIP, about 13 km²) | 153.6 s | 194,103,434 B | 301.5 MiB | 87.2 MiB | 41.3 MB directory |
+
+The 3DEP rerun reproduced the November 29 file sizes and its own hashes across two independent runs. Both `scripts/terrain.test.sh` and `scripts/naip.test.sh` passed with container networking disabled. After import, `talus verify` passed for both archives. Talus answered a `Range` request for the NAIP archive with HTTP 206, and a PMTiles client read the zoom-17 tile at 26836/49975 (downtown Leadville) as a 256 × 256 RGB JPEG.
+
+NAIP costs about 15 MB of input per km² at this resolution, so a pilot-wide (about 1,050 km²) zoom-17 NAIP layer would need roughly 15 GB of input and, at the measured density, about 550 MB of PMTiles. Keep NAIP to bounded areas of interest and use the 15 m cache for the full rectangle.
+
+## Regional search trial
+
+`scripts/photon-region.sh` filters the Photon USA JSON dump to Colorado, imports it with Photon 1.3.0, and probes ten Leadville-area queries against a loopback server. The dump and the database stay under `~/.cache/talus-pilot-data/` and are not committed. The run on December 20, 2026 used `scripts/prep-metrics.sh` with a 2 GB JVM heap. Network received is null because the container had no counted interface; the recipe does not fetch anything after the dump is on disk. Peak memory is cgroup anonymous memory. Peak scratch is the working directory, including the imported database.
+
+| Item | Value |
+| --- | ---: |
+| Dump | `photon-dump-usa-1.0-latest.jsonl.zst`, 5,176,208,789 bytes |
+| Photon | 1.3.0, jar 98,219,380 bytes |
+| Colorado places | 749,790 |
+| Filtered JSON | 1,560,432,990 bytes |
+| Import | 197.8 s |
+| Database | 220,291,804 bytes |
+| Wall time | 491.6 s |
+| Peak memory | 2,247,086,080 bytes (2.09 GiB) |
+| Peak scratch | 2,609,980,803 bytes (2.43 GiB) |
+| Exit | 0 |
+
+Each probe is biased to Leadville (`lat=39.2508`, `lon=-106.2925`, `limit=3`). Cold is the first request. Warm median is the middle of the next five. Every top hit is the place that was asked for, including the typo `Leadvile`.
+
+| Query | Cold | Warm median | Top hit |
+| --- | ---: | ---: | --- |
+| Leadville | 513 ms | 71 ms | Leadville |
+| Mount Elbert | 124 ms | 59 ms | Mount Elbert |
+| Turquoise Lake | 119 ms | 81 ms | Turquoise Lake |
+| Mineral Belt Trail | 51 ms | 51 ms | Mineral Belt Trail |
+| Independence Pass | 119 ms | 26 ms | Independence Pass |
+| Tennessee Pass | 46 ms | 26 ms | Tennessee Pass |
+| Twin Lakes | 32 ms | 26 ms | Twin Lakes |
+| Harrison Avenue | 56 ms | 23 ms | Harrison Avenue |
+| Leadvile | 22 ms | 22 ms | Leadville |
+| Ouray | 60 ms | 19 ms | Ouray |
+
+Photon place data is OpenStreetMap, licensed ODbL. Credit OpenStreetMap contributors. A statewide Photon database of this size is a home-rig search index, not a phone pack.
+
+### Talus FTS5 baseline
+
+`scripts/regional-search-baseline.sh` keeps named OSM nodes whose key is listed in `scripts/lib/poi-classes.sh`: `amenity`, `tourism`, `leisure`, `place`, `shop`, `natural`, or `information`. `scripts/prepare-region.sh` uses that same list for its Osmium `tags-filter`. The Overpass fallback in that script is narrower: it requires a name, limits `natural` to a subset of values, and also requests `waterway=waterfall`. The baseline builds a trip pack from a placeholder statewide archive and times `talus pack find` on the same ten strings. Each sample includes process start. The host load average was about 20, so 45 s is an upper bound for the build.
+
+| Item | Value |
+| --- | ---: |
+| Places kept | 23,515 |
+| GeoJSON | 3,467,802 bytes |
+| `talus pack build` | 45.0 s |
+| `search.sqlite` | 3,903,488 bytes |
+| Exit | 0 |
+
+| Query | Cold | Warm median | Top hit |
+| --- | ---: | ---: | --- |
+| Leadville | 30 ms | 8 ms | Leadville Junction |
+| Mount Elbert | 8 ms | 9 ms | Mount Elbert |
+| Turquoise Lake | 7 ms | 10 ms | none |
+| Mineral Belt Trail | 8 ms | 7 ms | none |
+| Independence Pass | 11 ms | 8 ms | Independence Pass Viewpoint |
+| Tennessee Pass | 7 ms | 10 ms | Tennessee Pass |
+| Twin Lakes | 8 ms | 7 ms | Twin Lakes |
+| Harrison Avenue | 9 ms | 9 ms | none |
+| Leadvile | 6 ms | 10 ms | none |
+| Ouray | 7 ms | 6 ms | Mount Ouray |
+
+The index has no row named exactly Leadville, Turquoise Lake, Mineral Belt Trail, Harrison Avenue, or Ouray. In the Colorado subset those features are not named nodes in the seven classes:
+
+- Leadville the town is a relation (`place=town`). A node named Leadville is `railway=station`, which this filter drops.
+- Ouray the village is a way (`place=village`). The relation named Ouray is `place=county`.
+- Turquoise Lake is a way (`water=reservoir`).
+- Mineral Belt Trail and Harrison Avenue are ways tagged `highway`.
+
+Photon stores those ways and relations and the probe passes a Leadville lat/lon, so the asked-for place ranks first, including the typo `Leadvile`. FTS5 orders with `bm25` and does not correct typos. Mount Elbert, Tennessee Pass, and Twin Lakes are kept nodes and come back as the top hit. Independence Pass comes back as Independence Pass Viewpoint.
+
+These clocks are not a speed ranking against Photon. Photon warm time is an HTTP request to a running server. The FTS5 time starts a `talus` process for every sample.
+
+Verifying basemap, imagery, terrain, knowledge, search, and routing from a second physical device on a WAN-disconnected LAN is still the field gate in [field-deployment.md](field-deployment.md).
