@@ -27,8 +27,9 @@ jobs:
         run: bun apps/ios/scripts/verify-contracts.ts
       - name: Syntax-check native offline playback scripts
         run: |
-          sh -n apps/ios/scripts/verify-offline-playback.sh apps/android/scripts/verify-offline-playback.sh
-          bash -n apps/ios/scripts/verify-offline-playback.sh apps/android/scripts/verify-offline-playback.sh
+          for s in apps/ios/scripts/verify-offline-playback.sh apps/android/scripts/verify-offline-playback.sh; do
+            sh -n "$s" && bash -n "$s"
+          done
 
   ios-swift:
     runs-on: macos-latest
@@ -59,7 +60,7 @@ jobs:
             SDKMANAGER="$(command -v sdkmanager)"
           fi
           { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
+          { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
             "platform-tools" \
             "build-tools;37.0.0" \
             "platforms;android-37.1"
