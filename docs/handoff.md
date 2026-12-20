@@ -120,6 +120,8 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - **E2E & docs (`7d5a0b0`, `6e779f5`)**: `tests/e2e/v020-nav-backup.e2e.test.ts` (GPX export, backup auth and archive contents, measure tool) and `## [0.2.0]` release notes. Version bumped to `0.2.0` with `scripts/bump-version.ts`. Android `versionCode` is still `1`; raise it before the next Play upload.
 22. **CLI help, version, and exit-2 usage errors (Issue #33)**:
    - Added `internal/server/cli.go`, `internal/server/version.go`, and real-binary contract tests in `internal/server/cli_test.go`: `--help`/`-h`/`help` print the command list and exit `0`, `--version`/`version` print `talus <version>` plus build commit and exit `0`, subcommand `-h`/`--help` print `Usage of <cmd>` and exit `0`, and unknown commands or invalid usage exit `2` with `--help`/`-h` hints. Wired `internal/server/version.go` into `scripts/bump-version.ts` and `scripts/bump-version.test.ts` (`go vet ./...`, `go test -race ./...`, `bun test scripts/bump-version.test.ts`, `repo-hygiene`, and `ios-contracts` green).
+23. **README de-slop, architecture layout move, and GitHub About update (Issue #32)**:
+   - Tightened `README.md` with a dynamic latest-release badge, user-first overview, and 60-second quickstart (`Go 1.27.4+`, `Bun 1.4.5+`, `curl`), moved the technical runtime internals and repository layout tree into `docs/architecture.md`, and updated the GitHub repository description and topics (`offline-first` replacing `go`).
 
 ## Remaining verification & field gates
 
