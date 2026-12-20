@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, test } from "bun:test";
 import {
   cleanupCachedBinary,
@@ -69,9 +69,11 @@ function runDemoScriptWithLocalArchive(
     cpSync(talusBin, join(runnerDir, "talus"));
     runCwd = runnerDir;
   }
-  return runCommandChecked(["sh", demoScript, localArchivePath], {
+  const resolvedArchivePath = resolve(localArchivePath);
+  const resolvedLibraryDir = resolve(libraryDir);
+  return runCommandChecked(["sh", demoScript, resolvedArchivePath], {
     cwd: runCwd,
-    env: { TALUS_DATA: libraryDir },
+    env: { TALUS_DATA: resolvedLibraryDir },
   });
 }
 
@@ -119,14 +121,16 @@ function prepareIsolatedSingleBasemapLibrary(workDir: string): { libraryDir: str
   const demoPmtilesEnv = (process.env.TALUS_E2E_DEMO_PMTILES ?? "").trim();
 
   if (demoLibraryEnv) {
-    assert.equal(existsSync(demoLibraryEnv), true, `TALUS_E2E_DEMO_LIBRARY does not exist: ${demoLibraryEnv}`);
-    cpSync(demoLibraryEnv, libraryDir, { recursive: true });
+    const resolvedDemoLibrary = resolve(demoLibraryEnv);
+    assert.equal(existsSync(resolvedDemoLibrary), true, `TALUS_E2E_DEMO_LIBRARY does not exist: ${resolvedDemoLibrary}`);
+    cpSync(resolvedDemoLibrary, libraryDir, { recursive: true });
     return { libraryDir, sha256: findSingleArchiveSha(libraryDir) };
   }
 
   if (demoPmtilesEnv) {
-    assert.equal(existsSync(demoPmtilesEnv), true, `TALUS_E2E_DEMO_PMTILES does not exist: ${demoPmtilesEnv}`);
-    runDemoScriptWithLocalArchive(demoPmtilesEnv, libraryDir, workDir);
+    const resolvedDemoPmtiles = resolve(demoPmtilesEnv);
+    assert.equal(existsSync(resolvedDemoPmtiles), true, `TALUS_E2E_DEMO_PMTILES does not exist: ${resolvedDemoPmtiles}`);
+    runDemoScriptWithLocalArchive(resolvedDemoPmtiles, libraryDir, workDir);
     return { libraryDir, sha256: FLORENCE_SHA256 };
   }
 
@@ -248,9 +252,10 @@ describe("QA walkthrough E2E contract (T1, T2, T3)", () => {
         const demoLibrary = (process.env.TALUS_E2E_DEMO_LIBRARY ?? "").trim();
 
         if (demoPmtiles) {
-          assert.equal(existsSync(demoPmtiles), true, `TALUS_E2E_DEMO_PMTILES does not exist: ${demoPmtiles}`);
+          const resolvedDemoPmtiles = resolve(demoPmtiles);
+          assert.equal(existsSync(resolvedDemoPmtiles), true, `TALUS_E2E_DEMO_PMTILES does not exist: ${resolvedDemoPmtiles}`);
           const outLib = join(workDir, "florence-demo-lib");
-          const demoOut = runDemoScriptWithLocalArchive(demoPmtiles, outLib, workDir);
+          const demoOut = runDemoScriptWithLocalArchive(resolvedDemoPmtiles, outLib, workDir);
           assert.ok(
             demoOut.stdout.includes(FLORENCE_VERIFIED_LINE),
             `Expected demo.sh stdout to include "${FLORENCE_VERIFIED_LINE}", got: ${demoOut.stdout}`,
@@ -261,10 +266,11 @@ describe("QA walkthrough E2E contract (T1, T2, T3)", () => {
             `Expected talus verify stdout to include "${FLORENCE_VERIFIED_LINE}", got: ${verifyOut.stdout}`,
           );
         } else if (demoLibrary) {
-          assert.equal(existsSync(demoLibrary), true, `TALUS_E2E_DEMO_LIBRARY does not exist: ${demoLibrary}`);
-          const verifyOut = runCommandChecked([talusBin, "verify", "-library", demoLibrary]);
+          const resolvedDemoLibrary = resolve(demoLibrary);
+          assert.equal(existsSync(resolvedDemoLibrary), true, `TALUS_E2E_DEMO_LIBRARY does not exist: ${resolvedDemoLibrary}`);
+          const verifyOut = runCommandChecked([talusBin, "verify", "-library", resolvedDemoLibrary]);
           assert.match(verifyOut.stdout, /Verified .+ \(\d+ bytes\)/);
-          if (existsSync(join(demoLibrary, FLORENCE_SHA256))) {
+          if (existsSync(join(resolvedDemoLibrary, FLORENCE_SHA256))) {
             assert.ok(
               verifyOut.stdout.includes(FLORENCE_VERIFIED_LINE),
               `Expected Florence verification line "${FLORENCE_VERIFIED_LINE}", got: ${verifyOut.stdout}`,

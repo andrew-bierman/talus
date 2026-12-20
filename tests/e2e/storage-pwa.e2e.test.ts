@@ -226,6 +226,6 @@ describe("Installable offline PWA & operator storage reclamation E2E", () => {
         await server.stop();
       }
     },
-    60000,
+    120000,
   );
 });

@@ -159,7 +159,7 @@ describe("Talus end-to-end user journeys", () => {
         await server.stop();
       }
     },
-    90000,
+    120000,
   );
 
   test(

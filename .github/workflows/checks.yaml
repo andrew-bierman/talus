@@ -57,12 +57,18 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y chromium-browser || sudo apt-get install -y chromium
           fi
+          browser_bin=""
           for bin in google-chrome-stable chromium chromium-browser google-chrome; do
             if command -v "$bin" >/dev/null 2>&1; then
-              echo "Using browser: $(command -v "$bin") ($("$bin" --version))"
+              browser_bin="$(command -v "$bin")"
+              echo "Using browser: $browser_bin ($("$browser_bin" --version))"
               break
             fi
           done
+          if [ -z "$browser_bin" ]; then
+            echo "ERROR: No headless Chromium or Chrome binary found (checked google-chrome-stable, chromium, chromium-browser, google-chrome)." >&2
+            exit 1
+          fi
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run build
       - name: Run synthetic E2E suite (T4)
