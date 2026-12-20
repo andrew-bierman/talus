@@ -56,11 +56,19 @@ export TMPDIR="$WORK_DIR/t"
 mkdir -p "$TMPDIR"
 
 PIDS=()
+SYNC_PID=""
+USED_SETSID=0
 cleanup() {
+  if [ -n "${SYNC_PID:-}" ] && [ "${USED_SETSID:-0}" -eq 1 ]; then
+    kill -9 -- -"$SYNC_PID" 2>/dev/null || true
+  fi
   for pid in "${PIDS[@]:-}"; do
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      kill -9 "$pid" 2>/dev/null || true
-      wait "$pid" 2>/dev/null || true
+    if [ -n "$pid" ]; then
+      pkill -9 -P "$pid" 2>/dev/null || true
+      if kill -0 "$pid" 2>/dev/null; then
+        kill -9 "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+      fi
     fi
   done
   chmod -R u+rwX "$WORK_DIR" 2>/dev/null || true
@@ -269,14 +277,24 @@ fi
 # Drill 3: Storage write exhaustion mid-stage (ulimit -f EFBIG)
 # -----------------------------------------------------------------------------
 set +e
-(
-  ulimit -f 64 # Cap file writes to 64 KiB blocks so multi-MB archive copy fails mid-write with EFBIG
-  exec "$TALUS_BIN" collection stage -library "$MOUNT_LINK" -state "$STATE_DIR" "$BUNDLE_V2"
-) >/dev/null 2>&1
+EXHAUST_OUT="$(
+  (
+    ulimit -f 64 # Cap file writes to 64 x 512-byte blocks (32 KiB) so multi-MB archive copy fails mid-write with EFBIG
+    exec "$TALUS_BIN" collection stage -library "$MOUNT_LINK" -state "$STATE_DIR" "$BUNDLE_V2"
+  ) 2>&1
+)"
 EXHAUST_RC=$?
 set -e
 if [ "$EXHAUST_RC" -eq 0 ]; then
   echo "FAIL: Expected collection stage to fail under file-size exhaustion" >&2
+  exit 1
+fi
+if ! printf '%s' "$EXHAUST_OUT" | grep -qiE 'file too large|efbig'; then
+  echo "FAIL: Expected EFBIG/file too large error under ulimit -f, got: $EXHAUST_OUT" >&2
+  exit 1
+fi
+if [ -e "$MOUNT_LINK/staging/leadville@2026.11.29" ]; then
+  echo "FAIL: Partial/exhausted v2 bundle must not remain staged after EFBIG failure" >&2
   exit 1
 fi
 "$TALUS_BIN" verify -library "$MOUNT_LINK" >/dev/null
@@ -332,18 +350,19 @@ fi
 # -----------------------------------------------------------------------------
 # Drill 5: Deterministic sudden power-cut (SIGKILL) mid-transfer & mid-serve
 # -----------------------------------------------------------------------------
-SYNC_METHOD="copy"
-SYNC_ENV_PATH="$PATH"
-if REAL_RSYNC="$(command -v rsync 2>/dev/null)"; then
-  mkdir -p "$WORK_DIR/slow-bin"
-  cat >"$WORK_DIR/slow-bin/rsync" <<EOF
+REAL_RSYNC="$(command -v rsync 2>/dev/null || true)"
+if [ -z "$REAL_RSYNC" ]; then
+  echo "FAIL: rsync is required on PATH for deterministic mid-transfer SIGKILL drill" >&2
+  exit 1
+fi
+mkdir -p "$WORK_DIR/slow-bin"
+cat >"$WORK_DIR/slow-bin/rsync" <<EOF
 #!/usr/bin/env bash
 exec "$REAL_RSYNC" --bwlimit=2048 "\$@"
 EOF
-  chmod +x "$WORK_DIR/slow-bin/rsync"
-  SYNC_METHOD="rsync"
-  SYNC_ENV_PATH="$WORK_DIR/slow-bin:$PATH"
-fi
+chmod +x "$WORK_DIR/slow-bin/rsync"
+SYNC_METHOD="rsync"
+SYNC_ENV_PATH="$WORK_DIR/slow-bin:$PATH"
 
 PARTIAL_DIR="$MOUNT_LINK/staging/leadville@2026.11.29.partial"
 STAGED_V2_DIR="$MOUNT_LINK/staging/leadville@2026.11.29"
@@ -361,33 +380,34 @@ fi
 SYNC_PID=$!
 PIDS+=("$SYNC_PID")
 
-INFLIGHT_BYTES=0
-for _ in $(seq 1 200); do
-  if ! kill -0 "$SYNC_PID" 2>/dev/null; then
-    break
-  fi
-  if [ -d "$PARTIAL_DIR" ]; then
-    INFLIGHT_BYTES="$(python3 - "$PARTIAL_DIR" <<'PY'
-import os, sys
-total = 0
-for root, _, files in os.walk(sys.argv[1]):
-    for name in files:
-        if name.startswith("."):
-            continue
-        p = os.path.join(root, name)
-        try:
-            total += os.path.getsize(p)
-        except OSError:
-            pass
-print(total)
+INFLIGHT_BYTES="$(python3 - "$SYNC_PID" "$PARTIAL_DIR" <<'PY'
+import os, sys, time
+pid = int(sys.argv[1])
+partial_dir = sys.argv[2]
+deadline = time.monotonic() + 5.0
+inflight = 0
+while time.monotonic() < deadline:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        break
+    if os.path.isdir(partial_dir):
+        total = 0
+        for root, _, files in os.walk(partial_dir):
+            for name in files:
+                if name.startswith("."):
+                    continue
+                try:
+                    total += os.path.getsize(os.path.join(root, name))
+                except OSError:
+                    pass
+        inflight = total
+        if inflight >= 65536:
+            break
+    time.sleep(0.02)
+print(inflight)
 PY
 )"
-    if [ "${INFLIGHT_BYTES:-0}" -ge 65536 ]; then
-      break
-    fi
-  fi
-  sleep 0.02
-done
 
 if ! kill -0 "$SYNC_PID" 2>/dev/null; then
   echo "FAIL: Sync exited before mid-transfer SIGKILL could be delivered (inflightBytes=$INFLIGHT_BYTES)" >&2
@@ -499,6 +519,26 @@ assert len(disk_jobs) == len(jobs), f"jobs.json mismatch: disk={len(disk_jobs)} 
 
 statuses = [j["status"] for j in jobs]
 assert "failed" in statuses and "succeeded" in statuses, f"expected failed and succeeded jobs in ledger: {statuses}"
+
+running_jobs = [j for j in jobs if j.get("status") == "running"]
+assert not running_jobs, f"expected zero stale running jobs after recovery, found: {running_jobs}"
+
+reconciled_syncs = [
+    j for j in jobs
+    if j.get("action") == "sync"
+    and j.get("status") == "failed"
+    and "interrupted before completion" in j.get("error", "").lower()
+    and j.get("finishedAt")
+]
+assert reconciled_syncs, f"expected reconciled interrupted sync job in jobs.json: {jobs}"
+
+exhaust_failures = [
+    j for j in jobs
+    if j.get("action") == "stage"
+    and j.get("status") == "failed"
+    and ("file too large" in j.get("error", "").lower() or "efbig" in j.get("error", "").lower())
+]
+assert exhaust_failures, f"expected failed stage job with EFBIG/file too large in jobs.json: {jobs}"
 
 digest_failures = [
     j for j in jobs
