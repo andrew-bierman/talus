@@ -35,12 +35,16 @@ func registerAPIWithOptions(router *chi.Mux, root string, services map[string]st
 	config.DocsPath = ""     // The bundled docs work without an internet connection.
 	config.CreateHooks = nil // Preserve the existing inventory JSON shape.
 	api := humachi.New(router, config)
+	stateDir := resolveStateDir(root, opts.StateDir)
+	engines := newEngineStore(root, stateDir, services, opts.Now)
+	cfg.engines = engines
+
 	huma.Get(api, "/api/library", func(_ context.Context, _ *struct{}) (*libraryResponse, error) {
 		data, err := scan(root)
 		if err != nil {
 			return nil, huma.Error503ServiceUnavailable("Library unavailable")
 		}
-		data.Services = services
+		data.Services = engines.effectiveServices()
 		return &libraryResponse{CacheControl: "no-store", Body: data}, nil
 	}, func(operation *huma.Operation) {
 		operation.OperationID = "getLibrary"
@@ -59,13 +63,13 @@ func registerAPIWithOptions(router *chi.Mux, root string, services map[string]st
 		operation.Summary = "Check local library readiness"
 		operation.Errors = []int{http.StatusServiceUnavailable}
 	})
-	stateDir := resolveStateDir(root, opts.StateDir)
 	acquirer := newRegionAcquirer(root, stateDir, opts.AcquireScript)
 	registerCapabilitiesAPI(api, root, services, cfg)
 	registerSearchAPI(api, cfg, stateDir)
 	registerRouteAPI(api, root, services, cfg)
-	registerOperatorRoutes(api, root, services, opts, acquirer)
+	registerOperatorRoutes(api, root, services, opts, cfg, acquirer)
 	userStore := registerUserDataRoutes(api, root, opts)
+	registerEnginesAPI(api, engines, userStore, opts)
 	registerGPXExportRoute(api, userStore, opts.Now)
 	registerBackupRoutes(api, root, opts, userStore)
 	registerPacksAPI(api, root, opts, cfg)

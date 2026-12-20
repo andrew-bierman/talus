@@ -14,6 +14,9 @@ import {
   type CatalogRegion,
   type CollectionSummary,
   type Discovery,
+  type EngineID,
+  type EngineMode,
+  type EnginesResponse,
   type JobLogs,
   type Library,
   type OperatorJob,
@@ -43,6 +46,7 @@ export function createTalusQueryClient(): QueryClient {
 
 export const queryKeys = {
   capabilities: ["capabilities"] as const,
+  engines: ["engines"] as const,
   library: ["library"] as const,
   packs: ["packs"] as const,
   catalog: ["catalog"] as const,
@@ -92,6 +96,7 @@ export async function invalidateApplianceQueries(queryClient: QueryClient): Prom
     queryClient.invalidateQueries({ queryKey: queryKeys.catalog }),
     queryClient.invalidateQueries({ queryKey: queryKeys.packs }),
     queryClient.invalidateQueries({ queryKey: queryKeys.capabilities }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.engines }),
     queryClient.invalidateQueries({ queryKey: queryKeys.collections }),
     queryClient.invalidateQueries({ queryKey: queryKeys.discovery }),
     queryClient.invalidateQueries({ queryKey: queryKeys.documents }),
@@ -110,6 +115,13 @@ export function useCapabilitiesQuery() {
   return useQuery<Capabilities | null>({
     queryKey: queryKeys.capabilities,
     queryFn: () => api.capabilities(),
+  });
+}
+
+export function useEnginesQuery() {
+  return useQuery<EnginesResponse | null>({
+    queryKey: queryKeys.engines,
+    queryFn: () => api.engines(),
   });
 }
 
@@ -250,6 +262,75 @@ export function useBackupRigStateMutation() {
       if (token.trim()) {
         await queryClient.invalidateQueries({ queryKey: queryKeys.operatorJobs(token) });
       }
+    },
+  });
+}
+
+export function useVerifyEngineMutation() {
+  return useMutation({
+    mutationFn: ({
+      engine,
+      mode,
+      url,
+      token,
+    }: {
+      engine: EngineID;
+      mode: EngineMode;
+      url?: string;
+      token: string;
+    }) => api.verifyEngine(engine, { mode, ...(url !== undefined ? { url } : {}) }, token),
+  });
+}
+
+export function useUpdateEngineMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      engine,
+      mode,
+      url,
+      verifyFirst,
+      token,
+    }: {
+      engine: EngineID;
+      mode: EngineMode;
+      url?: string;
+      verifyFirst?: boolean;
+      token: string;
+    }) =>
+      api.updateEngine(
+        engine,
+        {
+          mode,
+          ...(url !== undefined ? { url } : {}),
+          ...(verifyFirst !== undefined ? { verifyFirst } : {}),
+        },
+        token,
+      ),
+    onSuccess: async (_res, { token }) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.engines }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.capabilities }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.library }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.collections }),
+        ...(token.trim() ? [queryClient.invalidateQueries({ queryKey: queryKeys.operatorJobs(token) })] : []),
+      ]);
+    },
+  });
+}
+
+export function useRollbackEngineMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ engine, token }: { engine: EngineID; token: string }) => api.rollbackEngine(engine, token),
+    onSuccess: async (_res, { token }) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.engines }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.capabilities }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.library }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.collections }),
+        ...(token.trim() ? [queryClient.invalidateQueries({ queryKey: queryKeys.operatorJobs(token) })] : []),
+      ]);
     },
   });
 }

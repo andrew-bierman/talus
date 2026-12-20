@@ -201,10 +201,13 @@ func extractOperatorToken(authHeader, fallbackHeader string) string {
 	return strings.TrimSpace(fallbackHeader)
 }
 
-func registerOperatorRoutes(api huma.API, root string, services map[string]string, opts serveOptions, acquirers ...*regionAcquirer) {
+func registerOperatorRoutes(api huma.API, root string, services map[string]string, opts serveOptions, cfg serverConfig, acquirers ...*regionAcquirer) {
 	var acquirer *regionAcquirer
 	if len(acquirers) > 0 {
 		acquirer = acquirers[0]
+	}
+	liveServices := func() map[string]string {
+		return cfg.resolveServices(services)
 	}
 	spec := api.OpenAPI()
 	if spec.Components == nil {
@@ -223,7 +226,7 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 	var mutationMu sync.Mutex
 
 	huma.Get(api, "/api/collections", func(_ context.Context, _ *struct{}) (*collectionsInventoryResponse, error) {
-		items, err := listCollections(root, services)
+		items, err := listCollections(root, liveServices())
 		if err != nil {
 			return nil, huma.Error503ServiceUnavailable("Library unavailable")
 		}
@@ -244,7 +247,8 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 	})
 
 	huma.Get(api, "/api/discovery", func(_ context.Context, _ *struct{}) (*discoveryResponse, error) {
-		hasPack := services != nil && services["PACK"] != ""
+		svcs := liveServices()
+		hasPack := svcs != nil && svcs["PACK"] != ""
 		info := buildDiscoveryInfo(opts.ListenAddr, opts.MDNSEnabled, opts.MDNSResponder, hasPack)
 		return &discoveryResponse{CacheControl: "no-store", Body: info}, nil
 	}, func(op *huma.Operation) {
@@ -353,7 +357,8 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 			resp.Body.ArchiveCount = len(inv.Entries)
 		}
 
-		if ins, err := inspectCollection(root, "active", services); err == nil {
+		svcs := liveServices()
+		if ins, err := inspectCollection(root, "active", svcs); err == nil {
 			s := ins.summary()
 			resp.Body.ActiveCollection = &s
 		}
@@ -364,19 +369,14 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 			transport.ResponseHeaderTimeout = 3 * time.Second
 			defer transport.CloseIdleConnections()
 			client = &http.Client{
-				Transport: transport,
-				Timeout:   3 * time.Second,
-				CheckRedirect: func(req *http.Request, via []*http.Request) error {
-					if len(via) >= 2 || req.URL.Host != via[0].URL.Host {
-						return http.ErrUseLastResponse
-					}
-					return nil
-				},
+				Transport:     transport,
+				Timeout:       3 * time.Second,
+				CheckRedirect: sameHostProbeRedirect,
 			}
 		}
 
-		resp.Body.Services = probeAllServices(ctx, client, services)
-		hasPack := services != nil && services["PACK"] != ""
+		resp.Body.Services = probeAllServices(ctx, client, svcs)
+		hasPack := svcs != nil && svcs["PACK"] != ""
 		resp.Body.Discovery = buildDiscoveryInfo(opts.ListenAddr, opts.MDNSEnabled, opts.MDNSResponder, hasPack)
 
 		overall := "healthy"
@@ -638,6 +638,12 @@ func probeSingleHTTPService(ctx context.Context, client *http.Client, name, conf
 }
 
 func buildServiceProbeCandidates(name string, base *url.URL) []string {
+	if name == "ROUTING" {
+		if statusURL, _, err := valhallaEndpoints(base.String()); err == nil {
+			return []string{statusURL}
+		}
+		return []string{base.String()}
+	}
 	if base.Path != "" && base.Path != "/" {
 		return []string{base.String()}
 	}
@@ -647,8 +653,6 @@ func buildServiceProbeCandidates(name string, base *url.URL) []string {
 		return clone.String()
 	}
 	switch name {
-	case "ROUTING":
-		return []string{withPath("/status"), withPath("/")}
 	case "MARTIN", "ATLAS", "SEARCH":
 		return []string{withPath("/health"), withPath("/")}
 	default:

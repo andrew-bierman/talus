@@ -123,7 +123,7 @@ func valhallaServiceURLs(configured string) (statusURL, routeURL, heightURL stri
 
 func registerRouteAPI(api huma.API, root string, services map[string]string, cfg serverConfig) {
 	huma.Post(api, "/api/route", func(ctx context.Context, input *routeInput) (*routeResponse, error) {
-		configured := services["ROUTING"]
+		configured := cfg.resolveServices(services)["ROUTING"]
 		if configured == "" {
 			return nil, huma.Error503ServiceUnavailable("Local Valhalla routing is not configured")
 		}

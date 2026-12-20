@@ -14,8 +14,16 @@ import (
 )
 
 type serverConfig struct {
-	pack   *packShare
-	client *http.Client
+	pack    *packShare
+	client  *http.Client
+	engines *engineStore
+}
+
+func (cfg serverConfig) resolveServices(fallback map[string]string) map[string]string {
+	if cfg.engines != nil {
+		return cfg.engines.effectiveServices()
+	}
+	return fallback
 }
 
 type serverOption func(*serverConfig)
@@ -45,7 +53,7 @@ func resolveServerConfig(opts []serverOption) serverConfig {
 }
 
 var defaultProbeClient = &http.Client{
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	CheckRedirect: sameHostProbeRedirect,
 }
 
 func (cfg serverConfig) httpClient() *http.Client {
@@ -92,7 +100,7 @@ type capabilitiesResponse struct {
 
 func registerCapabilitiesAPI(api huma.API, root string, services map[string]string, cfg serverConfig) {
 	huma.Get(api, "/api/capabilities", func(ctx context.Context, _ *struct{}) (*capabilitiesResponse, error) {
-		body := inspectCapabilities(ctx, root, services, cfg)
+		body := inspectCapabilities(ctx, root, cfg.resolveServices(services), cfg)
 		return &capabilitiesResponse{CacheControl: "no-store", Body: body}, nil
 	}, func(operation *huma.Operation) {
 		operation.OperationID = "getCapabilities"
@@ -206,11 +214,11 @@ func inspectCapabilities(ctx context.Context, root string, services map[string]s
 	}()
 	go func() {
 		defer wg.Done()
-		body.Martin = probeServiceCapability(ctx, "Martin tile server", services["MARTIN"], cfg.httpClient())
+		body.Martin = probeServiceCapability(ctx, "MARTIN", "Martin tile server", services["MARTIN"], cfg.httpClient())
 	}()
 	go func() {
 		defer wg.Done()
-		body.Kiwix = probeServiceCapability(ctx, "Kiwix offline reader", services["KIWIX"], cfg.httpClient())
+		body.Kiwix = probeServiceCapability(ctx, "KIWIX", "Kiwix offline reader", services["KIWIX"], cfg.httpClient())
 	}()
 	wg.Wait()
 
@@ -355,7 +363,7 @@ func probeRoutingCapability(ctx context.Context, rawURL string, client *http.Cli
 	}
 }
 
-func probeServiceCapability(ctx context.Context, label, rawURL string, client *http.Client) capabilityStatus {
+func probeServiceCapability(ctx context.Context, serviceKey, label, rawURL string, client *http.Client) capabilityStatus {
 	if rawURL == "" {
 		return capabilityStatus{
 			State:      "unconfigured",
@@ -364,13 +372,20 @@ func probeServiceCapability(ctx context.Context, label, rawURL string, client *h
 			Detail:     label + " is not configured",
 		}
 	}
-	if err := probeHTTP2xx(ctx, rawURL, client); err != nil {
+	probeCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+	defer cancel()
+	probe := probeSingleHTTPService(probeCtx, client, serviceKey, rawURL)
+	if probe.Status != "healthy" {
+		reason := probe.Error
+		if reason == "" {
+			reason = "connection failed"
+		}
 		return capabilityStatus{
 			State:      "unavailable",
 			Configured: true,
 			Available:  false,
 			URL:        rawURL,
-			Detail:     label + " unreachable: " + err.Error(),
+			Detail:     label + " unreachable: " + reason,
 		}
 	}
 	return capabilityStatus{

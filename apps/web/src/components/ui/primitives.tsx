@@ -23,7 +23,7 @@ const MOBILE_GRID_COLS: Record<number, string> = {
   5: "max-sm:grid-cols-5",
 };
 
-export function Segmented<T extends string>({ value, options, onChange, label, id, compact, mobileGrid }: {
+export function Segmented<T extends string>({ value, options, onChange, label, id, compact, mobileGrid, disabled }: {
   value: T;
   options: SegmentOption<T>[];
   onChange(next: T): void;
@@ -31,6 +31,7 @@ export function Segmented<T extends string>({ value, options, onChange, label, i
   id?: string;
   compact?: boolean;
   mobileGrid?: boolean;
+  disabled?: boolean;
 }) {
   const useMobileGrid = mobileGrid ?? !compact;
   const mobileCols = useMobileGrid ? MOBILE_GRID_COLS[options.length] : undefined;
@@ -39,9 +40,11 @@ export function Segmented<T extends string>({ value, options, onChange, label, i
       id={id}
       role="radiogroup"
       aria-label={label}
+      aria-disabled={disabled || undefined}
       className={cx(
         "items-center rounded-full bg-panel-2 p-[2.5px]",
         mobileCols ? cx("max-sm:grid max-sm:w-full sm:inline-flex sm:w-fit", mobileCols) : "inline-flex w-fit",
+        disabled && "opacity-60",
       )}
     >
       {options.map(option => {
@@ -52,6 +55,7 @@ export function Segmented<T extends string>({ value, options, onChange, label, i
             type="button"
             role="radio"
             aria-checked={active}
+            disabled={disabled}
             data-value={option.value}
             title={option.label}
             onClick={() => onChange(option.value)}
@@ -61,6 +65,7 @@ export function Segmented<T extends string>({ value, options, onChange, label, i
               active
                 ? "bg-seg-active font-semibold text-fg shadow-xs"
                 : "text-fg-2 hover:text-fg",
+              disabled && "pointer-events-none",
             )}
           >
             {option.icon}
