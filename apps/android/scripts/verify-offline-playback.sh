@@ -216,6 +216,8 @@ mkdir -p "$TMPDIR" "$OUTPUT_DIR"
 
 TALUS_PID=""
 EMU_PID=""
+LOGCAT_PID=""
+PROOF_LOG_FILE=""
 EMU_STARTED=0
 
 stop_process_bounded() {
@@ -236,6 +238,7 @@ stop_process_bounded() {
 }
 
 cleanup() {
+  stop_process_bounded "$LOGCAT_PID"
   stop_process_bounded "$TALUS_PID"
   if [ "$EMU_STARTED" -eq 1 ]; then
     "$ADB" -s "$SERIAL" emu kill >/dev/null 2>&1 || true
@@ -305,9 +308,30 @@ if [ "$READY" -ne 1 ]; then
   exit 1
 fi
 
-EXPECTED_PACK_ID="$(curl -fsS "http://127.0.0.1:$SERVE_PORT/trip-pack/manifest.json" | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
+SERVED_MANIFEST="$OUTPUT_DIR/manifest.json"
+curl -fsS "http://127.0.0.1:$SERVE_PORT/trip-pack/manifest.json" -o "$SERVED_MANIFEST"
+EXPECTED_PACK_ID="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$SERVED_MANIFEST")"
 if [ -z "$EXPECTED_PACK_ID" ]; then
   echo "ERROR: Could not compute expected pack ID from served manifest.json" >&2
+  exit 1
+fi
+manifest_field() {
+  python3 - "$SERVED_MANIFEST" "$1" "$2" <<'PY'
+import json, sys
+files = {f["name"]: f for f in json.load(open(sys.argv[1]))["files"]}
+print(files[sys.argv[2]][sys.argv[3]])
+PY
+}
+MAP_SHA256="$(manifest_field map.pmtiles sha256)"
+MAP_BYTES="$(manifest_field map.pmtiles bytes)"
+SEARCH_SHA256="$(manifest_field search.sqlite sha256)"
+# Seed an interrupted transfer: the first half of map.pmtiles, as left behind
+# when a download is cut off mid-stream. The app must resume it with a Range request.
+RESUME_OFFSET=$((MAP_BYTES / 2))
+PARTIAL_MAP="$TMPDIR/partial-map.pmtiles"
+curl -fsS -r "0-$((RESUME_OFFSET - 1))" "http://127.0.0.1:$SERVE_PORT/trip-pack/map.pmtiles" -o "$PARTIAL_MAP"
+if [ "$(wc -c < "$PARTIAL_MAP")" -ne "$RESUME_OFFSET" ]; then
+  echo "ERROR: Could not fetch the first $RESUME_OFFSET bytes of map.pmtiles to seed the interrupted transfer." >&2
   exit 1
 fi
 
@@ -342,41 +366,121 @@ if [ "$BOOTED" -ne 1 ]; then
   exit 1
 fi
 
-echo "==> Installing debug APK, resetting app state, and triggering pack download..."
+device_shell() {
+  "$ADB" -s "$SERIAL" shell "$@" | tr -d '\r'
+}
+
+app_cat() {
+  device_shell run-as "$APP_ID" cat "$1" 2>/dev/null || true
+}
+
+app_sha256() {
+  device_shell run-as "$APP_ID" sha256sum "$1" 2>/dev/null | cut -d' ' -f1 || true
+}
+
+# Copy a host file into the app's private storage (run-as cannot read /data/local/tmp directly).
+push_app_file() {
+  "$ADB" -s "$SERIAL" push "$1" /data/local/tmp/talus-seed >/dev/null
+  "$ADB" -s "$SERIAL" shell "cat /data/local/tmp/talus-seed | run-as $APP_ID tee $2 >/dev/null"
+  "$ADB" -s "$SERIAL" shell rm -f /data/local/tmp/talus-seed
+}
+
+# Stream TalusProof lines to a file so early markers survive logcat ring-buffer eviction.
+start_proof_log() {
+  stop_process_bounded "$LOGCAT_PID"
+  "$ADB" -s "$SERIAL" logcat -c
+  PROOF_LOG_FILE="$1"
+  "$ADB" -s "$SERIAL" logcat -s TalusProof:V >"$PROOF_LOG_FILE" 2>/dev/null &
+  LOGCAT_PID=$!
+}
+
+proof_log() {
+  tr -d '\r' < "$PROOF_LOG_FILE" 2>/dev/null || true
+}
+
+# Wait until a TalusProof logcat line matching an extended regex appears; print it.
+wait_for_proof() {
+  pattern="$1"
+  limit="$2"
+  waited=0
+  while [ "$waited" -lt "$limit" ]; do
+    line="$(proof_log | grep -E "$pattern" | tail -n 1 || true)"
+    if [ -n "$line" ]; then
+      printf '%s\n' "$line"
+      return 0
+    fi
+    sleep 2
+    waited=$((waited + 2))
+  done
+  return 1
+}
+
+echo "==> Waiting for the package manager on $SERIAL..."
+pm_waited=0
+until "$ADB" -s "$SERIAL" shell pm path android >/dev/null 2>&1; do
+  if [ "$pm_waited" -ge 120 ]; then
+    echo "ERROR: package manager not ready after boot" >&2
+    exit 1
+  fi
+  sleep 2
+  pm_waited=$((pm_waited + 2))
+done
+
+echo "==> Installing debug APK and resetting app state..."
 "$ADB" -s "$SERIAL" install -r -g "$APK_PATH"
 "$ADB" -s "$SERIAL" shell pm clear "$APP_ID" >/dev/null
 "$ADB" -s "$SERIAL" shell 'cmd connectivity airplane-mode disable; svc wifi enable; svc data enable'
 "$ADB" -s "$SERIAL" shell cmd location set-location-enabled true
+
+echo "==> Seeding an interrupted transfer ($RESUME_OFFSET of $MAP_BYTES map.pmtiles bytes)..."
+PARTIAL_DIR="files/packs/$EXPECTED_PACK_ID.partial"
+device_shell run-as "$APP_ID" mkdir -p "$PARTIAL_DIR"
+push_app_file "$SERVED_MANIFEST" "$PARTIAL_DIR/manifest.json"
+push_app_file "$PARTIAL_MAP" "$PARTIAL_DIR/map.pmtiles"
+SEEDED_BYTES="$(device_shell run-as "$APP_ID" wc -c "$PARTIAL_DIR/map.pmtiles" | awk '{print $1}')"
+if [ "$SEEDED_BYTES" != "$RESUME_OFFSET" ]; then
+  echo "ERROR: Seeded partial map.pmtiles has $SEEDED_BYTES bytes, expected $RESUME_OFFSET." >&2
+  exit 1
+fi
+
+echo "==> Triggering pack download (resume) from the rig..."
+start_proof_log "$OUTPUT_DIR/logcat-download.txt"
 "$ADB" -s "$SERIAL" shell am start -W -n "$ACTIVITY_COMPONENT" \
   --es manifest_url "http://10.0.2.2:$SERVE_PORT/trip-pack/manifest.json" \
   --ez auto_download true
 
 echo "==> Waiting up to ${WAIT_SECONDS}s for verified active pack ($EXPECTED_PACK_ID)..."
-ACTIVE_PACK_ID=""
-waited=0
-while [ "$waited" -lt "$WAIT_SECONDS" ]; do
-  ACTIVE_PACK_ID="$("$ADB" -s "$SERIAL" shell run-as "$APP_ID" cat files/packs/active 2>/dev/null | tr -d '\r\n' || true)"
-  if [ "$ACTIVE_PACK_ID" = "$EXPECTED_PACK_ID" ]; then
-    break
-  fi
-  sleep 2
-  waited=$((waited + 2))
-done
+INSTALL_LINE="$(wait_for_proof "pack_installed id=$EXPECTED_PACK_ID sha256_verified=true" "$WAIT_SECONDS" || true)"
+RESUME_LINE="$(proof_log | grep -E 'transfer_start asset=map\.pmtiles ' | tail -n 1 || true)"
+ACTIVE_PACK_ID="$(app_cat files/packs/active)"
+DEVICE_MAP_SHA256="$(app_sha256 "files/packs/$EXPECTED_PACK_ID/map.pmtiles")"
+DEVICE_SEARCH_SHA256="$(app_sha256 "files/packs/$EXPECTED_PACK_ID/search.sqlite")"
+PARTIAL_LEFT="$(device_shell run-as "$APP_ID" ls -d "$PARTIAL_DIR" 2>/dev/null || true)"
+"$ADB" -s "$SERIAL" exec-out screencap -p > "$OUTPUT_DIR/online-installed.png"
 
 echo "==> Disconnecting from rig (stopping talus serve) and enabling Airplane Mode..."
 stop_process_bounded "$TALUS_PID"
 TALUS_PID=""
+SERVER_DOWN=0
+if ! curl -fsS --max-time 3 "http://127.0.0.1:$SERVE_PORT/health" >/dev/null 2>&1; then
+  SERVER_DOWN=1
+fi
 "$ADB" -s "$SERIAL" shell 'cmd connectivity airplane-mode enable; svc wifi disable; svc data disable'
 
 echo "==> Cold-restarting Talus completely offline with Leadville place search..."
 "$ADB" -s "$SERIAL" shell am force-stop "$APP_ID"
+start_proof_log "$OUTPUT_DIR/logcat-offline.txt"
 sleep 1
 "$ADB" -s "$SERIAL" shell am start -W -n "$ACTIVITY_COMPONENT" \
   --es initial_search "Leadville"
-sleep 3
 
-PERSISTED_PACK_ID="$("$ADB" -s "$SERIAL" shell run-as "$APP_ID" cat files/packs/active 2>/dev/null | tr -d '\r\n' || true)"
-AIRPLANE_STATE="$("$ADB" -s "$SERIAL" shell settings get global airplane_mode_on 2>/dev/null | tr -d '\r\n' || true)"
+STARTUP_LINE="$(wait_for_proof "startup active=$EXPECTED_PACK_ID sha256_verified=true" 60 || true)"
+SEARCH_LINE="$(wait_for_proof "search query=\"Leadville\" pack=$EXPECTED_PACK_ID hits=[1-9][0-9]* names=.*Leadville" 60 || true)"
+RENDER_LINE="$(wait_for_proof 'map_rendered fully=true pack_features=[1-9]' 120 || true)"
+sleep 2
+
+PERSISTED_PACK_ID="$(app_cat files/packs/active)"
+AIRPLANE_STATE="$(device_shell settings get global airplane_mode_on 2>/dev/null || true)"
 MAP_ASSET_OK=0
 SEARCH_ASSET_OK=0
 if [ -n "$PERSISTED_PACK_ID" ]; then
@@ -390,6 +494,8 @@ fi
 
 SCREENSHOT_PATH="$OUTPUT_DIR/offline-playback.png"
 "$ADB" -s "$SERIAL" exec-out screencap -p > "$SCREENSHOT_PATH"
+"$ADB" -s "$SERIAL" exec-out uiautomator dump /dev/tty > "$OUTPUT_DIR/offline-ui.xml" 2>/dev/null || true
+OFFLINE_ERRORS="$(proof_log | grep -E 'TalusProof.*(map_failed|error )' || true)"
 
 REPORT_PATH="$OUTPUT_DIR/device-report.txt"
 {
@@ -397,27 +503,59 @@ REPORT_PATH="$OUTPUT_DIR/device-report.txt"
   echo "Timestamp:          $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   echo "Git Commit:         $(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
   echo "AVD Name:           $AVD_NAME ($SERIAL)"
-  echo "Device Model:       $("$ADB" -s "$SERIAL" shell getprop ro.product.model | tr -d '\r')"
-  echo "Android Release:    $("$ADB" -s "$SERIAL" shell getprop ro.build.version.release | tr -d '\r')"
-  echo "Android API Level:  $("$ADB" -s "$SERIAL" shell getprop ro.build.version.sdk | tr -d '\r')"
-  echo "Device ABI:         $("$ADB" -s "$SERIAL" shell getprop ro.product.cpu.abi | tr -d '\r')"
-  echo "Airplane Mode On:   ${AIRPLANE_STATE:-unknown}"
+  echo "Device Model:       $(device_shell getprop ro.product.model)"
+  echo "Android Release:    $(device_shell getprop ro.build.version.release)"
+  echo "Android API Level:  $(device_shell getprop ro.build.version.sdk)"
+  echo "Device ABI:         $(device_shell getprop ro.product.cpu.abi)"
+  echo "Emulator Version:   $(sed -n 's/^Pkg.Revision=//p' "$ANDROID_HOME/emulator/source.properties" 2>/dev/null)"
+  echo "Pack Title:         $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["map"]["title"])' "$SERVED_MANIFEST")"
   echo "Expected Pack ID:   $EXPECTED_PACK_ID"
+  echo "Resume Offset:      $RESUME_OFFSET of $MAP_BYTES bytes seeded"
+  echo "Resume Log:         ${RESUME_LINE:-<none>}"
+  echo "Install Log:        ${INSTALL_LINE:-<none>}"
+  echo "Partial Dir Left:   ${PARTIAL_LEFT:-<none>}"
+  echo "map.pmtiles SHA256: device=${DEVICE_MAP_SHA256:-<none>} manifest=$MAP_SHA256"
+  echo "search.sqlite SHA:  device=${DEVICE_SEARCH_SHA256:-<none>} manifest=$SEARCH_SHA256"
   echo "Active Pack Before: ${ACTIVE_PACK_ID:-<none>}"
+  echo "Server Down:        $SERVER_DOWN"
+  echo "Airplane Mode On:   ${AIRPLANE_STATE:-unknown}"
   echo "Active Pack After:  ${PERSISTED_PACK_ID:-<none>}"
+  echo "Startup Log:        ${STARTUP_LINE:-<none>}"
+  echo "Search Log:         ${SEARCH_LINE:-<none>}"
+  echo "Render Log:         ${RENDER_LINE:-<none>}"
+  echo "Offline Errors:     ${OFFLINE_ERRORS:-<none>}"
   echo "map.pmtiles Ready:  $MAP_ASSET_OK"
   echo "search.sqlite Ready:$SEARCH_ASSET_OK"
-  echo "Screenshot:         $SCREENSHOT_PATH"
+  echo "Screenshots:        $OUTPUT_DIR/online-installed.png $SCREENSHOT_PATH"
 } > "$REPORT_PATH"
 
 cat "$REPORT_PATH"
 
-if [ -z "$ACTIVE_PACK_ID" ] || [ -z "$PERSISTED_PACK_ID" ] || \
-   [ "$ACTIVE_PACK_ID" != "$EXPECTED_PACK_ID" ] || \
-   [ "$PERSISTED_PACK_ID" != "$EXPECTED_PACK_ID" ] || \
-   [ "$AIRPLANE_STATE" != "1" ] || \
-   [ "$MAP_ASSET_OK" -ne 1 ] || \
-   [ "$SEARCH_ASSET_OK" -ne 1 ]; then
-  echo "ERROR: Android offline playback proof assertions failed (see $REPORT_PATH)." >&2
+FAILURES=""
+check() {
+  if ! eval "$2"; then
+    FAILURES="$FAILURES\n  - $1"
+  fi
+}
+check "transfer resumed at byte $RESUME_OFFSET" \
+  '[ -n "$RESUME_LINE" ] && printf "%s" "$RESUME_LINE" | grep -q "progress=$RESUME_OFFSET "'
+check "app logged SHA-256 verified install" '[ -n "$INSTALL_LINE" ]'
+check "partial transfer directory removed" '[ -z "$PARTIAL_LEFT" ]'
+check "device map.pmtiles SHA-256 matches manifest" '[ "$DEVICE_MAP_SHA256" = "$MAP_SHA256" ]'
+check "device search.sqlite SHA-256 matches manifest" '[ "$DEVICE_SEARCH_SHA256" = "$SEARCH_SHA256" ]'
+check "active pack after download" '[ "$ACTIVE_PACK_ID" = "$EXPECTED_PACK_ID" ]'
+check "talus serve stopped before relaunch" '[ "$SERVER_DOWN" -eq 1 ]'
+check "airplane mode on" '[ "$AIRPLANE_STATE" = "1" ]'
+check "active pack persisted after offline restart" '[ "$PERSISTED_PACK_ID" = "$EXPECTED_PACK_ID" ]'
+check "offline startup re-verified pack" '[ -n "$STARTUP_LINE" ]'
+check "offline Leadville search hit" '[ -n "$SEARCH_LINE" ]'
+check "offline map fully rendered pack features" '[ -n "$RENDER_LINE" ]'
+check "no map or app errors after offline relaunch" '[ -z "$OFFLINE_ERRORS" ]'
+check "map.pmtiles present" '[ "$MAP_ASSET_OK" -eq 1 ]'
+check "search.sqlite present" '[ "$SEARCH_ASSET_OK" -eq 1 ]'
+
+if [ -n "$FAILURES" ]; then
+  printf 'ERROR: Android offline playback proof assertions failed (see %s):%b\n' "$REPORT_PATH" "$FAILURES" >&2
   exit 1
 fi
+echo "==> Android offline playback proof passed."
