@@ -111,6 +111,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
         if context.coordinator.loadedPackVersion != pack.versionID {
             context.coordinator.configure(mapView: mapView, with: pack)
         }
+        context.coordinator.fitPackBoundsIfNeeded(on: mapView)
         context.coordinator.syncOverlays(
             on: mapView,
             place: selectedPlace,
@@ -126,6 +127,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
     final class Coordinator: NSObject, MLNMapViewDelegate {
         var loadedPackVersion: String?
         private var styleTempURL: URL?
+        private var pendingPackBounds: BoundingBox?
 
         private var activePlaceAnnotation: MLNPointAnnotation?
         private var activePlaceID: String?
@@ -148,16 +150,28 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
                 self.styleTempURL = styleURL
                 mapView.styleURL = styleURL
             }
-            if let bounds = pack.manifest.map.bounds {
-                let sw = CLLocationCoordinate2D(latitude: bounds.south, longitude: bounds.west)
-                let ne = CLLocationCoordinate2D(latitude: bounds.north, longitude: bounds.east)
-                mapView.setVisibleCoordinateBounds(
-                    MLNCoordinateBounds(sw: sw, ne: ne),
-                    edgePadding: UIEdgeInsets(top: 28, left: 28, bottom: 28, right: 28),
-                    animated: false,
-                    completionHandler: nil
-                )
-            }
+            pendingPackBounds = pack.manifest.map.bounds
+            fitPackBoundsIfNeeded(on: mapView)
+        }
+
+        /// Fits the camera to the pack bounds once the map view has a real size.
+        ///
+        /// `makeUIView` runs with a zero frame, where MapLibre cannot compute a zoom for the bounds and the
+        /// camera stays on a continental view, so the fit waits until layout or the first loaded style.
+        func fitPackBoundsIfNeeded(on mapView: MLNMapView) {
+            guard let bounds = pendingPackBounds,
+                  mapView.bounds.width > 0,
+                  mapView.bounds.height > 0
+            else { return }
+            pendingPackBounds = nil
+            let sw = CLLocationCoordinate2D(latitude: bounds.south, longitude: bounds.west)
+            let ne = CLLocationCoordinate2D(latitude: bounds.north, longitude: bounds.east)
+            mapView.setVisibleCoordinateBounds(
+                MLNCoordinateBounds(sw: sw, ne: ne),
+                edgePadding: UIEdgeInsets(top: 28, left: 28, bottom: 28, right: 28),
+                animated: false,
+                completionHandler: nil
+            )
         }
 
         func syncOverlays(
@@ -250,6 +264,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
                     annotation.subtitle = place.category
                     mapView.addAnnotation(annotation)
                     activePlaceAnnotation = annotation
+                    pendingPackBounds = nil
                     mapView.setCenter(coordinate, zoomLevel: 13.5, animated: true)
                 }
             }
@@ -261,8 +276,15 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
                         latitude: selectedWaypoint.latitude,
                         longitude: selectedWaypoint.longitude
                     )
+                    pendingPackBounds = nil
                     mapView.setCenter(coord, zoomLevel: 13.5, animated: true)
                 }
+            }
+        }
+
+        nonisolated func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
+            MainActor.assumeIsolated {
+                fitPackBoundsIfNeeded(on: mapView)
             }
         }
 
