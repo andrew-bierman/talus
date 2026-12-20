@@ -74,7 +74,7 @@ cd "$ANDROID_DIR"
 WORKERS="${GRADLE_MAX_WORKERS:-3}"
 
 echo "==> Running unit tests and building R8-minified release App Bundle (workers=$WORKERS)..."
-nice -n 10 ./gradlew --no-daemon --max-workers="$WORKERS" :app:testDebugUnitTest :app:bundleRelease
+nice -n 10 ./gradlew --no-daemon --max-workers="$WORKERS" :app:testDebugUnitTest :app:testReleaseUnitTest :app:bundleRelease
 
 AAB_PATH="$ANDROID_DIR/app/build/outputs/bundle/release/app-release.aab"
 MAPPING_PATH="$ANDROID_DIR/app/build/outputs/mapping/release/mapping.txt"

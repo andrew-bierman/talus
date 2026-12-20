@@ -346,7 +346,7 @@ gate_android_unit() {
       export TALUS_PILOT_PACK_DIR="$pilot_pack"
     fi
     export JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=$TMPDIR -XX:+PerfDisableSharedMem"
-    ./gradlew --no-daemon :app:testDebugUnitTest
+    ./gradlew --no-daemon :app:testDebugUnitTest :app:testReleaseUnitTest
   )
 }
 
@@ -584,7 +584,7 @@ run_gate "search-recipes"   "Colorado Photon and FTS5 recipe guards"            
 run_gate "go-suite"         "Go vet and full race-detector test suite"                  gate_go_suite
 run_gate "docker-compose"   "Docker Compose v5.8.1 config validation (all profiles)"    gate_docker_compose
 run_gate "ios-contracts"    "iOS Swift 6 hygiene & OpenAPI / Leadville pack parity"     gate_ios_contracts
-run_gate "android-unit"     "Android Gradle unit tests (:app:testDebugUnitTest)"        gate_android_unit
+run_gate "android-unit"     "Android Gradle unit tests (debug and release)"             gate_android_unit
 run_gate "browser-headless" "Isolated WAN-blocked headless browser explorer suite"      gate_browser_headless
 
 printf '\n========================================================================\n'

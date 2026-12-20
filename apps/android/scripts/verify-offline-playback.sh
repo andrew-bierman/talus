@@ -176,7 +176,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
   echo "  PACK_DIR=$PACK_DIR"
   echo "  LIBRARY_DIR=$LIBRARY_DIR"
   echo "  SERVE_URL=http://127.0.0.1:$SERVE_PORT/trip-pack/manifest.json"
-  echo "  EMULATOR_MANIFEST_URL=http://10.0.2.2:$SERVE_PORT/trip-pack/manifest.json"
+  echo "  EMULATOR_MANIFEST_URL=http://127.0.0.1:$SERVE_PORT/trip-pack/manifest.json"
   echo "  ANDROID_HOME=${ANDROID_HOME:-<unset>}"
   echo "  JAVA_HOME=${JAVA_HOME:-<unset>}"
   echo "  OUTPUT_DIR=$OUTPUT_DIR"
@@ -444,9 +444,13 @@ if [ "$SEEDED_BYTES" != "$RESUME_OFFSET" ]; then
 fi
 
 echo "==> Triggering pack download (resume) from the rig..."
+# Two GitHub-hosted runs refused 10.0.2.2 while talus listened on 127.0.0.1
+# and netsim cancelled its Wi-Fi DNS stream. Reverse the device loopback to
+# that listener so the download does not depend on the virtual NIC.
+"$ADB" -s "$SERIAL" reverse "tcp:$SERVE_PORT" "tcp:$SERVE_PORT"
 start_proof_log "$OUTPUT_DIR/logcat-download.txt"
 "$ADB" -s "$SERIAL" shell am start -W -n "$ACTIVITY_COMPONENT" \
-  --es manifest_url "http://10.0.2.2:$SERVE_PORT/trip-pack/manifest.json" \
+  --es manifest_url "http://127.0.0.1:$SERVE_PORT/trip-pack/manifest.json" \
   --ez auto_download true
 
 echo "==> Waiting up to ${WAIT_SECONDS}s for verified active pack ($EXPECTED_PACK_ID)..."

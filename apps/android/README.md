@@ -22,7 +22,7 @@ Native Android field cartography client for Talus offline overlanding trip packs
 Requires JDK 21+, Android SDK Platform `37.1`, and Build-Tools `37.0.0`. From `apps/android`:
 
 ```sh
-./gradlew :app:testDebugUnitTest :app:assembleDebug
+./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug
 ```
 
 When using the workspace-local SDK/JDK toolchain under `.local-tmp/android` (pointing `TMPDIR` at disk-backed cache storage rather than `tmpfs`):
@@ -38,7 +38,7 @@ export JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=$TMPDIR -XX:+PerfDisableSharedMem"
 export TALUS_PILOT_PACK_DIR="$REPO_ROOT/reference-data/pilot/leadville-trip"
 
 cd "$REPO_ROOT/apps/android"
-nice -n 10 ./gradlew --no-daemon --max-workers=3 :app:testDebugUnitTest :app:assembleDebug
+nice -n 10 ./gradlew --no-daemon --max-workers=3 :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug
 ```
 
 ## Google Play Store release bundle (`.aab`)
