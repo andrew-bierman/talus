@@ -1,0 +1,96 @@
+#!/bin/sh
+# Talus SQLite FTS5 baseline for the Colorado search trial.
+#
+# Usage: scripts/regional-search-baseline.sh <colorado.jsonl.zst> <talus-binary> <output-directory>
+#
+# Takes the Colorado subset written by scripts/photon-region.sh, keeps the named
+# OSM nodes in the same seven tag classes the Leadville recipe exports with
+# Osmium (amenity, tourism, leisure, place, shop, natural, information), builds
+# a trip pack with `talus pack build` over a synthetic Colorado-wide library
+# entry, then runs the pilot probes through `talus pack find`. Records the
+# place count, build time, database size and per-query latency.
+set -eu
+
+if [ "$#" -ne 3 ]; then
+  echo "usage: $0 <colorado.jsonl.zst> <talus-binary> <output-directory>" >&2
+  exit 2
+fi
+subset=$1
+talus=$2
+output=$3
+if [ -e "$output" ]; then
+  echo "Baseline output already exists: $output" >&2
+  exit 1
+fi
+for tool in zstd jq sha256sum; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "Missing required tool on PATH: $tool" >&2
+    exit 1
+  fi
+done
+
+mkdir -p "$(dirname "$output")"
+stage=$(mktemp -d "$(dirname "$output")/.baseline-XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+millis() { echo $(( ($(date +%s%N) - $1) / 1000000 )); }
+
+# Named point features in Talus's tag classes, as GeoJSON for `talus pack build`.
+zstd -dc "$subset" | jq -c --slurp '
+  def keys: ["amenity","tourism","leisure","place","shop","natural","information"];
+  { type: "FeatureCollection",
+    features: [ .[] | select(.type == "Place") | .content[]
+      | select(.object_type == "N" and (.osm_key | IN(keys[])) and ((.name.name // "") != ""))
+      | { type: "Feature",
+          geometry: { type: "Point", coordinates: .centroid },
+          properties: ({ name: .name.name } + { (.osm_key): .osm_value }) } ] }' \
+  > "$stage/pois.geojson"
+places=$(jq '.features | length' "$stage/pois.geojson")
+geojson_bytes=$(wc -c < "$stage/pois.geojson")
+
+# Talus takes map coverage from the library entry. The archive bytes are not
+# read for search, so a tiny placeholder file stands in for a statewide map.
+mkdir -p "$stage/library"
+printf 'colorado-placeholder-archive\n' > "$stage/archive.pmtiles"
+id=$(sha256sum "$stage/archive.pmtiles" | cut -d' ' -f1)
+mkdir "$stage/library/$id"
+mv "$stage/archive.pmtiles" "$stage/library/$id/archive.pmtiles"
+bytes=$(wc -c < "$stage/library/$id/archive.pmtiles")
+cat > "$stage/library/$id/manifest.json" <<JSON
+{"tileType":"mvt","role":"basemap","id":"$id","title":"Colorado placeholder","source":"https://download.geofabrik.de/north-america/us/colorado.html","attribution":"© OpenStreetMap contributors","license":"ODbL-1.0","bytes":$bytes,"sha256":"$id","bounds":[-109.0603,36.9924,-102.0415,41.0034]}
+JSON
+
+build_start=$(date +%s%N)
+"$talus" pack build -library "$stage/library" -archive "$id" -places "$stage/pois.geojson" \
+  -out "$stage/pack" -source https://download.geofabrik.de/north-america/us/colorado.html \
+  -license ODbL-1.0 -attribution '© OpenStreetMap contributors' > "$stage/build.log" 2>&1 || {
+  echo "talus pack build failed:" >&2
+  cat "$stage/build.log" >&2
+  exit 1
+}
+build_ms=$(millis "$build_start")
+db_bytes=$(wc -c < "$stage/pack/search.sqlite")
+rm "$stage/pois.geojson"
+
+printf 'query\tcold_ms\twarm_median_ms\ttop_hit\ttop3\n' > "$stage/queries.tsv"
+for q in Leadville 'Mount Elbert' 'Turquoise Lake' 'Mineral Belt Trail' 'Independence Pass' \
+  'Tennessee Pass' 'Twin Lakes' 'Harrison Avenue' 'Leadvile' 'Ouray'; do
+  start=$(date +%s%N)
+  body=$("$talus" pack find "$stage/pack" "$q" 2>&1 || true)
+  cold=$(millis "$start")
+  warm=""
+  for _ in 1 2 3 4 5; do
+    start=$(date +%s%N)
+    "$talus" pack find "$stage/pack" "$q" > /dev/null 2>&1 || true
+    warm="$warm $(millis "$start")"
+  done
+  median=$(printf '%s\n' $warm | sort -n | sed -n 3p)
+  names=$(printf '%s' "$body" | jq -r '[.[:3][].name] | join("|")' 2>/dev/null || true)
+  first=${names%%|*}
+  printf '%s\t%s\t%s\t%s\t%s\n' "$q" "$cold" "$median" "${first:-<none>}" "${names:-<none>}" >> "$stage/queries.tsv"
+done
+printf '{"places":%s,"geojsonBytes":%s,"buildMs":%s,"databaseBytes":%s}\n' \
+  "$places" "$geojson_bytes" "$build_ms" "$db_bytes" > "$stage/baseline.json"
+cat "$stage/baseline.json" "$stage/queries.tsv"
+rm -rf "$stage/library"
+mv -T --no-clobber "$stage" "$output"
+trap - EXIT
