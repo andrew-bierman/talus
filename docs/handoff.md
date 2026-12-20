@@ -200,6 +200,11 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - Scratch copies of the fixed script, with the self-test left as written, exited 1. A failed probe reported as `absent` printed `failed probe state=absent`. `airplane_ready` returning success for every sample printed `empty airplane accepted`. Classifying a missing `nc` as `unreachable` printed `missing nc state=unreachable`. Returning before the 206 grep printed `status 200 accepted as resume`. Treating any `HTTP/` text as connected printed `request echo state=connected`. Treating exit status 0 as connected printed `refused connect with status 0 state=connected`.
    - The iOS simulator proof was not started again. The Mac mini already had `xcodebuild` running for a perdiem screenshot capture. Physical iPhone, iPad, and vehicle gates remain open. Do not close #5.
 
+34. **Leadville trip-pack extracts stay tied to their bbox and maxzoom (Issue #5)**:
+   - `extract_matches` reuses a source file only when the artifact is non-empty, the stamp equals the current bbox and maxzoom, and an explicit source URL matches the saved one. A missing stamp is stale. An unset `PROTOMAPS_BUILD_URL` keeps the saved Protomaps build.
+   - `bash scripts/leadville-trip-pack.sh --self-test` passed on 2026-12-20. `scripts/check-local.sh` runs it from `gate_android_unit`, and `.github/workflows/native.yaml` runs it in `ios-contracts`. The Actions cache for the extracts includes the two stamp files. The cache key still hashes the script, so this change fetches the extracts once.
+   - A scratch copy that treats any non-empty artifact and source file as fresh exited 1 and printed `stale bounds accepted`.
+
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):

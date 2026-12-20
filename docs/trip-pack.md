@@ -20,6 +20,8 @@ From the repository root, build the binary and pack:
       -source https://download.geofabrik.de/north-america/us/colorado.html \
       -license ODbL-1.0 -attribution '© OpenStreetMap contributors'
 
+`scripts/leadville-trip-pack.sh` builds this pack for the native offline proof. It reuses `leadville.pmtiles` and `leadville-pois.geojson` only when the saved stamp matches the bbox and, for the basemap, the maxzoom. An explicit `PROTOMAPS_BUILD_URL` or a changed OSM extract URL fetches again. `bash scripts/leadville-trip-pack.sh --self-test` checks that decision without downloading.
+
 Copy the pack to another folder or device. Search uses only the local database.
 
     ./talus pack verify reference-data/pilot/leadville-trip

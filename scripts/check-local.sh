@@ -302,6 +302,7 @@ gate_ios_contracts() {
 
 gate_android_unit() {
   bash apps/android/scripts/verify-offline-playback.sh --self-test
+  bash scripts/leadville-trip-pack.sh --self-test
   local sdk_dir="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
   if [ -z "$sdk_dir" ]; then
     sdk_dir="$(find_shared_path ".local-tmp/android/sdk" || true)"

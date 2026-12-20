@@ -2,13 +2,18 @@
 # Build a bounded, real Leadville trip pack for native offline playback proofs.
 #
 # Usage:
-#   scripts/leadville-trip-pack.sh [out-dir]
+#   scripts/leadville-trip-pack.sh [--self-test | out-dir]
 #
-# Fetches (once; kept for reuse under out-dir, default reference-data/pilot):
-#   leadville.pmtiles     Protomaps OSM basemap extract of the Leadville bbox (maxzoom 14)
-#   basemap-source.txt    The dated Protomaps build the extract came from
-#   leadville-pois.geojson Named OSM points inside the bbox
-#   places-source.txt     The OSM extract the points came from
+# Fetches (kept for reuse under out-dir, default reference-data/pilot):
+#   leadville.pmtiles       Protomaps OSM basemap extract of the Leadville bbox
+#   leadville.pmtiles.stamp bbox and maxzoom of that extract
+#   basemap-source.txt      The dated Protomaps build the extract came from
+#   leadville-pois.geojson  Named OSM points inside the bbox
+#   leadville-pois.stamp    bbox of that point extract
+#   places-source.txt       The OSM extract the points came from
+# A file is reused only when its stamp matches. An explicit Protomaps URL or
+# a different OSM extract URL fetches again. An unset Protomaps URL keeps the
+# saved build.
 # Rebuilds on every run with the given talus binary:
 #   library/              Talus library holding the imported basemap
 #   leadville-trip/       Trip pack (manifest.json, map.pmtiles, search.sqlite)
@@ -27,7 +32,87 @@ set -euo pipefail
 out=${1:-reference-data/pilot}
 talus=${TALUS_BIN:-./talus}
 bounds=-106.55,39.13,-106.14,39.40
+maxzoom=14
 pbf_url=${OSM_PBF_URL:-https://download.geofabrik.de/north-america/us/colorado-latest.osm.pbf}
+
+extract_matches() {
+  local artifact="$1"
+  local source_txt="$2"
+  local stamp="$3"
+  local expected="$4"
+  local requested="${5:-}"
+  local recorded have
+  [ -s "$artifact" ] || return 1
+  [ -s "$source_txt" ] || return 1
+  [ -s "$stamp" ] || return 1
+  recorded=$(tr -d '[:space:]' < "$source_txt")
+  if [ -n "$requested" ] && [ "$requested" != "$recorded" ]; then
+    return 1
+  fi
+  have=$(tr -d '\r' < "$stamp")
+  [ "$have" = "$expected" ]
+}
+
+run_trip_pack_self_test() {
+  local root="${XDG_CACHE_HOME:-$HOME/.cache}/talus-trip-pack/self-test"
+  local artifact source stamp expect other
+  rm -rf "$root"
+  mkdir -p "$root"
+  artifact="$root/leadville.pmtiles"
+  source="$root/basemap-source.txt"
+  stamp="$root/leadville.pmtiles.stamp"
+  printf 'pmtiles' > "$artifact"
+  printf 'https://build.example/20261220.pmtiles\n' > "$source"
+  printf 'bounds=%s\nmaxzoom=%s\n' "$bounds" "$maxzoom" > "$stamp"
+  expect=$(printf 'bounds=%s\nmaxzoom=%s\n' "$bounds" "$maxzoom")
+  extract_matches "$artifact" "$source" "$stamp" "$expect" "" \
+    || { echo "leadville trip pack cache self-test failed: matching extract rejected" >&2; exit 1; }
+  other=$(printf 'bounds=%s\nmaxzoom=%s\n' "-1,0,1,2" "$maxzoom")
+  if extract_matches "$artifact" "$source" "$stamp" "$other" ""; then
+    echo "leadville trip pack cache self-test failed: stale bounds accepted" >&2
+    exit 1
+  fi
+  other=$(printf 'bounds=%s\nmaxzoom=%s\n' "$bounds" 12)
+  if extract_matches "$artifact" "$source" "$stamp" "$other" ""; then
+    echo "leadville trip pack cache self-test failed: stale maxzoom accepted" >&2
+    exit 1
+  fi
+  rm -f "$stamp"
+  if extract_matches "$artifact" "$source" "$stamp" "$expect" ""; then
+    echo "leadville trip pack cache self-test failed: missing stamp accepted" >&2
+    exit 1
+  fi
+  printf 'bounds=%s\nmaxzoom=%s\n' "$bounds" "$maxzoom" > "$stamp"
+  : > "$artifact"
+  if extract_matches "$artifact" "$source" "$stamp" "$expect" ""; then
+    echo "leadville trip pack cache self-test failed: empty artifact accepted" >&2
+    exit 1
+  fi
+  printf 'pmtiles' > "$artifact"
+  if extract_matches "$artifact" "$source" "$stamp" "$expect" "https://build.example/other.pmtiles"; then
+    echo "leadville trip pack cache self-test failed: different source url accepted" >&2
+    exit 1
+  fi
+  extract_matches "$artifact" "$source" "$stamp" "$expect" "https://build.example/20261220.pmtiles" \
+    || { echo "leadville trip pack cache self-test failed: matching source url rejected" >&2; exit 1; }
+  printf 'points' > "$root/leadville-pois.geojson"
+  printf 'https://download.example/colorado-latest.osm.pbf\n' > "$root/places-source.txt"
+  printf 'bounds=%s\n' "$bounds" > "$root/leadville-pois.stamp"
+  expect=$(printf 'bounds=%s\n' "$bounds")
+  extract_matches "$root/leadville-pois.geojson" "$root/places-source.txt" "$root/leadville-pois.stamp" "$expect" "https://download.example/colorado-latest.osm.pbf" \
+    || { echo "leadville trip pack cache self-test failed: matching places extract rejected" >&2; exit 1; }
+  if extract_matches "$root/leadville-pois.geojson" "$root/places-source.txt" "$root/leadville-pois.stamp" "$(printf 'bounds=%s\n' "-1,0,1,2")" "https://download.example/colorado-latest.osm.pbf"; then
+    echo "leadville trip pack cache self-test failed: stale place bounds accepted" >&2
+    exit 1
+  fi
+  rm -rf "$root"
+  echo "leadville trip pack cache self-test passed"
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+  run_trip_pack_self_test
+  exit 0
+fi
 curl_opts=(--fail --location --silent --show-error --retry 3 --connect-timeout 20 --speed-limit 50000 --speed-time 60)
 
 require() {
@@ -44,7 +129,8 @@ mkdir -p "$out"
 stage=$(mktemp -d "$out/.leadville-trip-XXXXXX")
 trap 'rm -r -- "$stage"' EXIT
 
-if [ ! -s "$out/leadville.pmtiles" ] || [ ! -s "$out/basemap-source.txt" ]; then
+basemap_stamp=$(printf 'bounds=%s\nmaxzoom=%s\n' "$bounds" "$maxzoom")
+if ! extract_matches "$out/leadville.pmtiles" "$out/basemap-source.txt" "$out/leadville.pmtiles.stamp" "$basemap_stamp" "${PROTOMAPS_BUILD_URL:-}"; then
   require pmtiles
   build_url=${PROTOMAPS_BUILD_URL:-}
   if [ -z "$build_url" ]; then
@@ -54,7 +140,7 @@ if [ ! -s "$out/leadville.pmtiles" ] || [ ! -s "$out/basemap-source.txt" ]; then
   fi
   echo "==> Extracting Leadville basemap from $build_url"
   attempt=1
-  until timeout 900 pmtiles extract "$build_url" "$stage/leadville.pmtiles" --bbox="$bounds" --maxzoom=14; do
+  until timeout 900 pmtiles extract "$build_url" "$stage/leadville.pmtiles" --bbox="$bounds" --maxzoom="$maxzoom"; do
     if [ "$attempt" -ge 3 ]; then
       echo "ERROR: pmtiles extract failed $attempt times" >&2
       exit 1
@@ -66,9 +152,11 @@ if [ ! -s "$out/leadville.pmtiles" ] || [ ! -s "$out/basemap-source.txt" ]; then
   pmtiles verify "$stage/leadville.pmtiles"
   mv "$stage/leadville.pmtiles" "$out/leadville.pmtiles"
   printf '%s\n' "$build_url" > "$out/basemap-source.txt"
+  printf 'bounds=%s\nmaxzoom=%s\n' "$bounds" "$maxzoom" > "$out/leadville.pmtiles.stamp"
 fi
 
-if [ ! -s "$out/leadville-pois.geojson" ] || [ ! -s "$out/places-source.txt" ]; then
+places_stamp=$(printf 'bounds=%s\n' "$bounds")
+if ! extract_matches "$out/leadville-pois.geojson" "$out/places-source.txt" "$out/leadville-pois.stamp" "$places_stamp" "$pbf_url"; then
   require osmium
   echo "==> Exporting named OSM points inside the bbox from $pbf_url"
   curl "${curl_opts[@]}" --max-time 1200 --output "$stage/region.osm.pbf" "$pbf_url"
@@ -79,6 +167,7 @@ if [ ! -s "$out/leadville-pois.geojson" ] || [ ! -s "$out/places-source.txt" ]; 
   osmium export --geometry-types=point "$stage/pois.osm.pbf" -o "$stage/pois.geojson"
   mv "$stage/pois.geojson" "$out/leadville-pois.geojson"
   printf '%s\n' "$pbf_url" > "$out/places-source.txt"
+  printf 'bounds=%s\n' "$bounds" > "$out/leadville-pois.stamp"
 fi
 
 build_url=$(cat "$out/basemap-source.txt")
