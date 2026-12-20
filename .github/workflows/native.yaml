@@ -150,8 +150,14 @@ jobs:
             "$AVD_IMAGE" >/dev/null
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           echo no | "$SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd \
             --force --name talus --package "$AVD_IMAGE" --device pixel_6
+          ls -la "$ANDROID_AVD_HOME"
+          "$SDK_ROOT/emulator/emulator" -list-avds | tee "$RUNNER_TEMP/avds.txt"
+          grep -qx talus "$RUNNER_TEMP/avds.txt"
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list_installed
       - name: Run Android offline playback proof on the emulator
         run: |
