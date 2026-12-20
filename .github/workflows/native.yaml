@@ -34,6 +34,8 @@ jobs:
         run: bash apps/ios/scripts/verify-offline-playback.sh --self-test
       - name: Check Android offline proof guards
         run: bash apps/android/scripts/verify-offline-playback.sh --self-test
+      - name: Check Leadville trip pack cache freshness
+        run: bash scripts/leadville-trip-pack.sh --self-test
 
   ios-swift:
     runs-on: ubuntu-latest
@@ -110,8 +112,10 @@ jobs:
         with:
           path: |
             reference-data/pilot/leadville.pmtiles
+            reference-data/pilot/leadville.pmtiles.stamp
             reference-data/pilot/basemap-source.txt
             reference-data/pilot/leadville-pois.geojson
+            reference-data/pilot/leadville-pois.stamp
             reference-data/pilot/places-source.txt
           key: leadville-sources-v1-${{ hashFiles('scripts/leadville-trip-pack.sh') }}
       - name: Install pmtiles and osmium for source extraction
