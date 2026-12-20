@@ -100,16 +100,17 @@ jobs:
           bun install --frozen-lockfile --ignore-scripts
           bun run build
           ./talus version
-      - name: Restore Leadville trip pack
+      - name: Restore Leadville source extracts
         id: pack-cache
         uses: actions/cache@v6.1.0
         with:
           path: |
-            reference-data/pilot/library
-            reference-data/pilot/leadville-trip
+            reference-data/pilot/leadville.pmtiles
             reference-data/pilot/basemap-source.txt
-          key: leadville-trip-v1-${{ hashFiles('scripts/leadville-trip-pack.sh') }}
-      - name: Build Leadville trip pack (Protomaps extract + OSM places)
+            reference-data/pilot/leadville-pois.geojson
+            reference-data/pilot/places-source.txt
+          key: leadville-sources-v1-${{ hashFiles('scripts/leadville-trip-pack.sh') }}
+      - name: Install pmtiles and osmium for source extraction
         if: steps.pack-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq
@@ -117,8 +118,10 @@ jobs:
           mkdir -p "$HOME/.local/bin"
           curl -fsSL "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_VERSION}/go-pmtiles_${PMTILES_VERSION}_Linux_x86_64.tar.gz" |
             tar -xz -C "$HOME/.local/bin" pmtiles
-          export PATH="$HOME/.local/bin:$PATH"
-          bash scripts/leadville-trip-pack.sh reference-data/pilot
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Build Leadville trip pack with this commit's talus
+        timeout-minutes: 25
+        run: bash scripts/leadville-trip-pack.sh reference-data/pilot
       - name: Verify trip pack and Leadville search on the host
         run: |
           cat reference-data/pilot/basemap-source.txt
