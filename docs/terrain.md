@@ -134,7 +134,13 @@ Photon place data is OpenStreetMap, licensed ODbL. Credit OpenStreetMap contribu
 
 ### Talus FTS5 baseline
 
-`scripts/regional-search-baseline.sh` keeps named OSM nodes whose key is listed in `scripts/lib/poi-classes.sh`: `amenity`, `tourism`, `leisure`, `place`, `shop`, `natural`, or `information`. `scripts/prepare-region.sh` uses that same list for its Osmium `tags-filter`. The Overpass fallback in that script is narrower: it requires a name, limits `natural` to a subset of values, and also requests `waterway=waterfall`. The baseline builds a trip pack from a placeholder statewide archive and times `talus pack find` on the same ten strings. Each sample includes process start. The host load average was about 20, so 45 s is an upper bound for the build.
+On 2026-12-20, `scripts/regional-search-baseline.sh` kept named OSM nodes whose key was `amenity`, `tourism`, `leisure`, `place`, `shop`, `natural`, or `information`. That run is the table below. Each sample includes process start. The host load average was about 20, so 45 s is an upper bound for the build.
+
+The script now keeps named nodes, ways, and relations whose key is in `TALUS_FTS5_KEYS`: those seven classes, plus `water` and `highway`. Ways and relations become points from the Photon centroid. `scripts/prepare-region.sh` and `scripts/leadville-trip-pack.sh` still export named nodes in the seven classes. Osmium point export cannot represent a way, and widening the trip pack would change the CI pack. The Overpass fallback in `prepare-region.sh` stays narrower: it requires a name, limits `natural` to a subset of values, and also requests `waterway=waterfall`.
+
+`scripts/regional-search-baseline.test.sh` requires a row named exactly Leadville, Ouray (`place=village` way), Turquoise Lake (`water=reservoir` way), Mineral Belt Trail, Harrison Avenue, and Buena Vista (`place=town` relation). It still drops an empty name and a `railway=station` node. The statewide count below was not re-run after this filter change.
+
+`talus pack find` uses `bm25` and does not correct typos, so `Leadvile` still returns nothing. In the Colorado subset the relation named Ouray is `place=county` and the village is a way. Both match the new filter. Photon ranks the village first because the probe passes a Leadville lat/lon. FTS5 has no location bias, so the county can rank above the village.
 
 | Item | Value |
 | --- | ---: |
@@ -157,7 +163,7 @@ Photon place data is OpenStreetMap, licensed ODbL. Credit OpenStreetMap contribu
 | Leadvile | 6 ms | 10 ms | none |
 | Ouray | 7 ms | 6 ms | Mount Ouray |
 
-The index has no row named exactly Leadville, Turquoise Lake, Mineral Belt Trail, Harrison Avenue, or Ouray. In the Colorado subset those features are not named nodes in the seven classes:
+That node-only index has no row named exactly Leadville, Turquoise Lake, Mineral Belt Trail, Harrison Avenue, or Ouray. In the Colorado subset those features were not named nodes in the seven classes:
 
 - Leadville the town is a relation (`place=town`). A node named Leadville is `railway=station`, which this filter drops.
 - Ouray the village is a way (`place=village`). The relation named Ouray is `place=county`.

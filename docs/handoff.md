@@ -170,6 +170,13 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - `bun run check` on 2026-12-20, on the `95882bd` tree: 7 PASS, 1 SKIP, 1 FAIL, exit 1. search-recipes PASS (39.95 s). go-suite PASS (66.84 s). android-unit SKIP in 0.02 s: no Android SDK on this machine. browser-headless FAIL (67.29 s): `tests/integration/explorer.test.ts` timed out waiting for `#layers-scope-filter` to read `In view (1)`. That file is unchanged on this branch, and the same timeout happened on the two runs before it. Hiding `zstd` makes search-recipes SKIP with `search recipe tests need zstd`.
    - The second physical device on a WAN-disconnected LAN is still open (entry under remaining gates, Issue #3).
 
+31. **Regional FTS5 keeps towns, lakes, and trails (Issue #44)**:
+   - `scripts/regional-search-baseline.sh` keeps a named Photon place when its object type is node, way, or relation and its key is in `TALUS_FTS5_KEYS` (the seven Osmium classes plus `water` and `highway`). `scripts/prepare-region.sh` and `scripts/leadville-trip-pack.sh` still export named nodes in the seven classes. Osmium point export cannot represent a way, and the CI trip pack stays the same.
+   - The 2026-12-20 count of 23,515 named nodes was not re-run. `Leadvile` still returns nothing. The relation named Ouray is `place=county` and the village is a way. Both match. `bm25` has no lat/lon bias, so the county can rank first.
+   - `scripts/regional-search-baseline.test.sh` passed on 2026-12-20: 13 places, with exact top hits for Leadville, Ouray, Turquoise Lake, Mineral Belt Trail, Harrison Avenue, and Buena Vista. An empty name and a `railway=station` node stay out.
+   - Before the filter change the same test exited 1: `probes missed: Main Street=><none> Ouray=><none> Turquoise Lake=><none> Mineral Belt Trail=><none> Harrison Avenue=><none> Buena Vista=><none>`.
+   - Scratch copies, with the test left as written, exited 1. Nodes only: `probes missed: Ouray=><none> Turquoise Lake=><none> Mineral Belt Trail=><none> Harrison Avenue=><none> Buena Vista=><none>`. Seven keys only: `probes missed: Main Street=><none> Turquoise Lake=><none> Mineral Belt Trail=><none> Harrison Avenue=><none>`.
+
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):
