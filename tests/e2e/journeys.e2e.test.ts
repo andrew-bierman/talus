@@ -21,12 +21,12 @@ let browser: HeadlessBrowserCluster;
 beforeAll(async () => {
   ensureTalusBinary();
   browser = await startHeadlessBrowser();
-});
+}, 60000);
 
 afterAll(async () => {
   if (browser) await browser.stop();
   cleanupCachedBinary();
-});
+}, 30000);
 
 async function setThemeUI(page: E2EPage, target: "day" | "night"): Promise<void> {
   await page.evaluate(`(() => {
@@ -159,7 +159,7 @@ describe("Talus end-to-end user journeys", () => {
         await server.stop();
       }
     },
-    60000,
+    120000,
   );
 
   test(

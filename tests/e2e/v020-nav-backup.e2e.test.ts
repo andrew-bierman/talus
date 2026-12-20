@@ -400,6 +400,6 @@ describe("v0.2.0 GPX export, rig-state backup, and offline measure tool E2E", ()
         await server.stop();
       }
     },
-    90000,
+    120000,
   );
 });

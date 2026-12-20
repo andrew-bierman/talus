@@ -668,7 +668,7 @@ export interface E2EPage {
   fill(selector: string, value: string): Promise<void>;
   attachFile(selector: string, filename: string, content: string, mimeType: string): Promise<void>;
   submit(formSelector: string): Promise<void>;
-  waitForMapReady(): Promise<void>;
+  waitForMapReady(opts?: { timeoutMs?: number }): Promise<void>;
   assertZeroErrorsAndWANLeaks(allowedOrigin: string): Promise<void>;
   close(): Promise<void>;
 }
@@ -696,6 +696,83 @@ function isLoopbackURL(rawUrl: string): boolean {
     return parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]";
   } catch {
     return false;
+  }
+}
+
+const COLD_MAP_READY_TIMEOUT_MS = 60000;
+const WARM_MAP_READY_TIMEOUT_MS = 25000;
+const COLD_MAP_LAYERS_TIMEOUT_MS = 30000;
+const WARM_MAP_LAYERS_TIMEOUT_MS = 20000;
+
+async function warmUpSwiftShader(debuggerOrigin: string): Promise<void> {
+  let tabId = "";
+  let socket: WebSocket | null = null;
+  try {
+    const newTabRes = await fetch(`${debuggerOrigin}/json/new?about:blank`, { method: "PUT" });
+    if (!newTabRes.ok) return;
+    const tab = (await newTabRes.json()) as { id: string; webSocketDebuggerUrl: string };
+    tabId = tab.id;
+    socket = new WebSocket(tab.webSocketDebuggerUrl);
+    await new Promise<void>((resolveOpen, rejectOpen) => {
+      const timer = setTimeout(() => rejectOpen(new Error("SwiftShader warm-up socket timeout")), 10000);
+      socket!.addEventListener(
+        "open",
+        () => {
+          clearTimeout(timer);
+          resolveOpen();
+        },
+        { once: true },
+      );
+      socket!.addEventListener(
+        "error",
+        err => {
+          clearTimeout(timer);
+          rejectOpen(err);
+        },
+        { once: true },
+      );
+    });
+    await new Promise<void>(resolveEval => {
+      const timer = setTimeout(resolveEval, 10000);
+      socket!.addEventListener("message", ({ data }) => {
+        const msg = JSON.parse(String(data));
+        if (msg.id === 1) {
+          clearTimeout(timer);
+          resolveEval();
+        }
+      });
+      socket!.send(
+        JSON.stringify({
+          id: 1,
+          method: "Runtime.evaluate",
+          params: {
+            expression: `(() => {
+              const canvas = document.createElement("canvas");
+              canvas.width = 16;
+              canvas.height = 16;
+              const gl = canvas.getContext("webgl2") || canvas.getContext("webgl");
+              if (!gl) return false;
+              gl.clearColor(0, 0, 0, 1);
+              gl.clear(gl.COLOR_BUFFER_BIT);
+              gl.finish();
+              return true;
+            })()`,
+            returnByValue: true,
+          },
+        }),
+      );
+    });
+  } catch {
+    // Best-effort warm-up; waitForMapReady still applies the cold-start budget.
+  } finally {
+    try {
+      socket?.close();
+    } catch {
+      // Ignore closed socket.
+    }
+    if (tabId) {
+      await fetch(`${debuggerOrigin}/json/close/${tabId}`).catch(() => {});
+    }
   }
 }
 
@@ -760,6 +837,9 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
     rmSync(workDir, { recursive: true, force: true });
     throw new Error(`Headless Chromium failed readiness check on ${debuggerOrigin}`);
   }
+
+  await warmUpSwiftShader(debuggerOrigin);
+  let mapWarmedUp = false;
 
   return {
     debuggerOrigin,
@@ -890,35 +970,84 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
           await evaluate("window.testMap = undefined");
           await call("Page.reload", { ignoreCache: true });
         },
-        async waitForMapReady() {
-          await until(
-            `Boolean(
-              document.querySelector("#map canvas.maplibregl-canvas") &&
-              document.querySelector("#map canvas.maplibregl-canvas").getBoundingClientRect().width > 200 &&
-              document.querySelector("#credit")?.hidden === false
-            )`,
-            "MapLibre WebGL canvas and attribution ready",
-            25000,
-          );
-          const hasHookedMap = await evaluate<boolean>('Boolean(window.testMap?.getLayer("gpx-line"))');
-          if (!hasHookedMap) {
-            await evaluate(`import("/vendor/maplibre-gl.mjs").then(({ Map }) => {
-              if (!Map.prototype.__e2eHooked) {
-                const origAddControl = Map.prototype.addControl;
-                Map.prototype.addControl = function (...args) {
-                  window.testMap = this;
-                  return origAddControl.apply(this, args);
+        async waitForMapReady(opts = {}) {
+          const coldStart = !mapWarmedUp;
+          const canvasTimeoutMs = opts.timeoutMs ?? (coldStart ? COLD_MAP_READY_TIMEOUT_MS : WARM_MAP_READY_TIMEOUT_MS);
+          const layersTimeoutMs = opts.timeoutMs ?? (coldStart ? COLD_MAP_LAYERS_TIMEOUT_MS : WARM_MAP_LAYERS_TIMEOUT_MS);
+          const collectMapDiagnostics = async (): Promise<string> => {
+            try {
+              const snapshot = await evaluate<Record<string, unknown>>(`(() => {
+                const canvas = document.querySelector("#map canvas.maplibregl-canvas");
+                const rect = canvas ? canvas.getBoundingClientRect() : null;
+                const credit = document.querySelector("#credit");
+                return {
+                  readyState: document.readyState,
+                  href: location.href,
+                  hasCanvas: Boolean(canvas),
+                  canvasWidth: rect ? Math.round(rect.width) : 0,
+                  canvasHeight: rect ? Math.round(rect.height) : 0,
+                  creditHidden: credit ? credit.hidden : null,
+                  creditText: credit?.textContent?.trim()?.slice(0, 120) ?? "",
+                  hasTestMap: Boolean(window.testMap),
+                  hasGpxLayer: Boolean(window.testMap?.getLayer?.("gpx-line")),
                 };
-                Map.prototype.__e2eHooked = true;
-              }
-              document.querySelector("#archives button.archive-select")?.click();
-            })`);
+              })()`);
+              return JSON.stringify({
+                coldStart,
+                canvasTimeoutMs,
+                layersTimeoutMs,
+                ...snapshot,
+                pageErrors: pageErrors.slice(-5),
+                consoleErrors: consoleErrors.slice(-5),
+                recentRequests: requests.slice(-10),
+              });
+            } catch (diagErr) {
+              return JSON.stringify({
+                coldStart,
+                canvasTimeoutMs,
+                layersTimeoutMs,
+                diagError: diagErr instanceof Error ? diagErr.message : String(diagErr),
+                pageErrors: pageErrors.slice(-5),
+                consoleErrors: consoleErrors.slice(-5),
+                recentRequests: requests.slice(-10),
+              });
+            }
+          };
+          try {
+            await until(
+              `Boolean(
+                document.querySelector("#map canvas.maplibregl-canvas") &&
+                document.querySelector("#map canvas.maplibregl-canvas").getBoundingClientRect().width > 200 &&
+                document.querySelector("#credit")?.hidden === false
+              )`,
+              `MapLibre WebGL canvas and attribution ready (${canvasTimeoutMs}ms, coldStart=${coldStart})`,
+              canvasTimeoutMs,
+            );
+            const hasHookedMap = await evaluate<boolean>('Boolean(window.testMap?.getLayer("gpx-line"))');
+            if (!hasHookedMap) {
+              await evaluate(`import("/vendor/maplibre-gl.mjs").then(({ Map }) => {
+                if (!Map.prototype.__e2eHooked) {
+                  const origAddControl = Map.prototype.addControl;
+                  Map.prototype.addControl = function (...args) {
+                    window.testMap = this;
+                    return origAddControl.apply(this, args);
+                  };
+                  Map.prototype.__e2eHooked = true;
+                }
+                document.querySelector("#archives button.archive-select")?.click();
+              })`);
+            }
+            await until(
+              'Boolean(window.testMap?.getLayer("gpx-line")) && document.querySelector("#credit")?.hidden === false',
+              `MapLibre field layers mounted (${layersTimeoutMs}ms, coldStart=${coldStart})`,
+              layersTimeoutMs,
+            );
+            mapWarmedUp = true;
+          } catch (err) {
+            const diagnostics = await collectMapDiagnostics();
+            const message = err instanceof Error ? err.message : String(err);
+            throw new Error(`${message}\nMap readiness diagnostics: ${diagnostics}`);
           }
-          await until(
-            'Boolean(window.testMap?.getLayer("gpx-line")) && document.querySelector("#credit")?.hidden === false',
-            "MapLibre field layers mounted",
-            20000,
-          );
         },
         async click(selector: string) {
           await until(`Boolean(document.querySelector(${JSON.stringify(selector)}))`, `visible selector ${selector}`);

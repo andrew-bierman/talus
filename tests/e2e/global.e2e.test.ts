@@ -699,6 +699,6 @@ describe("Global four-hemisphere zero-Leadville end-to-end proof", () => {
         await server.stop();
       }
     },
-    75000,
+    120000,
   );
 });
