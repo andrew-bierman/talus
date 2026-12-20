@@ -101,6 +101,9 @@ struct OfflinePlaybackProofTests {
         #expect(styleJSON.contains(TripPackConstants.mapFileName))
         #expect(!styleJSON.contains("http://"))
         #expect(!styleJSON.contains("https://"))
+        for layerID in InstalledPack.offlineStyleVectorLayerIDs {
+            #expect(styleJSON.contains("\"id\": \"\(layerID)\", \"type\""))
+        }
 
         // 6. Query local search.sqlite offline via PlaceSearchIndex and PackStore.search.
         let index = try PlaceSearchIndex(databaseURL: restored.searchDatabaseURL)
@@ -122,6 +125,56 @@ struct OfflinePlaybackProofTests {
 
         // Confirm zero network calls occurred after disconnecting from the rig.
         #expect(offlineTransport.requestCount() == 0)
+    }
+
+    @Test("Proof report records the staged byte offset a resumed transfer starts from")
+    func proofReportRecordsResumedTransferStartOffset() async throws {
+        let tempDir = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let storeRoot = tempDir.appendingPathComponent("packs-resume-proof", isDirectory: true)
+        let mapBytes = Self.makeLeadvillePMTilesArchive()
+        let searchBytes = try Self.makeLeadvilleSearchDatabaseBytes(in: tempDir)
+        let manifestAddress = "http://talus.local:8090/trip-pack/manifest.json"
+        let transport = OfflineProofRigTransport(
+            mapPayload: mapBytes,
+            searchPayload: searchBytes,
+            interruptFirstMapAtByte: 64
+        )
+        let store = PackStore(rootDirectoryURL: storeRoot, transport: transport)
+
+        // A fresh launch reports zero staged bytes, then the connection drops mid-map.
+        let firstProgress = LockedBox<TransferProgress?>(nil)
+        await #expect(throws: (any Error).self) {
+            _ = try await store.fetchAndActivate(manifestAddress: manifestAddress) { progress in
+                firstProgress.withLock { if $0 == nil { $0 = progress } }
+            }
+        }
+        #expect(firstProgress.withLock { $0 }?.completedBytes == 0)
+
+        // The relaunch's first progress event carries the 64 staged bytes; the report keeps it.
+        let resumedProgress = LockedBox<TransferProgress?>(nil)
+        let pack = try await store.fetchAndActivate(manifestAddress: manifestAddress) { progress in
+            resumedProgress.withLock { if $0 == nil { $0 = progress } }
+        }
+        let start = try #require(resumedProgress.withLock { $0 })
+
+        var report = OfflineProofReport(launchID: "relaunch")
+        report.transferStartBytes = start.completedBytes
+        report.transferTotalBytes = start.totalBytes
+        report.transferCompleted = true
+        report.activePackID = pack.versionID
+        report.renderedFeaturesByLayer = ["roads": 3, "water": 2]
+
+        let reportURL = tempDir.appendingPathComponent(OfflineProofReport.fileName)
+        try report.write(to: reportURL)
+        let decoded = try OfflineProofReport.read(from: reportURL)
+
+        #expect(decoded == report)
+        #expect(decoded.transferStartBytes == 64)
+        #expect(decoded.transferTotalBytes == Int64(mapBytes.count + searchBytes.count))
+        #expect(decoded.renderedFeatureCount == 5)
+        #expect(transport.recordedMapRangeHeaders() == [nil, "bytes=64-"])
     }
 
     @Test("Offline sync failure and corrupted update both preserve the verified Leadville pack across restart")

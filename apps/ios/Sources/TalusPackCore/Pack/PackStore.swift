@@ -22,6 +22,9 @@ public struct InstalledPack: Sendable, Equatable, Identifiable {
         directoryURL.appendingPathComponent(TripPackConstants.searchFileName, isDirectory: false)
     }
 
+    /// Style layers in `offlineMapLibreStyleJSON()` that draw from the local PMTiles vector source.
+    public static let offlineStyleVectorLayerIDs = ["earth", "landcover", "water", "buildings", "roads"]
+
     /// MapLibre Native vector style JSON backed directly by the local `pmtiles://file://...` archive.
     public func offlineMapLibreStyleJSON() -> String {
         let pmtilesURL = "pmtiles://\(mapFileURL.absoluteString)"
