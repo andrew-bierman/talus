@@ -249,16 +249,22 @@ private data class WaypointDraft(
 
 class MainActivity : ComponentActivity() {
     private val incomingManifestUrl = MutableStateFlow("")
+    private val incomingAutoDownload = MutableStateFlow(false)
+    private val incomingInitialSearch = MutableStateFlow("")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         applyEdgeToEdge(MapTheme.DAYLIGHT)
         super.onCreate(savedInstanceState)
         MapLibre.getInstance(applicationContext)
         incomingManifestUrl.value = extractIncomingRigAddress(intent)
+        incomingAutoDownload.value = intent?.getBooleanExtra("auto_download", false) == true
+        incomingInitialSearch.value = intent?.getStringExtra("initial_search")?.trim().orEmpty()
         setContent {
             val model: TalusViewModel = viewModel()
             val state by model.state.collectAsStateWithLifecycle()
             val manifestOverride by incomingManifestUrl.collectAsStateWithLifecycle()
+            val autoDownloadOverride by incomingAutoDownload.collectAsStateWithLifecycle()
+            val initialSearchOverride by incomingInitialSearch.collectAsStateWithLifecycle()
             val theme = state.layerSettings.theme
 
             LaunchedEffect(theme) {
@@ -271,6 +277,10 @@ class MainActivity : ComponentActivity() {
                 TalusCockpitScreen(
                     manifestOverride = manifestOverride,
                     onConsumeManifestOverride = { incomingManifestUrl.value = "" },
+                    autoDownloadOverride = autoDownloadOverride,
+                    onConsumeAutoDownload = { incomingAutoDownload.value = false },
+                    initialSearchOverride = initialSearchOverride,
+                    onConsumeInitialSearch = { incomingInitialSearch.value = "" },
                     model = model,
                 )
             }
@@ -283,6 +293,13 @@ class MainActivity : ComponentActivity() {
         val incoming = extractIncomingRigAddress(intent)
         if (incoming.isNotBlank()) {
             incomingManifestUrl.value = incoming
+        }
+        if (intent.getBooleanExtra("auto_download", false)) {
+            incomingAutoDownload.value = true
+        }
+        val incomingSearch = intent.getStringExtra("initial_search")?.trim().orEmpty()
+        if (incomingSearch.isNotBlank()) {
+            incomingInitialSearch.value = incomingSearch
         }
     }
 
@@ -970,6 +987,10 @@ private fun readConnectivity(context: Context): ConnectivityState {
 private fun TalusCockpitScreen(
     manifestOverride: String,
     onConsumeManifestOverride: () -> Unit,
+    autoDownloadOverride: Boolean = false,
+    onConsumeAutoDownload: () -> Unit = {},
+    initialSearchOverride: String = "",
+    onConsumeInitialSearch: () -> Unit = {},
     model: TalusViewModel = viewModel(),
 ) {
     val context = LocalContext.current
@@ -1016,13 +1037,24 @@ private fun TalusCockpitScreen(
         }
     }
 
-    LaunchedEffect(manifestOverride) {
+    LaunchedEffect(manifestOverride, autoDownloadOverride) {
         if (manifestOverride.isNotBlank()) {
             address = manifestOverride
-            if (state.pack != null) {
+            if (autoDownloadOverride) {
+                model.download(manifestOverride)
+                onConsumeAutoDownload()
+            } else if (state.pack != null) {
                 activeDrawerTab = DrawerTab.RIG_SYNC
             }
             onConsumeManifestOverride()
+        }
+    }
+
+    LaunchedEffect(initialSearchOverride, state.pack?.id) {
+        if (initialSearchOverride.isNotBlank() && state.pack != null) {
+            search = initialSearchOverride
+            model.search(initialSearchOverride)
+            onConsumeInitialSearch()
         }
     }
 
