@@ -39,8 +39,11 @@ if [ -n "$missing_fixtures" ]; then
 fi
 
 # Respect TMPDIR (defaulting to disk-backed cache) so scratch files never spill into /tmp.
-tmp_base=${TMPDIR:-${XDG_CACHE_HOME:-$HOME/.cache}/talus/tmp}
-mkdir -p "$tmp_base"
+script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+repo_root=$(dirname "$script_dir")
+# shellcheck source=scripts/lib/tmpdir.sh
+. "$script_dir/lib/tmpdir.sh"
+tmp_base=$(talus_select_tmp_base 524288 52 "$repo_root")
 export TMPDIR="$tmp_base"
 scratch=$(mktemp -d "$tmp_base/.terrain-test-XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT

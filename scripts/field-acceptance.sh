@@ -21,14 +21,9 @@ if [ -x "$HOME/.local/share/mise/installs/bun/1.4.5/bin/bun" ]; then
 fi
 
 # Ensure a writable disk-backed short-path TMPDIR (>= 512 MiB free, <= 52 chars for Chrome UNIX sockets).
-DEFAULT_CACHE_TMP="${XDG_CACHE_HOME:-$HOME/.cache}"
-TMP_CANDIDATE="${TMPDIR:-$DEFAULT_CACHE_TMP}"
-mkdir -p "$TMP_CANDIDATE"
-AVAIL_KIB="$(df -Pk "$TMP_CANDIDATE" 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)"
-if [ "${AVAIL_KIB:-0}" -lt 524288 ] || [ "${#TMP_CANDIDATE}" -gt 52 ]; then
-  TMP_CANDIDATE="$DEFAULT_CACHE_TMP"
-  mkdir -p "$TMP_CANDIDATE"
-fi
+# shellcheck source=scripts/lib/tmpdir.sh
+. "$REPO_ROOT/scripts/lib/tmpdir.sh"
+TMP_CANDIDATE="$(talus_select_tmp_base 524288 52 "$REPO_ROOT")"
 WORK_TMP="$(mktemp -d "$TMP_CANDIDATE/tfs.XXXXXX")"
 export TMPDIR="$WORK_TMP/t"
 mkdir -p "$TMPDIR"

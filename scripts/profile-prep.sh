@@ -25,14 +25,9 @@ if [ ! -f "$REPO_ROOT/ui/vendor/maplibre-gl.mjs" ]; then
   bun run assets >/dev/null
 fi
 
-DEFAULT_CACHE_TMP="${XDG_CACHE_HOME:-$HOME/.cache}"
-TMP_CANDIDATE="${TMPDIR:-$DEFAULT_CACHE_TMP}"
-mkdir -p "$TMP_CANDIDATE"
-AVAIL_KIB="$(df -Pk "$TMP_CANDIDATE" 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)"
-if [ "${AVAIL_KIB:-0}" -lt 524288 ] || [ "${#TMP_CANDIDATE}" -gt 52 ]; then
-  TMP_CANDIDATE="$DEFAULT_CACHE_TMP"
-  mkdir -p "$TMP_CANDIDATE"
-fi
+# shellcheck source=scripts/lib/tmpdir.sh
+. "$REPO_ROOT/scripts/lib/tmpdir.sh"
+TMP_CANDIDATE="$(talus_select_tmp_base 524288 52 "$REPO_ROOT")"
 WORK_DIR="$(mktemp -d "$TMP_CANDIDATE/tp.XXXXXX")"
 export TMPDIR="$WORK_DIR/t"
 mkdir -p "$TMPDIR"
