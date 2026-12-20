@@ -191,6 +191,15 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - `bash apps/ios/scripts/verify-offline-playback.sh --self-test` passed on 2026-12-20. It checks one staged map, 100 staged maps, an empty packs directory, and a missing packs directory. `scripts/check-local.sh` runs it from `gate_ios_contracts`, and `.github/workflows/native.yaml` runs it in `ios-contracts`.
    - Scratch copies of the fixed script, with the self-test left as written, exited 1. Restoring `| head -n 1` printed `partial map lookup failed with status 141`. Removing `|| true` printed `missing packs root status=1`.
 
+33. **Android offline proof rejects a failed probe, a late airplane sample, and an app-only resume (Issue #5)**:
+   - `partial_probe_state` returns `unreadable` when `run-as` fails or the listing is empty. The removed-directory check passes only for `absent`.
+   - Airplane mode is read after the radios are turned off and before `am force-stop`. `airplane_ready` accepts only `1`. The later `settings get` stays in the report.
+   - After `talus serve` and the relay stop, the emulator must fail a `toybox nc` to that serve port. `classify_device_connect` calls a refused connect or a timeout `unreachable`. Missing `nc`, an unknown option, or a dead adb session is `inconclusive` and fails the proof. Host `curl` of `/health` is still required and is not the device evidence.
+   - `resume_confirmed` requires the app `progress=<offset>` line and `GET /trip-pack/map.pmtiles status=206 range=bytes=<offset>-` in `talus-serve.log`. A loopback relay appends those lines. `talus serve` does not log HTTP responses.
+   - `bash apps/android/scripts/verify-offline-playback.sh --self-test` passed on 2026-12-20. `scripts/check-local.sh` runs it at the start of `gate_android_unit`, and `.github/workflows/native.yaml` runs it in `ios-contracts`.
+   - Scratch copies of the fixed script, with the self-test left as written, exited 1. A failed probe reported as `absent` printed `failed probe state=absent`. `airplane_ready` returning success for every sample printed `empty airplane accepted`. Classifying a missing `nc` as `unreachable` printed `missing nc state=unreachable`. Returning before the 206 grep printed `status 200 accepted as resume`.
+   - The iOS simulator proof was not started again. The Mac mini already had `xcodebuild` running for a perdiem screenshot capture. Physical iPhone, iPad, and vehicle gates remain open. Do not close #5.
+
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):
