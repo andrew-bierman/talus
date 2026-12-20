@@ -134,7 +134,7 @@ Photon place data is OpenStreetMap, licensed ODbL. Credit OpenStreetMap contribu
 
 ### Talus FTS5 baseline
 
-`scripts/regional-search-baseline.sh` keeps named OSM nodes whose key is `amenity`, `tourism`, `leisure`, `place`, `shop`, `natural`, or `information`. That is the same node filter `scripts/prepare-region.sh` uses with osmium. It builds a trip pack from a placeholder statewide archive and times `talus pack find` on the same ten strings. Each sample includes process start. The host load average was about 20, so 45 s is an upper bound for the build.
+`scripts/regional-search-baseline.sh` keeps named OSM nodes whose key is listed in `scripts/lib/poi-classes.sh`: `amenity`, `tourism`, `leisure`, `place`, `shop`, `natural`, or `information`. `scripts/prepare-region.sh` uses that same list for its Osmium `tags-filter`. The Overpass fallback in that script is narrower: it requires a name, limits `natural` to a subset of values, and also requests `waterway=waterfall`. The baseline builds a trip pack from a placeholder statewide archive and times `talus pack find` on the same ten strings. Each sample includes process start. The host load average was about 20, so 45 s is an upper bound for the build.
 
 | Item | Value |
 | --- | ---: |

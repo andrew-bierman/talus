@@ -13,7 +13,8 @@
 # Environment:
 #   PHOTON_HEAP         JVM heap for import and serve (default 2g)
 #   PHOTON_PORT         loopback port (default 2322)
-#   PHOTON_FILTER_ONLY  set to 1 to write only <output>/colorado.jsonl and stop;
+#   PHOTON_FILTER_ONLY  set to 1 to write <output>/colorado.jsonl and the place
+#                       count in <output>/photon-trial.json, then stop;
 #                       used by scripts/photon-region.test.sh
 set -eu
 
@@ -58,7 +59,9 @@ trap 'exit 1' HUP INT TERM
 
 # The first two lines (dump header, country names) are kept verbatim; Photon
 # requires them. Dump lines may carry a leading space.
-zstd -dc "$dump" | awk -v w="$west" -v s="$south" -v e="$east" -v n="$north" '
+# shellcheck source=scripts/lib/decompress.sh
+. "$(CDPATH= cd -- "$(dirname "$0")" && pwd)/lib/decompress.sh"
+talus_zstd_filter "$dump" "$stage/colorado.jsonl" awk -v w="$west" -v s="$south" -v e="$east" -v n="$north" '
   NR <= 2 { print; next }
   {
     i = index($0, "\"centroid\":[")
@@ -68,7 +71,7 @@ zstd -dc "$dump" | awk -v w="$west" -v s="$south" -v e="$east" -v n="$north" '
     j = index($0, "\"state\":\"")
     if (j > 0 && substr($0, j + 9, 9) != "Colorado\"") next
     print
-  }' > "$stage/colorado.jsonl"
+  }'
 places=$(( $(wc -l < "$stage/colorado.jsonl") - 2 ))
 if [ "$places" -lt "$min_places" ]; then
   echo "Only $places Colorado places found (minimum $min_places); is this the USA dump?" >&2
@@ -77,9 +80,9 @@ fi
 filtered_bytes=$(wc -c < "$stage/colorado.jsonl")
 
 if [ "$filter_only" = 1 ]; then
-  mv -T --no-clobber "$stage/colorado.jsonl" "$stage/colorado.keep"
   mkdir "$output"
-  mv "$stage/colorado.keep" "$output/colorado.jsonl"
+  mv "$stage/colorado.jsonl" "$output/colorado.jsonl"
+  printf '{"places":%s,"filteredBytes":%s}\n' "$places" "$filtered_bytes" > "$output/photon-trial.json"
   exit 0
 fi
 
@@ -104,9 +107,55 @@ java -Xmx"$heap" -Djava.io.tmpdir="$stage/jtmp" -jar "$jar" serve \
   -data-dir "$stage" -listen-ip 127.0.0.1 -listen-port "$port" -default-language en \
   > "$stage/serve.log" 2>&1 &
 server=$!
+# A foreign process already bound to this port would answer /status. Ready
+# means the Photon child is alive and holds the listening socket.
+photon_owns_port() {
+  _op_pid=$1
+  _op_port=$2
+  [ -r /proc/net/tcp ] || return 1
+  _op_hex=$(printf '%04X' "$_op_port")
+  _op_tcp=/proc/net/tcp
+  if [ -r /proc/net/tcp6 ]; then
+    _op_tcp="$_op_tcp /proc/net/tcp6"
+  fi
+  # shellcheck disable=SC2086
+  _op_inodes=$(awk -v hex="$_op_hex" 'NR > 1 {
+    n = split($2, addr, ":")
+    if (toupper(addr[n]) == hex && $4 == "0A") print $10
+  }' $_op_tcp 2>/dev/null || true)
+  [ -n "$_op_inodes" ] || return 1
+  _op_pids=$_op_pid
+  if command -v pgrep >/dev/null 2>&1; then
+    _op_pids="$_op_pids $(pgrep -P "$_op_pid" || true)"
+  fi
+  for _op_check in $_op_pids; do
+    for _op_fd in /proc/"$_op_check"/fd/*; do
+      _op_target=$(readlink "$_op_fd" 2>/dev/null || true)
+      for _op_inode in $_op_inodes; do
+        if [ "$_op_target" = "socket:[$_op_inode]" ]; then
+          return 0
+        fi
+      done
+    done
+  done
+  return 1
+}
 ready=0
 for _ in $(seq 1 180); do
-  if curl -fsS "http://127.0.0.1:$port/status" >/dev/null 2>&1; then ready=1; break; fi
+  if ! kill -0 "$server" 2>/dev/null; then
+    echo "Photon server exited before it was ready" >&2
+    tail -n 40 "$stage/serve.log" >&2
+    exit 1
+  fi
+  if curl -fsS "http://127.0.0.1:$port/status" >/dev/null 2>&1; then
+    if photon_owns_port "$server" "$port"; then
+      ready=1
+      break
+    fi
+    echo "Port $port answered, but the Photon process is not listening" >&2
+    tail -n 40 "$stage/serve.log" >&2
+    exit 1
+  fi
   sleep 1
 done
 if [ "$ready" -ne 1 ]; then
@@ -148,4 +197,8 @@ rm -rf "$stage/jtmp"
 cat "$stage/photon-trial.json"
 cat "$stage/queries.tsv"
 mv -T --no-clobber "$stage" "$output"
+if [ -d "$stage" ]; then
+  echo "Photon output already exists: $output" >&2
+  exit 1
+fi
 trap - EXIT

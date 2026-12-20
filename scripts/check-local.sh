@@ -2,10 +2,10 @@
 set -euo pipefail
 
 # Canonical local verification suite for Talus (`bun run check`).
-# Runs public-repo hygiene guards, Beads validation, Go vet & race tests,
-# Bun/Turborepo/Portless build & proxy smoke test, Docker Compose v5.8.1 config
-# validation, iOS OpenAPI & pack contract parity, Android unit tests, and
-# isolated WAN-blocked headless browser tests.
+# Runs public-repo hygiene guards, Beads validation, Colorado search recipe
+# tests, Go vet & race tests, Bun/Turborepo/Portless build & proxy smoke test,
+# Docker Compose v5.8.1 config validation, iOS OpenAPI & pack contract parity,
+# Android unit tests, and isolated WAN-blocked headless browser tests.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -130,7 +130,8 @@ skip_with() {
   if [ -n "${GATE_SKIP_FILE:-}" ]; then
     printf '%s' "$1" > "$GATE_SKIP_FILE"
   fi
-  return 99
+  # bash does not leave a set -e function when return runs in an if body.
+  exit 99
 }
 
 gate_repo_hygiene() {
@@ -247,6 +248,16 @@ gate_bun_workspace() {
   bun test packages/web-assets/glyphs.test.ts
   bun run test:dev
   bash scripts/prepare-region.sh --self-test
+}
+
+gate_search_recipes() {
+  for tool in zstd jq go python3; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      skip_with "search recipe tests need $tool"
+    fi
+  done
+  sh "$REPO_ROOT/scripts/photon-region.test.sh"
+  sh "$REPO_ROOT/scripts/regional-search-baseline.test.sh"
 }
 
 gate_go_suite() {
@@ -569,6 +580,7 @@ PY
 run_gate "repo-hygiene"     "Public-readiness path, lockfile, size & docker.sock guard" gate_repo_hygiene
 run_gate "beads-hygiene"    "Beads .beads/issues.jsonl schema & uniqueness check"       gate_beads_hygiene
 run_gate "bun-workspace"    "Bun frozen install, Turborepo compile & Portless dev test" gate_bun_workspace
+run_gate "search-recipes"   "Colorado Photon and FTS5 recipe guards"                    gate_search_recipes
 run_gate "go-suite"         "Go vet and full race-detector test suite"                  gate_go_suite
 run_gate "docker-compose"   "Docker Compose v5.8.1 config validation (all profiles)"    gate_docker_compose
 run_gate "ios-contracts"    "iOS Swift 6 hygiene & OpenAPI / Leadville pack parity"     gate_ios_contracts

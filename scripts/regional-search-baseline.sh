@@ -37,14 +37,17 @@ millis() { echo $(( ($(date +%s%N) - $1) / 1000000 )); }
 # Named point features in Talus's tag classes, as GeoJSON for `talus pack build`.
 # Stream one feature per line. Slurping the Colorado subset (about 1.5 GB of
 # JSON) into jq holds several times that in RAM on a shared machine.
-zstd -dc "$subset" | jq -c '
-  def keys: ["amenity","tourism","leisure","place","shop","natural","information"];
-  select(.type == "Place") | .content[]
-  | select(.object_type == "N" and (.osm_key | IN(keys[])) and ((.name.name // "") != ""))
+# shellcheck source=scripts/lib/decompress.sh
+. "$(CDPATH= cd -- "$(dirname "$0")" && pwd)/lib/decompress.sh"
+# shellcheck source=scripts/lib/poi-classes.sh
+. "$(CDPATH= cd -- "$(dirname "$0")" && pwd)/lib/poi-classes.sh"
+talus_zstd_filter "$subset" "$stage/features.jsonl" jq -c --arg keys "$TALUS_OSMIUM_NODE_KEYS" '
+  ($keys | split(" ")) as $keep
+  | select(.type == "Place") | .content[]
+  | select(.object_type == "N" and (.osm_key | IN($keep[])) and ((.name.name // "") != ""))
   | { type: "Feature",
       geometry: { type: "Point", coordinates: .centroid },
-      properties: ({ name: .name.name } + { (.osm_key): .osm_value }) }' \
-  > "$stage/features.jsonl"
+      properties: ({ name: .name.name } + { (.osm_key): .osm_value }) }'
 places=$(wc -l < "$stage/features.jsonl" | tr -d ' ')
 awk 'BEGIN { printf "{\"type\":\"FeatureCollection\",\"features\":[" }
      NR > 1 { printf "," }
@@ -81,16 +84,28 @@ printf 'query\tcold_ms\twarm_median_ms\ttop_hit\ttop3\n' > "$stage/queries.tsv"
 for q in Leadville 'Mount Elbert' 'Turquoise Lake' 'Mineral Belt Trail' 'Independence Pass' \
   'Tennessee Pass' 'Twin Lakes' 'Harrison Avenue' 'Leadvile' 'Ouray'; do
   start=$(date +%s%N)
-  body=$("$talus" pack find "$stage/pack" "$q" 2>&1 || true)
+  if ! body=$("$talus" pack find "$stage/pack" "$q" 2>"$stage/find.err"); then
+    echo "talus pack find failed for '$q'" >&2
+    cat "$stage/find.err" >&2
+    exit 1
+  fi
   cold=$(millis "$start")
   warm=""
   for _ in 1 2 3 4 5; do
     start=$(date +%s%N)
-    "$talus" pack find "$stage/pack" "$q" > /dev/null 2>&1 || true
+    if ! "$talus" pack find "$stage/pack" "$q" >/dev/null 2>>"$stage/find.err"; then
+      echo "talus pack find failed for '$q'" >&2
+      cat "$stage/find.err" >&2
+      exit 1
+    fi
     warm="$warm $(millis "$start")"
   done
   median=$(printf '%s\n' $warm | sort -n | sed -n 3p)
-  names=$(printf '%s' "$body" | jq -r '[.[:3][].name] | join("|")' 2>/dev/null || true)
+  if ! names=$(printf '%s' "$body" | jq -r '[.[:3][].name] | join("|")'); then
+    echo "talus pack find returned unreadable results for '$q'" >&2
+    printf '%s\n' "$body" >&2
+    exit 1
+  fi
   first=${names%%|*}
   printf '%s\t%s\t%s\t%s\t%s\n' "$q" "$cold" "$median" "${first:-<none>}" "${names:-<none>}" >> "$stage/queries.tsv"
 done
@@ -99,4 +114,8 @@ printf '{"places":%s,"geojsonBytes":%s,"buildMs":%s,"databaseBytes":%s}\n' \
 cat "$stage/baseline.json" "$stage/queries.tsv"
 rm -rf "$stage/library"
 mv -T --no-clobber "$stage" "$output"
+if [ -d "$stage" ]; then
+  echo "Baseline output already exists: $output" >&2
+  exit 1
+fi
 trap - EXIT
