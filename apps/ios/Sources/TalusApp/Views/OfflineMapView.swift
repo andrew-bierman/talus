@@ -18,6 +18,8 @@ public struct OfflineMapView: View {
     public let displayedTrack: GPXTrack?
     public let gpsFix: FieldGPSFix?
     public let showsHardwareUserLocation: Bool
+    /// Called after MapLibre fully renders, with feature counts per PMTiles-backed style layer.
+    public let onRender: (@MainActor ([String: Int]) -> Void)?
 
     public init(
         pack: InstalledPack,
@@ -26,7 +28,8 @@ public struct OfflineMapView: View {
         selectedWaypoint: FieldWaypoint? = nil,
         displayedTrack: GPXTrack? = nil,
         gpsFix: FieldGPSFix? = nil,
-        showsHardwareUserLocation: Bool = false
+        showsHardwareUserLocation: Bool = false,
+        onRender: (@MainActor ([String: Int]) -> Void)? = nil
     ) {
         self.pack = pack
         self.selectedPlace = selectedPlace
@@ -35,6 +38,7 @@ public struct OfflineMapView: View {
         self.displayedTrack = displayedTrack
         self.gpsFix = gpsFix
         self.showsHardwareUserLocation = showsHardwareUserLocation
+        self.onRender = onRender
     }
 
     public var body: some View {
@@ -46,7 +50,8 @@ public struct OfflineMapView: View {
             selectedWaypoint: selectedWaypoint,
             displayedTrack: displayedTrack,
             gpsFix: gpsFix,
-            showsHardwareUserLocation: showsHardwareUserLocation
+            showsHardwareUserLocation: showsHardwareUserLocation,
+            onRender: onRender
         )
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .overlay(
@@ -84,6 +89,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
     let displayedTrack: GPXTrack?
     let gpsFix: FieldGPSFix?
     let showsHardwareUserLocation: Bool
+    let onRender: (@MainActor ([String: Int]) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -94,6 +100,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
         mapView.delegate = context.coordinator
         mapView.logoView.isHidden = true
         mapView.attributionButton.isHidden = true
+        context.coordinator.onRender = onRender
         context.coordinator.configure(mapView: mapView, with: pack)
         context.coordinator.syncOverlays(
             on: mapView,
@@ -108,6 +115,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ mapView: MLNMapView, context: Context) {
+        context.coordinator.onRender = onRender
         if context.coordinator.loadedPackVersion != pack.versionID {
             context.coordinator.configure(mapView: mapView, with: pack)
         }
@@ -126,6 +134,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, MLNMapViewDelegate {
         var loadedPackVersion: String?
+        var onRender: (@MainActor ([String: Int]) -> Void)?
         private var styleTempURL: URL?
         private var pendingPackBounds: BoundingBox?
 
@@ -172,6 +181,19 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
                 animated: false,
                 completionHandler: nil
             )
+        }
+
+        /// Counts rendered features per style layer drawn from the local PMTiles source.
+        func reportRenderedFeatures(on mapView: MLNMapView) {
+            guard let onRender else { return }
+            var counts: [String: Int] = [:]
+            for layerID in InstalledPack.offlineStyleVectorLayerIDs {
+                counts[layerID] = mapView.visibleFeatures(
+                    in: mapView.bounds,
+                    styleLayerIdentifiers: [layerID]
+                ).count
+            }
+            onRender(counts)
         }
 
         func syncOverlays(
@@ -285,6 +307,14 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
         nonisolated func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
             MainActor.assumeIsolated {
                 fitPackBoundsIfNeeded(on: mapView)
+            }
+        }
+
+        nonisolated func mapViewDidFinishRenderingMap(_ mapView: MLNMapView, fullyRendered: Bool) {
+            guard fullyRendered else { return }
+            MainActor.assumeIsolated {
+                fitPackBoundsIfNeeded(on: mapView)
+                reportRenderedFeatures(on: mapView)
             }
         }
 

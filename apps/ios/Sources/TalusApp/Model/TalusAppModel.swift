@@ -1,6 +1,7 @@
 #if canImport(SwiftUI)
 import Foundation
 import Observation
+import os
 import TalusPackCore
 
 /// Active modal sheet in the Talus SwiftUI field companion.
@@ -64,6 +65,8 @@ public final class TalusAppModel {
     private let exportsDirectoryURL: URL
     private let transport: any HTTPTransport
     private var transferTask: Task<Void, Never>?
+    private var proofReport: OfflineProofReport?
+    private let proofReportURL: URL
 
     private static let rigAddressDefaultsKey = "dev.talus.ios.rigAddress"
     private static let manifestOverrideDefaultsKey = "dev.talus.ios.manifestURLOverride"
@@ -97,6 +100,11 @@ public final class TalusAppModel {
         self.waypointStore = FieldWaypointStore(directoryURL: resolvedNavDir)
         self.trackStore = GPXTrackStore(directoryURL: resolvedNavDir.appendingPathComponent("Tracks", isDirectory: true))
         self.exportsDirectoryURL = resolvedNavDir.appendingPathComponent("Exports", isDirectory: true)
+        self.proofReportURL = Self.defaultTalusBaseDirectoryURL()
+            .appendingPathComponent(OfflineProofReport.fileName, isDirectory: false)
+        if ProcessInfo.processInfo.environment["TALUS_PROOF_REPORT"] == "1" {
+            self.proofReport = OfflineProofReport(launchID: UUID().uuidString)
+        }
 
         locManager.onFixReceived = { [weak self] fix in
             guard let self, self.activeRecordingTrack != nil else { return }
@@ -111,6 +119,7 @@ public final class TalusAppModel {
         await reloadInstalledPack(verifyDigests: false)
         await reloadNavigationState()
 
+        recordProof { $0.activePackID = self.installedPack?.versionID }
         let env = ProcessInfo.processInfo.environment
         if env["TALUS_AUTO_DOWNLOAD"] == "1",
            installedPack == nil,
@@ -242,10 +251,15 @@ public final class TalusAppModel {
         errorMessage = nil
         statusBanner = nil
 
+        // The first progress event reports bytes already staged on disk, so it shows whether this run resumed.
+        let firstProgress = OSAllocatedUnfairLock<TransferProgress?>(initialState: nil)
         transferTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let pack = try await self.packStore.fetchAndActivate(manifestAddress: manifestTarget) { [weak self] progress in
+                    firstProgress.withLock { first in
+                        if first == nil { first = progress }
+                    }
                     Task { @MainActor [weak self] in
                         self?.transferProgress = progress
                     }
@@ -256,6 +270,14 @@ public final class TalusAppModel {
                 self.integrityReport = nil
                 self.hasResumableTransfer = false
                 self.statusBanner = "Verified and activated \(pack.manifest.map.title)."
+                let start = firstProgress.withLock { $0 }
+                self.recordProof { report in
+                    report.transferStartBytes = start?.completedBytes
+                    report.transferTotalBytes = start?.totalBytes
+                    report.transferCompleted = true
+                    report.transferError = nil
+                    report.activePackID = pack.versionID
+                }
                 if self.activeSheet == .rigConnection {
                     self.activeSheet = nil
                 }
@@ -265,6 +287,7 @@ public final class TalusAppModel {
             } catch {
                 self.hasResumableTransfer = true
                 self.errorMessage = error.localizedDescription
+                self.recordProof { $0.transferError = error.localizedDescription }
             }
             self.isTransferring = false
             self.transferProgress = nil
@@ -286,9 +309,14 @@ public final class TalusAppModel {
             }.value
             self.integrityReport = report
             self.statusBanner = "SHA-256 digests, PMTiles v3 header, and SQLite quick_check verified."
+            recordProof { $0.integrityVerified = true }
         } catch {
             self.integrityReport = nil
             self.errorMessage = error.localizedDescription
+            recordProof {
+                $0.integrityVerified = false
+                $0.integrityError = error.localizedDescription
+            }
         }
     }
 
@@ -308,6 +336,11 @@ public final class TalusAppModel {
             self.searchResults = matches
             self.hasExecutedSearch = true
             self.errorMessage = nil
+            recordProof {
+                $0.searchQuery = trimmed
+                $0.searchResultCount = matches.count
+                $0.searchTopResult = matches.first?.name
+            }
         } catch {
             self.errorMessage = error.localizedDescription
         }
@@ -619,6 +652,21 @@ public final class TalusAppModel {
             _ = try? await trackStore.importGPX(data: xml)
         }
         await reloadNavigationState()
+    }
+
+    // MARK: - Offline Proof Evidence
+
+    /// Records features MapLibre rendered from the local PMTiles archive, keyed by style layer.
+    public func recordMapRender(featuresByLayer: [String: Int]) {
+        recordProof { $0.renderedFeaturesByLayer = featuresByLayer }
+    }
+
+    /// Updates and persists the launch's proof report; a no-op unless `TALUS_PROOF_REPORT=1`.
+    private func recordProof(_ update: (inout OfflineProofReport) -> Void) {
+        guard var report = proofReport else { return }
+        update(&report)
+        proofReport = report
+        try? report.write(to: proofReportURL)
     }
 
     private static func defaultTalusBaseDirectoryURL() -> URL {
