@@ -3,12 +3,13 @@
 #
 # Usage: scripts/regional-search-baseline.sh <colorado.jsonl.zst> <talus-binary> <output-directory>
 #
-# Takes the Colorado subset written by scripts/photon-region.sh, keeps the named
-# OSM nodes in the same seven tag classes the Leadville recipe exports with
-# Osmium (amenity, tourism, leisure, place, shop, natural, information), builds
-# a trip pack with `talus pack build` over a synthetic Colorado-wide library
-# entry, then runs the pilot probes through `talus pack find`. Records the
-# place count, build time, database size and per-query latency.
+# Takes the Colorado subset written by scripts/photon-region.sh and keeps named
+# nodes, ways, and relations whose key is in TALUS_FTS5_KEYS (the seven Osmium
+# node classes, plus water and highway). Ways and relations become points from
+# the Photon centroid. prepare-region.sh stays on named nodes. Builds a trip
+# pack with `talus pack build` over a synthetic Colorado-wide library entry,
+# then runs the pilot probes through `talus pack find`. Records the place
+# count, build time, database size and per-query latency.
 set -eu
 
 if [ "$#" -ne 3 ]; then
@@ -34,17 +35,17 @@ stage=$(mktemp -d "$(dirname "$output")/.baseline-XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 millis() { echo $(( ($(date +%s%N) - $1) / 1000000 )); }
 
-# Named point features in Talus's tag classes, as GeoJSON for `talus pack build`.
-# Stream one feature per line. Slurping the Colorado subset (about 1.5 GB of
-# JSON) into jq holds several times that in RAM on a shared machine.
+# Named nodes, ways, and relations in the FTS5 classes, as GeoJSON points for
+# `talus pack build`. Stream one feature per line. Slurping the Colorado subset
+# (about 1.5 GB of JSON) into jq holds several times that in RAM on a shared machine.
 # shellcheck source=scripts/lib/decompress.sh
 . "$(CDPATH= cd -- "$(dirname "$0")" && pwd)/lib/decompress.sh"
 # shellcheck source=scripts/lib/poi-classes.sh
 . "$(CDPATH= cd -- "$(dirname "$0")" && pwd)/lib/poi-classes.sh"
-talus_zstd_filter "$subset" "$stage/features.jsonl" jq -c --arg keys "$TALUS_OSMIUM_NODE_KEYS" '
+talus_zstd_filter "$subset" "$stage/features.jsonl" jq -c --arg keys "$TALUS_FTS5_KEYS" '
   ($keys | split(" ")) as $keep
   | select(.type == "Place") | .content[]
-  | select(.object_type == "N" and (.osm_key | IN($keep[])) and ((.name.name // "") != ""))
+  | select((.object_type | IN("N", "W", "R")) and (.osm_key | IN($keep[])) and ((.name.name // "") != ""))
   | { type: "Feature",
       geometry: { type: "Point", coordinates: .centroid },
       properties: ({ name: .name.name } + { (.osm_key): .osm_value }) }'
