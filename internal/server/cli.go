@@ -1,0 +1,150 @@
+package server
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+)
+
+type cliUsageError struct {
+	msg     string
+	printed bool
+}
+
+func (e cliUsageError) Error() string {
+	return e.msg
+}
+
+func usageError(msg string) error {
+	return cliUsageError{msg: msg}
+}
+
+func isHelpArg(arg string) bool {
+	return arg == "-h" || arg == "--help" || arg == "-help"
+}
+
+func isVersionArg(arg string) bool {
+	return arg == "--version" || arg == "-version"
+}
+
+func rootUsageText() string {
+	return strings.TrimLeft(`
+Usage: talus <command> [options]
+
+Commands:
+  serve       Start the offline map, search, and trip-pack HTTP server
+  import      Import a PMTiles archive or GeoJSON overlay into the library
+  verify      Verify library archive checksums and active collection integrity
+  pack        Build, slice, fetch, sign, verify, or search portable trip packs
+  collection  Manage versioned collections (list, inspect, build, sign, stage, sync, activate, rollback)
+  keygen      Generate an Ed25519 keypair for signing packs and collections
+  openapi     Print the OpenAPI 3.1 specification as JSON
+  version     Print the Talus version and build commit
+  help        Show help for talus or a subcommand
+
+Run 'talus <command> -h' for command-specific options.
+`, "\n")
+}
+
+func packUsageText() string {
+	return strings.TrimLeft(`
+Usage of pack:
+  talus pack <subcommand> [options]
+
+Subcommands:
+  build   Build a trip pack from a library archive and places GeoJSON
+  slice   Slice a regional archive and places index to a bbox or GPX corridor
+  fetch   Download and verify a trip pack from a manifest URL
+  sign    Sign a verified trip pack manifest with an Ed25519 key
+  verify  Verify trip pack checksums and optional Ed25519 signature
+  find    Search a trip pack's offline SQLite place index
+
+Run 'talus pack <subcommand> -h' for subcommand options.
+`, "\n")
+}
+
+func collectionUsageText() string {
+	return strings.TrimLeft(`
+Usage of collection:
+  talus collection <subcommand> [options]
+
+Subcommands:
+  list      List staged, active, and previous collections
+  inspect   Inspect a collection's integrity and dependencies
+  build     Build a versioned collection directory from a flat library
+  sign      Sign a verified collection manifest with an Ed25519 key
+  stage     Stage and verify a collection into the library
+  sync      Transfer and stage a collection via rsync or resumable copy
+  activate  Atomically promote a staged collection to active
+  rollback  Atomically roll back to the previous collection
+
+Run 'talus collection <subcommand> -h' for subcommand options.
+`, "\n")
+}
+
+func parseCommandFlags(flags *flag.FlagSet, args []string) error {
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return flag.ErrHelp
+		}
+		return cliUsageError{msg: err.Error(), printed: true}
+	}
+	return nil
+}
+
+func handleGroupHelp(groupName, usageText string, args []string, validSub func(string) bool, dispatchSubHelp func(string) error) (bool, error) {
+	if len(args) == 0 {
+		return true, usageError(strings.TrimRight(usageText, "\n"))
+	}
+	if isHelpArg(args[0]) {
+		_, err := fmt.Fprint(os.Stdout, usageText)
+		return true, err
+	}
+	if args[0] == "help" {
+		if len(args) == 1 || isHelpArg(args[1]) || args[1] == "help" {
+			_, err := fmt.Fprint(os.Stdout, usageText)
+			return true, err
+		}
+		if len(args) == 2 && validSub(args[1]) {
+			return true, dispatchSubHelp(args[1])
+		}
+		return true, usageError(fmt.Sprintf("unknown %s command %q\nRun 'talus %s --help' for usage.", groupName, strings.Join(args[1:], " "), groupName))
+	}
+	return false, nil
+}
+
+func runVersion(args []string) error {
+	flags := flag.NewFlagSet("version", flag.ContinueOnError)
+	flags.Usage = func() {
+		fmt.Fprintln(flags.Output(), "Usage of version:")
+		fmt.Fprintln(flags.Output(), "  Print the Talus version and build commit.")
+	}
+	if err := parseCommandFlags(flags, args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return usageError("version takes no arguments")
+	}
+	_, err := fmt.Fprintln(os.Stdout, formatVersion())
+	return err
+}
+
+func runHelp(args []string) error {
+	if len(args) == 0 || isHelpArg(args[0]) || args[0] == "help" {
+		_, err := fmt.Fprint(os.Stdout, rootUsageText())
+		return err
+	}
+	switch args[0] {
+	case "import", "verify", "serve", "openapi", "keygen", "version":
+		if len(args) > 1 {
+			return usageError(fmt.Sprintf("unknown help topic %q\nRun 'talus --help' for usage.", strings.Join(args, " ")))
+		}
+		return run([]string{args[0], "-h"})
+	case "pack", "collection":
+		return run(append([]string{args[0], "help"}, args[1:]...))
+	default:
+		return usageError(fmt.Sprintf("unknown command %q\nRun 'talus --help' for usage.", args[0]))
+	}
+}

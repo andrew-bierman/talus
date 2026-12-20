@@ -66,21 +66,44 @@ func Main(embeddedUI fs.FS, args []string) int {
 	if embeddedUI != nil {
 		bundledUI = embeddedUI
 	}
-	if err := run(args); err != nil {
-		log.Print(err)
-		return 1
+	err := run(args)
+	if err == nil || errors.Is(err, flag.ErrHelp) {
+		return 0
 	}
-	return 0
+	var usageErr cliUsageError
+	if errors.As(err, &usageErr) {
+		if !usageErr.printed && usageErr.msg != "" {
+			fmt.Fprintln(os.Stderr, usageErr.msg)
+		}
+		return 2
+	}
+	log.Print(err)
+	return 1
 }
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: talus import|verify|serve|openapi|pack|collection|keygen [options]")
+		return cliUsageError{msg: strings.TrimRight(rootUsageText(), "\n")}
 	}
-	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
-	root := flags.String("library", "./library", "library directory")
+	if isHelpArg(args[0]) {
+		_, err := fmt.Fprint(os.Stdout, rootUsageText())
+		return err
+	}
+	if isVersionArg(args[0]) {
+		if len(args) > 1 {
+			return cliUsageError{msg: "version takes no arguments"}
+		}
+		_, err := fmt.Fprintln(os.Stdout, formatVersion())
+		return err
+	}
 	switch args[0] {
+	case "help":
+		return runHelp(args[1:])
+	case "version":
+		return runVersion(args[1:])
 	case "import":
+		flags := flag.NewFlagSet("import", flag.ContinueOnError)
+		root := flags.String("library", "./library", "library directory")
 		title := flags.String("title", "", "display title")
 		source := flags.String("source", "", "origin URL")
 		attribution := flags.String("attribution", "", "data credit")
@@ -88,11 +111,11 @@ func run(args []string) error {
 		vintage := flags.String("vintage", "", "optional source date or vintage")
 		role := flags.String("role", "", "optional layer role (basemap, terrain, elevation-dem, contours, imagery, land-management, mvum, overlay)")
 		expected := flags.String("sha256", "", "optional expected SHA-256")
-		if err := flags.Parse(args[1:]); err != nil {
+		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 1 {
-			return errors.New("supply one local PMTiles archive or .geojson overlay")
+			return usageError("supply one local PMTiles archive or .geojson overlay\nRun 'talus import -h' for usage.")
 		}
 		item, err := importArchive(*root, flags.Arg(0), entry{
 			Title:       *title,
@@ -107,35 +130,47 @@ func run(args []string) error {
 		}
 		return err
 	case "verify":
-		if err := flags.Parse(args[1:]); err != nil {
+		flags := flag.NewFlagSet("verify", flag.ContinueOnError)
+		root := flags.String("library", "./library", "library directory")
+		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 0 {
-			return errors.New("verify takes no positional arguments")
+			return usageError("verify takes no positional arguments\nRun 'talus verify -h' for usage.")
 		}
 		return verify(*root)
 	case "pack":
 		return runPack(context.Background(), args[1:])
 	case "collection":
-		return runCollection(context.Background(), *root, args[1:])
+		return runCollection(context.Background(), "./library", args[1:])
 	case "keygen":
 		return runKeygen(args[1:])
 	case "openapi":
-		if len(args) != 1 {
-			return errors.New("openapi takes no arguments")
+		flags := flag.NewFlagSet("openapi", flag.ContinueOnError)
+		flags.Usage = func() {
+			fmt.Fprintln(flags.Output(), "Usage of openapi:")
+			fmt.Fprintln(flags.Output(), "  Print the OpenAPI 3.1 specification as JSON.")
+		}
+		if err := parseCommandFlags(flags, args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return cliUsageError{msg: "openapi takes no arguments"}
 		}
 		return printOpenAPI()
 	case "serve":
+		flags := flag.NewFlagSet("serve", flag.ContinueOnError)
+		root := flags.String("library", "./library", "library directory")
 		addr := flags.String("listen", "127.0.0.1:8090", "listen address")
 		web := flags.String("web", "", "override the bundled UI with a local directory")
 		pack := flags.String("pack", os.Getenv("TALUS_PACK"), "verified trip pack directory to share")
 		state := flags.String("state", os.Getenv("TALUS_STATE_DIR"), "state directory for operator job ledger")
 		mdns := flags.Bool("mdns", envMDNSEnabled(), "advertise talus.local over local mDNS")
-		if err := flags.Parse(args[1:]); err != nil {
+		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 0 {
-			return errors.New("serve takes no positional arguments")
+			return usageError("serve takes no positional arguments\nRun 'talus serve -h' for usage.")
 		}
 		services := map[string]string{}
 		for _, name := range []string{"KIWIX", "MARTIN", "ROUTING", "SEARCH", "ATLAS"} {
@@ -174,7 +209,7 @@ func run(args []string) error {
 		log.Printf("Listening on %s", *addr)
 		return server.ListenAndServe()
 	default:
-		return fmt.Errorf("unknown command %q", args[0])
+		return cliUsageError{msg: fmt.Sprintf("unknown command %q\nRun 'talus --help' for usage.", args[0])}
 	}
 }
 

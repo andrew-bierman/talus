@@ -92,14 +92,14 @@ func runPackSlice(ctx context.Context, args []string) error {
 	license := flags.String("license", "", "optional place data license")
 	attribution := flags.String("attribution", "", "optional place data attribution")
 	out := flags.String("out", "", "destination pack directory")
-	if err := flags.Parse(args); err != nil {
+	if err := parseCommandFlags(flags, args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 || strings.TrimSpace(*out) == "" {
-		return errors.New("usage: talus pack slice -library <dir> [-archive <id>] (-bbox w,s,e,n | -gpx <file> [-buffer-km 5]) -out <dir> [-places <search.sqlite|geojson>]")
+		return usageError("usage: talus pack slice -library <dir> [-archive <id>] (-bbox w,s,e,n | -gpx <file> [-buffer-km 5]) -out <dir> [-places <search.sqlite|geojson>]\nRun 'talus pack slice -h' for usage.")
 	}
 	if (*bboxRaw == "" && *gpxFile == "") || (*bboxRaw != "" && *gpxFile != "") {
-		return errors.New("supply exactly one of -bbox or -gpx")
+		return usageError("supply exactly one of -bbox or -gpx\nRun 'talus pack slice -h' for usage.")
 	}
 
 	var parsedBBox *[4]float64

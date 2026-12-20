@@ -20,6 +20,7 @@ function writeFixtureTree(
   rootDir: string,
   opts: {
     pkgJson?: string;
+    goVersion?: string;
     iosYml?: string;
     androidGradle?: string;
   } = {},
@@ -38,6 +39,10 @@ function writeFixtureTree(
           null,
           2,
         ) + "\n",
+    ],
+    [
+      "internal/server/version.go",
+      opts.goVersion ?? 'package server\n\nvar Version = "0.1.0"\n',
     ],
     [
       "apps/ios/project.yml",
@@ -101,7 +106,7 @@ describe("bump-version", () => {
     });
   });
 
-  test("updates package.json, apps/ios/project.yml, and apps/android/app/build.gradle.kts", () => {
+  test("updates package.json, internal/server/version.go, apps/ios/project.yml, and apps/android/app/build.gradle.kts", () => {
     const dir = makeSafeScratchDir();
     try {
       writeFixtureTree(dir);
@@ -110,12 +115,14 @@ describe("bump-version", () => {
       expect(res.version).toBe("0.1.1");
       expect(res.changes).toEqual([
         { relativePath: "package.json", previous: "0.1.0", next: "0.1.1", changed: true },
+        { relativePath: "internal/server/version.go", previous: "0.1.0", next: "0.1.1", changed: true },
         { relativePath: "apps/ios/project.yml", previous: "0.1.0", next: "0.1.1", changed: true },
         { relativePath: "apps/android/app/build.gradle.kts", previous: "0.1.0", next: "0.1.1", changed: true },
       ]);
 
       const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { version: string };
       expect(pkg.version).toBe("0.1.1");
+      expect(readFileSync(join(dir, "internal/server/version.go"), "utf8")).toContain('var Version = "0.1.1"');
       expect(readFileSync(join(dir, "apps/ios/project.yml"), "utf8")).toContain('MARKETING_VERSION: "0.1.1"');
       expect(readFileSync(join(dir, "apps/android/app/build.gradle.kts"), "utf8")).toContain(
         'versionName = "0.1.1"',
@@ -130,6 +137,7 @@ describe("bump-version", () => {
     try {
       writeFixtureTree(dir);
       const beforePkg = readFileSync(join(dir, "package.json"), "utf8");
+      const beforeGo = readFileSync(join(dir, "internal/server/version.go"), "utf8");
       const beforeIos = readFileSync(join(dir, "apps/ios/project.yml"), "utf8");
       const beforeAndroid = readFileSync(join(dir, "apps/android/app/build.gradle.kts"), "utf8");
 
@@ -144,10 +152,12 @@ describe("bump-version", () => {
       const stdout = new TextDecoder().decode(proc.stdout);
       expect(proc.exitCode).toBe(0);
       expect(stdout).toContain("[dry-run] Talus version -> 0.1.1");
+      expect(stdout).toContain("internal/server/version.go: 0.1.0 -> 0.1.1");
       expect(stdout).toContain("apps/ios/project.yml: 0.1.0 -> 0.1.1");
       expect(stdout).toContain("apps/android/app/build.gradle.kts: 0.1.0 -> 0.1.1");
 
       expect(readFileSync(join(dir, "package.json"), "utf8")).toBe(beforePkg);
+      expect(readFileSync(join(dir, "internal/server/version.go"), "utf8")).toBe(beforeGo);
       expect(readFileSync(join(dir, "apps/ios/project.yml"), "utf8")).toBe(beforeIos);
       expect(readFileSync(join(dir, "apps/android/app/build.gradle.kts"), "utf8")).toBe(beforeAndroid);
     } finally {
@@ -164,6 +174,13 @@ describe("bump-version", () => {
       const beforePkg = readFileSync(join(dir, "package.json"), "utf8");
       expect(() => bumpRepositoryVersion({ rootDir: dir, version: "0.2.0" })).toThrow(/versionName/);
       expect(readFileSync(join(dir, "package.json"), "utf8")).toBe(beforePkg);
+
+      writeFixtureTree(dir, {
+        goVersion: "package server\n",
+      });
+      const beforePkgGo = readFileSync(join(dir, "package.json"), "utf8");
+      expect(() => bumpRepositoryVersion({ rootDir: dir, version: "0.2.0" })).toThrow(/var Version/);
+      expect(readFileSync(join(dir, "package.json"), "utf8")).toBe(beforePkgGo);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
