@@ -82,7 +82,10 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 }
 
 configurations.matching { it.name.contains("UnitTest") }.configureEach {

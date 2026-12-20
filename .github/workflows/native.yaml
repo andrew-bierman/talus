@@ -72,7 +72,7 @@ jobs:
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list_installed
       - name: Run Android unit tests and assemble debug APK
         working-directory: apps/android
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug
 
   android-emulator-offline-proof:
     runs-on: ubuntu-latest

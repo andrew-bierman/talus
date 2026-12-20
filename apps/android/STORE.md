@@ -86,7 +86,7 @@ bash apps/android/scripts/build-aab.sh --require-signed
 Or invoke Gradle directly from `apps/android`:
 
 ```sh
-TMPDIR="$HOME/.cache/talus-android/tmp" nice -n 10 ./gradlew :app:testDebugUnitTest :app:bundleRelease
+TMPDIR="$HOME/.cache/talus-android/tmp" nice -n 10 ./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest :app:bundleRelease
 ```
 
 ### Release Artifacts

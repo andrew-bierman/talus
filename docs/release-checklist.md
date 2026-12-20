@@ -43,7 +43,7 @@ Verifies:
 4. `go-suite` — `go vet ./...` and `go test -race ./...` across core archive, slicer, global acquirer, storage deletion, user store, signing, and mDNS packages.
 5. `docker-compose` — `docker compose` v5.8.1 config validation across core, pilot, pack, and routing profiles (`read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`).
 6. `ios-contracts` — `apps/ios/Sources/TalusPackCore/openapi.json` byte-for-byte parity with `./talus openapi`, Swift 6.4 source checks, and pack fixture parity.
-7. `android-unit` — `:app:testDebugUnitTest` JUnit suite (`PackStoreTest`).
+7. `android-unit` — `:app:testDebugUnitTest` and `:app:testReleaseUnitTest` (`PackStoreTest`, and the release proof-log gate).
 8. `browser-headless` — WAN-blocked headless Chromium UI suite (`tests/integration/explorer.test.ts`, `0` external requests).
 
 ### 2.2 Full-Stack WAN-Blocked End-to-End Suite (`bun run test:e2e`)
