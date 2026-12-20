@@ -115,7 +115,7 @@ func run(args []string) error {
 			return err
 		}
 		if flags.NArg() != 1 {
-			return errors.New("supply one local PMTiles archive or .geojson overlay")
+			return usageError("supply one local PMTiles archive or .geojson overlay\nRun 'talus import -h' for usage.")
 		}
 		item, err := importArchive(*root, flags.Arg(0), entry{
 			Title:       *title,
@@ -136,7 +136,7 @@ func run(args []string) error {
 			return err
 		}
 		if flags.NArg() != 0 {
-			return errors.New("verify takes no positional arguments")
+			return usageError("verify takes no positional arguments\nRun 'talus verify -h' for usage.")
 		}
 		return verify(*root)
 	case "pack":
@@ -170,7 +170,7 @@ func run(args []string) error {
 			return err
 		}
 		if flags.NArg() != 0 {
-			return errors.New("serve takes no positional arguments")
+			return usageError("serve takes no positional arguments\nRun 'talus serve -h' for usage.")
 		}
 		services := map[string]string{}
 		for _, name := range []string{"KIWIX", "MARTIN", "ROUTING", "SEARCH", "ATLAS"} {

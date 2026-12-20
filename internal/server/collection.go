@@ -231,6 +231,15 @@ func configuredServicesFromEnv() map[string]string {
 	return services
 }
 
+func isValidCollectionSubcommand(sub string) bool {
+	switch sub {
+	case "list", "inspect", "sign", "build", "stage", "sync", "activate", "rollback":
+		return true
+	default:
+		return false
+	}
+}
+
 func runCollection(ctx context.Context, inheritedRoot string, args []string) error {
 	defaultRoot := inheritedRoot
 	if defaultRoot == "" || defaultRoot == "./library" {
@@ -262,22 +271,10 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 		}
 		break
 	}
-	if len(args) == 0 {
-		return cliUsageError{msg: strings.TrimRight(collectionUsageText(), "\n")}
-	}
-	if isHelpArg(args[0]) {
-		_, err := fmt.Fprint(os.Stdout, collectionUsageText())
+	if handled, err := handleGroupHelp("collection", collectionUsageText(), args, isValidCollectionSubcommand, func(sub string) error {
+		return runCollection(ctx, preRoot, []string{sub, "-h"})
+	}); handled {
 		return err
-	}
-	if args[0] == "help" {
-		if len(args) == 1 || isHelpArg(args[1]) || args[1] == "help" {
-			_, err := fmt.Fprint(os.Stdout, collectionUsageText())
-			return err
-		}
-		if len(args) == 2 && isValidCollectionSubcommand(args[1]) {
-			return runCollection(ctx, preRoot, []string{args[1], "-h"})
-		}
-		return cliUsageError{msg: fmt.Sprintf("unknown collection command %q\nRun 'talus collection --help' for usage.", strings.Join(args[1:], " "))}
 	}
 
 	sub := args[0]
@@ -291,7 +288,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 			return err
 		}
 		if flags.NArg() != 0 {
-			return errors.New("collection list takes no positional arguments")
+			return usageError("collection list takes no positional arguments\nRun 'talus collection list -h' for usage.")
 		}
 		items, err := listCollections(*root, configuredServicesFromEnv())
 		if err != nil {
@@ -307,7 +304,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 			return err
 		}
 		if flags.NArg() > 1 {
-			return errors.New("supply at most one collection ID, key, or directory")
+			return usageError("supply at most one collection ID, key, or directory\nRun 'talus collection inspect -h' for usage.")
 		}
 		target := "active"
 		if flags.NArg() == 1 {
@@ -327,7 +324,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 			return err
 		}
 		if flags.NArg() != 1 || strings.TrimSpace(*key) == "" {
-			return errors.New("supply -key and one collection directory")
+			return usageError("supply -key and one collection directory\nRun 'talus collection sign -h' for usage.")
 		}
 		sig, err := signCollectionDirectory(flags.Arg(0), *key)
 		if err != nil {
@@ -354,7 +351,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 			return err
 		}
 		if flags.NArg() != 0 || *fromLib == "" || *out == "" {
-			return errors.New("supply -from-library, -id, -version, -title, -vintage, -source, -license, -attribution, and -out")
+			return usageError("supply -from-library, -id, -version, -title, -vintage, -source, -license, -attribution, and -out\nRun 'talus collection build -h' for usage.")
 		}
 		var deps []CollectionDependency
 		for _, raw := range strings.Split(*requireServices, ",") {
@@ -402,10 +399,10 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 		if sourceDir == "" && flags.NArg() == 1 {
 			sourceDir = flags.Arg(0)
 		} else if flags.NArg() > 0 {
-			return errors.New("supply one source collection directory")
+			return usageError("supply one source collection directory\nRun 'talus collection stage -h' for usage.")
 		}
 		if sourceDir == "" {
-			return errors.New("supply one source collection directory")
+			return usageError("supply one source collection directory\nRun 'talus collection stage -h' for usage.")
 		}
 		stateDir := resolveStateDir(*root, *state)
 		summary, err := stageCollectionWithKey(*root, stateDir, sourceDir, *pubkey, "cli")
@@ -430,7 +427,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 			return err
 		}
 		if flags.NArg() != 1 {
-			return errors.New("supply one source collection directory")
+			return usageError("supply one source collection directory\nRun 'talus collection sync -h' for usage.")
 		}
 		stateDir := resolveStateDir(*root, *state)
 		summary, err := syncCollectionWithKey(ctx, *root, stateDir, flags.Arg(0), *method, *pubkey, "cli")
@@ -452,7 +449,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 			return err
 		}
 		if flags.NArg() != 1 {
-			return errors.New("supply collection ID or ID@version to activate")
+			return usageError("supply collection ID or ID@version to activate\nRun 'talus collection activate -h' for usage.")
 		}
 		stateDir := resolveStateDir(*root, *state)
 		summary, err := activateCollection(*root, stateDir, flags.Arg(0), "cli")
@@ -468,7 +465,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 			return err
 		}
 		if flags.NArg() != 0 {
-			return errors.New("rollback takes no positional arguments")
+			return usageError("rollback takes no positional arguments\nRun 'talus collection rollback -h' for usage.")
 		}
 		stateDir := resolveStateDir(*root, *state)
 		summary, err := rollbackCollection(*root, stateDir, "cli")

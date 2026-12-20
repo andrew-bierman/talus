@@ -17,6 +17,10 @@ func (e cliUsageError) Error() string {
 	return e.msg
 }
 
+func usageError(msg string) error {
+	return cliUsageError{msg: msg}
+}
+
 func isHelpArg(arg string) bool {
 	return arg == "-h" || arg == "--help" || arg == "-help"
 }
@@ -90,6 +94,27 @@ func parseCommandFlags(flags *flag.FlagSet, args []string) error {
 	return nil
 }
 
+func handleGroupHelp(groupName, usageText string, args []string, validSub func(string) bool, dispatchSubHelp func(string) error) (bool, error) {
+	if len(args) == 0 {
+		return true, usageError(strings.TrimRight(usageText, "\n"))
+	}
+	if isHelpArg(args[0]) {
+		_, err := fmt.Fprint(os.Stdout, usageText)
+		return true, err
+	}
+	if args[0] == "help" {
+		if len(args) == 1 || isHelpArg(args[1]) || args[1] == "help" {
+			_, err := fmt.Fprint(os.Stdout, usageText)
+			return true, err
+		}
+		if len(args) == 2 && validSub(args[1]) {
+			return true, dispatchSubHelp(args[1])
+		}
+		return true, usageError(fmt.Sprintf("unknown %s command %q\nRun 'talus %s --help' for usage.", groupName, strings.Join(args[1:], " "), groupName))
+	}
+	return false, nil
+}
+
 func runVersion(args []string) error {
 	flags := flag.NewFlagSet("version", flag.ContinueOnError)
 	flags.Usage = func() {
@@ -100,7 +125,7 @@ func runVersion(args []string) error {
 		return err
 	}
 	if flags.NArg() != 0 {
-		return cliUsageError{msg: "version takes no arguments"}
+		return usageError("version takes no arguments")
 	}
 	_, err := fmt.Fprintln(os.Stdout, formatVersion())
 	return err
@@ -114,46 +139,12 @@ func runHelp(args []string) error {
 	switch args[0] {
 	case "import", "verify", "serve", "openapi", "keygen", "version":
 		if len(args) > 1 {
-			return cliUsageError{msg: fmt.Sprintf("unknown help topic %q\nRun 'talus --help' for usage.", strings.Join(args, " "))}
+			return usageError(fmt.Sprintf("unknown help topic %q\nRun 'talus --help' for usage.", strings.Join(args, " ")))
 		}
 		return run([]string{args[0], "-h"})
-	case "pack":
-		if len(args) == 1 {
-			_, err := fmt.Fprint(os.Stdout, packUsageText())
-			return err
-		}
-		if len(args) == 2 && isValidPackSubcommand(args[1]) {
-			return run([]string{"pack", args[1], "-h"})
-		}
-		return cliUsageError{msg: fmt.Sprintf("unknown pack command %q\nRun 'talus pack --help' for usage.", strings.Join(args[1:], " "))}
-	case "collection":
-		if len(args) == 1 {
-			_, err := fmt.Fprint(os.Stdout, collectionUsageText())
-			return err
-		}
-		if len(args) == 2 && isValidCollectionSubcommand(args[1]) {
-			return run([]string{"collection", args[1], "-h"})
-		}
-		return cliUsageError{msg: fmt.Sprintf("unknown collection command %q\nRun 'talus collection --help' for usage.", strings.Join(args[1:], " "))}
+	case "pack", "collection":
+		return run(append([]string{args[0], "help"}, args[1:]...))
 	default:
-		return cliUsageError{msg: fmt.Sprintf("unknown command %q\nRun 'talus --help' for usage.", args[0])}
-	}
-}
-
-func isValidPackSubcommand(sub string) bool {
-	switch sub {
-	case "build", "slice", "fetch", "sign", "verify", "find":
-		return true
-	default:
-		return false
-	}
-}
-
-func isValidCollectionSubcommand(sub string) bool {
-	switch sub {
-	case "list", "inspect", "sign", "build", "stage", "sync", "activate", "rollback":
-		return true
-	default:
-		return false
+		return usageError(fmt.Sprintf("unknown command %q\nRun 'talus --help' for usage.", args[0]))
 	}
 }

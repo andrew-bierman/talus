@@ -197,13 +197,18 @@ func TestCLIBinaryHelpVersionAndExitCodes(t *testing.T) {
 		}{
 			{[]string{"help", "serve"}, "Usage of serve"},
 			{[]string{"help", "pack"}, "Usage of pack"},
+			{[]string{"help", "pack", "--help"}, "Usage of pack"},
 			{[]string{"help", "pack", "slice"}, "Usage of pack slice"},
 			{[]string{"help", "collection"}, "Usage of collection"},
+			{[]string{"help", "collection", "-h"}, "Usage of collection"},
 			{[]string{"help", "collection", "stage"}, "Usage of collection stage"},
 			{[]string{"pack", "help"}, "Usage of pack"},
+			{[]string{"pack", "help", "--help"}, "Usage of pack"},
 			{[]string{"pack", "help", "build"}, "Usage of pack build"},
 			{[]string{"collection", "help"}, "Usage of collection"},
+			{[]string{"collection", "help", "-h"}, "Usage of collection"},
 			{[]string{"collection", "help", "list"}, "Usage of collection list"},
+			{[]string{"collection", "-library", "/nonexistent", "--help"}, "Usage of collection"},
 		} {
 			code, stdout, stderr := runCLI(t, bin, tc.args...)
 			if code != 0 {
@@ -229,6 +234,8 @@ func TestCLIBinaryHelpVersionAndExitCodes(t *testing.T) {
 			{"collection", "bogus"},
 			{"help", "bogus"},
 			{"help", "serve", "extra"},
+			{"help", "pack", "bogus"},
+			{"help", "collection", "bogus"},
 		} {
 			c, _, se := runCLI(t, bin, badArgs...)
 			if c != 2 {
@@ -236,6 +243,30 @@ func TestCLIBinaryHelpVersionAndExitCodes(t *testing.T) {
 			}
 			if !strings.Contains(se, "--help") {
 				t.Errorf("talus %v stderr = %q, want --help hint", badArgs, se)
+			}
+		}
+
+		for _, tc := range []struct {
+			args     []string
+			wantText string
+		}{
+			{[]string{"pack"}, "Usage of pack"},
+			{[]string{"collection"}, "Usage of collection"},
+			{[]string{"--version", "extra"}, "version takes no arguments"},
+			{[]string{"version", "extra"}, "version takes no arguments"},
+			{[]string{"openapi", "extra"}, "openapi takes no arguments"},
+			{[]string{"import"}, "talus import -h"},
+			{[]string{"verify", "extra"}, "talus verify -h"},
+			{[]string{"serve", "extra"}, "talus serve -h"},
+			{[]string{"keygen"}, "talus keygen -h"},
+			{[]string{"pack", "slice"}, "talus pack slice -h"},
+		} {
+			c, _, se := runCLI(t, bin, tc.args...)
+			if c != 2 {
+				t.Fatalf("talus %v exited %d, want 2 (stderr=%q)", tc.args, c, se)
+			}
+			if !strings.Contains(se, tc.wantText) {
+				t.Errorf("talus %v stderr = %q, want %q", tc.args, se, tc.wantText)
 			}
 		}
 
@@ -264,6 +295,15 @@ func TestCLIBinaryHelpVersionAndExitCodes(t *testing.T) {
 		}
 		if got := strings.TrimSpace(stdout); got != "talus 9.9.9 (deadbee)" {
 			t.Fatalf("override --version = %q, want %q", got, "talus 9.9.9 (deadbee)")
+		}
+
+		devBin := buildTestBinary(t, "-X talus/internal/server.Version= -X talus/internal/server.Commit=deadbee")
+		devCode, devStdout, devStderr := runCLI(t, devBin, "--version")
+		if devCode != 0 || devStderr != "" {
+			t.Fatalf("empty-version --version exited %d (stderr=%q)", devCode, devStderr)
+		}
+		if got := strings.TrimSpace(devStdout); got != "talus dev (deadbee)" {
+			t.Fatalf("empty-version --version = %q, want %q", got, "talus dev (deadbee)")
 		}
 	})
 }

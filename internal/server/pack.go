@@ -40,23 +40,20 @@ type packManifest struct {
 	} `json:"places"`
 }
 
+func isValidPackSubcommand(sub string) bool {
+	switch sub {
+	case "build", "slice", "fetch", "sign", "verify", "find":
+		return true
+	default:
+		return false
+	}
+}
+
 func runPack(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		return cliUsageError{msg: strings.TrimRight(packUsageText(), "\n")}
-	}
-	if isHelpArg(args[0]) {
-		_, err := fmt.Fprint(os.Stdout, packUsageText())
+	if handled, err := handleGroupHelp("pack", packUsageText(), args, isValidPackSubcommand, func(sub string) error {
+		return runPack(ctx, []string{sub, "-h"})
+	}); handled {
 		return err
-	}
-	if args[0] == "help" {
-		if len(args) == 1 || isHelpArg(args[1]) || args[1] == "help" {
-			_, err := fmt.Fprint(os.Stdout, packUsageText())
-			return err
-		}
-		if len(args) == 2 && isValidPackSubcommand(args[1]) {
-			return runPack(ctx, []string{args[1], "-h"})
-		}
-		return cliUsageError{msg: fmt.Sprintf("unknown pack command %q\nRun 'talus pack --help' for usage.", strings.Join(args[1:], " "))}
 	}
 	flags := flag.NewFlagSet("pack "+args[0], flag.ContinueOnError)
 	switch args[0] {
@@ -72,7 +69,7 @@ func runPack(ctx context.Context, args []string) error {
 			return err
 		}
 		if flags.NArg() != 0 || *pois == "" || *out == "" || !webURL(*source) || strings.TrimSpace(*license) == "" || strings.TrimSpace(*credit) == "" {
-			return errors.New("supply -archive, -places, -out, -source, -license and -attribution")
+			return usageError("supply -archive, -places, -out, -source, -license and -attribution\nRun 'talus pack build -h' for usage.")
 		}
 		manifest := packManifest{Version: 1}
 		manifest.Places.Source, manifest.Places.License, manifest.Places.Attribution = *source, *license, *credit
@@ -88,7 +85,7 @@ func runPack(ctx context.Context, args []string) error {
 			return err
 		}
 		if flags.NArg() != 1 || *out == "" {
-			return errors.New("supply -out and the pack manifest URL")
+			return usageError("supply -out and the pack manifest URL\nRun 'talus pack fetch -h' for usage.")
 		}
 		return fetchPack(ctx, flags.Arg(0), *out)
 	case "sign":
@@ -97,7 +94,7 @@ func runPack(ctx context.Context, args []string) error {
 			return err
 		}
 		if flags.NArg() != 1 || strings.TrimSpace(*key) == "" {
-			return errors.New("supply -key and one trip pack directory")
+			return usageError("supply -key and one trip pack directory\nRun 'talus pack sign -h' for usage.")
 		}
 		sig, err := signPackDirectory(flags.Arg(0), *key)
 		if err != nil {
@@ -110,7 +107,7 @@ func runPack(ctx context.Context, args []string) error {
 			return err
 		}
 		if flags.NArg() != 1 {
-			return errors.New("supply one trip pack directory")
+			return usageError("supply one trip pack directory\nRun 'talus pack verify -h' for usage.")
 		}
 		return verifySignedPackDirectory(flags.Arg(0), *pubkey)
 	case "find":
@@ -119,7 +116,7 @@ func runPack(ctx context.Context, args []string) error {
 			return err
 		}
 		if flags.NArg() != 2 {
-			return errors.New("supply one trip pack directory and a quoted search query")
+			return usageError("supply one trip pack directory and a quoted search query\nRun 'talus pack find -h' for usage.")
 		}
 		bounds, err := parseSearchBounds(*bbox)
 		if err != nil {

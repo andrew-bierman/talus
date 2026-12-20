@@ -145,11 +145,16 @@ function updateIosProjectYmlContent(raw: string, nextVersion: string): { updated
   return { updated, previous };
 }
 
-function updateAndroidGradleContent(raw: string, nextVersion: string): { updated: string; previous: string } {
+function updateQuotedVersionContent(
+  raw: string,
+  nextVersion: string,
+  pattern: RegExp,
+  notFoundMessage: string,
+): { updated: string; previous: string } {
   let matchCount = 0;
   let previous = "";
   const updated = raw.replace(
-    ANDROID_VERSION_NAME_RE,
+    pattern,
     (_full, prefix: string, current: string, suffix = "") => {
       matchCount++;
       if (matchCount === 1) {
@@ -159,28 +164,27 @@ function updateAndroidGradleContent(raw: string, nextVersion: string): { updated
     },
   );
   if (matchCount === 0) {
-    throw new Error('Could not locate versionName = "..." in apps/android/app/build.gradle.kts.');
+    throw new Error(notFoundMessage);
   }
   return { updated, previous };
 }
 
-function updateGoVersionContent(raw: string, nextVersion: string): { updated: string; previous: string } {
-  let matchCount = 0;
-  let previous = "";
-  const updated = raw.replace(
-    GO_VERSION_RE,
-    (_full, prefix: string, current: string, suffix = "") => {
-      matchCount++;
-      if (matchCount === 1) {
-        previous = current;
-      }
-      return `${prefix}"${nextVersion}"${suffix}`;
-    },
+function updateAndroidGradleContent(raw: string, nextVersion: string): { updated: string; previous: string } {
+  return updateQuotedVersionContent(
+    raw,
+    nextVersion,
+    ANDROID_VERSION_NAME_RE,
+    'Could not locate versionName = "..." in apps/android/app/build.gradle.kts.',
   );
-  if (matchCount === 0) {
-    throw new Error('Could not locate var Version = "..." in internal/server/version.go.');
-  }
-  return { updated, previous };
+}
+
+function updateGoVersionContent(raw: string, nextVersion: string): { updated: string; previous: string } {
+  return updateQuotedVersionContent(
+    raw,
+    nextVersion,
+    GO_VERSION_RE,
+    'Could not locate var Version = "..." in internal/server/version.go.',
+  );
 }
 
 export function bumpRepositoryVersion(opts: {

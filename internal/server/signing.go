@@ -67,7 +67,7 @@ func runKeygen(args []string) error {
 		return err
 	}
 	if flags.NArg() != 0 || strings.TrimSpace(*outPrefix) == "" {
-		return errors.New("usage: talus keygen -out <prefix>")
+		return usageError("usage: talus keygen -out <prefix>\nRun 'talus keygen -h' for usage.")
 	}
 	res, err := generateSigningKeypair(*outPrefix)
 	if err != nil {
