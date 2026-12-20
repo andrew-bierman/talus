@@ -18,6 +18,8 @@ public struct OfflineMapView: View {
     public let displayedTrack: GPXTrack?
     public let gpsFix: FieldGPSFix?
     public let showsHardwareUserLocation: Bool
+    /// Called after MapLibre fully renders, with feature counts per PMTiles-backed style layer.
+    public let onRender: (@MainActor ([String: Int]) -> Void)?
 
     public init(
         pack: InstalledPack,
@@ -26,7 +28,8 @@ public struct OfflineMapView: View {
         selectedWaypoint: FieldWaypoint? = nil,
         displayedTrack: GPXTrack? = nil,
         gpsFix: FieldGPSFix? = nil,
-        showsHardwareUserLocation: Bool = false
+        showsHardwareUserLocation: Bool = false,
+        onRender: (@MainActor ([String: Int]) -> Void)? = nil
     ) {
         self.pack = pack
         self.selectedPlace = selectedPlace
@@ -35,6 +38,7 @@ public struct OfflineMapView: View {
         self.displayedTrack = displayedTrack
         self.gpsFix = gpsFix
         self.showsHardwareUserLocation = showsHardwareUserLocation
+        self.onRender = onRender
     }
 
     public var body: some View {
@@ -46,7 +50,8 @@ public struct OfflineMapView: View {
             selectedWaypoint: selectedWaypoint,
             displayedTrack: displayedTrack,
             gpsFix: gpsFix,
-            showsHardwareUserLocation: showsHardwareUserLocation
+            showsHardwareUserLocation: showsHardwareUserLocation,
+            onRender: onRender
         )
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .overlay(
@@ -84,6 +89,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
     let displayedTrack: GPXTrack?
     let gpsFix: FieldGPSFix?
     let showsHardwareUserLocation: Bool
+    let onRender: (@MainActor ([String: Int]) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -94,6 +100,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
         mapView.delegate = context.coordinator
         mapView.logoView.isHidden = true
         mapView.attributionButton.isHidden = true
+        context.coordinator.onRender = onRender
         context.coordinator.configure(mapView: mapView, with: pack)
         context.coordinator.syncOverlays(
             on: mapView,
@@ -108,9 +115,11 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ mapView: MLNMapView, context: Context) {
+        context.coordinator.onRender = onRender
         if context.coordinator.loadedPackVersion != pack.versionID {
             context.coordinator.configure(mapView: mapView, with: pack)
         }
+        context.coordinator.fitPackBoundsIfNeeded(on: mapView)
         context.coordinator.syncOverlays(
             on: mapView,
             place: selectedPlace,
@@ -125,7 +134,9 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, MLNMapViewDelegate {
         var loadedPackVersion: String?
+        var onRender: (@MainActor ([String: Int]) -> Void)?
         private var styleTempURL: URL?
+        private var pendingPackBounds: BoundingBox?
 
         private var activePlaceAnnotation: MLNPointAnnotation?
         private var activePlaceID: String?
@@ -148,16 +159,41 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
                 self.styleTempURL = styleURL
                 mapView.styleURL = styleURL
             }
-            if let bounds = pack.manifest.map.bounds {
-                let sw = CLLocationCoordinate2D(latitude: bounds.south, longitude: bounds.west)
-                let ne = CLLocationCoordinate2D(latitude: bounds.north, longitude: bounds.east)
-                mapView.setVisibleCoordinateBounds(
-                    MLNCoordinateBounds(sw: sw, ne: ne),
-                    edgePadding: UIEdgeInsets(top: 28, left: 28, bottom: 28, right: 28),
-                    animated: false,
-                    completionHandler: nil
-                )
+            pendingPackBounds = pack.manifest.map.bounds
+            fitPackBoundsIfNeeded(on: mapView)
+        }
+
+        /// Fits the camera to the pack bounds once the map view has a real size.
+        ///
+        /// `makeUIView` runs with a zero frame, where MapLibre cannot compute a zoom for the bounds and the
+        /// camera stays on a continental view, so the fit waits until layout or the first loaded style.
+        func fitPackBoundsIfNeeded(on mapView: MLNMapView) {
+            guard let bounds = pendingPackBounds,
+                  mapView.bounds.width > 0,
+                  mapView.bounds.height > 0
+            else { return }
+            pendingPackBounds = nil
+            let sw = CLLocationCoordinate2D(latitude: bounds.south, longitude: bounds.west)
+            let ne = CLLocationCoordinate2D(latitude: bounds.north, longitude: bounds.east)
+            mapView.setVisibleCoordinateBounds(
+                MLNCoordinateBounds(sw: sw, ne: ne),
+                edgePadding: UIEdgeInsets(top: 28, left: 28, bottom: 28, right: 28),
+                animated: false,
+                completionHandler: nil
+            )
+        }
+
+        /// Counts rendered features per style layer drawn from the local PMTiles source.
+        func reportRenderedFeatures(on mapView: MLNMapView) {
+            guard let onRender else { return }
+            var counts: [String: Int] = [:]
+            for layerID in InstalledPack.offlineStyleVectorLayerIDs {
+                counts[layerID] = mapView.visibleFeatures(
+                    in: mapView.bounds,
+                    styleLayerIdentifiers: [layerID]
+                ).count
             }
+            onRender(counts)
         }
 
         func syncOverlays(
@@ -250,6 +286,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
                     annotation.subtitle = place.category
                     mapView.addAnnotation(annotation)
                     activePlaceAnnotation = annotation
+                    pendingPackBounds = nil
                     mapView.setCenter(coordinate, zoomLevel: 13.5, animated: true)
                 }
             }
@@ -261,8 +298,23 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
                         latitude: selectedWaypoint.latitude,
                         longitude: selectedWaypoint.longitude
                     )
+                    pendingPackBounds = nil
                     mapView.setCenter(coord, zoomLevel: 13.5, animated: true)
                 }
+            }
+        }
+
+        nonisolated func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
+            MainActor.assumeIsolated {
+                fitPackBoundsIfNeeded(on: mapView)
+            }
+        }
+
+        nonisolated func mapViewDidFinishRenderingMap(_ mapView: MLNMapView, fullyRendered: Bool) {
+            guard fullyRendered else { return }
+            MainActor.assumeIsolated {
+                fitPackBoundsIfNeeded(on: mapView)
+                reportRenderedFeatures(on: mapView)
             }
         }
 

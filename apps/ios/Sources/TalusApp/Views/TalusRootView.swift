@@ -58,7 +58,8 @@ public struct TalusRootView: View {
                             displayedTrack: model.displayedTrack,
                             gpsFix: model.locationManager.currentFix,
                             showsHardwareUserLocation: model.locationManager.isUpdatingLocation
-                                && model.locationManager.authorizationSummary.isAuthorized
+                                && model.locationManager.authorizationSummary.isAuthorized,
+                            onRender: { model.recordMapRender(featuresByLayer: $0) }
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .padding(12)

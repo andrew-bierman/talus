@@ -297,6 +297,7 @@ gate_ios_contracts() {
     pack_args=(--pack "$pilot_pack")
   fi
   bun apps/ios/scripts/verify-contracts.ts "${pack_args[@]}"
+  bash apps/ios/scripts/verify-offline-playback.sh --self-test
 }
 
 gate_android_unit() {

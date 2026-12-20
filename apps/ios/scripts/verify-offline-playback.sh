@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Automated macOS / iOS Simulator offline playback proof for Issue #5.
 #
+# Builds TalusIOS, downloads the trip pack from a local talus serve through a throttled loopback relay,
+# kills the app mid-transfer, relaunches it to resume over HTTP Range, stops the server, and relaunches
+# offline. The app's TALUS_PROOF_REPORT file must show the resume offset, deep integrity verification,
+# Leadville search hits and features rendered from the local map.pmtiles.
+#
 # Usage:
 #   bash apps/ios/scripts/verify-offline-playback.sh [options]
 #
@@ -12,9 +17,12 @@
 #   --port <port>        Loopback port for local talus serve (default: auto-selected free port)
 #   --output <dir>       Output directory for screenshot & SDK report
 #                        (default: ~/.cache/talus-ios-offline-proof/artifacts)
-#   --wait-seconds <n>   Seconds to wait for pack activation in Simulator (default: 60)
+#   --wait-seconds <n>   Seconds to wait for each app stage in Simulator (default: 60)
+#   --throttle <bytes>   Relay rate in bytes/second before the interruption (default: 262144)
+#   --interrupt-at <n>   Staged map.pmtiles bytes that trigger the interruption (default: 524288)
 #   --skip-build         Reuse existing DerivedData build and skip xcodebuild
 #   --dry-run            Validate configuration and exit without invoking Xcode/Simulator
+#   --self-test          Look up a staged partial map in a fixture directory and exit
 #   -h, --help           Show this help message
 set -euo pipefail
 
@@ -32,11 +40,14 @@ CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/talus-ios-offline-proof"
 OUTPUT_DIR="${OUTPUT_DIR:-$CACHE_ROOT/artifacts}"
 DERIVED_DATA="$CACHE_ROOT/DerivedData"
 WAIT_SECONDS="${TALUS_WAIT_SECONDS:-60}"
+THROTTLE_BYTES_PER_SECOND="${TALUS_RELAY_THROTTLE:-262144}"
+INTERRUPT_AFTER_BYTES="${TALUS_INTERRUPT_AFTER_BYTES:-524288}"
 SKIP_BUILD=0
 DRY_RUN=0
+SELF_TEST=0
 
 usage() {
-  sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ "$#" -gt 0 ]; do
@@ -69,12 +80,24 @@ while [ "$#" -gt 0 ]; do
       WAIT_SECONDS="${2:?--wait-seconds requires an integer}"
       shift 2
       ;;
+    --throttle)
+      THROTTLE_BYTES_PER_SECOND="${2:?--throttle requires bytes per second}"
+      shift 2
+      ;;
+    --interrupt-at)
+      INTERRUPT_AFTER_BYTES="${2:?--interrupt-at requires a byte count}"
+      shift 2
+      ;;
     --skip-build)
       SKIP_BUILD=1
       shift
       ;;
     --dry-run)
       DRY_RUN=1
+      shift
+      ;;
+    --self-test)
+      SELF_TEST=1
       shift
       ;;
     -h|--help)
@@ -95,6 +118,90 @@ case "${TMPDIR:-}" in
     export TMPDIR="$CACHE_ROOT/tmp"
     ;;
 esac
+
+first_line() {
+  local nl="
+"
+  printf '%s' "${1%%"$nl"*}"
+}
+
+first_partial_map() {
+  # A pipe to head exits 141 under pipefail while find is still writing,
+  # and a missing packs directory makes find itself exit 1. Either one
+  # aborts the interrupt wait. Take the first path after find finishes.
+  local found=""
+  found="$(find "$1" -maxdepth 2 -path '*.partial/map.pmtiles' 2>/dev/null || true)"
+  first_line "$found"
+}
+
+capture_partial_map() {
+  set +e
+  LOOKUP_PATH="$(
+    set -euo pipefail
+    first_partial_map "$1"
+  )"
+  LOOKUP_STATUS=$?
+  set -e
+}
+
+run_partial_map_self_test() {
+  local root="$CACHE_ROOT/lookup-self-test"
+  local many="$root/many"
+  local n=0
+  local listed=""
+  local want=""
+  rm -rf "$root"
+  mkdir -p "$root/only.partial" "$root/empty-packs" "$many"
+  printf 'pmtiles' > "$root/only.partial/map.pmtiles"
+  while [ "$n" -lt 100 ]; do
+    mkdir -p "$many/p$n.partial"
+    printf 'pmtiles' > "$many/p$n.partial/map.pmtiles"
+    n=$((n + 1))
+  done
+
+  capture_partial_map "$root"
+  if [ "$LOOKUP_STATUS" -ne 0 ] || [ "$LOOKUP_PATH" != "$root/only.partial/map.pmtiles" ]; then
+    echo "single partial map lookup status=$LOOKUP_STATUS path='${LOOKUP_PATH:-<empty>}'" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+
+  listed="$(find "$many" -maxdepth 2 -path '*.partial/map.pmtiles' 2>/dev/null || true)"
+  want=""
+  while IFS= read -r want; do
+    break
+  done <<EOF
+$listed
+EOF
+  capture_partial_map "$many"
+  if [ "$LOOKUP_STATUS" -ne 0 ] || [ "$LOOKUP_PATH" != "$want" ] || [ ! -f "$LOOKUP_PATH" ]; then
+    echo "partial map lookup failed with status $LOOKUP_STATUS" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+
+  capture_partial_map "$root/empty-packs"
+  if [ "$LOOKUP_STATUS" -ne 0 ] || [ -n "$LOOKUP_PATH" ]; then
+    echo "empty packs root status=$LOOKUP_STATUS path='${LOOKUP_PATH:-<empty>}'" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+
+  capture_partial_map "$root/missing"
+  if [ "$LOOKUP_STATUS" -ne 0 ] || [ -n "$LOOKUP_PATH" ]; then
+    echo "missing packs root status=$LOOKUP_STATUS path='${LOOKUP_PATH:-<empty>}'" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+
+  rm -rf "$root"
+  echo "partial map lookup self-test passed"
+}
+
+if [ "$SELF_TEST" -eq 1 ]; then
+  run_partial_map_self_test
+  exit 0
+fi
 
 pick_free_port() {
   python3 - <<'PY'
@@ -120,6 +227,8 @@ if [ "$DRY_RUN" -eq 1 ]; then
   echo "  LIBRARY_DIR=$LIBRARY_DIR"
   echo "  SERVE_URL=http://127.0.0.1:$SERVE_PORT/trip-pack/manifest.json"
   echo "  OUTPUT_DIR=$OUTPUT_DIR"
+  echo "  THROTTLE_BYTES_PER_SECOND=$THROTTLE_BYTES_PER_SECOND"
+  echo "  INTERRUPT_AFTER_BYTES=$INTERRUPT_AFTER_BYTES"
   echo "  TMPDIR=$TMPDIR"
   exit 0
 fi
@@ -190,6 +299,7 @@ if xcrun simctl list devices | grep "$SIMULATOR_UDID" | grep -q "(Booted)"; then
 fi
 
 TALUS_PID=""
+PROXY_PID=""
 stop_process_bounded() {
   pid="$1"
   if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
@@ -208,6 +318,7 @@ stop_process_bounded() {
 }
 
 cleanup() {
+  stop_process_bounded "$PROXY_PID"
   stop_process_bounded "$TALUS_PID"
   xcrun simctl terminate "$SIMULATOR_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
   if [ "$WAS_BOOTED" -eq 0 ]; then
@@ -288,49 +399,175 @@ fi
 SERVED_MANIFEST="$OUTPUT_DIR/served-manifest.json"
 curl -fsS "http://127.0.0.1:$SERVE_PORT/trip-pack/manifest.json" -o "$SERVED_MANIFEST"
 
-echo "==> Launching TalusIOS with auto-download against http://127.0.0.1:$SERVE_PORT/trip-pack/manifest.json..."
-SIMCTL_CHILD_TALUS_MANIFEST_URL="http://127.0.0.1:$SERVE_PORT/trip-pack/manifest.json" \
-SIMCTL_CHILD_TALUS_AUTO_DOWNLOAD="1" \
-  xcrun simctl launch "$SIMULATOR_UDID" "$BUNDLE_ID" >/dev/null
+# The rig is reached through a throttling loopback relay so the transfer can be interrupted mid-file.
+# The relay forwards Range/If-Match headers unchanged and logs each request for the resume assertion.
+PROXY_PORT="$(pick_free_port)"
+PROXY_LOG="$OUTPUT_DIR/rig-relay.log"
+RATE_FILE="$CACHE_ROOT/rig-relay-rate"
+printf '%s\n' "$THROTTLE_BYTES_PER_SECOND" > "$RATE_FILE"
+: > "$PROXY_LOG"
+python3 - "$SERVE_PORT" "$PROXY_PORT" "$RATE_FILE" "$PROXY_LOG" >"$OUTPUT_DIR/rig-relay.stderr" 2>&1 <<'PY' &
+import http.client, http.server, sys, threading, time
+
+upstream_port, listen_port, rate_file, log_path = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4]
+log_lock = threading.Lock()
+forward = ("Range", "If-Match", "If-None-Match", "Accept", "Accept-Encoding")
+hop_by_hop = {"connection", "transfer-encoding", "keep-alive"}
+
+def rate():
+    try:
+        return int(open(rate_file).read().strip() or "0")
+    except (OSError, ValueError):
+        return 0
+
+class Relay(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def relay(self, send_body):
+        upstream = http.client.HTTPConnection("127.0.0.1", upstream_port, timeout=30)
+        headers = {k: self.headers[k] for k in forward if self.headers.get(k)}
+        upstream.request(self.command, self.path, headers=headers)
+        resp = upstream.getresponse()
+        with log_lock, open(log_path, "a") as log:
+            log.write(f"{self.command} {self.path} status={resp.status} range={self.headers.get('Range', '-')}\n")
+        self.send_response(resp.status)
+        for key, value in resp.getheaders():
+            if key.lower() not in hop_by_hop:
+                self.send_header(key, value)
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        if not send_body:
+            return
+        try:
+            while True:
+                chunk = resp.read(16384)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                limit = rate()
+                if limit > 0:
+                    time.sleep(len(chunk) / limit)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            upstream.close()
+
+    def do_GET(self):
+        self.relay(True)
+
+    def do_HEAD(self):
+        self.relay(False)
+
+http.server.ThreadingHTTPServer(("127.0.0.1", listen_port), Relay).serve_forever()
+PY
+PROXY_PID=$!
+
+i=0
+until curl -fsS "http://127.0.0.1:$PROXY_PORT/health" >/dev/null 2>&1; do
+  i=$((i + 1))
+  if [ "$i" -ge 40 ] || ! kill -0 "$PROXY_PID" 2>/dev/null; then
+    echo "ERROR: rig relay did not start on 127.0.0.1:$PROXY_PORT:" >&2
+    cat "$OUTPUT_DIR/rig-relay.stderr" >&2 || true
+    exit 1
+  fi
+  sleep 0.25
+done
+
+MANIFEST_URL="http://127.0.0.1:$PROXY_PORT/trip-pack/manifest.json"
+MAP_BYTES="$(python3 -c 'import json,sys; print(next(f["bytes"] for f in json.load(open(sys.argv[1]))["files"] if f["name"] == "map.pmtiles"))' "$SERVED_MANIFEST")"
+
+launch_app() {
+  # Extra KEY=VALUE arguments become SIMCTL_CHILD_ environment for the launched app.
+  xcrun simctl terminate "$SIMULATOR_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
+  sleep 1
+  env SIMCTL_CHILD_TALUS_PROOF_REPORT=1 "$@" xcrun simctl launch "$SIMULATOR_UDID" "$BUNDLE_ID" >/dev/null
+}
+
+proof_field() {
+  # Prints one field of the current proof report, or nothing when it is missing.
+  python3 - "$PROOF_REPORT" "$1" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    report = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    raise SystemExit(0)
+value = report.get(sys.argv[2])
+if sys.argv[2] == "renderedFeatureCount":
+    value = sum((report.get("renderedFeaturesByLayer") or {}).values())
+if value is not None:
+    print(str(value).lower() if isinstance(value, bool) else value)
+PY
+}
 
 DATA_CONTAINER="$(xcrun simctl get_app_container "$SIMULATOR_UDID" "$BUNDLE_ID" data)"
-PACKS_ROOT="$DATA_CONTAINER/Library/Application Support/Talus/Packs"
+TALUS_ROOT="$DATA_CONTAINER/Library/Application Support/Talus"
+PACKS_ROOT="$TALUS_ROOT/Packs"
 ACTIVE_POINTER="$PACKS_ROOT/active"
+PROOF_REPORT="$TALUS_ROOT/offline-proof.json"
+
+echo "==> Launching TalusIOS with auto-download against $MANIFEST_URL (relay throttled to ${THROTTLE_BYTES_PER_SECOND} B/s)..."
+launch_app SIMCTL_CHILD_TALUS_MANIFEST_URL="$MANIFEST_URL" SIMCTL_CHILD_TALUS_AUTO_DOWNLOAD=1
+
+echo "==> Interrupting the transfer once map.pmtiles has at least $INTERRUPT_AFTER_BYTES staged bytes..."
+STAGED_MAP_BYTES=0
+waited=0
+while [ "$waited" -lt "$((WAIT_SECONDS * 4))" ]; do
+  partial_map="$(first_partial_map "$PACKS_ROOT")"
+  if [ -n "$partial_map" ]; then
+    STAGED_MAP_BYTES="$(stat -f %z "$partial_map")"
+    if [ "$STAGED_MAP_BYTES" -ge "$INTERRUPT_AFTER_BYTES" ]; then
+      break
+    fi
+  fi
+  sleep 0.25
+  waited=$((waited + 1))
+done
+xcrun simctl terminate "$SIMULATOR_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
+sleep 1
+partial_map="$(first_partial_map "$PACKS_ROOT")"
+INTERRUPTED_MAP_BYTES="$( [ -n "$partial_map" ] && stat -f %z "$partial_map" || echo 0)"
+INTERRUPT_OK=0
+if [ "$INTERRUPTED_MAP_BYTES" -gt 0 ] && [ "$INTERRUPTED_MAP_BYTES" -lt "$MAP_BYTES" ] && [ ! -s "$ACTIVE_POINTER" ]; then
+  INTERRUPT_OK=1
+fi
+echo "    app terminated with $INTERRUPTED_MAP_BYTES of $MAP_BYTES map bytes staged; active pack pointer present: $([ -s "$ACTIVE_POINTER" ] && echo yes || echo no)"
+
+echo "==> Relaunching TalusIOS to resume the transfer over HTTP Range (relay unthrottled)..."
+printf '0\n' > "$RATE_FILE"
+launch_app SIMCTL_CHILD_TALUS_MANIFEST_URL="$MANIFEST_URL" SIMCTL_CHILD_TALUS_AUTO_DOWNLOAD=1
 
 echo "==> Waiting up to ${WAIT_SECONDS}s for verified active pack in Simulator storage..."
 ACTIVE_PACK_BEFORE=""
 waited=0
 while [ "$waited" -lt "$WAIT_SECONDS" ]; do
-  if [ -s "$ACTIVE_POINTER" ]; then
+  if [ -s "$ACTIVE_POINTER" ] && [ "$(proof_field transferCompleted)" = "true" ]; then
     ACTIVE_PACK_BEFORE="$(tr -d '\r\n' < "$ACTIVE_POINTER")"
-    if [ -n "$ACTIVE_PACK_BEFORE" ]; then
-      break
-    fi
+    break
+  fi
+  if [ -n "$(proof_field transferError)" ]; then
+    echo "ERROR: transfer failed in the app: $(proof_field transferError)" >&2
+    break
   fi
   sleep 2
   waited=$((waited + 2))
 done
-
-echo "==> Disconnecting from local rig (stopping talus serve)..."
-stop_process_bounded "$TALUS_PID"
-TALUS_PID=""
-
-echo "==> Cold-restarting TalusIOS offline with Leadville search & integrity verification..."
-xcrun simctl terminate "$SIMULATOR_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
-sleep 1
-SIMCTL_CHILD_TALUS_INITIAL_SEARCH="Leadville" \
-SIMCTL_CHILD_TALUS_RUN_INTEGRITY_ON_LAUNCH="1" \
-  xcrun simctl launch "$SIMULATOR_UDID" "$BUNDLE_ID" >/dev/null
-sleep 3
-
-ACTIVE_PACK_AFTER=""
-if [ -s "$ACTIVE_POINTER" ]; then
-  ACTIVE_PACK_AFTER="$(tr -d '\r\n' < "$ACTIVE_POINTER")"
+cp "$PROOF_REPORT" "$OUTPUT_DIR/proof-resume.json" 2>/dev/null || true
+RESUME_START_BYTES="$(proof_field transferStartBytes)"
+RESUME_RANGE_LINE="$(grep -E "GET /trip-pack/map.pmtiles status=206 range=bytes=${RESUME_START_BYTES:-x}-$" "$PROXY_LOG" | head -n 1 || true)"
+RESUME_OK=0
+if [ "$INTERRUPT_OK" -eq 1 ] && [ -n "$ACTIVE_PACK_BEFORE" ] && [ -n "$RESUME_START_BYTES" ] \
+   && [ "$RESUME_START_BYTES" -ge "$INTERRUPTED_MAP_BYTES" ] && [ -n "$RESUME_RANGE_LINE" ]; then
+  RESUME_OK=1
 fi
+echo "    resumed from byte ${RESUME_START_BYTES:-<none>}; relay saw: ${RESUME_RANGE_LINE:-<no matching 206 Range request>}"
 
 VERIFICATION_OK=0
-if [ -n "$ACTIVE_PACK_BEFORE" ] && [ "$ACTIVE_PACK_BEFORE" = "$ACTIVE_PACK_AFTER" ]; then
-  if python3 - "$SERVED_MANIFEST" "$PACKS_ROOT/$ACTIVE_PACK_AFTER" "$ACTIVE_PACK_AFTER" <<'PY'
+if [ -n "$ACTIVE_PACK_BEFORE" ] && python3 - "$SERVED_MANIFEST" "$PACKS_ROOT/$ACTIVE_PACK_BEFORE" "$ACTIVE_PACK_BEFORE" <<'PY'
 import hashlib, json, pathlib, sys
 
 served_path = pathlib.Path(sys.argv[1])
@@ -357,13 +594,79 @@ for expected in served.get("files", []):
     if len(raw) != expected["bytes"] or hashlib.sha256(raw).hexdigest() != expected["sha256"]:
         raise SystemExit(f"On-disk asset failed digest/size verification: {expected['name']}")
 PY
-  then
-    VERIFICATION_OK=1
-  fi
+then
+  VERIFICATION_OK=1
 fi
 
+echo "==> Disconnecting from local rig (stopping relay and talus serve)..."
+stop_process_bounded "$PROXY_PID"
+PROXY_PID=""
+stop_process_bounded "$TALUS_PID"
+TALUS_PID=""
+RIG_OFFLINE=1
+for port in "$SERVE_PORT" "$PROXY_PORT"; do
+  if curl -fsS --max-time 2 "http://127.0.0.1:$port/health" >/dev/null 2>&1; then
+    RIG_OFFLINE=0
+  fi
+done
+
+# wait_for_offline_proof <label>: polls this launch's report until search, integrity and render all succeed.
+wait_for_offline_proof() {
+  waited=0
+  while [ "$waited" -lt "$WAIT_SECONDS" ]; do
+    if [ "$(proof_field launchID)" != "$PREVIOUS_LAUNCH_ID" ] \
+       && [ "${1:-}" != "render" -o "$(proof_field renderedFeatureCount)" != "0" ] \
+       && [ -n "$(proof_field renderedFeatureCount)" ] \
+       && [ "$(proof_field integrityVerified)" = "true" ] \
+       && [ "$(proof_field searchResultCount)" -gt 0 ] 2>/dev/null; then
+      return 0
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  return 1
+}
+
+echo "==> Cold-restarting TalusIOS offline with Leadville search, first-result focus & integrity verification..."
+PREVIOUS_LAUNCH_ID="$(proof_field launchID)"
+launch_app SIMCTL_CHILD_TALUS_INITIAL_SEARCH=Leadville SIMCTL_CHILD_TALUS_SELECT_FIRST_RESULT=1 \
+  SIMCTL_CHILD_TALUS_RUN_INTEGRITY_ON_LAUNCH=1
+OFFLINE_PROOF_OK=0
+if wait_for_offline_proof render; then
+  OFFLINE_PROOF_OK=1
+fi
+sleep 2
 SCREENSHOT_PATH="$OUTPUT_DIR/offline-playback-ios.png"
-xcrun simctl io "$SIMULATOR_UDID" screenshot --type=png "$SCREENSHOT_PATH" >/dev/null
+xcrun simctl io "$SIMULATOR_UDID" screenshot --type=png "$SCREENSHOT_PATH" >/dev/null 2>&1
+cp "$PROOF_REPORT" "$OUTPUT_DIR/proof-offline.json" 2>/dev/null || true
+
+ACTIVE_PACK_AFTER=""
+if [ -s "$ACTIVE_POINTER" ]; then
+  ACTIVE_PACK_AFTER="$(tr -d '\r\n' < "$ACTIVE_POINTER")"
+fi
+SEARCH_COUNT="$(proof_field searchResultCount)"
+SEARCH_TOP="$(proof_field searchTopResult)"
+RENDERED_FEATURES="$(proof_field renderedFeatureCount)"
+INTEGRITY="$(proof_field integrityVerified)"
+
+echo "==> Relaunching offline into the place search sheet for a results screenshot..."
+PREVIOUS_LAUNCH_ID="$(proof_field launchID)"
+launch_app SIMCTL_CHILD_TALUS_INITIAL_SEARCH=Leadville SIMCTL_CHILD_TALUS_INITIAL_SHEET=placeSearch \
+  SIMCTL_CHILD_TALUS_RUN_INTEGRITY_ON_LAUNCH=1
+SEARCH_SHEET_OK=0
+if wait_for_offline_proof; then
+  SEARCH_SHEET_OK=1
+fi
+sleep 3
+SEARCH_SCREENSHOT_PATH="$OUTPUT_DIR/offline-search-ios.png"
+xcrun simctl io "$SIMULATOR_UDID" screenshot --type=png "$SEARCH_SCREENSHOT_PATH" >/dev/null 2>&1
+cp "$PROOF_REPORT" "$OUTPUT_DIR/proof-search-sheet.json" 2>/dev/null || true
+
+PERSISTED_OK=0
+if [ -n "$ACTIVE_PACK_BEFORE" ] && [ "$ACTIVE_PACK_BEFORE" = "$ACTIVE_PACK_AFTER" ] \
+   && [ "$(tr -d '\r\n' < "$ACTIVE_POINTER" 2>/dev/null)" = "$ACTIVE_PACK_BEFORE" ]; then
+  PERSISTED_OK=1
+fi
 
 REPORT_PATH="$OUTPUT_DIR/device-report.txt"
 {
@@ -372,18 +675,30 @@ REPORT_PATH="$OUTPUT_DIR/device-report.txt"
   echo "Git Commit:         $(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
   echo "macOS Version:      $(sw_vers -productVersion 2>/dev/null || echo unknown) ($(sw_vers -buildVersion 2>/dev/null || echo unknown))"
   echo "Xcode Version:      $("$XCODEBUILD_CMD" -version | tr '\n' ' ' | sed 's/ *$//')"
-  echo "Swift Version:      $(swift --version | head -n 1)"
+  echo "Swift Version:      $(swift --version 2>/dev/null | grep -m 1 'Swift version')"
   echo "Simulator Device:   $SIMULATOR_NAME ($SIMULATOR_UDID)"
   echo "Simulator Runtime:  $SIMULATOR_RUNTIME"
+  echo "Interrupted At:     $INTERRUPTED_MAP_BYTES of $MAP_BYTES map.pmtiles bytes staged (ok=$INTERRUPT_OK)"
+  echo "Resumed From Byte:  ${RESUME_START_BYTES:-<none>} (ok=$RESUME_OK)"
+  echo "Relay Range Log:    ${RESUME_RANGE_LINE:-<none>}"
   echo "Active Pack Before: ${ACTIVE_PACK_BEFORE:-<none>}"
   echo "Active Pack After:  ${ACTIVE_PACK_AFTER:-<none>}"
   echo "Assets Verified:    $VERIFICATION_OK"
+  echo "Rig Offline:        $RIG_OFFLINE (talus serve and relay stopped before relaunch)"
+  echo "Pack Persisted:     $PERSISTED_OK"
+  echo "Offline Integrity:  ${INTEGRITY:-<none>}"
+  echo "Offline Search:     ${SEARCH_COUNT:-0} hits for 'Leadville' (top: ${SEARCH_TOP:-<none>})"
+  echo "PMTiles Render:     ${RENDERED_FEATURES:-0} features rendered from local map.pmtiles"
+  echo "Offline Proof:      $OFFLINE_PROOF_OK (search sheet relaunch: $SEARCH_SHEET_OK)"
   echo "Screenshot:         $SCREENSHOT_PATH"
+  echo "Search Screenshot:  $SEARCH_SCREENSHOT_PATH"
 } > "$REPORT_PATH"
 
 cat "$REPORT_PATH"
 
-if [ "$VERIFICATION_OK" -ne 1 ]; then
+if [ "$VERIFICATION_OK" -ne 1 ] || [ "$INTERRUPT_OK" -ne 1 ] || [ "$RESUME_OK" -ne 1 ] \
+   || [ "$RIG_OFFLINE" -ne 1 ] || [ "$PERSISTED_OK" -ne 1 ] || [ "$OFFLINE_PROOF_OK" -ne 1 ] \
+   || [ "$SEARCH_SHEET_OK" -ne 1 ]; then
   echo "ERROR: iOS offline playback proof assertions failed (see $REPORT_PATH)." >&2
   exit 1
 fi
