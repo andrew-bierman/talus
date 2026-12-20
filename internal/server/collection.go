@@ -1097,7 +1097,7 @@ func stageCollectionWithKey(root, stateDir, sourceDir, pubKeyPath, trigger strin
 		target = collectionKey(manifestHint.ID, manifestHint.Version)
 	}
 
-	err := runRecordedJob(stateDir, "stage", target, trigger, func() (int64, string, error) {
+	err := runRecordedJobWithID(stateDir, "stage", target, trigger, func(jobID string) (int64, string, error) {
 		if strings.TrimSpace(pubKeyPath) != "" {
 			if _, err := verifyManifestSignature(sourceDir, collectionManifestName, pubKeyPath); err != nil {
 				return 0, "", err
@@ -1111,6 +1111,10 @@ func stageCollectionWithKey(root, stateDir, sourceDir, pubKeyPath, trigger strin
 		stagingRoot := filepath.Join(filepath.Clean(root), stagingDirName)
 		if err := os.MkdirAll(stagingRoot, 0755); err != nil {
 			return 0, "", err
+		}
+		includeSync := !isPartialDirLocked(filepath.Join(stagingRoot, key+".partial"))
+		if err := reconcileStaleCLIJobs(stateDir, key, jobID, includeSync, time.Now().UTC()); err != nil {
+			return 0, "", fmt.Errorf("reconcile stale jobs: %w", err)
 		}
 		workDir, err := os.MkdirTemp(stagingRoot, ".stage-"+key+"-")
 		if err != nil {
@@ -1213,7 +1217,7 @@ func syncCollectionWithKey(ctx context.Context, root, stateDir, sourceDir, metho
 		target = collectionKey(manifestHint.ID, manifestHint.Version)
 	}
 
-	err := runRecordedJob(stateDir, "sync", target, trigger, func() (int64, string, error) {
+	err := runRecordedJobWithID(stateDir, "sync", target, trigger, func(jobID string) (int64, string, error) {
 		method = strings.ToLower(strings.TrimSpace(method))
 		if method == "" {
 			method = "auto"
@@ -1246,6 +1250,9 @@ func syncCollectionWithKey(ctx context.Context, root, stateDir, sourceDir, metho
 		defer lockFile.Close()
 		if err := unix.Flock(int(lockFile.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 			return 0, "", fmt.Errorf("lock partial collection %s: %w", key, err)
+		}
+		if err := reconcileStaleCLIJobs(stateDir, key, jobID, true, time.Now().UTC()); err != nil {
+			return 0, "", fmt.Errorf("reconcile stale jobs: %w", err)
 		}
 
 		// Ensure partial workspace isn't mixing two incompatible manifests.
@@ -1839,7 +1846,87 @@ func normalizeJobRecord(rec *JobRecord) {
 	}
 }
 
+const staleInterruptedJobError = "interrupted before completion (prior process terminated)"
+
+func isPartialDirLocked(partialDir string) bool {
+	f, err := os.OpenFile(partialDir, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return true
+	}
+	_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+	return false
+}
+
+func reconcileStaleCLIJobs(stateDir, target, excludeJobID string, includeSync bool, now time.Time) error {
+	if strings.TrimSpace(stateDir) == "" || strings.TrimSpace(target) == "" {
+		return nil
+	}
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		return err
+	}
+	lockPath := filepath.Join(stateDir, "jobs.lock")
+	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
+		return err
+	}
+	defer unix.Flock(int(lock.Fd()), unix.LOCK_UN)
+
+	jobsPath := filepath.Join(stateDir, "jobs.json")
+	data, err := os.ReadFile(jobsPath)
+	if os.IsNotExist(err) || len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var records []JobRecord
+	if err := json.Unmarshal(data, &records); err != nil {
+		return fmt.Errorf("corrupt job ledger: %w", err)
+	}
+
+	changed := false
+	for i := range records {
+		rec := &records[i]
+		if rec.ID == excludeJobID || rec.Status != "running" || rec.Trigger != "cli" || rec.Target != target {
+			continue
+		}
+		if rec.Action != "stage" && !(includeSync && rec.Action == "sync") {
+			continue
+		}
+		started, parseErr := time.Parse(time.RFC3339Nano, rec.StartedAt)
+		if parseErr != nil {
+			started = now
+		}
+		rec.Status = "failed"
+		rec.Stage = "failed"
+		rec.Cancelable = false
+		rec.FinishedAt = now.Format(time.RFC3339Nano)
+		rec.DurationMs = max(int64(0), now.Sub(started).Milliseconds())
+		rec.Error = staleInterruptedJobError
+		normalizeJobRecord(rec)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return writeLockedJobRecords(stateDir, jobsPath, records)
+}
+
 func runRecordedJob(stateDir, action, target, trigger string, fn func() (int64, string, error)) error {
+	return runRecordedJobWithID(stateDir, action, target, trigger, func(string) (int64, string, error) {
+		return fn()
+	})
+}
+
+func runRecordedJobWithID(stateDir, action, target, trigger string, fn func(jobID string) (int64, string, error)) error {
 	start := time.Now().UTC()
 	job := JobRecord{
 		ID:         newJobID(start),
@@ -1858,7 +1945,7 @@ func runRecordedJob(stateDir, action, target, trigger string, fn func() (int64, 
 			return fmt.Errorf("record job start: %w", err)
 		}
 	}
-	bytesProcessed, detail, runErr := fn()
+	bytesProcessed, detail, runErr := fn(job.ID)
 	finish := time.Now().UTC()
 	job.FinishedAt = finish.Format(time.RFC3339Nano)
 	job.DurationMs = max(int64(0), finish.Sub(start).Milliseconds())
