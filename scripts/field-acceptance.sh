@@ -34,7 +34,15 @@ export TMPDIR="$WORK_TMP/t"
 mkdir -p "$TMPDIR"
 
 BG_PIDS=()
+INFLIGHT_PID_FILE=""
 cleanup() {
+  if [ -n "${INFLIGHT_PID_FILE:-}" ] && [ -r "$INFLIGHT_PID_FILE" ]; then
+    local shim_pid
+    shim_pid="$(cat "$INFLIGHT_PID_FILE" 2>/dev/null || true)"
+    if [ -n "$shim_pid" ] && kill -0 "$shim_pid" 2>/dev/null; then
+      kill -9 "$shim_pid" 2>/dev/null || true
+    fi
+  fi
   for pid in "${BG_PIDS[@]:-}"; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       kill -9 "$pid" 2>/dev/null || true
@@ -483,9 +491,28 @@ MARTIN_URL="$MARTIN_BASE_URL/catalog"
 STUB_SERVERS_PY="$WORK_TMP/offline-service-stubs.py"
 cat > "$STUB_SERVERS_PY" <<'PY'
 import json
+import math
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def parse_lat_lon_list(items):
+    if not isinstance(items, list) or len(items) < 2:
+        return None
+    parsed = []
+    for item in items:
+        if not isinstance(item, dict) or "lat" not in item or "lon" not in item:
+            return None
+        try:
+            lat = float(item["lat"])
+            lon = float(item["lon"])
+        except (TypeError, ValueError):
+            return None
+        if not (math.isfinite(lat) and math.isfinite(lon) and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            return None
+        parsed.append((lat, lon))
+    return parsed
 
 
 def encode_polyline6(coords_lat_lon):
@@ -535,14 +562,13 @@ class ValhallaHandler(BaseHTTPRequestHandler):
 
         path = self.path.rstrip("/")
         if path == "/route":
-            locs = payload.get("locations") or []
-            if len(locs) >= 2:
-                start = (float(locs[0]["lat"]), float(locs[0]["lon"]))
-                end = (float(locs[-1]["lat"]), float(locs[-1]["lon"]))
-                mid = ((start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0)
-                pts = [start, mid, end]
-            else:
-                pts = [(39.2508, -106.2925), (39.2120, -106.3550), (39.1605, -106.4250)]
+            parsed_locs = parse_lat_lon_list(payload.get("locations"))
+            if parsed_locs is None:
+                self._send_json(400, {"error_code": 120, "error": "locations must contain at least 2 valid lat/lon objects"})
+                return
+            start, end = parsed_locs[0], parsed_locs[-1]
+            mid = ((start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0)
+            pts = [start, mid, end]
             shape = encode_polyline6(pts)
             self._send_json(
                 200,
@@ -580,6 +606,9 @@ class ValhallaHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/height":
+            if parse_lat_lon_list(payload.get("shape")) is None:
+                self._send_json(400, {"error_code": 120, "error": "shape must contain at least 2 valid lat/lon objects"})
+                return
             self._send_json(
                 200,
                 {
@@ -693,10 +722,10 @@ BG_PIDS+=("$FIELD_PID")
 
 wait_http_ok "http://127.0.0.1:$PORT_FIELD/health"
 
-API_AUDIT="$(python3 - "$PORT_FIELD" "$FIELD_TOKEN" "$KIWIX_URL" "$MARTIN_BASE_URL" <<'PY'
-import json, sys, urllib.error, urllib.request
+API_AUDIT="$(python3 - "$PORT_FIELD" "$FIELD_TOKEN" <<'PY'
+import json, sys, urllib.error, urllib.parse, urllib.request
 
-port, token, kiwix_url, martin_base = sys.argv[1:5]
+port, token = sys.argv[1:3]
 base = f"http://127.0.0.1:{port}"
 
 def get_json(path, headers=None):
@@ -746,18 +775,24 @@ st, route = post_json(
 assert st == 200, st
 assert route["geometry"]["type"] == "LineString" and len(route["geometry"]["coordinates"]) >= 2, route
 assert route["distanceKm"] > 0 and len(route["maneuvers"]) >= 2, route
+assert len(route.get("elevationProfile") or []) >= 2, route
+assert route.get("ascentMeters", 0) > 0 and route.get("descentMeters", 0) > 0, route
 assert route["withinMapBounds"] is True, route
 assert "MVUM" in route.get("disclaimer", ""), route
 
-# Verify local Kiwix offline Leadville reference and Martin catalog endpoints directly.
-with urllib.request.urlopen(kiwix_url + "/", timeout=5) as r:
+# Probe the Kiwix and Martin URLs advertised by Talus via /api/library.
+advertised_kiwix = lib["services"]["KIWIX"]
+advertised_martin = lib["services"]["MARTIN"]
+with urllib.request.urlopen(advertised_kiwix, timeout=5) as r:
     kiwix_html = r.read().decode("utf-8")
     assert r.status == 200 and "Leadville" in kiwix_html, (r.status, kiwix_html[:120])
 
-with urllib.request.urlopen(martin_base + "/health", timeout=5) as r:
-    assert r.status == 200 and "OK" in r.read().decode("utf-8"), r.status
-with urllib.request.urlopen(martin_base + "/catalog", timeout=5) as r:
+with urllib.request.urlopen(advertised_martin, timeout=5) as r:
     assert r.status == 200 and isinstance(json.loads(r.read().decode("utf-8")), dict), r.status
+martin_parsed = urllib.parse.urlparse(advertised_martin)
+martin_health_url = f"{martin_parsed.scheme}://{martin_parsed.netloc}/health"
+with urllib.request.urlopen(martin_health_url, timeout=5) as r:
+    assert r.status == 200 and "OK" in r.read().decode("utf-8"), r.status
 
 st, cols = get_json("/api/collections")
 assert st == 200 and cols["active"]["key"] == "leadville@2026.11.01", cols
@@ -765,7 +800,7 @@ assert st == 200 and cols["active"]["key"] == "leadville@2026.11.01", cols
 st, disc = get_json("/api/discovery")
 assert st == 200 and str(port) in json.dumps(disc), disc
 
-# Verify unauthenticated operator probe is rejected with 401 and Bearer token succeeds.
+# Verify unauthenticated operator probe is rejected with 401 and Bearer token succeeds with all services healthy.
 try:
     urllib.request.urlopen(f"{base}/api/operator/services/health", timeout=5)
     raise AssertionError("expected 401 without operator token")
@@ -773,11 +808,16 @@ except urllib.error.HTTPError as err:
     assert err.code == 401, err.code
 
 st, op_health = get_json("/api/operator/services/health", {"Authorization": f"Bearer {token}"})
-assert st == 200 and op_health["libraryReady"] is True and op_health["archiveCount"] >= 5, op_health
+assert st == 200 and op_health["status"] == "healthy", op_health
+assert op_health["libraryReady"] is True and op_health["archiveCount"] >= 5, op_health
+svc_by_name = {svc["name"]: svc for svc in op_health.get("services", [])}
+for svc_name in ("MARTIN", "KIWIX", "ROUTING", "SEARCH"):
+    assert svc_by_name.get(svc_name, {}).get("status") == "healthy", (svc_name, svc_by_name)
 
 print(
-    f"{len(lib['entries'])} archives, 9/9 capabilities ready, "
-    f"{len(search['results'])} search hits, route={route['distanceKm']:.2f}km ({len(route['maneuvers'])} steps), kiwix+martin ok"
+    f"{len(lib['entries'])} archives, 9/9 capabilities ready, op=healthy, "
+    f"{len(search['results'])} search hits, route={route['distanceKm']:.2f}km ({len(route['maneuvers'])} steps, "
+    f"+{route['ascentMeters']:.0f}m/-{route['descentMeters']:.0f}m), kiwix+martin ok"
 )
 PY
 )"
@@ -939,10 +979,18 @@ try {
   const routeCheck = await evaluate(`({
     statusError: document.querySelector("#route-status")?.dataset?.error ?? "",
     summaryText: document.querySelector("#route-summary")?.textContent ?? "",
-    disclaimer: document.querySelector("#route-disclaimer")?.textContent ?? ""
+    disclaimer: document.querySelector("#route-disclaimer")?.textContent ?? "",
+    elevationHidden: document.querySelector("#route-elevation")?.hidden ?? true,
+    elevationSvgWidth: document.querySelector("#route-elevation-svg")?.getBoundingClientRect().width ?? 0,
+    elevationSvgHeight: document.querySelector("#route-elevation-svg")?.getBoundingClientRect().height ?? 0
   })`);
   assert.notEqual(routeCheck.statusError, "true", `Unexpected route error state: ${routeCheck.summaryText}`);
   assert.match(routeCheck.disclaimer, /MVUM/, `Expected MVUM legality disclaimer in UI, got: ${routeCheck.disclaimer}`);
+  assert.equal(routeCheck.elevationHidden, false, "Expected #route-elevation profile to be visible in UI");
+  assert.ok(
+    routeCheck.elevationSvgWidth > 0 && routeCheck.elevationSvgHeight > 0,
+    `Expected rendered #route-elevation-svg, got ${routeCheck.elevationSvgWidth}x${routeCheck.elevationSvgHeight}`,
+  );
 
   const cspViolations = await evaluate("window.__talusCspViolations ?? []");
   assert.equal(cspViolations.length, 0, `Blocked external CSP violations attempted: ${cspViolations.join(", ")}`);
@@ -1051,6 +1099,7 @@ fi
 # written a truncated artifact prefix (never racing fast NVMe completion).
 SHIM_DIR="$WORK_TMP/sigkill-shim"
 INFLIGHT_PID_FILE="$WORK_TMP/v2-sync-inflight.pid"
+TRUNCATED_REL_FILE="$WORK_TMP/v2-truncated-rel.txt"
 mkdir -p "$SHIM_DIR"
 cat > "$SHIM_DIR/rsync" <<'EOF'
 #!/usr/bin/env bash
@@ -1064,25 +1113,30 @@ done
 # Remove any stale copied payload from 4a, keep .manifest.lock, and write a partial 64 KiB prefix.
 find "$dst" -mindepth 1 -maxdepth 1 ! -name '.manifest.lock' -exec rm -rf -- {} +
 cp "$src/collection.json" "$dst/collection.json"
-first_pm="$(find "$src" -type f -name '*.pmtiles' | head -n 1)"
-if [ -n "$first_pm" ]; then
-  rel="${first_pm#"$src"}"
-  rel="${rel#/}"
-  mkdir -p "$dst/$(dirname "$rel")"
-  dd if="$first_pm" of="$dst/$rel" bs=1024 count=64 status=none
+first_pm="$(find "$src" -type f -name '*.pmtiles' -size +64k -print -quit)"
+if [ -z "$first_pm" ]; then
+  echo "FAIL: Expected at least one .pmtiles file >64 KiB in $src" >&2
+  exit 1
 fi
+rel="${first_pm#"$src"}"
+rel="${rel#/}"
+mkdir -p "$dst/$(dirname "$rel")"
+dd if="$first_pm" of="$dst/$rel" bs=1024 count=64 status=none
+printf '%s\n' "$rel" > "$TALUS_SIGKILL_TRUNC_REL.tmp"
+mv "$TALUS_SIGKILL_TRUNC_REL.tmp" "$TALUS_SIGKILL_TRUNC_REL"
 printf '%s\n' "$$" > "$TALUS_SIGKILL_MARKER.tmp"
 mv "$TALUS_SIGKILL_MARKER.tmp" "$TALUS_SIGKILL_MARKER"
 exec sleep 60
 EOF
 chmod +x "$SHIM_DIR/rsync"
 
-TALUS_SIGKILL_MARKER="$INFLIGHT_PID_FILE" PATH="$SHIM_DIR:$PATH" "$TALUS_BIN" collection sync \
+TALUS_SIGKILL_MARKER="$INFLIGHT_PID_FILE" TALUS_SIGKILL_TRUNC_REL="$TRUNCATED_REL_FILE" PATH="$SHIM_DIR:$PATH" "$TALUS_BIN" collection sync \
   -library "$FIELD_RIG/library" \
   -state "$FIELD_RIG/state" \
   -method rsync \
   "$BUNDLE_V2" >/dev/null 2>&1 &
 V2_SYNC_PID=$!
+BG_PIDS+=("$V2_SYNC_PID")
 
 SHIM_WAIT_OK=0
 for _ in $(seq 1 250); do
@@ -1105,15 +1159,34 @@ if ! kill -0 "$V2_SYNC_PID" 2>/dev/null; then
   exit 1
 fi
 SHIM_PID="$(cat "$INFLIGHT_PID_FILE")"
-disown "$V2_SYNC_PID" "$FIELD_PID" 2>/dev/null || true
 kill -9 "$V2_SYNC_PID" 2>/dev/null || true
 kill -9 "$SHIM_PID" 2>/dev/null || true
 kill -9 "$FIELD_PID" 2>/dev/null || true
 wait "$V2_SYNC_PID" 2>/dev/null || true
 wait "$FIELD_PID" 2>/dev/null || true
+for _ in $(seq 1 50); do
+  if ! kill -0 "$SHIM_PID" 2>/dev/null; then
+    break
+  fi
+  sleep 0.01
+done
 
-if [ ! -d "$FIELD_RIG/library/staging/leadville@2026.11.29.partial" ] || [ -e "$FIELD_RIG/library/staging/leadville@2026.11.29" ]; then
+PARTIAL_V2_DIR="$FIELD_RIG/library/staging/leadville@2026.11.29.partial"
+if [ ! -d "$PARTIAL_V2_DIR" ] || [ -e "$FIELD_RIG/library/staging/leadville@2026.11.29" ]; then
   echo "FAIL: Expected interrupted leadville@2026.11.29.partial without promoted v2 staging dir" >&2
+  exit 1
+fi
+TRUNC_REL="$(cat "$TRUNCATED_REL_FILE")"
+PARTIAL_FILE="$PARTIAL_V2_DIR/$TRUNC_REL"
+SOURCE_FILE="$BUNDLE_V2/$TRUNC_REL"
+if [ ! -f "$PARTIAL_FILE" ] || [ ! -f "$SOURCE_FILE" ]; then
+  echo "FAIL: Missing truncated partial artifact ($PARTIAL_FILE) or source ($SOURCE_FILE)" >&2
+  exit 1
+fi
+PARTIAL_SIZE="$(stat -c '%s' "$PARTIAL_FILE")"
+SOURCE_SIZE="$(stat -c '%s' "$SOURCE_FILE")"
+if [ "$PARTIAL_SIZE" -ne 65536 ] || [ "$PARTIAL_SIZE" -ge "$SOURCE_SIZE" ]; then
+  echo "FAIL: Expected truncated partial file of 65536 B (< source $SOURCE_SIZE B), got $PARTIAL_SIZE B" >&2
   exit 1
 fi
 
