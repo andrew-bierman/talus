@@ -6,10 +6,16 @@ set -euo pipefail
 #   1. Resource-constrained serving (GOMAXPROCS=2, GOMEMLIMIT=128MiB + systemd
 #      user cgroup MemoryMax=256M CPUQuota=200% when available) under concurrent
 #      tile Range + SQLite FTS5/R-Tree search load.
-#   2. Sudden power-cut (SIGKILL / kill -9) mid-stage & mid-serve recovery.
-#   3. Surprise storage disconnect & live re-attach recovery (503 -> 200).
-#   4. Storage write exhaustion (kernel EFBIG via ulimit -f + read-only staging)
-#      leaving active collection intact and recording a failed job in jobs.json.
+#   2. Surprise storage disconnect & live re-attach recovery (503 -> 200).
+#   3. Storage write exhaustion (kernel EFBIG via ulimit -f) leaving active
+#      collection intact and recording a failed job in jobs.json.
+#   4. Digest-mismatch rejection (bit-flipped v2 archive payload rejected with
+#      SHA-256 mismatch, v1 active & healthy, failed job recorded in jobs.json).
+#   5. Deterministic sudden power-cut (SIGKILL / kill -9) mid-transfer &
+#      mid-serve, cold restart recovery, and resumable v2 promotion.
+#   6. Collection rollback via both CLI (`talus collection rollback`) and
+#      token-gated HTTP (`POST /api/operator/collections/rollback`), confirming
+#      v1 active in GET /api/collections and recorded in jobs.json.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -27,14 +33,26 @@ if [ ! -f "$REPO_ROOT/ui/vendor/maplibre-gl.mjs" ]; then
   bun run assets >/dev/null
 fi
 
-TMP_CANDIDATE="${TMPDIR:-/tmp}"
+DEFAULT_TMP_BASE="${XDG_CACHE_HOME:-$HOME/.cache}"
+TMP_CANDIDATE="${TMPDIR:-$DEFAULT_TMP_BASE}"
+case "$TMP_CANDIDATE" in
+  /tmp|/tmp/*)
+    TMP_CANDIDATE="$DEFAULT_TMP_BASE"
+    ;;
+esac
+mkdir -p "$TMP_CANDIDATE"
 AVAIL_KIB="$(df -Pk "$TMP_CANDIDATE" 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)"
-if [ "${AVAIL_KIB:-0}" -lt 524288 ]; then
-  TMP_CANDIDATE="$REPO_ROOT/.local-tmp/drill-tmp"
+if [ "${AVAIL_KIB:-0}" -lt 524288 ] || [ "${#TMP_CANDIDATE}" -ge 52 ]; then
+  TMP_CANDIDATE="$DEFAULT_TMP_BASE"
   mkdir -p "$TMP_CANDIDATE"
+  AVAIL_KIB="$(df -Pk "$TMP_CANDIDATE" 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)"
+  if [ "${AVAIL_KIB:-0}" -lt 524288 ]; then
+    TMP_CANDIDATE="$REPO_ROOT/.local-tmp/drill-tmp"
+    mkdir -p "$TMP_CANDIDATE"
+  fi
 fi
-WORK_DIR="$(mktemp -d "$TMP_CANDIDATE/talus-drill.XXXXXX")"
-export TMPDIR="$WORK_DIR/tmp"
+WORK_DIR="$(mktemp -d "$TMP_CANDIDATE/td.XXXXXX")"
+export TMPDIR="$WORK_DIR/t"
 mkdir -p "$TMPDIR"
 
 PIDS=()
@@ -264,16 +282,143 @@ fi
 "$TALUS_BIN" verify -library "$MOUNT_LINK" >/dev/null
 
 # -----------------------------------------------------------------------------
-# Drill 4: Sudden power-cut (SIGKILL) mid-stage & mid-serve + cold restart
+# Drill 4: Digest-mismatch rejection (corrupted v2 archive payload)
 # -----------------------------------------------------------------------------
-"$TALUS_BIN" collection sync -library "$MOUNT_LINK" -state "$STATE_DIR" -method copy "$BUNDLE_V2" >/dev/null 2>&1 &
+CORRUPT_BUNDLE_V2="$WORK_DIR/bundle-v2-corrupt"
+cp -a "$BUNDLE_V2" "$CORRUPT_BUNDLE_V2"
+python3 - "$CORRUPT_BUNDLE_V2" <<'PY'
+import json, os, sys
+bundle = sys.argv[1]
+with open(os.path.join(bundle, "collection.json"), "r", encoding="utf-8") as f:
+    manifest = json.load(f)
+target = max(
+    (a for a in manifest["artifacts"] if a["path"].endswith(".pmtiles")),
+    key=lambda a: a["bytes"],
+)
+full = os.path.join(bundle, target["path"])
+with open(full, "r+b") as f:
+    f.seek(target["bytes"] // 2)
+    b = f.read(1)
+    assert len(b) == 1
+    f.seek(target["bytes"] // 2)
+    f.write(bytes([b[0] ^ 0xFF]))
+PY
+
+set +e
+DIGEST_OUT="$("$TALUS_BIN" collection stage -library "$MOUNT_LINK" -state "$STATE_DIR" "$CORRUPT_BUNDLE_V2" 2>&1)"
+DIGEST_RC=$?
+set -e
+if [ "$DIGEST_RC" -eq 0 ]; then
+  echo "FAIL: Expected collection stage to reject bit-flipped v2 archive payload" >&2
+  exit 1
+fi
+if ! printf '%s' "$DIGEST_OUT" | grep -qiE 'checksum|sha-256|mismatch'; then
+  echo "FAIL: Expected SHA-256/checksum mismatch error on corrupt v2 stage, got: $DIGEST_OUT" >&2
+  exit 1
+fi
+if [ -e "$MOUNT_LINK/staging/leadville@2026.11.29" ]; then
+  echo "FAIL: Corrupt v2 bundle must not remain staged after checksum rejection" >&2
+  exit 1
+fi
+ACTIVE_AFTER_DIGEST="$(curl -fsS "http://127.0.0.1:$PORT/api/collections")"
+python3 -c 'import json, sys; d=json.loads(sys.argv[1]); assert d["active"]["key"] == "leadville@2026.11.01", d' "$ACTIVE_AFTER_DIGEST"
+HTTP_AFTER_DIGEST="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/health")"
+if [ "$HTTP_AFTER_DIGEST" != "200" ]; then
+  echo "FAIL: Expected /health 200 after digest-mismatch rejection, got $HTTP_AFTER_DIGEST" >&2
+  exit 1
+fi
+"$TALUS_BIN" verify -library "$MOUNT_LINK" >/dev/null
+
+# -----------------------------------------------------------------------------
+# Drill 5: Deterministic sudden power-cut (SIGKILL) mid-transfer & mid-serve
+# -----------------------------------------------------------------------------
+SYNC_METHOD="copy"
+SYNC_ENV_PATH="$PATH"
+if REAL_RSYNC="$(command -v rsync 2>/dev/null)"; then
+  mkdir -p "$WORK_DIR/slow-bin"
+  cat >"$WORK_DIR/slow-bin/rsync" <<EOF
+#!/usr/bin/env bash
+exec "$REAL_RSYNC" --bwlimit=2048 "\$@"
+EOF
+  chmod +x "$WORK_DIR/slow-bin/rsync"
+  SYNC_METHOD="rsync"
+  SYNC_ENV_PATH="$WORK_DIR/slow-bin:$PATH"
+fi
+
+PARTIAL_DIR="$MOUNT_LINK/staging/leadville@2026.11.29.partial"
+STAGED_V2_DIR="$MOUNT_LINK/staging/leadville@2026.11.29"
+rm -rf "$PARTIAL_DIR" "$STAGED_V2_DIR"
+
+USED_SETSID=0
+if command -v setsid >/dev/null 2>&1; then
+  USED_SETSID=1
+  PATH="$SYNC_ENV_PATH" setsid "$TALUS_BIN" collection sync \
+    -library "$MOUNT_LINK" -state "$STATE_DIR" -method "$SYNC_METHOD" "$BUNDLE_V2" >/dev/null 2>&1 &
+else
+  PATH="$SYNC_ENV_PATH" "$TALUS_BIN" collection sync \
+    -library "$MOUNT_LINK" -state "$STATE_DIR" -method "$SYNC_METHOD" "$BUNDLE_V2" >/dev/null 2>&1 &
+fi
 SYNC_PID=$!
-sleep 0.01
-disown "$SYNC_PID" "$WRAPPER_PID" 2>/dev/null || true
+PIDS+=("$SYNC_PID")
+
+INFLIGHT_BYTES=0
+for _ in $(seq 1 200); do
+  if ! kill -0 "$SYNC_PID" 2>/dev/null; then
+    break
+  fi
+  if [ -d "$PARTIAL_DIR" ]; then
+    INFLIGHT_BYTES="$(python3 - "$PARTIAL_DIR" <<'PY'
+import os, sys
+total = 0
+for root, _, files in os.walk(sys.argv[1]):
+    for name in files:
+        if name.startswith("."):
+            continue
+        p = os.path.join(root, name)
+        try:
+            total += os.path.getsize(p)
+        except OSError:
+            pass
+print(total)
+PY
+)"
+    if [ "${INFLIGHT_BYTES:-0}" -ge 65536 ]; then
+      break
+    fi
+  fi
+  sleep 0.02
+done
+
+if ! kill -0 "$SYNC_PID" 2>/dev/null; then
+  echo "FAIL: Sync exited before mid-transfer SIGKILL could be delivered (inflightBytes=$INFLIGHT_BYTES)" >&2
+  exit 1
+fi
+if [ "${INFLIGHT_BYTES:-0}" -lt 65536 ]; then
+  echo "FAIL: Timed out waiting for in-flight partial transfer bytes before SIGKILL (got $INFLIGHT_BYTES)" >&2
+  exit 1
+fi
+
+if [ "$USED_SETSID" -eq 1 ]; then
+  kill -9 -- -"$SYNC_PID" 2>/dev/null || true
+fi
+pkill -9 -P "$SYNC_PID" 2>/dev/null || true
 kill -9 "$SYNC_PID" 2>/dev/null || true
 kill -9 "$SERVE_PID" "$WRAPPER_PID" 2>/dev/null || true
-wait "$SYNC_PID" 2>/dev/null || true
-wait "$WRAPPER_PID" 2>/dev/null || true
+
+set +e
+{ wait "$SYNC_PID"; } 2>/dev/null
+SYNC_KILL_RC=$?
+{ wait "$WRAPPER_PID"; } 2>/dev/null
+set -e
+
+if [ "$SYNC_KILL_RC" -eq 0 ]; then
+  echo "FAIL: Expected mid-transfer SIGKILL to terminate sync with non-zero status, got 0" >&2
+  exit 1
+fi
+if [ ! -d "$PARTIAL_DIR" ] || [ -e "$STAGED_V2_DIR" ]; then
+  echo "FAIL: Expected partial transfer workspace without finalized staging after mid-transfer SIGKILL" >&2
+  exit 1
+fi
 
 # Cold restart server after SIGKILL power-cut: v1 must remain active & verified, and v2 retry must resume cleanly.
 PORT2="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
@@ -293,22 +438,91 @@ ACTIVE_AFTER_CRASH="$(curl -fsS "http://127.0.0.1:$PORT2/api/collections")"
 python3 -c 'import json, sys; d=json.loads(sys.argv[1]); assert d["active"]["key"] == "leadville@2026.11.01", d' "$ACTIVE_AFTER_CRASH"
 "$TALUS_BIN" verify -library "$MOUNT_LINK" >/dev/null
 
-# Resume and activate v2 after recovery, then verify v2 serves cleanly.
-"$TALUS_BIN" collection sync -library "$MOUNT_LINK" -state "$STATE_DIR" -method copy -activate "$BUNDLE_V2" >/dev/null
+# Resume and activate v2 after recovery, then verify v2 serves cleanly and partial workspace is cleared.
+"$TALUS_BIN" collection sync -library "$MOUNT_LINK" -state "$STATE_DIR" -method "$SYNC_METHOD" -activate "$BUNDLE_V2" >/dev/null
+if [ -e "$PARTIAL_DIR" ]; then
+  echo "FAIL: Expected partial workspace to be promoted and removed after resumable sync" >&2
+  exit 1
+fi
 ACTIVE_AFTER_RESUME="$(curl -fsS "http://127.0.0.1:$PORT2/api/collections")"
 python3 -c 'import json, sys; d=json.loads(sys.argv[1]); assert d["active"]["key"] == "leadville@2026.11.29", d' "$ACTIVE_AFTER_RESUME"
+
+# -----------------------------------------------------------------------------
+# Drill 6: Collection rollback via CLI and token-gated HTTP operator API
+# -----------------------------------------------------------------------------
+"$TALUS_BIN" collection rollback -library "$MOUNT_LINK" -state "$STATE_DIR" >/dev/null
+ACTIVE_AFTER_CLI_ROLLBACK="$(curl -fsS "http://127.0.0.1:$PORT2/api/collections")"
+python3 -c 'import json, sys; d=json.loads(sys.argv[1]); assert d["active"]["key"] == "leadville@2026.11.01", d' "$ACTIVE_AFTER_CLI_ROLLBACK"
+"$TALUS_BIN" verify -library "$MOUNT_LINK" >/dev/null
+
+# Re-promote v2 via token-gated operator API, verify unauthenticated rollback is rejected (401), then roll back via HTTP.
+HTTP_ACTIVATE_V2="$(curl -fsS -X POST -H "Authorization: Bearer $OPERATOR_TOKEN" "http://127.0.0.1:$PORT2/api/operator/collections/leadville@2026.11.29/activate")"
+python3 -c 'import json, sys; d=json.loads(sys.argv[1]); assert d["collection"]["key"] == "leadville@2026.11.29", d' "$HTTP_ACTIVATE_V2"
+ACTIVE_AFTER_HTTP_ACTIVATE="$(curl -fsS "http://127.0.0.1:$PORT2/api/collections")"
+python3 -c 'import json, sys; d=json.loads(sys.argv[1]); assert d["active"]["key"] == "leadville@2026.11.29", d' "$ACTIVE_AFTER_HTTP_ACTIVATE"
+
+UNAUTH_ROLLBACK_CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$PORT2/api/operator/collections/rollback")"
+if [ "$UNAUTH_ROLLBACK_CODE" != "401" ]; then
+  echo "FAIL: Expected 401 for unauthenticated HTTP rollback, got $UNAUTH_ROLLBACK_CODE" >&2
+  exit 1
+fi
+
+HTTP_ROLLBACK_V1="$(curl -fsS -X POST -H "Authorization: Bearer $OPERATOR_TOKEN" "http://127.0.0.1:$PORT2/api/operator/collections/rollback")"
+python3 -c 'import json, sys; d=json.loads(sys.argv[1]); assert d["collection"]["key"] == "leadville@2026.11.01", d' "$HTTP_ROLLBACK_V1"
+ACTIVE_AFTER_HTTP_ROLLBACK="$(curl -fsS "http://127.0.0.1:$PORT2/api/collections")"
+python3 -c 'import json, sys; d=json.loads(sys.argv[1]); assert d["active"]["key"] == "leadville@2026.11.01", d' "$ACTIVE_AFTER_HTTP_ROLLBACK"
+"$TALUS_BIN" verify -library "$MOUNT_LINK" >/dev/null
 
 JOBS_PAYLOAD="$(curl -fsS -H "Authorization: Bearer $OPERATOR_TOKEN" "http://127.0.0.1:$PORT2/api/operator/jobs")"
 kill "$RESTART_PID" 2>/dev/null || true
 
-python3 - "$DATASET" "$CGROUP_MODE" "$COLD_RSS_KIB" "$WARM_RSS_KIB" "$CONCURRENT_JSON" "$JOBS_PAYLOAD" <<'PY'
+python3 - "$DATASET" "$CGROUP_MODE" "$COLD_RSS_KIB" "$WARM_RSS_KIB" "$CONCURRENT_JSON" "$JOBS_PAYLOAD" "$STATE_DIR/jobs.json" "$SYNC_METHOD" "$INFLIGHT_BYTES" "$SYNC_KILL_RC" <<'PY'
 import json, sys
 
-dataset, cgroup_mode, cold_kib, warm_kib, conc_raw, jobs_raw = sys.argv[1:7]
+(
+    dataset,
+    cgroup_mode,
+    cold_kib,
+    warm_kib,
+    conc_raw,
+    jobs_raw,
+    jobs_file,
+    sync_method,
+    inflight_bytes,
+    sync_kill_rc,
+) = sys.argv[1:11]
 conc = json.loads(conc_raw)
 jobs = json.loads(jobs_raw)["jobs"]
+with open(jobs_file, "r", encoding="utf-8") as f:
+    disk_jobs = json.load(f)
+assert len(disk_jobs) == len(jobs), f"jobs.json mismatch: disk={len(disk_jobs)} api={len(jobs)}"
+
 statuses = [j["status"] for j in jobs]
 assert "failed" in statuses and "succeeded" in statuses, f"expected failed and succeeded jobs in ledger: {statuses}"
+
+digest_failures = [
+    j for j in jobs
+    if j.get("action") == "stage"
+    and j.get("status") == "failed"
+    and "checksum or size mismatch" in j.get("error", "").lower()
+]
+assert digest_failures, f"expected failed stage job with checksum mismatch in jobs.json: {jobs}"
+
+cli_rollbacks = [
+    j for j in jobs
+    if j.get("action") == "rollback"
+    and j.get("status") == "succeeded"
+    and j.get("trigger") == "cli"
+]
+assert cli_rollbacks, f"expected succeeded cli rollback job in jobs.json: {jobs}"
+
+api_rollbacks = [
+    j for j in jobs
+    if j.get("action") == "rollback"
+    and j.get("status") == "succeeded"
+    and j.get("trigger") == "operator-api"
+]
+assert api_rollbacks, f"expected succeeded operator-api rollback job in jobs.json: {jobs}"
 
 report = {
     "dataset": dataset,
@@ -323,8 +537,14 @@ report = {
     "faultDrills": {
         "storageDisconnect503AndLiveReattach200": "PASS",
         "writeExhaustionMidStageKeepsActiveIntact": "PASS",
+        "digestMismatchRejectedKeepsActiveIntact": "PASS",
         "sigkillMidSyncAndServeColdRestartRecovery": "PASS",
+        "sigkillSyncMethod": sync_method,
+        "sigkillInflightPartialBytes": int(inflight_bytes),
+        "sigkillExitStatus": int(sync_kill_rc),
         "resumableSyncAfterSigkillPromotesV2": "PASS",
+        "cliRollbackRestoresV1": "PASS",
+        "httpOperatorRollbackRestoresV1": "PASS",
         "recordedJobsCount": len(jobs),
     },
 }
