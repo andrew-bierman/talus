@@ -7,9 +7,43 @@ if [ "$#" -ne 1 ]; then
 fi
 inputs=$1
 recipe=$(dirname "$0")/terrain.sh
-# Use the dataset volume for scratch files as well as the test inputs.
-scratch=$(mktemp -d "$(dirname "$inputs")/.terrain-test-XXXXXX")
-trap 'rm -r -- "$scratch"' EXIT
+
+missing_tools=""
+for tool in gdalwarp gdaldem gdal_translate gdaladdo gdalinfo jq pmtiles sha256sum; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    missing_tools="${missing_tools:+$missing_tools }$tool"
+  fi
+done
+if [ -n "$missing_tools" ]; then
+  echo "Missing required raster verification tools on PATH: $missing_tools" >&2
+  echo "Install GDAL CLI utilities, jq, and go-pmtiles (see docs/terrain.md) and retry." >&2
+  exit 1
+fi
+
+if [ ! -d "$inputs" ]; then
+  echo "Prepared raster directory not found: $inputs" >&2
+  echo "Generate Leadville raster fixtures first with: sh scripts/terrain.sh $inputs" >&2
+  exit 1
+fi
+
+missing_fixtures=""
+for fixture in elevation-30m.tif aerial-z13.tif source.txt dem-headers.txt imagery-service.json SHA256SUMS; do
+  if [ ! -f "$inputs/$fixture" ]; then
+    missing_fixtures="${missing_fixtures:+$missing_fixtures }$fixture"
+  fi
+done
+if [ -n "$missing_fixtures" ]; then
+  echo "Prepared raster directory '$inputs' is missing required fixture(s): $missing_fixtures" >&2
+  echo "Rebuild fixtures with: sh scripts/terrain.sh <output-directory>" >&2
+  exit 1
+fi
+
+# Respect TMPDIR (defaulting to disk-backed cache) so scratch files never spill into /tmp.
+tmp_base=${TMPDIR:-${XDG_CACHE_HOME:-$HOME/.cache}/talus/tmp}
+mkdir -p "$tmp_base"
+export TMPDIR="$tmp_base"
+scratch=$(mktemp -d "$tmp_base/.terrain-test-XXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
 
 "$recipe" "$scratch/rebuilt" "$inputs"
 (

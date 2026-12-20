@@ -25,10 +25,12 @@ if [ ! -f "$REPO_ROOT/ui/vendor/maplibre-gl.mjs" ]; then
   bun run assets >/dev/null
 fi
 
-TMP_CANDIDATE="${TMPDIR:-/tmp}"
+DEFAULT_CACHE_TMP="${XDG_CACHE_HOME:-$HOME/.cache}"
+TMP_CANDIDATE="${TMPDIR:-$DEFAULT_CACHE_TMP}"
+mkdir -p "$TMP_CANDIDATE"
 AVAIL_KIB="$(df -Pk "$TMP_CANDIDATE" 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)"
 if [ "${AVAIL_KIB:-0}" -lt 524288 ] || [ "${#TMP_CANDIDATE}" -gt 52 ]; then
-  TMP_CANDIDATE="${XDG_CACHE_HOME:-$HOME/.cache}"
+  TMP_CANDIDATE="$DEFAULT_CACHE_TMP"
   mkdir -p "$TMP_CANDIDATE"
 fi
 WORK_DIR="$(mktemp -d "$TMP_CANDIDATE/tp.XXXXXX")"

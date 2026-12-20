@@ -24,7 +24,9 @@ if [ ! -f "$ROOT_DIR/ui/vendor/maplibre-gl.mjs" ]; then
   bun run assets >/dev/null
 fi
 
-BENCH_TMP_BASE="${TMPDIR:-/tmp}"
+DEFAULT_CACHE_TMP="${XDG_CACHE_HOME:-$HOME/.cache}"
+BENCH_TMP_BASE="${TMPDIR:-$DEFAULT_CACHE_TMP}"
+mkdir -p "$BENCH_TMP_BASE"
 AVAIL_KIB="$(df -Pk "$BENCH_TMP_BASE" 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)"
 if [ "${AVAIL_KIB:-0}" -lt 524288 ]; then
   BENCH_TMP_BASE="$ROOT_DIR/.local-tmp"
