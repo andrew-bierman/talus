@@ -13,6 +13,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"talus/internal/places"
 )
@@ -662,6 +665,139 @@ func TestCollectionBuildStageAndActivateWithElevationDEM(t *testing.T) {
 	}
 	if err := verify(rigRoot); err != nil {
 		t.Fatalf("verify active collection with elevation-dem failed: %v", err)
+	}
+}
+
+func TestSyncReconcilesStaleRunningCLIJobs(t *testing.T) {
+	srcLib, _, _ := createTestFlatLibrary(t, "Leadville Stale Sync", -1061_000_000)
+	bundle := filepath.Join(t.TempDir(), "leadville-v2")
+	if err := run([]string{
+		"collection", "build",
+		"-from-library", srcLib,
+		"-id", "leadville",
+		"-version", "2026.11.29",
+		"-title", "Leadville Corridor v2",
+		"-vintage", "2026-11-29",
+		"-source", "https://example.org/collections/leadville",
+		"-license", "ODbL-1.0",
+		"-attribution", "OpenStreetMap, USFS",
+		"-out", bundle,
+	}); err != nil {
+		t.Fatalf("build collection: %v", err)
+	}
+
+	fieldRoot := t.TempDir()
+	stateDir := filepath.Join(t.TempDir(), "state")
+	earlier := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339Nano)
+
+	// Seed an orphaned running CLI sync job (as left behind after SIGKILL),
+	// plus an unrelated target and a non-CLI job that must remain untouched.
+	seedJobs := []JobRecord{
+		{
+			ID:        "job-stale-sync",
+			Kind:      "sync",
+			Action:    "sync",
+			Target:    "leadville@2026.11.29",
+			Trigger:   "cli",
+			Status:    "running",
+			Stage:     "running",
+			StartedAt: earlier,
+		},
+		{
+			ID:        "job-other-target",
+			Kind:      "sync",
+			Action:    "sync",
+			Target:    "moab@2026.11.29",
+			Trigger:   "cli",
+			Status:    "running",
+			Stage:     "running",
+			StartedAt: earlier,
+		},
+		{
+			ID:        "job-api-acquire",
+			Kind:      "acquire",
+			Action:    "acquire",
+			Target:    "leadville@2026.11.29",
+			Trigger:   "operator-api",
+			Status:    "running",
+			Stage:     "running",
+			StartedAt: earlier,
+		},
+	}
+	for _, rec := range seedJobs {
+		if err := upsertJobRecord(stateDir, rec); err != nil {
+			t.Fatalf("seed job %s: %v", rec.ID, err)
+		}
+	}
+
+	// First verify a live flock holder prevents a contending sync from falsely reconciling.
+	partialDir := filepath.Join(fieldRoot, "staging", "leadville@2026.11.29.partial")
+	if err := os.MkdirAll(partialDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	heldLock, err := os.OpenFile(partialDir, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Flock(int(heldLock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		heldLock.Close()
+		t.Fatal(err)
+	}
+	if err := run([]string{"collection", "sync", "-library", fieldRoot, "-state", stateDir, "-method", "copy", bundle}); err == nil {
+		heldLock.Close()
+		t.Fatal("expected sync to fail while partial lock is held by a live process")
+	}
+	heldLock.Close()
+
+	jobsBeforeRetry, err := readJobRecords(stateDir)
+	if err != nil {
+		t.Fatalf("readJobRecords before retry: %v", err)
+	}
+	for _, j := range jobsBeforeRetry {
+		if j.ID == "job-stale-sync" && j.Status != "running" {
+			t.Fatalf("live-locked sync must not reconcile active job, got status=%q", j.Status)
+		}
+	}
+
+	// Once the prior process terminates and releases the flock, resumed sync reconciles the stale job.
+	if err := run([]string{"collection", "sync", "-library", fieldRoot, "-state", stateDir, "-method", "copy", bundle}); err != nil {
+		t.Fatalf("resumed sync failed: %v", err)
+	}
+
+	jobs, err := readJobRecords(stateDir)
+	if err != nil {
+		t.Fatalf("readJobRecords: %v", err)
+	}
+	byID := make(map[string]JobRecord, len(jobs))
+	var succeededSync bool
+	for _, j := range jobs {
+		byID[j.ID] = j
+		if j.Action == "sync" && j.Target == "leadville@2026.11.29" && j.Status == "succeeded" {
+			succeededSync = true
+		}
+	}
+	if !succeededSync {
+		t.Fatalf("expected resumed sync job to succeed, got %+v", jobs)
+	}
+
+	stale, ok := byID["job-stale-sync"]
+	if !ok {
+		t.Fatalf("missing job-stale-sync in %+v", jobs)
+	}
+	if stale.Status != "failed" || stale.Stage != "failed" {
+		t.Fatalf("expected job-stale-sync to transition to failed, got status=%q stage=%q", stale.Status, stale.Stage)
+	}
+	if stale.Error != staleInterruptedJobError {
+		t.Fatalf("expected error %q, got %q", staleInterruptedJobError, stale.Error)
+	}
+	if stale.FinishedAt == "" {
+		t.Fatalf("expected FinishedAt to be set on reconciled stale job: %+v", stale)
+	}
+	if byID["job-other-target"].Status != "running" {
+		t.Fatalf("unrelated target job must remain running, got %+v", byID["job-other-target"])
+	}
+	if byID["job-api-acquire"].Status != "running" {
+		t.Fatalf("non-CLI job must remain running, got %+v", byID["job-api-acquire"])
 	}
 }
 
