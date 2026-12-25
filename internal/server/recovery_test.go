@@ -250,13 +250,12 @@ func TestShutdownWithHungClientDoesNotBlameAcquisitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if _, err := io.WriteString(conn, "POST /api/packs/slice HTTP/1.1\r\nHost: rig\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"); err != nil {
+	if _, err := io.WriteString(conn, "POST /api/packs/slice HTTP/1.1\r\nHost: rig\r\nContent-Type: application/json\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
-	if resp, err := http.Get(server.base + "/health"); err != nil { // The hung request was accepted first.
-		t.Fatal(err)
-	} else {
-		resp.Body.Close()
+	// The server asks for the body once the handler waits for it.
+	if line, err := bufio.NewReader(conn).ReadString('\n'); err != nil || !strings.Contains(line, "100") {
+		t.Fatalf("hung request got %q, %v, want 100 Continue", line, err)
 	}
 	started := time.Now()
 	if err := server.cmd.Process.Signal(syscall.SIGTERM); err != nil {
