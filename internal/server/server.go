@@ -553,19 +553,27 @@ func handlerWithOptions(root, web string, services map[string]string, opts serve
 		assets, _ = fs.Sub(bundledUIRoot(), "ui")
 	}
 	mux.HandleFunc("GET /archives/{id}", func(w http.ResponseWriter, r *http.Request) {
-		activeRoot, err := resolveActiveLibrary(root)
-		if err != nil {
+		id := r.PathValue("id")
+		if !digest.MatchString(id) {
 			http.NotFound(w, r)
 			return
 		}
-		item, err := readEntry(activeRoot, r.PathValue("id"))
+		activeRoot, err := resolveActiveLibrary(root)
+		if err == nil {
+			_, err = os.Stat(activeRoot)
+		}
 		if err != nil {
-			http.NotFound(w, r)
+			http.Error(w, "Library unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		item, err := readEntry(activeRoot, id)
+		if err != nil {
+			archiveOpenError(w, r, err)
 			return
 		}
 		file, err := os.Open(filepath.Join(activeRoot, item.ID, item.filename()))
 		if err != nil {
-			http.NotFound(w, r)
+			archiveOpenError(w, r, err)
 			return
 		}
 		defer file.Close()
@@ -645,6 +653,16 @@ func handlerWithOptions(root, web string, services map[string]string, opts serve
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
 		router.ServeHTTP(w, r)
 	})
+}
+
+// archiveOpenError answers 404 only for an archive that is not there. A client
+// may drop what it is told is gone, so a failing disk must not look like that.
+func archiveOpenError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, fs.ErrNotExist) {
+		http.NotFound(w, r)
+		return
+	}
+	http.Error(w, "Archive unavailable", http.StatusServiceUnavailable)
 }
 
 func serveVendorGlyph(w http.ResponseWriter, r *http.Request, assets fs.FS) {

@@ -168,7 +168,7 @@ func TestUnreadableArchiveIsReportedUnavailable(t *testing.T) {
 	for _, step := range []struct {
 		mode                 os.FileMode
 		ready, broken, serve int
-	}{{0600, 1, 0, http.StatusOK}, {0, 0, 1, http.StatusNotFound}, {0600, 1, 0, http.StatusOK}} {
+	}{{0600, 1, 0, http.StatusOK}, {0, 0, 1, http.StatusServiceUnavailable}, {0600, 1, 0, http.StatusOK}} {
 		if err := os.Chmod(archive, step.mode); err != nil {
 			t.Fatal(err)
 		}
