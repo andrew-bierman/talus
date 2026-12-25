@@ -9,7 +9,7 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib/tmpdir.sh
 . "$script_dir/lib/tmpdir.sh"
-tmp_base="$(talus_select_tmp_base 65536 0 "$(dirname "$script_dir")")"
+tmp_base="$(talus_select_tmp_base 65536 52 "$(dirname "$script_dir")")"
 scratch="$(mktemp -d "$tmp_base/talus-check-test.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
 
@@ -35,7 +35,7 @@ git -C "$repo" worktree add -q "$linked"
 run_check() { # directory, then check-local.sh arguments
   local dir="$1"
   shift
-  (cd "$dir" && HOME="$scratch/user" PATH="$bin:$PATH" bash scripts/check-local.sh "$@") > "$scratch/log" 2>&1
+  (cd "$dir" && HOME="$scratch/user" TMPDIR="$tmp_base" PATH="$bin:$PATH" bash scripts/check-local.sh "$@") > "$scratch/log" 2>&1
 }
 
 # go vet fails and go test passes: the gate must fail.
