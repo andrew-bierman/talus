@@ -180,6 +180,12 @@ jobs:
         run: |
           udid="$(bun apps/ios/scripts/select-simulator.ts watch)"
           echo "WATCH_UDID=$udid" >> "$GITHUB_ENV"
+          # xcodebuild also boots the iPhone paired with the watch. The first sync
+          # between them uninstalls TalusWatch in the middle of a test, because
+          # the iPhone app is not on that phone. These tests need no phone.
+          xcrun simctl list pairs -j |
+            jq -r --arg watch "$udid" '.pairs | to_entries[] | select(.value.watch.udid == $watch) | .key' |
+            while read -r pair; do xcrun simctl unpair "$pair"; done
           xcrun simctl bootstatus "$udid" -b
       - name: Run watch UI tests
         if: ${{ !cancelled() && steps.watch.outcome == 'success' }}
@@ -187,26 +193,7 @@ jobs:
         working-directory: apps/ios
         run: |
           set -o pipefail
-          xcodebuild build-for-testing \
-            -project TalusIOS.xcodeproj \
-            -scheme TalusWatch \
-            -destination "platform=watchOS Simulator,id=$WATCH_UDID" \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            -jobs 3 \
-            CODE_SIGN_IDENTITY=- |
-            xcbeautify --renderer github-actions
-          # The first launch on a freshly booted watch simulator can take minutes and
-          # time out inside XCUITest, so it happens here instead of in the first test.
-          bundle=com.biermancollective.talus.app.watchkitapp
-          xcrun simctl install "$WATCH_UDID" "$RUNNER_TEMP/DerivedData/Build/Products/Debug-watchsimulator/TalusWatch.app"
-          for attempt in 1 2 3; do
-            SIMCTL_CHILD_TALUS_WATCH_UI_TEST="$(uuidgen)" xcrun simctl launch "$WATCH_UDID" "$bundle" && break
-            echo "Warm-up launch $attempt failed"
-            sleep 10
-          done
-          sleep 15
-          xcrun simctl terminate "$WATCH_UDID" "$bundle" || true
-          xcodebuild test-without-building \
+          xcodebuild test \
             -project TalusIOS.xcodeproj \
             -scheme TalusWatch \
             -destination "platform=watchOS Simulator,id=$WATCH_UDID" \
@@ -215,7 +202,8 @@ jobs:
             -parallel-testing-enabled NO \
             -test-timeouts-enabled YES \
             -maximum-test-execution-time-allowance 300 \
-            -jobs 3 |
+            -jobs 3 \
+            CODE_SIGN_IDENTITY=- |
             xcbeautify --renderer github-actions
           # xcodebuild succeeds when a scheme runs no tests at all.
           passed="$(xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/TalusWatchUITests.xcresult" | jq -r '.passedTests')"
