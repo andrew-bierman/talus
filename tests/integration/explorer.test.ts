@@ -466,7 +466,7 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
     })()`);
     await until('!Array.from(document.querySelectorAll("#waypoint-list .waypoint-fly")).some(b => b.textContent.includes("Halfmoon Trailhead"))');
 
-    // Open Field reference & rig view: verify advisories, rig discovery, and 9-row engine health table.
+    // Open Field reference & rig view: verify advisories, rig discovery, and 10-row engine health table.
     await evaluate('document.querySelector(\'[data-view="reference"]\').click()');
     await until('document.querySelectorAll("#advisory-list .advisory-item").length >= 2');
     const badgeSummary = await evaluate<Array<{ text: string | null; expired?: string }>>(`Array.from(document.querySelectorAll("#advisory-list .advisory-badge"))
@@ -475,7 +475,10 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
     assert.ok(badgeSummary.some(b => b.text === "ACTIVE" && b.expired === "false"));
     assert.equal(await evaluate('document.querySelector("#discovery-hostname").textContent'), "talus.local");
     assert.match(await evaluate<string>('document.querySelector("#discovery-primary-url").textContent'), /^http:\/\//);
-    assert.equal(await evaluate('document.querySelectorAll("#capability-matrix tr[data-capability-cell]").length'), 9);
+    assert.equal(await evaluate('document.querySelectorAll("#capability-matrix tr[data-capability-cell]").length'), 10);
+    // This rig sets no TALUS_OLLAMA_URL, so the assistant reports unconfigured and its panel stays hidden.
+    assert.equal(await evaluate('document.querySelector(\'tr[data-capability-cell="assistant"]\').dataset.state'), "unconfigured");
+    assert.equal(await evaluate('document.querySelector("#assistant-section")'), null);
 
     // Return to Map view and verify full-bleed responsive cabin viewport (390x844) + Vaul iOS draggable Liquid Glass sheet + SVG refraction defs.
     await evaluate('document.querySelector(\'[data-view="map"]\').click()');

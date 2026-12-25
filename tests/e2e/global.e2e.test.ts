@@ -339,6 +339,8 @@ async function startGlobalFourHemisphereServer(): Promise<
   env.TMPDIR = resolveSafeTmpBase();
   delete env.TALUS_OPERATOR_TOKEN;
   delete env.TALUS_ROUTING_URL;
+  delete env.TALUS_OLLAMA_URL;
+  delete env.TALUS_OLLAMA_MODEL;
 
   const proc = Bun.spawn(
     [

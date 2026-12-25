@@ -16,6 +16,7 @@ Talus serves offline maps for overlanding. One Go binary serves vector maps, 3D 
 - Offline vector maps, hillshade, contours, and 3D terrain for any region you prepare.
 - Local place search and optional 4x4 routing with multi-stop legs.
 - Waypoints, GPX tracks, manuals, and notes, exportable as one GPX file.
+- Optional [local assistant](docs/assistant.md): ask a Gemma 4 model on the rig about places, GPX tracks, and field notes. Off by default.
 - Trip packs: cut a map and search index for a bounding box or GPX route, download and verify it, then go offline.
 - Native apps for iOS 18+, macOS 15+, and Android that pair over local Wi-Fi.
 
@@ -36,7 +37,7 @@ Prepare your own region with `scripts/prepare-region.sh --region <preset> --out 
 
 ## Docs
 
-[Architecture](docs/architecture.md) · [Roadmap](ROADMAP.md) · [Regional prep](docs/regional-prep.md) · [Trip packs](docs/trip-pack.md) · [Field deployment](docs/field-deployment.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
+[Architecture](docs/architecture.md) · [Roadmap](ROADMAP.md) · [Regional prep](docs/regional-prep.md) · [Trip packs](docs/trip-pack.md) · [Field deployment](docs/field-deployment.md) · [Local assistant](docs/assistant.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 
 ## License
 

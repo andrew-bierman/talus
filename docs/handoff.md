@@ -205,7 +205,14 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - `bash scripts/leadville-trip-pack.sh --self-test` passed on 2026-12-20. `scripts/check-local.sh` runs it from `gate_android_unit`, and `.github/workflows/native.yaml` runs it in `ios-contracts`. The Actions cache for the extracts includes the two stamp files. The cache key still hashes the script, so this change fetches the extracts once.
    - A scratch copy that treats any non-empty artifact and source file as fresh exited 1 and printed `stale bounds accepted`.
 
-35. **Native client audit, first UI test suites, TestFlight workflow and framed screenshots (branch `feat/opus-talus-native-e2e`)**:
+35. **Opt-in local assistant on loopback Ollama (`internal/server/assistant.go`, `AssistantSection.tsx`)**:
+   - `TALUS_OLLAMA_URL` turns on `POST /api/assistant/ask` and the `assistant` entry in `GET /api/capabilities`. The model is `gemma4:e2b` or `gemma4:e4b`. Setup, data sources, and limits are in [`assistant.md`](assistant.md).
+   - Verified on 2026-12-24: `go vet`, `go test -p 3 -parallel 4 ./...`, web typecheck, 54 web tests, 15 e2e tests, and the `ios-contracts` and `docker-compose` gates passed. `tests/e2e/assistant.e2e.test.ts` runs the real binary against a loopback stub and checks that `/health` and `/api/library` survive the stub stopping.
+   - Scratch copies failed the tests when the URL guard, the dial guard, or the `503` handling was broken, and when the web gate was always open.
+   - Not verified: a real Ollama server or Gemma 4 model. No Ollama was installed on the test host, so answer quality, speed, and `think: false` behavior are unmeasured.
+   - `browser-headless` exited 1 with 4 pass and 1 fail. The BBox and Feature Inspector test timed out waiting for `In view (1)` in `#layers-scope-filter`. Clean `main` at `bfca804` failed the same way in two of two runs on the same host.
+
+36. **Native client audit, first UI test suites, TestFlight workflow and framed screenshots (branch `feat/opus-talus-native-e2e`)**:
    - `TalusPackCore`: 16 fixes with `PackRecoveryTests.swift` and `NavigationRecoveryTests.swift`. `swift test` in `swift:6.0-noble` passed 36 tests on 2026-12-24.
    - `apps/ios/UITests/` holds the `TalusUITests` XCUITest target. A loopback fixture rig inside the test process serves a generated pack. `TALUS_UI_TEST_SESSION` gives each test its own storage and is compiled out of Release builds. The `apple-ui` job in `native.yaml` runs it and builds `TalusMac`.
    - `TalusMac` now has the App Sandbox entitlement, so it no longer sees packs an unsandboxed build downloaded.

@@ -7,6 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Local assistant**: opt-in `POST /api/assistant/ask` answers questions about places, GPX tracks, and field notes with Gemma 4 (`gemma4:e2b` or `gemma4:e4b`) on a loopback-only Ollama server. Set `TALUS_OLLAMA_URL` to turn it on. `GET /api/capabilities` reports it as `assistant`, and the Field & Rig view shows it only while it is ready. See [docs/assistant.md](docs/assistant.md).
 - **App Store screenshots**: `apps/ios/scripts/app_store_screenshots.sh` captures the iPhone and iPad apps and adds device frames and captions. `bun run readme:frames` frames the README web screenshots.
 - **Apple CI**: a macOS job runs the new iOS UI tests and builds the Mac app. A TestFlight workflow uploads the iOS app from `main` once signing secrets exist and the native tests pass.
 

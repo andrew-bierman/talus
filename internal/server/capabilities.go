@@ -14,9 +14,10 @@ import (
 )
 
 type serverConfig struct {
-	pack    *packShare
-	client  *http.Client
-	engines *engineStore
+	pack      *packShare
+	client    *http.Client
+	engines   *engineStore
+	assistant *assistant
 }
 
 func (cfg serverConfig) resolveServices(fallback map[string]string) map[string]string {
@@ -91,6 +92,7 @@ type capabilitiesBody struct {
 	Martin              capabilityStatus `json:"martin"`
 	Kiwix               capabilityStatus `json:"kiwix"`
 	TripPack            capabilityStatus `json:"tripPack"`
+	Assistant           capabilityStatus `json:"assistant"`
 }
 
 type capabilitiesResponse struct {
@@ -207,7 +209,7 @@ func inspectCapabilities(ctx context.Context, root string, services map[string]s
 	}
 
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(4)
 	go func() {
 		defer wg.Done()
 		body.Routing = probeRoutingCapability(ctx, services["ROUTING"], cfg.httpClient())
@@ -219,6 +221,10 @@ func inspectCapabilities(ctx context.Context, root string, services map[string]s
 	go func() {
 		defer wg.Done()
 		body.Kiwix = probeServiceCapability(ctx, "KIWIX", "Kiwix offline reader", services["KIWIX"], cfg.httpClient())
+	}()
+	go func() {
+		defer wg.Done()
+		body.Assistant = probeAssistantCapability(ctx, cfg.assistant)
 	}()
 	wg.Wait()
 

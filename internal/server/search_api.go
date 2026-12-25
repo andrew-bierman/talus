@@ -43,29 +43,39 @@ type searchResponse struct {
 	Body         searchBody
 }
 
+// resolveSearchPack finds the configured or named trip pack and its place index.
+// Its errors are ready to return from an API handler.
+func resolveSearchPack(cfg serverConfig, stateDir, packID string) (*packShare, string, error) {
+	share := cfg.pack
+	if packID != "" && packID != "default" {
+		if !packIDSlugPattern.MatchString(packID) || strings.Contains(packID, "..") {
+			return nil, "", huma.Error400BadRequest("Invalid trip pack ID")
+		}
+		if stateDir == "" {
+			return nil, "", huma.Error404NotFound("Trip pack not found")
+		}
+		dir := filepath.Join(stateDir, packsSubdirName, packID)
+		manifest, err := readPackManifest(dir)
+		if err != nil {
+			return nil, "", huma.Error404NotFound("Trip pack not found")
+		}
+		share = &packShare{dir: dir, manifest: manifest}
+	}
+	if share == nil {
+		return nil, "", huma.Error503ServiceUnavailable("Local trip-pack search index is not configured")
+	}
+	searchPath, ok := packSearchFile(share)
+	if !ok {
+		return nil, "", huma.Error503ServiceUnavailable("Local trip-pack search index is unavailable")
+	}
+	return share, searchPath, nil
+}
+
 func registerSearchAPI(api huma.API, cfg serverConfig, stateDir string) {
 	huma.Get(api, "/api/search", func(ctx context.Context, input *searchInput) (*searchResponse, error) {
-		share := cfg.pack
-		if input.Pack != "" && input.Pack != "default" {
-			if !packIDSlugPattern.MatchString(input.Pack) || strings.Contains(input.Pack, "..") {
-				return nil, huma.Error400BadRequest("Invalid trip pack ID")
-			}
-			if stateDir == "" {
-				return nil, huma.Error404NotFound("Trip pack not found")
-			}
-			dir := filepath.Join(stateDir, packsSubdirName, input.Pack)
-			manifest, err := readPackManifest(dir)
-			if err != nil {
-				return nil, huma.Error404NotFound("Trip pack not found")
-			}
-			share = &packShare{dir: dir, manifest: manifest}
-		}
-		if share == nil {
-			return nil, huma.Error503ServiceUnavailable("Local trip-pack search index is not configured")
-		}
-		searchPath, ok := packSearchFile(share)
-		if !ok {
-			return nil, huma.Error503ServiceUnavailable("Local trip-pack search index is unavailable")
+		share, searchPath, err := resolveSearchPack(cfg, stateDir, input.Pack)
+		if err != nil {
+			return nil, err
 		}
 		query := strings.TrimSpace(input.Q)
 		words := strings.FieldsFunc(query, func(r rune) bool {
