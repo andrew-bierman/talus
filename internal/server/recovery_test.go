@@ -392,3 +392,41 @@ func TestFailedScriptLeavesNoProcessBehind(t *testing.T) {
 		t.Error("a child of the dead script is still running")
 	}
 }
+
+func TestProgressMeterKeepsTheJobLogReadable(t *testing.T) {
+	// Tools such as pmtiles redraw one line with carriage returns for the whole download.
+	script := writeTestScript(t, `echo '==> [Stage 1] Extracting'
+awk 'BEGIN { for (i = 1; i <= 6000; i++) printf "\rfetching chunks %d/6000 [==========>          ] (12/40 MB, 1.2 MB/s)", i; print "" }' >&2
+echo '==> [Stage 4] Indexing'
+echo 'disk quota exceeded' >&2
+exit 3
+`)
+	state := t.TempDir()
+	server := startServeProcess(t, buildTestBinary(t, ""), t.TempDir(), state, "TALUS_ACQUIRE_SCRIPT="+script, "TMPDIR="+t.TempDir())
+	id := server.acquire(t)
+	eventually(t, "the job to fail", func() bool { return ledgerJob(t, state, id).Status == "failed" })
+	var logs struct {
+		Lines     []string `json:"lines"`
+		Truncated bool     `json:"truncated"`
+	}
+	server.operator(t, http.MethodGet, "/api/operator/jobs/"+id+"/logs", &logs)
+	all := strings.Join(logs.Lines, "\n")
+	for _, want := range []string{"fetching chunks 6000/6000", "[Stage 4] Indexing", "disk quota exceeded"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("log lost %q", want)
+		}
+	}
+	if logs.Truncated || strings.Contains(all, "\r") {
+		t.Errorf("progress meter filled the log: %d lines, %d bytes, truncated %v", len(logs.Lines), len(all), logs.Truncated)
+	}
+
+	// A meter that never ends its line must not end up in the ledger whole.
+	endless := writeTestScript(t, "head -c 1000000 /dev/zero | tr '\\0' '.'\nexit 3\n")
+	state2 := t.TempDir()
+	server = startServeProcess(t, buildTestBinary(t, ""), t.TempDir(), state2, "TALUS_ACQUIRE_SCRIPT="+endless, "TMPDIR="+t.TempDir())
+	id = server.acquire(t)
+	eventually(t, "the job to fail", func() bool { return ledgerJob(t, state2, id).Status == "failed" })
+	if n := len(ledgerJob(t, state2, id).Error); n > 20<<10 {
+		t.Errorf("job error is %d bytes", n)
+	}
+}

@@ -36,6 +36,7 @@ const (
 	defaultAcquireScript   = "scripts/prepare-region.sh"
 	maxJobLogBytes         = 256 << 10
 	maxReturnedLogLines    = 400
+	maxOutputLineBytes     = 16 << 10
 	logTruncatedMarker     = "[talus] Log output capped at 256 KiB."
 	maxCustomRegionSpanDeg = 6.0
 	minCustomRegionSpanDeg = 0.001
@@ -696,37 +697,29 @@ func (a *regionAcquirer) runAcquireWorker(ctx context.Context, handle *runningAc
 	var lastNonEmptyLine string
 	go func() {
 		defer close(streamDone)
-		reader := bufio.NewReaderSize(pr, 32<<10)
-		for {
-			chunk, readErr := reader.ReadString('\n')
-			if len(chunk) > 0 {
-				line := strings.TrimRight(chunk, "\r\n")
-				_ = logWriter.WriteLine(line)
-				if trimmed := strings.TrimSpace(line); trimmed != "" {
-					lastNonEmptyLine = trimmed
-				}
-				nextStage, nextProg, changed := parseAcquireProgressLine(line, curStage, curProgress)
-				if changed && !handle.isCanceled() {
-					curStage = nextStage
-					curProgress = nextProg
-					stageCopy := curStage
-					progCopy := curProgress
-					_, _ = mutateJobRecord(a.stateDir, jobID, func(rec *JobRecord) error {
-						if isTerminalJobStatus(rec.Status) {
-							return nil
-						}
-						rec.Status = "running"
-						rec.Stage = stageCopy
-						rec.Progress = progCopy
-						rec.Cancelable = true
+		forEachOutputLine(pr, func(line string) {
+			_ = logWriter.WriteLine(line)
+			if trimmed := strings.TrimSpace(line); trimmed != "" {
+				lastNonEmptyLine = trimmed
+			}
+			nextStage, nextProg, changed := parseAcquireProgressLine(line, curStage, curProgress)
+			if changed && !handle.isCanceled() {
+				curStage = nextStage
+				curProgress = nextProg
+				stageCopy := curStage
+				progCopy := curProgress
+				_, _ = mutateJobRecord(a.stateDir, jobID, func(rec *JobRecord) error {
+					if isTerminalJobStatus(rec.Status) {
 						return nil
-					})
-				}
+					}
+					rec.Status = "running"
+					rec.Stage = stageCopy
+					rec.Progress = progCopy
+					rec.Cancelable = true
+					return nil
+				})
 			}
-			if readErr != nil {
-				return
-			}
-		}
+		})
 	}()
 
 	waitErr := cmd.Wait()
@@ -818,6 +811,21 @@ func (a *regionAcquirer) runAcquireWorker(ctx context.Context, handle *runningAc
 		rec.Error = ""
 		return nil
 	})
+}
+
+// forEachOutputLine reads a subprocess's output to the end. Progress meters
+// redraw one line with carriage returns, so only the last state of each line
+// counts. Overlong lines arrive in pieces: an unread pipe blocks the writer.
+func forEachOutputLine(output io.Reader, handle func(line string)) {
+	reader := bufio.NewReaderSize(output, maxOutputLineBytes)
+	for {
+		raw, _, err := reader.ReadLine()
+		if err != nil {
+			return
+		}
+		line := strings.TrimRight(string(raw), "\r")
+		handle(strings.ToValidUTF8(line[strings.LastIndexByte(line, '\r')+1:], ""))
+	}
 }
 
 // terminateGroupOnCancel runs cmd in its own process group. Canceling its
@@ -1384,15 +1392,7 @@ func (a *regionAcquirer) maybeBuildValhallaRoutingTiles(ctx context.Context, han
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		// Split overlong lines instead of stopping: an unread pipe blocks the builder forever.
-		reader := bufio.NewReaderSize(pr, 32<<10)
-		for {
-			line, _, readErr := reader.ReadLine()
-			if readErr != nil {
-				return
-			}
-			_ = logWriter.WriteLine("[valhalla] " + string(line))
-		}
+		forEachOutputLine(pr, func(line string) { _ = logWriter.WriteLine("[valhalla] " + line) })
 	}()
 
 	waitErr := cmd.Wait()
