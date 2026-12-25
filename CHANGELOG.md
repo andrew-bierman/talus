@@ -5,6 +5,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `GET /trip-pack/manifest.json.sig` serves a signed pack's detached signature. `talus pack fetch` saves it, so `talus pack verify -pubkey` works on the fetched copy.
+- The elevation profile and radio groups work from the keyboard, and failures are announced to screen readers.
+
+### Changed
+
+- `talus serve` handles `SIGINT` and `SIGTERM`: it stops acquisition scripts, records their jobs as interrupted, and exits 0. After a crash, the next start marks unfinished server jobs as failed and removes their partial downloads.
+- `talus serve` holds a lock on `<state>/server.lock`. Stop an older server before starting this version on the same state directory: older versions do not take the lock, so their running jobs would be marked failed.
+- Signed trip-pack manifests are served byte for byte. Android derives its installed pack version from those bytes, so a signed pack appears as a new version once.
+- Canceling a command-line job through the API returns `409` instead of marking a job that keeps running as canceled.
+- The service worker caches each web build as one versioned set, including its code-split chunks.
+
+### Fixed
+
+- Canceling an acquisition removes the script's staging data, and a very long Valhalla output line no longer blocks a routing build.
+- `talus pack build` finds archives when the library has an active collection.
+- Reactivating a collection keeps the live copy until its replacement is in place, and a resumed copy sync replaces a stale signature of the same size.
+- Track, document, and pack-slice uploads may take up to 5 minutes instead of 5 seconds. Long document names keep their extension.
+- The web app separates an unreachable server from missing data and retries. Dismissing the operator token prompt drops the pending delete or download.
+- `scripts/check-local.sh` fails a gate when an early command in it fails.
+
 ## [0.2.0] - 2026-12-15
 
 Field-complete release: multi-stop routing, an offline measure tool, GPX export, and rig-state backup, plus matching waypoint, track, and pack features in the iOS, macOS, and Android apps.

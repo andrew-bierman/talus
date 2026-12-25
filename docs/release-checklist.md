@@ -39,7 +39,7 @@ TMPDIR="$HOME/.cache/talus-release/tmp" nice -n 10 bun run check
 Verifies:
 1. `repo-hygiene` — zero host path leaks, sole `bun.lock`, zero hand-written `.js`/`.mjs`/`.cjs` sources outside compiled `ui/` outputs, zero `docker.sock` mounts in `compose*.yaml`, tracked file size ceiling (`<= 512 KiB`).
 2. `beads-hygiene` — valid `.beads/issues.jsonl` schema and issue graph.
-3. `bun-workspace` — `@talus/web` `tsc --noEmit`, unit tests, code-split `ui/app.js` + `ui/chunks/*.js` + `ui/manifest.webmanifest` + compiled `ui/sw.js` (`apps/web/src/sw.ts`) build, `Noto Sans` offline SDF glyphs, Portless `:1355` dev proxy, and `scripts/prepare-region.sh --self-test`.
+3. `bun-workspace` — `@talus/web` `tsc --noEmit`, unit tests, code-split `ui/app.js` + `ui/chunks/*.js` + `ui/manifest.webmanifest` + compiled `ui/sw.js` (`apps/web/src/sw.ts`) build, `Noto Sans` offline SDF glyphs, Portless `:1355` dev proxy, `scripts/prepare-region.sh --self-test`, and the script tests (`check-local`, `demo`, `prepare-region`, `visual-qa-web`).
 4. `go-suite` — `go vet ./...` and `go test -race ./...` across core archive, slicer, global acquirer, storage deletion, user store, signing, and mDNS packages.
 5. `docker-compose` — `docker compose` v5.8.1 config validation across core, pilot, pack, and routing profiles (`read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`).
 6. `ios-contracts` — `apps/ios/Sources/TalusPackCore/openapi.json` byte-for-byte parity with `./talus openapi`, Swift 6.4 source checks, and pack fixture parity.
@@ -58,7 +58,7 @@ TMPDIR="$HOME/.cache/talus-release/tmp" env -u DISPLAY -u WAYLAND_DISPLAY nice -
 TALUS_E2E_SYNTHETIC=1 TMPDIR="$HOME/.cache/talus-release/tmp" env -u DISPLAY -u WAYLAND_DISPLAY nice -n 10 bun run test:e2e
 ```
 
-Covers all 7 end-to-end tests across `journeys.e2e.test.ts`, `global.e2e.test.ts` (`NW`, `NE`, `SW`, `SE` hemispheres with zero Leadville data mounted), and `storage-pwa.e2e.test.ts` (`/manifest.webmanifest`, `/sw.js`, and token-gated `DELETE /api/operator/packs/{id}` + `DELETE /api/operator/library/{sha256}`).
+Covers the end-to-end tests across `journeys.e2e.test.ts`, `server-lifecycle.e2e.test.ts` (no browser: embedded bundle, `SIGKILL` recovery, damaged pack refusal), `global.e2e.test.ts` (`NW`, `NE`, `SW`, `SE` hemispheres with zero Leadville data mounted), and `storage-pwa.e2e.test.ts` (`/manifest.webmanifest`, `/sw.js`, and token-gated `DELETE /api/operator/packs/{id}` + `DELETE /api/operator/library/{sha256}`).
 
 ### 2.3 Two-Node Disconnected Field Simulation & Fault Drills
 
