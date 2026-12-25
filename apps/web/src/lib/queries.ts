@@ -6,9 +6,11 @@ import {
 } from "@tanstack/react-query";
 import {
   api,
+  APIError,
   isJobActive,
   isJobCompleted,
   type Advisory,
+  type AssistantAsk,
   type Bounds,
   type Capabilities,
   type CatalogRegion,
@@ -413,6 +415,19 @@ export function useDeleteDocumentMutation() {
         prev ? prev.filter(item => item.id !== id) : prev,
       );
       await queryClient.invalidateQueries({ queryKey: queryKeys.documents });
+    },
+  });
+}
+
+export function useAskAssistantMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: AssistantAsk) => api.askAssistant(body),
+    // A 503 means busy or down. Recheck which without holding up the error message.
+    onError: error => {
+      if (error instanceof APIError && error.status === 503) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.capabilities });
+      }
     },
   });
 }

@@ -160,6 +160,8 @@ async function startWalkthroughServer(opts: {
   env.TMPDIR = resolveSafeTmpBase();
   delete env.TALUS_PACK;
   delete env.TALUS_ROUTING_URL;
+  delete env.TALUS_OLLAMA_URL;
+  delete env.TALUS_OLLAMA_MODEL;
   delete env.TALUS_SEARCH_URL;
   if (opts.operatorToken) {
     env.TALUS_OPERATOR_TOKEN = opts.operatorToken;

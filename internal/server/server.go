@@ -181,6 +181,10 @@ func run(args []string) error {
 				services[name] = value
 			}
 		}
+		localAssistant, err := newAssistant(os.Getenv("TALUS_OLLAMA_URL"), os.Getenv("TALUS_OLLAMA_MODEL"))
+		if err != nil {
+			return err
+		}
 		var share *packShare
 		if *pack != "" {
 			var err error
@@ -201,7 +205,7 @@ func run(args []string) error {
 			opts.MDNSResponder = startMDNSAdvertiser(context.Background(), *addr, share != nil)
 			defer opts.MDNSResponder.Close()
 		}
-		webHandler := handlerWithOptions(*root, *web, services, opts, withPackShare(share))
+		webHandler := handlerWithOptions(*root, *web, services, opts, withPackShare(share), withAssistant(localAssistant))
 		if share != nil {
 			webHandler = share.wrap(webHandler)
 		}
