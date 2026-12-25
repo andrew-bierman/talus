@@ -105,7 +105,7 @@ func run(args []string) error {
 		return runVersion(args[1:])
 	case "import":
 		flags := flag.NewFlagSet("import", flag.ContinueOnError)
-		root := flags.String("library", "./library", "library directory")
+		root := flags.String("library", defaultLibraryRoot(), "library directory")
 		title := flags.String("title", "", "display title")
 		source := flags.String("source", "", "origin URL")
 		attribution := flags.String("attribution", "", "data credit")
@@ -133,7 +133,7 @@ func run(args []string) error {
 		return err
 	case "verify":
 		flags := flag.NewFlagSet("verify", flag.ContinueOnError)
-		root := flags.String("library", "./library", "library directory")
+		root := flags.String("library", defaultLibraryRoot(), "library directory")
 		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
@@ -162,7 +162,7 @@ func run(args []string) error {
 		return printOpenAPI()
 	case "serve":
 		flags := flag.NewFlagSet("serve", flag.ContinueOnError)
-		root := flags.String("library", "./library", "library directory")
+		root := flags.String("library", defaultLibraryRoot(), "library directory")
 		addr := flags.String("listen", "127.0.0.1:8090", "listen address")
 		web := flags.String("web", "", "override the bundled UI with a local directory")
 		pack := flags.String("pack", os.Getenv("TALUS_PACK"), "verified trip pack directory to share")
@@ -288,6 +288,12 @@ func importArchive(root, source string, item entry, expected string) (entry, err
 	if err = os.MkdirAll(root, 0755); err != nil {
 		return item, err
 	}
+	// Region installs publish here too. The flat root is not served while a
+	// collection is active.
+	root, err = resolveActiveLibrary(root)
+	if err != nil {
+		return item, err
+	}
 	staging, err := os.MkdirTemp(root, ".import-")
 	if err != nil {
 		return item, err
@@ -349,13 +355,22 @@ func importArchive(root, source string, item entry, expected string) (entry, err
 	target := filepath.Join(root, item.ID)
 	if err = os.Rename(staging, target); err != nil {
 		existing, readErr := readEntry(root, item.ID)
-		if readErr != nil {
+		if readErr == nil && existing.Bytes == item.Bytes && existing.Bounds == item.Bounds {
+			if verifyArchive(root, existing) == nil {
+				return existing, syncDirectory(root)
+			}
+			// Only the archive is damaged. Keep its manifest: an active collection
+			// records that file's digest too.
+			if os.Rename(output.Name(), filepath.Join(target, existing.filename())) == nil {
+				return existing, syncDirectory(target)
+			}
+		}
+		if err = os.RemoveAll(target); err != nil {
 			return item, err
 		}
-		if err = verifyArchive(root, existing); err != nil {
+		if err = os.Rename(staging, target); err != nil {
 			return item, err
 		}
-		return existing, syncDirectory(root)
 	}
 	return item, syncDirectory(root)
 }

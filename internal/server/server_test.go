@@ -94,8 +94,11 @@ func TestRejectedImportAndCorruption(t *testing.T) {
 	if err := verify(root); err == nil {
 		t.Fatal("same-size corruption passed verification")
 	}
-	if _, err := importArchive(root, source, info, ""); err == nil {
-		t.Fatal("reimport reported corrupt destination as healthy")
+	if _, err := importArchive(root, source, info, ""); err != nil {
+		t.Fatalf("reimport over a corrupt archive: %v", err)
+	}
+	if err := verify(root); err != nil {
+		t.Fatalf("reimport left the archive corrupt: %v", err)
 	}
 }
 

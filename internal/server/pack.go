@@ -58,7 +58,7 @@ func runPack(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("pack "+args[0], flag.ContinueOnError)
 	switch args[0] {
 	case "build":
-		root := flags.String("library", "./library", "source library")
+		root := flags.String("library", defaultLibraryRoot(), "source library")
 		id := flags.String("archive", "", "regional PMTiles archive ID")
 		pois := flags.String("places", "", "GeoJSON points")
 		out := flags.String("out", "", "new pack directory")

@@ -167,3 +167,129 @@ func TestCollectionAcceptsEitherDashStyleBeforeTheSubcommand(t *testing.T) {
 		}
 	}
 }
+
+func importArgs(file string, extra ...string) []string {
+	return append(append([]string{"import", "-title", "Demo", "-source", "https://example.org/data", "-license", "CC0", "-attribution", "Example"}, extra...), file)
+}
+
+func TestReimportRepairsADamagedArchive(t *testing.T) {
+	file := buildSyntheticPMTiles(t, "colorado.pmtiles", 1, 0, 14, [4]float64{-107, 38.8, -105.8, 39.6}, map[string]any{})
+	for name, damage := range map[string]func(t *testing.T, dir string){
+		"missing archive": func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, "archive.pmtiles")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"empty manifest": func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "manifest.json"), nil, 0644); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"flipped bytes": func(t *testing.T, dir string) {
+			path := filepath.Join(dir, "archive.pmtiles")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data[len(data)-1] ^= 0xff
+			if err := os.WriteFile(path, data, 0644); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := run(importArgs(file, "-library", root)); err != nil {
+				t.Fatal(err)
+			}
+			installed, err := os.ReadDir(root)
+			if err != nil || len(installed) != 1 {
+				t.Fatalf("library = %v, %v", installed, err)
+			}
+			damage(t, filepath.Join(root, installed[0].Name()))
+			if err := verify(root); err == nil {
+				t.Fatal("verify missed the damage")
+			}
+			if err := run(importArgs(file, "-library", root)); err != nil {
+				t.Fatalf("reimport: %v", err)
+			}
+			if err := verify(root); err != nil {
+				t.Fatalf("verify after reimport: %v", err)
+			}
+			if left, err := os.ReadDir(root); err != nil || len(left) != 1 {
+				t.Fatalf("reimport left %v, %v", left, err)
+			}
+		})
+	}
+}
+
+func TestImportIsServedWhileACollectionIsActive(t *testing.T) {
+	flat, root := t.TempDir(), filepath.Join(t.TempDir(), "library")
+	importTestBasemap(t, flat, "Colorado", 14, [4]float64{-107, 38.8, -105.8, 39.6})
+	bundle := filepath.Join(t.TempDir(), "bundle")
+	for _, args := range [][]string{
+		{"collection", "build", "-from-library", flat, "-id", "demo", "-version", "1", "-title", "Demo",
+			"-vintage", "2026", "-source", "https://example.org/data", "-license", "CC0", "-attribution", "Example", "-out", bundle},
+		{"collection", "stage", "-library", root, "-activate", bundle},
+	} {
+		if err := run(args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := buildSyntheticPMTiles(t, "utah.pmtiles", 1, 0, 14, [4]float64{-110, 38, -109, 39}, map[string]any{})
+	for range 2 { // The second import finds the first.
+		if err := run(importArgs(file, "-library", root)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recorder := httptest.NewRecorder()
+	handler(root, "", nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/library", nil))
+	var library inventory
+	if err := json.Unmarshal(recorder.Body.Bytes(), &library); err != nil || len(library.Entries) != 2 {
+		t.Fatalf("library after import = %s, %v", recorder.Body, err)
+	}
+	if err := verify(root); err != nil {
+		t.Fatal(err)
+	}
+
+	// Repairing one of the collection's own archives keeps the collection valid.
+	original, err := filepath.Glob(filepath.Join(flat, "*", "archive.pmtiles"))
+	if err != nil || len(original) != 1 {
+		t.Fatalf("flat library = %v, %v", original, err)
+	}
+	id := filepath.Base(filepath.Dir(original[0]))
+	if err := os.Truncate(filepath.Join(root, activeLinkName, id, "archive.pmtiles"), 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := verify(root); err == nil {
+		t.Fatal("verify missed the truncated archive")
+	}
+	if err := run(importArgs(original[0], "-library", root)); err != nil {
+		t.Fatal(err)
+	}
+	if err := verify(root); err != nil {
+		t.Fatalf("verify after repair: %v", err)
+	}
+}
+
+func TestLibraryDefaultsToTalusDataForEveryCommand(t *testing.T) {
+	t.Chdir(t.TempDir())
+	root := filepath.Join(t.TempDir(), "library")
+	t.Setenv("TALUS_DATA", root)
+	file := buildSyntheticPMTiles(t, "colorado.pmtiles", 1, 0, 14, [4]float64{-107, 38.8, -105.8, 39.6}, map[string]any{})
+	if err := run(importArgs(file)); err != nil {
+		t.Fatal(err)
+	}
+	if library, err := scan(root); err != nil || len(library.Entries) != 1 {
+		t.Fatalf("TALUS_DATA library = %+v, %v", library, err)
+	}
+	if err := run([]string{"verify"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"pack", "slice", "-bbox", "-106.5,39,-106,39.3", "-out", "pack"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat("library"); !os.IsNotExist(err) {
+		t.Fatalf("a command used ./library instead of TALUS_DATA: %v", err)
+	}
+}
