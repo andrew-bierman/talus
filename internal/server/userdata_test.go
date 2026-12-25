@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -393,5 +394,69 @@ func TestLongDocumentFilenameKeepsExtensionAndValidUTF8(t *testing.T) {
 	if !strings.HasPrefix(doc.ContentType, "text/markdown") || !strings.HasSuffix(doc.Filename, "é.md") ||
 		strings.ContainsRune(doc.Filename, '\uFFFD') || len(doc.Filename) > maxDocumentFilenameBytes {
 		t.Fatalf("stored document = %+v", doc)
+	}
+}
+
+func userDataJSON(t *testing.T, base, method, path string, in, out any) int {
+	t.Helper()
+	var body io.Reader
+	if in != nil {
+		raw, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, base+path, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != nil && resp.StatusCode < 300 {
+		if err := json.Unmarshal(raw, out); err != nil {
+			t.Fatalf("%s %s = %d %s: %v", method, path, resp.StatusCode, raw, err)
+		}
+	}
+	return resp.StatusCode
+}
+
+func newUserDataServer(t *testing.T, stateDir string) string {
+	t.Helper()
+	server := httptest.NewServer(handlerWithOptions(t.TempDir(), "", nil, serveOptions{StateDir: stateDir}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func TestConcurrentEditsOfDifferentFieldsAreAllKept(t *testing.T) {
+	base := newUserDataServer(t, t.TempDir())
+	for round := range 60 {
+		var created UserWaypoint
+		if code := userDataJSON(t, base, http.MethodPost, "/api/user/waypoints", map[string]any{"name": "old", "lat": 1, "lon": 2}, &created); code != http.StatusCreated {
+			t.Fatalf("create = %d", code)
+		}
+		var wg sync.WaitGroup
+		for _, patch := range []map[string]string{{"name": "new"}, {"notes": "dry"}, {"category": "water"}} {
+			wg.Go(func() {
+				if code := userDataJSON(t, base, http.MethodPatch, "/api/user/waypoints/"+created.ID, patch, nil); code != http.StatusOK {
+					t.Errorf("patch %v = %d", patch, code)
+				}
+			})
+		}
+		wg.Wait()
+		var list struct{ Waypoints []UserWaypoint }
+		userDataJSON(t, base, http.MethodGet, "/api/user/waypoints", nil, &list)
+		i := slices.IndexFunc(list.Waypoints, func(w UserWaypoint) bool { return w.ID == created.ID })
+		if got := list.Waypoints[i]; got.Name != "new" || got.Notes != "dry" || got.Category != "water" {
+			t.Fatalf("round %d lost an edit: %+v", round, got)
+		}
 	}
 }

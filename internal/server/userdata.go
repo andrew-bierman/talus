@@ -374,9 +374,43 @@ func (s *userStore) updateWaypoint(ctx context.Context, id string, name, notes, 
 	if id == "" {
 		return UserWaypoint{}, errUserItemNotFound
 	}
+	if name != nil {
+		trimmed := strings.TrimSpace(*name)
+		if trimmed == "" || utf8.RuneCountInString(trimmed) > 200 {
+			return UserWaypoint{}, errValidation{"waypoint name must be 1–200 characters"}
+		}
+		name = &trimmed
+	}
+	if notes != nil {
+		trimmed := strings.TrimSpace(*notes)
+		if utf8.RuneCountInString(trimmed) > 4000 {
+			return UserWaypoint{}, errValidation{"waypoint notes must not exceed 4000 characters"}
+		}
+		notes = &trimmed
+	}
+	if category != nil {
+		cat, err := normalizeWaypointCategory(*category)
+		if err != nil {
+			return UserWaypoint{}, err
+		}
+		category = &cat
+	}
 	db, err := s.openWritable(ctx)
 	if err != nil {
 		return UserWaypoint{}, err
+	}
+	// One statement, so two people editing different fields both keep their change.
+	res, err := db.ExecContext(ctx,
+		`UPDATE waypoints SET name = COALESCE(?, name), notes = COALESCE(?, notes), category = COALESCE(?, category) WHERE id = ?`,
+		name, notes, category, id,
+	)
+	if err != nil {
+		return UserWaypoint{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return UserWaypoint{}, err
+	} else if n == 0 {
+		return UserWaypoint{}, errUserItemNotFound
 	}
 	var item UserWaypoint
 	err = db.QueryRowContext(ctx,
@@ -386,37 +420,7 @@ func (s *userStore) updateWaypoint(ctx context.Context, id string, name, notes, 
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserWaypoint{}, errUserItemNotFound
 	}
-	if err != nil {
-		return UserWaypoint{}, err
-	}
-	if name != nil {
-		trimmed := strings.TrimSpace(*name)
-		if trimmed == "" || len(trimmed) > 200 {
-			return UserWaypoint{}, errValidation{"waypoint name must be 1–200 characters"}
-		}
-		item.Name = trimmed
-	}
-	if notes != nil {
-		trimmed := strings.TrimSpace(*notes)
-		if len(trimmed) > 4000 {
-			return UserWaypoint{}, errValidation{"waypoint notes must not exceed 4000 characters"}
-		}
-		item.Notes = trimmed
-	}
-	if category != nil {
-		cat, err := normalizeWaypointCategory(*category)
-		if err != nil {
-			return UserWaypoint{}, err
-		}
-		item.Category = cat
-	}
-	if _, err := db.ExecContext(ctx,
-		`UPDATE waypoints SET name = ?, notes = ?, category = ? WHERE id = ?`,
-		item.Name, item.Notes, item.Category, item.ID,
-	); err != nil {
-		return UserWaypoint{}, err
-	}
-	return item, nil
+	return item, err
 }
 
 func (s *userStore) deleteByID(ctx context.Context, table, id string) error {
