@@ -2,11 +2,14 @@ package server
 
 import (
 	"encoding/json"
+	"encoding/xml"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -151,5 +154,37 @@ func TestOverlayFeaturesWithoutAGeometryAreAccepted(t *testing.T) {
 	}
 	if _, err := load(unlocated); err == nil {
 		t.Fatal("accepted an overlay with nothing to draw")
+	}
+}
+
+func TestGPXExportReadsTimesWithoutAnOffsetAsUTC(t *testing.T) {
+	base := newUserDataServer(t, t.TempDir())
+	const gpx = `<gpx version="1.1"><trk><name>Ridge</name><trkseg>` +
+		`<trkpt lat="1" lon="2"><time>2026-01-01T12:00:00</time></trkpt>` +
+		`<trkpt lat="1" lon="3"><time>2026-01-01T12:00:00.5</time></trkpt>` +
+		`<trkpt lat="1" lon="4"><time>2026-01-01T12:00:00+05:30</time></trkpt>` +
+		`<trkpt lat="1" lon="5"><time>yesterday</time></trkpt></trkseg></trk></gpx>`
+	if code := userDataJSON(t, base, http.MethodPost, "/api/user/tracks", map[string]string{"gpx": gpx}, nil); code != http.StatusCreated {
+		t.Fatalf("save = %d", code)
+	}
+	resp, err := http.Get(base + "/api/user/export.gpx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	exported, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc gpxOutDoc
+	if err := xml.Unmarshal(exported, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range doc.Tracks[0].Segments[0].Points {
+		got = append(got, p.Time)
+	}
+	if want := []string{"2026-01-01T12:00:00Z", "2026-01-01T12:00:00.5Z", "2026-01-01T06:30:00Z", ""}; !slices.Equal(got, want) {
+		t.Fatalf("times = %q, want %q", got, want)
 	}
 }

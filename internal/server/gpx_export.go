@@ -97,10 +97,13 @@ type gpxOutDoc struct {
 
 func gpxCoord(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 
-// gpxTime keeps only valid RFC 3339 timestamps, which is what GPX dateTime needs.
+// gpxTime keeps only valid dateTime values. GPX times are UTC, so one without
+// an offset, which some devices write, is read as UTC.
 func gpxTime(raw string) string {
-	if t, err := time.Parse(time.RFC3339, strings.TrimSpace(raw)); err == nil {
-		return t.UTC().Format(time.RFC3339Nano)
+	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05"} {
+		if t, err := time.Parse(layout, strings.TrimSpace(raw)); err == nil {
+			return t.UTC().Format(time.RFC3339Nano)
+		}
 	}
 	return ""
 }
