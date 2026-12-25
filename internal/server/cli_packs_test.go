@@ -10,8 +10,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -278,6 +280,50 @@ func TestImportIsServedWhileACollectionIsActive(t *testing.T) {
 	}
 }
 
+func TestImportFollowsACollectionSwitch(t *testing.T) {
+	source, _, _ := createTestFlatLibrary(t, "Switched", -1061_000_000)
+	root, state := t.TempDir(), t.TempDir()
+	for _, version := range []string{"1.0.0", "2.0.0"} {
+		bundle := buildTestCollection(t, source, version)
+		if err := run([]string{"collection", "stage", "-activate", "-library", root, "-state", state, bundle}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other, err := readRelativeLinkTarget(root, previousLinkName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockLibrary(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock = sync.OnceFunc(unlock)
+	defer unlock()
+	file := buildSyntheticPMTiles(t, "utah.pmtiles", 1, 0, 14, [4]float64{-110, 38, -109, 39}, map[string]any{})
+	imported := make(chan error, 1)
+	go func() { imported <- run(importArgs(file, "-library", root)) }()
+	eventually(t, "a fully staged import", func() bool {
+		found, _ := filepath.Glob(filepath.Join(root, ".import-*", "manifest.json"))
+		return len(found) == 1
+	})
+	select {
+	case err := <-imported:
+		t.Fatalf("import published while the library was locked: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := atomicSymlink(root, activeLinkName, other); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if err := <-imported; err != nil {
+		t.Fatal(err)
+	}
+	inv, err := scan(root)
+	if err != nil || len(inv.Entries) != 3 { // The collection holds two archives.
+		t.Fatalf("live library after the switch has %d entries, %v, want 3", len(inv.Entries), err)
+	}
+}
+
 func TestLibraryDefaultsToTalusDataForEveryCommand(t *testing.T) {
 	t.Chdir(t.TempDir())
 	root := filepath.Join(t.TempDir(), "library")
@@ -360,6 +406,11 @@ func TestInterruptedCommandsRemoveTheirStaging(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
 		t.Run(sig.String(), func(t *testing.T) {
 			root := t.TempDir()
+			// A background job may start with SIGINT ignored, which the command would
+			// inherit and respect. Handling the signal here gives it the default again.
+			handled := make(chan os.Signal, 1)
+			signal.Notify(handled, sig)
+			defer signal.Stop(handled)
 			cmd := exec.Command(bin, importArgs(big, "-library", root)...)
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)

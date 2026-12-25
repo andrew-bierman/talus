@@ -309,12 +309,6 @@ func importArchiveContext(ctx context.Context, root, source string, item entry, 
 		return item, err
 	}
 	defer discardStaging()
-	// Region installs publish here too. The flat root is not served while a
-	// collection is active.
-	root, err = resolveActiveLibrary(root)
-	if err != nil {
-		return item, err
-	}
 	output, err := os.OpenFile(filepath.Join(staging, item.filename()), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0644)
 	if err != nil {
 		return item, err
@@ -366,6 +360,17 @@ func importArchiveContext(ctx context.Context, root, source string, item entry, 
 		return item, err
 	}
 	if err = syncDirectory(staging); err != nil {
+		return item, err
+	}
+	// Publish where region installs do: the flat root is not served while a
+	// collection is active, and an activation must not switch it in between.
+	unlock, err := lockLibrary(root)
+	if err != nil {
+		return item, err
+	}
+	defer unlock()
+	root, err = resolveActiveLibrary(root)
+	if err != nil {
 		return item, err
 	}
 	target := filepath.Join(root, item.ID)

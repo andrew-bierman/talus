@@ -231,7 +231,10 @@ func lockLibrary(root string) (unlock func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX); err != nil {
+	// NFS refuses to lock a directory, and some mounts have no locks at all. The
+	// library must stay usable there, so go on without one.
+	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX); err != nil &&
+		!errors.Is(err, unix.EBADF) && !errors.Is(err, unix.ENOTSUP) && !errors.Is(err, unix.ENOLCK) {
 		dir.Close()
 		return nil, fmt.Errorf("lock library: %w", err)
 	}
