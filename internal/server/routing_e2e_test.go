@@ -5,6 +5,8 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -126,5 +128,28 @@ func TestVintageComesFromPMTilesTimestamps(t *testing.T) {
 		if err != nil || item.Vintage != "2026-11-29" {
 			t.Fatalf("%s: vintage = %q, %v", key, item.Vintage, err)
 		}
+	}
+}
+
+func TestOverlayFeaturesWithoutAGeometryAreAccepted(t *testing.T) {
+	const located = `{"type":"Feature","properties":{},"geometry":{"type":"LineString","coordinates":[[-106.5,39.2],[-106.2,39.4]]}}`
+	const unlocated = `{"type":"Feature","properties":{"name":"No location"},"geometry":null}`
+	root := t.TempDir()
+	load := func(features string) (entry, error) {
+		path := filepath.Join(t.TempDir(), "overlay.geojson")
+		if err := os.WriteFile(path, []byte(`{"type":"FeatureCollection","features":[`+features+`]}`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return importArchive(root, path, entry{Title: "Roads", Source: "https://example.org", Attribution: "A", License: "CC0"}, "")
+	}
+	item, err := load(unlocated + "," + located)
+	if err != nil || item.Bounds != ([4]float64{-106.5, 39.2, -106.2, 39.4}) {
+		t.Fatalf("overlay = %+v, %v", item, err)
+	}
+	if err := verify(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := load(unlocated); err == nil {
+		t.Fatal("accepted an overlay with nothing to draw")
 	}
 }
