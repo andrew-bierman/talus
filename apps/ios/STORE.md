@@ -122,6 +122,20 @@ CI archives without signing and signs during export. Signing the archive on a fr
 
 The build number is `<project.yml build>.<workflow run number>.<run attempt>`. With `"2"` in `project.yml`, run 37 uploads `2.37.1` and its re-run uploads `2.37.2`. Re-running an older run after a newer one has uploaded can be refused because its number is lower; start a new run instead. Run numbers restart if the workflow file is renamed, so raise `CURRENT_PROJECT_VERSION` when doing that.
 
+## Updating the App Store Listing
+
+`.github/workflows/asc-submit.yml` is started by hand. It updates the App Store version from `.github/asc-submit.json` through the shared workflow in `andrew-bierman/.github`, and can attach the TestFlight build, replace screenshots and submit for review. Start with **status_only**, which changes nothing.
+
+It needs its own repository secrets, which are named and encoded differently from the TestFlight ones:
+
+| Repository secret | Value |
+| --- | --- |
+| `APP_STORE_CONNECT_API_KEY_ID` | Same as `ASC_KEY_ID` |
+| `APP_STORE_CONNECT_ISSUER_ID` | Same as `ASC_ISSUER_ID` |
+| `APP_STORE_CONNECT_API_KEY_BASE64` | The `.p8` file, base64-encoded |
+
+The config sets only the bundle ID, version and categories so far. Before the first submission, add the description, subtitle, keywords, privacy and support URLs and review notes to it, and commit the framed screenshots to `docs/app-store/screenshots/iphone-6-9` and `ipad-13`.
+
 ## App Review Notes Template (Guideline 2.1 Hardware Companion)
 
 Because Talus pairs with a self-hosted offline map appliance, include clear demo instructions in **App Store Review Information -> Notes** so Apple reviewers can verify full app functionality without physical vehicle hardware:
