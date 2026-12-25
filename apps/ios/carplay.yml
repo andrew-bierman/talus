@@ -1,0 +1,18 @@
+# Merged into project.yml when ENABLE_CARPLAY=1. Lists append and mappings merge,
+# but project.yml wins wherever both files set the same value.
+targets:
+  TalusIOS:
+    sources:
+      - path: CarPlay
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: AppHost/TalusCarPlay.entitlements
+    info:
+      properties:
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations:
+            CPTemplateApplicationSceneSessionRoleApplication:
+              - UISceneConfigurationName: Talus CarPlay
+                UISceneClassName: CPTemplateApplicationScene
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).CarPlaySceneDelegate
