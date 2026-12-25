@@ -28,6 +28,7 @@ import {
   type UserDocument,
   type Waypoint,
   type WaypointCategory,
+  type WaypointPatch,
 } from "./api";
 
 export const DEFAULT_JOB_POLL_MS = 900;
@@ -281,7 +282,7 @@ export function useUpdateWaypointMutation() {
       body,
     }: {
       id: string;
-      body: { name?: string; notes?: string; category?: WaypointCategory | "" };
+      body: WaypointPatch;
     }) => api.updateWaypoint(id, body),
     onSettled: refreshAfterWrite(queryClient, queryKeys.waypoints),
   });

@@ -1,7 +1,7 @@
 import { useAtom } from "jotai";
 import { Download, Scissors, Trash } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
-import { api, APIError, readOperatorToken, type Bounds, type LngLat, type Pack, type Track, type Waypoint, type WaypointCategory } from "@/lib/api";
+import { api, APIError, readOperatorToken, type Bounds, type LngLat, type Pack, type Track, type Waypoint, type WaypointCategory, type WaypointPatch } from "@/lib/api";
 import { operatorTokenAtom } from "@/lib/atoms";
 import { boundsMetrics, formatAreaKm2, formatBounds, formatBytes } from "@/lib/geo";
 import { LiquidSheet } from "@/components/liquid";
@@ -38,7 +38,7 @@ export interface WaypointProps {
   onPick(): void;
   onCancelPick?(): void;
   onCreate(input: { name: string; coords: string; notes: string; category?: WaypointCategory | "" }): Promise<boolean>;
-  onUpdate?(waypoint: Waypoint, patch: { notes: string; category: WaypointCategory | "" }): Promise<boolean>;
+  onUpdate?(waypoint: Waypoint, patch: WaypointPatch): Promise<boolean>;
   onFly(waypoint: Waypoint): void;
   onRouteTo(waypoint: Waypoint): void;
   onDelete(waypoint: Waypoint): void;

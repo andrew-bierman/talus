@@ -161,4 +161,48 @@ describe("Web client: storage, GPS, saves and live updates", () => {
     },
     120000,
   );
+
+  test(
+    "pins added, edited or deleted on another device are kept in step",
+    async () => {
+      const server = await startTalusServer();
+      const page = await browser.openPage();
+      const post = async (name: string) =>
+        (await (
+          await fetch(`${server.origin}/api/user/waypoints`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name, lat: 39.2, lon: -106.3, notes: "" }),
+          })
+        ).json()) as { id: string };
+      try {
+        await page.goto(server.baseURL);
+        await page.waitForMapReady();
+        const camp = await post("Camp from another phone");
+        await page.click('[data-view="trips"]');
+        await page.until(`/Camp from another phone/.test(${text("#waypoint-list")})`, "opening Trips shows the new pin", 8000);
+
+        // Both devices edit the pin, each a different field.
+        await page.click(".waypoint-edit");
+        await page.click('.waypoint-inline-editor [data-waypoint-category="camp"]');
+        await fetch(`${server.origin}/api/user/waypoints/${camp.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ notes: "Spring is dry" }),
+        });
+        await page.click(".waypoint-edit-save");
+        await page.until('!document.querySelector(".waypoint-inline-editor")', "edit saved");
+        const [edited] = await listOf<{ notes: string; category: string }>(server.origin, "waypoints");
+        assert.deepEqual([edited?.notes, edited?.category], ["Spring is dry", "camp"], "the other device's note survives");
+
+        await fetch(`${server.origin}/api/user/waypoints/${camp.id}`, { method: "DELETE" });
+        await page.click(".waypoint-delete");
+        await page.until('!document.querySelector(".waypoint-item")', "a pin that is already gone leaves the list", 8000);
+      } finally {
+        await page.close();
+        await server.stop();
+      }
+    },
+    120000,
+  );
 });

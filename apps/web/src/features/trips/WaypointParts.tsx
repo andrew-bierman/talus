@@ -1,6 +1,6 @@
 import { Check, Compass, Droplets, Fuel, MapPin, Mountain, Pencil, Search, Tent, Trash, TriangleAlert, X } from "lucide-react";
 import { useMemo, useRef, useState, type FormEvent } from "react";
-import type { Waypoint, WaypointCategory } from "@/lib/api";
+import type { Waypoint, WaypointCategory, WaypointPatch } from "@/lib/api";
 import { categoryColor, categoryLabel, normalizeWaypointCategory, WAYPOINT_CATEGORIES } from "@/lib/waypointMeta";
 import { handleRadioGroupKeyDown } from "@/lib/a11y";
 import { cx } from "@/components/ui/primitives";
@@ -169,7 +169,7 @@ export function WaypointListBody({
   onFilterQuery(next: string): void;
   onFly(waypoint: Waypoint): void;
   onRouteTo(waypoint: Waypoint): void;
-  onUpdate?(waypoint: Waypoint, patch: { notes: string; category: WaypointCategory | "" }): Promise<boolean>;
+  onUpdate?(waypoint: Waypoint, patch: WaypointPatch): Promise<boolean>;
   onDelete(waypoint: Waypoint): void;
 }) {
   const normalizedFilter = filterQuery.trim().toLowerCase();
@@ -245,7 +245,7 @@ function WaypointRow({
   waypoint: Waypoint;
   onFly(): void;
   onRouteTo(): void;
-  onUpdate?(waypoint: Waypoint, patch: { notes: string; category: WaypointCategory | "" }): Promise<boolean>;
+  onUpdate?(waypoint: Waypoint, patch: WaypointPatch): Promise<boolean>;
   onDelete(): void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -296,7 +296,6 @@ function WaypointRow({
 
       {editing && onUpdate && (
         <WaypointInlineEditor
-          key={`${waypoint.id}:${waypoint.category ?? ""}:${waypoint.notes}`}
           waypoint={waypoint}
           onSave={async patch => {
             const ok = await onUpdate(waypoint, patch);
@@ -315,11 +314,14 @@ function WaypointInlineEditor({
   onCancel,
 }: {
   waypoint: Waypoint;
-  onSave(patch: { notes: string; category: WaypointCategory | "" }): Promise<void>;
+  onSave(patch: WaypointPatch): Promise<void>;
   onCancel(): void;
 }) {
-  const [notes, setNotes] = useState(waypoint.notes ?? "");
-  const [category, setCategory] = useState<WaypointCategory | "">(() => normalizeWaypointCategory(waypoint.category));
+  // What the fields showed when editing began. Only a field changed since then is
+  // saved, and a refresh of the list does not discard what has been typed.
+  const [initial] = useState(() => ({ notes: waypoint.notes ?? "", category: normalizeWaypointCategory(waypoint.category) }));
+  const [notes, setNotes] = useState(initial.notes);
+  const [category, setCategory] = useState<WaypointCategory | "">(initial.category);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
 
@@ -329,7 +331,8 @@ function WaypointInlineEditor({
     savingRef.current = true;
     setSaving(true);
     try {
-      await onSave({ notes: notes.trim(), category });
+      const typed = notes.trim();
+      await onSave({ ...(typed !== initial.notes ? { notes: typed } : {}), ...(category !== initial.category ? { category } : {}) });
     } finally {
       savingRef.current = false;
       setSaving(false);

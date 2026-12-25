@@ -86,6 +86,11 @@ export function useApplianceData(view: View) {
         queryClient.invalidateQueries({ queryKey: queryKeys.documents }),
         queryClient.invalidateQueries({ queryKey: queryKeys.advisories }),
       ]);
+    } else if (view === "trips") {
+      // Another device on the rig's network may have saved or deleted some.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.waypoints });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.tracks });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.packs });
     } else if (view === "library") {
       void queryClient.invalidateQueries({ queryKey: queryKeys.catalog });
     }

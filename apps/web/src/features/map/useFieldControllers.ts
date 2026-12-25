@@ -18,6 +18,7 @@ import {
   type Track,
   type Waypoint,
   type WaypointCategory,
+  type WaypointPatch,
 } from "@/lib/api";
 import type { Theme } from "@/lib/cartography";
 import {
@@ -383,12 +384,9 @@ export function useWaypointAndRecorderController({
     }
   }, [createWaypointMutation, once]);
 
-  const updateWaypoint = useCallback(async (waypoint: Waypoint, patch: { notes: string; category: WaypointCategory | "" }) => {
+  const updateWaypoint = useCallback(async (waypoint: Waypoint, patch: WaypointPatch) => {
     try {
-      await updateWaypointMutation.mutateAsync({
-        id: waypoint.id,
-        body: { notes: patch.notes, category: patch.category },
-      });
+      await updateWaypointMutation.mutateAsync({ id: waypoint.id, body: patch });
       setWaypointStatus({ text: `Updated “${waypoint.name}”.`, error: false });
       return true;
     } catch (error) {
