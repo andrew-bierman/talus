@@ -378,3 +378,17 @@ func TestSlowDocumentUploadIsAccepted(t *testing.T) {
 		t.Fatalf("slow upload = %d %s", resp.StatusCode, detail)
 	}
 }
+
+func TestFailedScriptLeavesNoProcessBehind(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "started")
+	script := writeTestScript(t, "sleep 300 &\necho \"$! x\" > \"$MARKER\"\nkill -KILL $$\n") // As the OOM killer would.
+	state := t.TempDir()
+	server := startServeProcess(t, buildTestBinary(t, ""), t.TempDir(), state, "TALUS_ACQUIRE_SCRIPT="+script, "MARKER="+marker, "TMPDIR="+t.TempDir())
+	id := server.acquire(t)
+	child, _ := readMarker(t, marker)
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	eventually(t, "the job to fail", func() bool { return ledgerJob(t, state, id).Status == "failed" })
+	if !processGone(child) {
+		t.Error("a child of the dead script is still running")
+	}
+}

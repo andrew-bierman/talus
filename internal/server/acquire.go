@@ -730,7 +730,7 @@ func (a *regionAcquirer) runAcquireWorker(ctx context.Context, handle *runningAc
 	}()
 
 	waitErr := cmd.Wait()
-	reapGroup(ctx)
+	reapGroup()
 	_ = pw.Close()
 	<-streamDone
 	_ = pr.Close()
@@ -822,18 +822,15 @@ func (a *regionAcquirer) runAcquireWorker(ctx context.Context, handle *runningAc
 
 // terminateGroupOnCancel runs cmd in its own process group. Canceling its
 // context sends SIGTERM so preparation scripts can remove their scratch files.
-// The returned function, called after Wait, kills whatever ignored that.
-func terminateGroupOnCancel(cmd *exec.Cmd) func(context.Context) {
+// The returned function, called after Wait, kills whatever is left: processes
+// that ignored the signal, or children of a script that died on its own.
+func terminateGroupOnCancel(cmd *exec.Cmd) func() {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 	}
 	cmd.WaitDelay = subprocessStopGrace
-	return func(ctx context.Context) {
-		if ctx.Err() != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-	}
+	return func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 }
 
 func (a *regionAcquirer) failJob(jobID string, startedAt time.Time, errMsg string) {
@@ -1399,7 +1396,7 @@ func (a *regionAcquirer) maybeBuildValhallaRoutingTiles(ctx context.Context, han
 	}()
 
 	waitErr := cmd.Wait()
-	reapGroup(ctx)
+	reapGroup()
 	_ = pw.Close()
 	<-done
 	_ = pr.Close()
