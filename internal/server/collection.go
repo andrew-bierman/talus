@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -619,10 +620,34 @@ func hashRegularFile(path string) (int64, string, error) {
 	return n, fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
+type fileHasher func(path string) (int64, string, error)
+
+type fileDigest struct {
+	size int64
+	sum  string
+}
+
+var knownDigests fileCache[fileDigest]
+
+// rememberedHash hashes a file once and reuses the result until the file
+// changes. Status pages use it; anything that installs or explicitly verifies
+// data must read the bytes again with hashRegularFile.
+func rememberedHash(path string) (int64, string, error) {
+	known, err := knownDigests.get(path, func() (fileDigest, error) {
+		size, sum, err := hashRegularFile(path)
+		return fileDigest{size, sum}, err
+	})
+	return known.size, known.sum, err
+}
+
 // verifyCollectionDir validates collection.json, verifies every required (and
 // any present optional) artifact's exact size and SHA-256, and verifies all
 // archive directories exposed inside the collection.
 func verifyCollectionDir(dir string) (CollectionManifest, int64, error) {
+	return verifyCollectionDirWith(dir, hashRegularFile)
+}
+
+func verifyCollectionDirWith(dir string, hashFile fileHasher) (CollectionManifest, int64, error) {
 	manifest, err := readCollectionManifest(dir)
 	if err != nil {
 		return CollectionManifest{}, 0, err
@@ -643,7 +668,7 @@ func verifyCollectionDir(dir string) (CollectionManifest, int64, error) {
 		if !info.Mode().IsRegular() {
 			return manifest, 0, fmt.Errorf("artifact %s must be a regular file", art.Path)
 		}
-		size, sum, err := hashRegularFile(full)
+		size, sum, err := hashFile(full)
 		if err != nil {
 			return manifest, 0, err
 		}
@@ -667,7 +692,7 @@ func verifyCollectionDir(dir string) (CollectionManifest, int64, error) {
 		if err != nil {
 			return manifest, 0, fmt.Errorf("archive %s: %w", entryDir.Name(), err)
 		}
-		if err := verifyFlatArchive(dir, item); err != nil {
+		if err := verifyFlatArchiveWith(dir, item, hashFile); err != nil {
 			return manifest, 0, fmt.Errorf("archive %s: %w", entryDir.Name(), err)
 		}
 	}
@@ -694,19 +719,23 @@ func readFlatEntry(dir, id string) (entry, error) {
 }
 
 func verifyFlatArchive(dir string, item entry) error {
-	file, err := os.Open(filepath.Join(dir, item.ID, item.filename()))
+	return verifyFlatArchiveWith(dir, item, hashRegularFile)
+}
+
+func verifyFlatArchiveWith(dir string, item entry, hashFile fileHasher) error {
+	path := filepath.Join(dir, item.ID, item.filename())
+	size, sum, err := hashFile(path)
+	if err != nil {
+		return err
+	}
+	if sum != item.SHA256 || size != item.Bytes {
+		return errors.New("size or SHA-256 mismatch")
+	}
+	file, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	hash := sha256.New()
-	size, err := io.Copy(hash, file)
-	if err != nil {
-		return err
-	}
-	if fmt.Sprintf("%x", hash.Sum(nil)) != item.SHA256 || size != item.Bytes {
-		return errors.New("size or SHA-256 mismatch")
-	}
 	bounds, err := item.coverage(file)
 	if err != nil {
 		return err
@@ -773,7 +802,7 @@ func evaluateCollectionStatus(dir, state string, manifest CollectionManifest, in
 				continue
 			}
 			if dep.SHA256 != "" {
-				_, sum, hashErr := hashRegularFile(full)
+				_, sum, hashErr := rememberedHash(full)
 				if hashErr != nil || sum != dep.SHA256 {
 					addMissing(MissingDependency{
 						Name:   dep.Name,
@@ -1261,14 +1290,18 @@ func syncCollectionWithKey(ctx context.Context, root, stateDir, sourceDir, metho
 			return 0, "", err
 		}
 		lockManifestPath := filepath.Join(partialDir, ".manifest.lock")
-		if existing, err := os.ReadFile(lockManifestPath); err == nil && !bytes.Equal(existing, manifestBytes) {
-			return 0, "", errors.New("partial sync workspace has a different collection manifest")
-		} else if os.IsNotExist(err) {
-			if err := os.WriteFile(lockManifestPath, manifestBytes, 0600); err != nil {
+		existing, err := os.ReadFile(lockManifestPath)
+		if err != nil && !os.IsNotExist(err) {
+			return 0, "", err
+		}
+		if !bytes.Equal(existing, manifestBytes) {
+			// A crash can truncate this file. The digests below still catch mixed data.
+			if json.Valid(existing) {
+				return 0, "", errors.New("partial sync workspace has a different collection manifest")
+			}
+			if err := writePackMetadata(partialDir, lockManifestPath, manifestBytes); err != nil {
 				return 0, "", err
 			}
-		} else if err != nil {
-			return 0, "", err
 		}
 
 		usedMethod := method
@@ -1282,16 +1315,8 @@ func syncCollectionWithKey(ctx context.Context, root, stateDir, sourceDir, metho
 
 		var bytesCopied int64
 		if usedMethod == "rsync" {
-			rsyncPath, err := exec.LookPath("rsync")
-			if err != nil {
-				return 0, "", errors.New("rsync is not installed on PATH")
-			}
-			srcClean := filepath.Clean(sourceDir) + string(filepath.Separator)
-			dstClean := filepath.Clean(partialDir) + string(filepath.Separator)
-			cmd := exec.CommandContext(ctx, rsyncPath, "-a", "--partial", "--inplace", "--no-links", "--exclude=.manifest.lock", srcClean, dstClean)
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				return 0, "", fmt.Errorf("rsync failed: %w (%s)", err, strings.TrimSpace(string(out)))
+			if err := rsyncCollection(ctx, sourceDir, partialDir); err != nil {
+				return 0, "", err
 			}
 			bytesCopied = manifest.TotalBytes
 		} else {
@@ -1316,10 +1341,23 @@ func syncCollectionWithKey(ctx context.Context, root, stateDir, sourceDir, metho
 			}
 		}
 		_, installedBytes, err := verifyCollectionDir(partialDir)
+		if err != nil && usedMethod == "rsync" && ctx.Err() == nil {
+			// rsync skips files whose size and time match, even if a power cut
+			// lost their contents. Compare contents once before giving up.
+			if err := rsyncCollection(ctx, sourceDir, partialDir, "--checksum"); err != nil {
+				return 0, "", err
+			}
+			_, installedBytes, err = verifyCollectionDir(partialDir)
+		}
 		if err != nil {
 			return 0, "", err
 		}
 		_ = os.Remove(lockManifestPath)
+		if usedMethod == "rsync" {
+			if err := syncTree(partialDir); err != nil {
+				return 0, "", err
+			}
+		}
 		if err := os.Chmod(partialDir, 0755); err != nil {
 			return 0, "", err
 		}
@@ -1339,6 +1377,19 @@ func syncCollectionWithKey(ctx context.Context, root, stateDir, sourceDir, metho
 		return bytesCopied, fmt.Sprintf("synced %s via %s (%d bytes verified)", key, usedMethod, installedBytes), nil
 	})
 	return summary, err
+}
+
+func rsyncCollection(ctx context.Context, sourceDir, partialDir string, extra ...string) error {
+	rsyncPath, err := exec.LookPath("rsync")
+	if err != nil {
+		return errors.New("rsync is not installed on PATH")
+	}
+	args := append([]string{"-a", "--partial", "--inplace", "--no-links", "--exclude=.manifest.lock"}, extra...)
+	args = append(args, filepath.Clean(sourceDir)+string(filepath.Separator), filepath.Clean(partialDir)+string(filepath.Separator))
+	if out, err := exec.CommandContext(ctx, rsyncPath, args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("rsync failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 func resumableCopyCollection(ctx context.Context, sourceDir, partialDir string, manifest CollectionManifest) (int64, error) {
@@ -1687,7 +1738,7 @@ func listCollections(root string, services map[string]string) ([]CollectionSumma
 			if err != nil {
 				continue
 			}
-			_, installedBytes, verifyErr := verifyCollectionDir(dir)
+			_, installedBytes, verifyErr := verifyCollectionDirWith(dir, rememberedHash)
 			state := defaultState
 			if defaultState == "installed" {
 				if name == activeKey {
@@ -1742,7 +1793,7 @@ func inspectCollectionWithKey(root, selector, pubKeyPath string, services map[st
 		if err != nil {
 			return CollectionInspection{}, err
 		}
-		manifest, installedBytes, verifyErr := verifyCollectionDir(activeDir)
+		manifest, installedBytes, verifyErr := verifyCollectionDirWith(activeDir, rememberedHash)
 		if verifyErr != nil {
 			if m, readErr := readCollectionManifest(activeDir); readErr == nil {
 				ins := evaluateCollectionStatus(activeDir, "active", m, 0, false, services)
@@ -1912,16 +1963,9 @@ func failStaleJobs(stateDir string, now time.Time, isStale func(*JobRecord) bool
 	defer unix.Flock(int(lock.Fd()), unix.LOCK_UN)
 
 	jobsPath := filepath.Join(stateDir, "jobs.json")
-	data, err := os.ReadFile(jobsPath)
-	if os.IsNotExist(err) || len(bytes.TrimSpace(data)) == 0 {
-		return nil
-	}
+	records, err := loadLockedJobRecords(jobsPath)
 	if err != nil {
 		return err
-	}
-	var records []JobRecord
-	if err := json.Unmarshal(data, &records); err != nil {
-		return fmt.Errorf("corrupt job ledger: %w", err)
 	}
 
 	changed := false
@@ -1949,6 +1993,15 @@ func failStaleJobs(stateDir string, now time.Time, isStale func(*JobRecord) bool
 	return writeLockedJobRecords(stateDir, jobsPath, records)
 }
 
+// runsWithoutLedger lists the actions that free space or restore a working
+// library. A full disk must not block them just because it blocks the ledger.
+var runsWithoutLedger = map[string]bool{
+	"activate":       true,
+	"rollback":       true,
+	"delete-archive": true,
+	"delete-pack":    true,
+}
+
 func runRecordedJob(stateDir, action, target, trigger string, fn func() (int64, string, error)) error {
 	return runRecordedJobWithID(stateDir, action, target, trigger, func(string) (int64, string, error) {
 		return fn()
@@ -1971,7 +2024,10 @@ func runRecordedJobWithID(stateDir, action, target, trigger string, fn func(jobI
 	}
 	if stateDir != "" {
 		if err := upsertJobRecord(stateDir, job); err != nil {
-			return fmt.Errorf("record job start: %w", err)
+			if !runsWithoutLedger[action] {
+				return fmt.Errorf("record job start: %w", err)
+			}
+			log.Printf("warning: %s %s continues without a job record: %v", action, target, err)
 		}
 	}
 	bytesProcessed, detail, runErr := fn(job.ID)
@@ -1990,11 +2046,37 @@ func runRecordedJobWithID(stateDir, action, target, trigger string, fn func(jobI
 		job.Progress = 100
 	}
 	if stateDir != "" {
-		if ledgerErr := upsertJobRecord(stateDir, job); ledgerErr != nil && runErr == nil {
-			return fmt.Errorf("record job completion: %w", ledgerErr)
+		// The work is already done or undone, so its own result is the one to report.
+		if ledgerErr := upsertJobRecord(stateDir, job); ledgerErr != nil {
+			log.Printf("warning: record %s %s completion: %v", action, target, ledgerErr)
 		}
 	}
 	return runErr
+}
+
+// loadLockedJobRecords reads the ledger under jobs.lock. History is a log, so a
+// damaged file is set aside rather than blocking every later operation.
+func loadLockedJobRecords(jobsPath string) ([]JobRecord, error) {
+	data, err := os.ReadFile(jobsPath)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil
+	}
+	var records []JobRecord
+	if parseErr := json.Unmarshal(data, &records); parseErr != nil {
+		aside := jobsPath + ".corrupt-" + time.Now().UTC().Format("20060102T150405.000000000Z")
+		if err := os.Rename(jobsPath, aside); err != nil {
+			return nil, fmt.Errorf("corrupt job ledger: %w", errors.Join(parseErr, err))
+		}
+		log.Printf("warning: job history was unreadable (%v); kept it as %s and started a new one", parseErr, aside)
+		return nil, nil
+	}
+	return records, nil
 }
 
 func writeLockedJobRecords(stateDir, jobsPath string, records []JobRecord) error {
@@ -2048,12 +2130,8 @@ func upsertJobRecord(stateDir string, record JobRecord) error {
 	defer unix.Flock(int(lock.Fd()), unix.LOCK_UN)
 
 	jobsPath := filepath.Join(stateDir, "jobs.json")
-	var records []JobRecord
-	if data, err := os.ReadFile(jobsPath); err == nil && len(bytes.TrimSpace(data)) > 0 {
-		if err := json.Unmarshal(data, &records); err != nil {
-			return fmt.Errorf("corrupt job ledger: %w", err)
-		}
-	} else if err != nil && !os.IsNotExist(err) {
+	records, err := loadLockedJobRecords(jobsPath)
+	if err != nil {
 		return err
 	}
 
@@ -2091,12 +2169,8 @@ func mutateJobRecord(stateDir, jobID string, mutate func(*JobRecord) error) (Job
 	defer unix.Flock(int(lock.Fd()), unix.LOCK_UN)
 
 	jobsPath := filepath.Join(stateDir, "jobs.json")
-	var records []JobRecord
-	if data, err := os.ReadFile(jobsPath); err == nil && len(bytes.TrimSpace(data)) > 0 {
-		if err := json.Unmarshal(data, &records); err != nil {
-			return updated, fmt.Errorf("corrupt job ledger: %w", err)
-		}
-	} else if err != nil {
+	records, err := loadLockedJobRecords(jobsPath)
+	if err != nil {
 		return updated, err
 	}
 
@@ -2140,7 +2214,8 @@ func readJobRecords(stateDir string) ([]JobRecord, error) {
 	}
 	var records []JobRecord
 	if err := json.Unmarshal(data, &records); err != nil {
-		return nil, err
+		log.Printf("warning: job history is unreadable and will be set aside by the next job: %v", err)
+		return []JobRecord{}, nil
 	}
 	for i := range records {
 		normalizeJobRecord(&records[i])

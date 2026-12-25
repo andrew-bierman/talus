@@ -560,7 +560,7 @@ internal class PackStore(
                     """.trimIndent(),
                 )
             }
-            append(" ORDER BY bm25(place_search), p.name, p.id LIMIT 20")
+            append(" ORDER BY bm25(place_search, 10.0, 1.0), p.name, p.id LIMIT 20")
         }
 
         BundledSQLiteDriver().open(path.absolutePath, SQLITE_OPEN_READONLY).use { connection ->

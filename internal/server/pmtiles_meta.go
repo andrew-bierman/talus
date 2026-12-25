@@ -150,6 +150,10 @@ func extractDateOrVintage(value string) string {
 }
 
 func enrichEntryFromReader(file io.ReaderAt, size int64, item *entry) {
+	enrichEntry(item, func() pmtilesDetails { return inspectPMTiles(file, size) })
+}
+
+func enrichEntry(item *entry, inspect func() pmtilesDetails) {
 	hints := strings.ToLower(strings.Join([]string{item.Title, item.Source, item.Attribution}, " "))
 	if item.Format == "geojson" {
 		if item.Role == "" {
@@ -185,7 +189,7 @@ func enrichEntryFromReader(file io.ReaderAt, size int64, item *entry) {
 		return
 	}
 
-	details := inspectPMTiles(file, size)
+	details := inspect()
 	if item.TileType == "" && details.tileType != "" {
 		item.TileType = details.tileType
 	}
@@ -256,17 +260,24 @@ func enrichEntryFromReader(file io.ReaderAt, size int64, item *entry) {
 	}
 }
 
+var knownPMTilesDetails fileCache[pmtilesDetails]
+
 func enrichEntryFile(path string, item *entry) {
-	file, err := os.Open(path)
-	if err != nil {
-		return
-	}
-	defer file.Close()
-	info, err := file.Stat()
+	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return
 	}
-	enrichEntryFromReader(file, info.Size(), item)
+	enrichEntry(item, func() pmtilesDetails {
+		details, _ := knownPMTilesDetails.get(path, func() (pmtilesDetails, error) {
+			file, err := os.Open(path)
+			if err != nil {
+				return pmtilesDetails{}, err
+			}
+			defer file.Close()
+			return inspectPMTiles(file, info.Size()), nil
+		})
+		return details
+	})
 }
 
 func containsAny(haystack string, needles ...string) bool {

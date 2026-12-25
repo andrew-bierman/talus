@@ -20,6 +20,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Signed trip-pack manifests are served byte for byte. Android derives its installed pack version from those bytes, so a signed pack appears as a new version once.
 - Canceling a command-line job through the API returns `409` instead of marking a job that keeps running as canceled.
 - The service worker caches each web build as one versioned set, including its code-split chunks.
+- Place search ranks a match in the name above matches in the category or details, on the server, web, iOS and Android.
+- `POST /api/route` answers `503` when Valhalla times out or is rate limited, and `422` with the reason when a route is too long for the profile or no route exists.
+- The Library and Rig pages no longer read every archive on each check. Archives are hashed again after a restart or when a file changes. Installing and `verify` still hash every byte.
+- Saved waypoints, tracks and advisories are flushed to disk on every save, so a power cut cannot lose one that was confirmed.
 
 ### Fixed
 
@@ -32,6 +36,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Track, document, and pack-slice uploads may take up to 5 minutes instead of 5 seconds. Long document names keep their extension.
 - The web app separates an unreachable server from missing data and retries. Dismissing the operator token prompt drops the pending delete or download.
 - `scripts/check-local.sh` fails a gate when an early command in it fails.
+- Climb and descent for each leg, and the distances in the elevation profile, were wrong with a real Valhalla server, which reports elevation distances in meters.
+- After a crash during an install or activation, the next start puts back the version that was set aside. A damaged `jobs.json` is kept as `jobs.json.corrupt-<time>` instead of blocking every operation, and archives and packs can be deleted when the disk is full.
+- The search check in Rig health queries the search index, so a missing or damaged index is reported.
+- **Web**: map layers that failed while the rig was unreachable load when it returns. The status dot turns red when the rig goes away while the page is idle. A view that fails to download offers a retry and keeps the map open. Saves and route requests time out instead of waiting forever. Switching the search pack no longer leaves "Searching…" on screen.
 
 ## [0.2.0] - 2026-12-15
 

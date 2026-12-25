@@ -384,6 +384,10 @@ export function isApplianceUnreachable(error: unknown): boolean {
 }
 
 export const READ_TIMEOUT_MS = 30_000;
+// The server gives Valhalla at most 12 s for a route plus its elevation.
+export const ROUTE_TIMEOUT_MS = 20_000;
+const SAVE_TIMEOUT_MS = 30_000;
+const TRACK_TIMEOUT_MS = 120_000; // Up to 8 MiB of GPX over a weak link.
 
 // Huma reports failures as RFC 9457 problem details.
 async function problem(response: Response, fallback: string): Promise<APIError> {
@@ -420,8 +424,9 @@ async function request<T>(path: string, init: RequestInit = {}, fallback = "Requ
 
 // Endpoints this rig does not provide degrade to null so absent engines never
 // break the explorer. Every other failure must throw: a null here would replace
-// waypoints and packs already on screen with "not enabled on this rig".
-const ABSENT_STATUSES: ReadonlySet<number> = new Set([404, 501, 503]);
+// waypoints and packs already on screen with "not enabled on this rig". That
+// includes 503, which the rig sends while its storage is unavailable.
+const ABSENT_STATUSES: ReadonlySet<number> = new Set([404, 501]);
 
 async function optional<T>(path: string): Promise<T | null> {
   try {
@@ -433,6 +438,7 @@ async function optional<T>(path: string): Promise<T | null> {
 }
 
 const json = (body: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(body) });
+const within = (ms: number, init: RequestInit): RequestInit => ({ ...init, signal: AbortSignal.timeout(ms) });
 const bearer = (token: string): HeadersInit => (token.trim() ? { Authorization: `Bearer ${token.trim()}` } : {});
 
 export const api = {
@@ -450,21 +456,21 @@ export const api = {
   search: (params: URLSearchParams) =>
     request<SearchResponse>(`/api/search?${params}`, {}, "Place search is unavailable."),
   route: (body: { costing: Costing; waypoints: { longitude: number; latitude: number; name: string }[] }) =>
-    request<RouteResponse>("/api/route", json(body), "Local routing is unavailable."),
+    request<RouteResponse>("/api/route", within(ROUTE_TIMEOUT_MS, json(body)), "Local routing is unavailable."),
   askAssistant: (body: AssistantAsk) =>
     request<AssistantAnswer>("/api/assistant/ask", json(body), "The local assistant is unavailable."),
   slicePack: (body: { name: string; archiveId?: string; bbox?: Bounds; gpx?: string; bufferKm?: number }) =>
     request<Pack>("/api/packs/slice", json(body), "Pack slicer is unavailable on this rig."),
   createWaypoint: (body: { name: string; lat: number; lon: number; notes: string; category?: WaypointCategory | "" }) =>
-    request<Waypoint>("/api/user/waypoints", json(body), "Could not save waypoint."),
+    request<Waypoint>("/api/user/waypoints", within(SAVE_TIMEOUT_MS, json(body)), "Could not save waypoint."),
   updateWaypoint: (id: string, body: { name?: string; notes?: string; category?: WaypointCategory | "" }) =>
     request<Waypoint>(
       `/api/user/waypoints/${encodeURIComponent(id)}`,
-      { method: "PATCH", body: JSON.stringify(body) },
+      within(SAVE_TIMEOUT_MS, { method: "PATCH", body: JSON.stringify(body) }),
       "Could not update waypoint.",
     ),
   deleteWaypoint: (id: string) =>
-    request<void>(`/api/user/waypoints/${encodeURIComponent(id)}`, { method: "DELETE" }, "Could not delete waypoint."),
+    request<void>(`/api/user/waypoints/${encodeURIComponent(id)}`, within(SAVE_TIMEOUT_MS, { method: "DELETE" }), "Could not delete waypoint."),
   exportUserGpxURL: "/api/user/export.gpx",
   backupRigState: (token: string) =>
     request<RigBackupResult>(
@@ -491,17 +497,17 @@ export const api = {
       "Could not rollback engine configuration.",
     ),
   createTrack: (body: { name: string; gpx: string }) =>
-    request<Track>("/api/user/tracks", json(body), "Rig track store is unavailable."),
+    request<Track>("/api/user/tracks", within(TRACK_TIMEOUT_MS, json(body)), "Rig track store is unavailable."),
   deleteTrack: (id: string) =>
-    request<void>(`/api/user/tracks/${encodeURIComponent(id)}`, { method: "DELETE" }, "Could not delete track."),
+    request<void>(`/api/user/tracks/${encodeURIComponent(id)}`, within(SAVE_TIMEOUT_MS, { method: "DELETE" }), "Could not delete track."),
   createAdvisory: (body: { title: string; source: string; body: string; expiresAt: string }) =>
-    request<Advisory>("/api/user/advisories", json(body), "Could not save field advisory."),
+    request<Advisory>("/api/user/advisories", within(SAVE_TIMEOUT_MS, json(body)), "Could not save field advisory."),
   deleteAdvisory: (id: string) =>
-    request<void>(`/api/user/advisories/${encodeURIComponent(id)}`, { method: "DELETE" }, "Could not delete advisory."),
+    request<void>(`/api/user/advisories/${encodeURIComponent(id)}`, within(SAVE_TIMEOUT_MS, { method: "DELETE" }), "Could not delete advisory."),
   uploadDocument: (body: FormData) =>
     request<UserDocument>("/api/user/documents", { method: "POST", body }, "Could not upload offline manual."),
   deleteDocument: (id: string) =>
-    request<void>(`/api/user/documents/${encodeURIComponent(id)}`, { method: "DELETE" }, "Could not delete manual."),
+    request<void>(`/api/user/documents/${encodeURIComponent(id)}`, within(SAVE_TIMEOUT_MS, { method: "DELETE" }), "Could not delete manual."),
   operatorJobs: async (token: string): Promise<OperatorJob[]> => {
     const body = await request<{ jobs?: unknown[] | null }>("/api/operator/jobs", { headers: bearer(token) }, "Operator jobs unavailable.");
     return (body.jobs ?? []).map(normalizeOperatorJob);

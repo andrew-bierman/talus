@@ -35,12 +35,17 @@ import { contains } from "./lib/geo";
 
 const loadLibraryView = () => import("./features/library/LibraryView");
 const loadReferenceView = () => import("./features/rig/ReferenceView");
-const LibraryView = lazy(() => loadLibraryView().then(mod => ({ default: mod.LibraryView })));
-const ReferenceView = lazy(() => loadReferenceView().then(mod => ({ default: mod.ReferenceView })));
+// React.lazy remembers a failed download, so trying again needs new components.
+const createLazyViews = (attempt: number) => ({
+  attempt,
+  LibraryView: lazy(() => loadLibraryView().then(mod => ({ default: mod.LibraryView }))),
+  ReferenceView: lazy(() => loadReferenceView().then(mod => ({ default: mod.ReferenceView }))),
+});
 
+// Only a head start: opening the view reports a download that keeps failing.
 const warmLazyViews = () => {
-  void loadLibraryView();
-  void loadReferenceView();
+  loadLibraryView().catch(() => {});
+  loadReferenceView().catch(() => {});
 };
 
 function computeCoverageNotice(basemap: LibraryEntry | null, gpx: LoadedGPX | null, geoPos: LngLat | null): string {
@@ -63,6 +68,9 @@ export function App() {
   const [layersOpen, setLayersOpen] = useAtom(layersOpenAtom);
   const [legendOpen, setLegendOpen] = useAtom(legendOpenAtom);
   const [searchPackID, setSearchPackID] = useAtom(searchPackIdAtom);
+
+  const [{ attempt, LibraryView, ReferenceView }, setLazyViews] = useState(() => createLazyViews(0));
+  const retryLazyViews = () => setLazyViews(prev => createLazyViews(prev.attempt + 1));
 
   const data = useApplianceData(view);
   const mapContainer = useRef<HTMLDivElement>(null);
@@ -266,7 +274,15 @@ export function App() {
           />
         )}
 
-        <SecondaryFullScreenView view={view}>
+        <SecondaryFullScreenView
+          key={attempt}
+          view={view}
+          onRetry={retryLazyViews}
+          onBack={() => {
+            retryLazyViews();
+            selectView("map");
+          }}
+        >
           {view === "library" ? (
             <LibraryView
               connectionError={data.libraryError}

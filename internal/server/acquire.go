@@ -310,7 +310,7 @@ func (a *regionAcquirer) claimStateDir() (bool, error) {
 }
 
 // recoverInterruptedJobs closes out jobs a previous server left unfinished and
-// removes their partial downloads. It does nothing while another live server
+// removes their partial downloads and half-finished swaps. It does nothing while another live server
 // uses the same state directory.
 func (a *regionAcquirer) recoverInterruptedJobs() error {
 	if strings.TrimSpace(a.stateDir) == "" {
@@ -326,14 +326,10 @@ func (a *regionAcquirer) recoverInterruptedJobs() error {
 	if err := failServerJobs(a.stateDir, time.Now().UTC()); err != nil {
 		return err
 	}
+	err = recoverInterruptedSwaps(filepath.Clean(a.root), a.stateDir)
 	workRoot := filepath.Join(a.stateDir, acquisitionsSubdirName)
-	entries, err := os.ReadDir(workRoot)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
+	entries, readErr := readDirIfPresent(workRoot)
+	err = errors.Join(err, readErr)
 	for _, e := range entries {
 		// Older releases let the script stage in .prep-* directories next to its output.
 		if jobIDPattern.MatchString(e.Name()) || strings.HasPrefix(e.Name(), ".prep-") {

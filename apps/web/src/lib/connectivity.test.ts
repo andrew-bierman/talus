@@ -18,12 +18,14 @@ afterEach(() => {
 
 describe("appliance connectivity", () => {
   test("an endpoint the rig does not provide reads as absent, any other failure throws", async () => {
-    for (const status of [404, 501, 503]) {
+    for (const status of [404, 501]) {
       respondWith(() => new Response("{}", { status }));
       expect(await api.waypoints()).toBeNull();
     }
-    respondWith(() => new Response("{}", { status: 500 }));
-    await expect(api.waypoints()).rejects.toBeInstanceOf(APIError);
+    for (const status of [500, 503]) {
+      respondWith(() => new Response("{}", { status }));
+      await expect(api.waypoints()).rejects.toBeInstanceOf(APIError);
+    }
     respondWith(dropConnection);
     await expect(api.waypoints()).rejects.toBeInstanceOf(ApplianceUnreachableError);
   });
@@ -37,15 +39,22 @@ describe("appliance connectivity", () => {
     expect(isApplianceUnreachable(new APIError("bad token", 401))).toBe(false);
   });
 
-  test("reads give up on a silent rig, long-running writes do not", async () => {
+  test("reads, routing and saves give up on a silent rig, long-running writes do not", async () => {
     const signals: Record<string, boolean> = {};
     respondWith((url, init) => {
       signals[url] = Boolean(init?.signal);
       return Response.json({});
     });
     await api.library();
+    await api.route({ costing: "auto", waypoints: [] });
+    await api.createWaypoint({ name: "Camp", lat: 1, lon: 2, notes: "" });
+    await api.deleteTrack("t1");
     await api.slicePack({ name: "Big slice" });
-    expect(signals).toEqual({ "/api/library": true, "/api/packs/slice": false });
+    await api.uploadDocument(new FormData());
+    expect(signals).toEqual({
+      "/api/library": true, "/api/route": true, "/api/user/waypoints": true, "/api/user/tracks/t1": true,
+      "/api/packs/slice": false, "/api/user/documents": false,
+    });
 
     respondWith(() => {
       throw new DOMException("signal timed out", "TimeoutError");
@@ -79,6 +88,13 @@ describe("appliance connectivity", () => {
       const interval = observer.options.refetchInterval;
       if (typeof interval !== "function") throw new Error("expected a computed refetchInterval");
       expect(interval(observer.getCurrentQuery())).toBe(UNREACHABLE_RETRY_MS);
+
+      respondWith(() => Response.json({ detail: "User data store unavailable" }, { status: 503 }));
+      const busy = await observer.refetch();
+      expect(busy.isError).toBe(true);
+      expect(busy.data?.waypoints).toHaveLength(1);
+      expect(interval(observer.getCurrentQuery())).toBe(UNREACHABLE_RETRY_MS);
+
       respondWith(() => Response.json({ waypoints: [] }));
       await observer.refetch();
       expect(interval(observer.getCurrentQuery())).toBe(false);

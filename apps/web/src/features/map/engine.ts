@@ -1,5 +1,5 @@
 import * as maplibregl from "/vendor/maplibre-gl.mjs";
-import type { GeoJSONSource, LayerSpecification, Map as MapLibreMap, PointLike, SourceSpecification, StyleSpecification } from "maplibre-gl";
+import type { GeoJSONSource, LayerSpecification, VectorTileSource, Map as MapLibreMap, PointLike, SourceSpecification, StyleSpecification } from "maplibre-gl";
 import type { Bounds, LibraryEntry, LngLat } from "@/lib/api";
 import {
   basemapLayers, basemapPaint, demSourceID, demSourceSpec, fieldLayers, FIELD_SOURCES, glyphTemplateURL, overlayOpacityPaint, overlayStyle, overlayThemePaint,
@@ -46,6 +46,16 @@ export interface EngineEvents {
 const RASTER_TILE_TYPES = new Set([2, 3, 4, 5]); // PNG, JPEG, WebP, AVIF
 const absolute = (path: string) => new URL(path, location.href).href;
 
+// Tile and archive reads surface the browser's own fetch failure text.
+export function isConnectionFailure(message: string): boolean {
+  // A proxy answers 502 or 504 for a sleeping rig. PMTiles words that as
+  // "Bad response code: 502" and MapLibre as "AJAXError: Bad Gateway (502): <url>".
+  return /failed to fetch|networkerror|load failed|network connection was lost|response code: 50[24]\b|\(50[24]\):/i.test(message);
+}
+
+type PMTilesModule = NonNullable<Window["pmtiles"]>;
+type Reader = InstanceType<PMTilesModule["PMTiles"]>;
+
 export class MapEngine {
   private map: MapLibreMap | null = null;
   private generation = 0;
@@ -54,6 +64,7 @@ export class MapEngine {
   private overlayLayers = new Map<string, string[]>();
   private overlayEntryByLayer = new Map<string, LibraryEntry>();
   private overlayEntries: LibraryEntry[] = [];
+  private failedSources = new Set<string>();
   private dems: LibraryEntry[] = [];
   private terrain3d = false;
   private mapLoaded = false;
@@ -65,7 +76,6 @@ export class MapEngine {
   private suppressClickUntil = 0;
   private detachDrawListeners: (() => void) | null = null;
   private resizeObserver: ResizeObserver | null = null;
-  private static protocolRegistered = false;
 
   constructor(private readonly container: HTMLElement, private readonly events: EngineEvents) {
     if (typeof ResizeObserver !== "undefined") {
@@ -91,21 +101,29 @@ export class MapEngine {
     if (options.terrain3d !== undefined) this.terrain3d = options.terrain3d;
     const pm = window.pmtiles;
     if (!pm) throw new Error("Local mapping assets are missing. Run bun run assets.");
-    if (!MapEngine.protocolRegistered) {
-      this.registerProtocol(pm);
-      MapEngine.protocolRegistered = true;
-    }
     this.remove();
 
+    // Every mount gets new readers, because PMTiles caches failed reads. The
+    // map then reuses these, so no header is fetched twice.
+    const protocol = new pm.Protocol();
+    const open = (url: string): Reader => {
+      const reader = new pm.PMTiles(url);
+      protocol.add(reader);
+      return reader;
+    };
+
     const archiveURL = absolute(`/archives/${options.basemap.id}`);
-    const archive = new pm.PMTiles(archiveURL);
-    const header = await archive.getHeader();
+    const archive = open(archiveURL);
+    const [header, overlays] = await Promise.all([
+      archive.getHeader(),
+      Promise.all(options.overlays.map(({ entry, control }) => this.resolveOverlay(entry, control, open))),
+    ]);
     const vector = header.tileType === pm.TileType.Mvt;
     if (!vector && !RASTER_TILE_TYPES.has(header.tileType)) throw new Error("This tile encoding has no preview.");
 
     const metadata = vector ? ((await archive.getMetadata()) as { vector_layers?: { id: string }[] }) : null;
-    const overlays = await Promise.all(options.overlays.map(({ entry, control }) => this.resolveOverlay(entry, control)));
     if (generation !== this.generation) return;
+    maplibregl.addProtocol("pmtiles", protocol.tile);
 
     const activeTheme = this.theme;
     const { visible, opacity } = options.basemapControl;
@@ -177,6 +195,7 @@ export class MapEngine {
       fitBoundsOptions: { padding: 28, maxZoom: header.maxZoom },
     });
     this.map = map;
+    this.failedSources.clear();
     this.mapLoaded = false;
     if (options.units) this.units = options.units;
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "bottom-right");
@@ -214,12 +233,10 @@ export class MapEngine {
       if (map !== this.map) return;
       const message = String(event.error?.message ?? "");
       if (message.includes("/vendor/glyphs/")) return;
+      const { sourceId, tile } = event as { sourceId?: string; tile?: unknown };
+      if (sourceId && !tile && isConnectionFailure(message)) this.failedSources.add(sourceId);
       this.events.error(message || "Could not render the map.");
     });
-  }
-
-  private registerProtocol(pm: NonNullable<Window["pmtiles"]>) {
-    maplibregl.addProtocol("pmtiles", new pm.Protocol().tile);
   }
 
   get mounted(): boolean {
@@ -231,8 +248,16 @@ export class MapEngine {
   reloadTiles() {
     const map = this.map;
     if (!map || !window.pmtiles) return;
-    this.registerProtocol(window.pmtiles);
+    maplibregl.addProtocol("pmtiles", new window.pmtiles.Protocol().tile);
+    const failed = this.failedSources;
+    this.failedSources = new Set();
     for (const [id, source] of Object.entries(map.getStyle().sources)) {
+      // A source that failed before its first tile has nothing to refresh.
+      if (failed.has(id)) {
+        if (source.type === "geojson") (map.getSource(id) as GeoJSONSource | undefined)?.setData(source.data as never);
+        else if ("url" in source && source.url) (map.getSource(id) as VectorTileSource | undefined)?.setUrl(source.url);
+        continue;
+      }
       if (source.type === "vector" || source.type === "raster" || source.type === "raster-dem") map.refreshTiles(id);
     }
   }
@@ -319,16 +344,18 @@ export class MapEngine {
     this.syncDrawInteraction();
   }
 
-  private async resolveOverlay(entry: LibraryEntry, control: LayerControl): Promise<OverlaySource> {
+  private async resolveOverlay(entry: LibraryEntry, control: LayerControl, open: (url: string) => Reader): Promise<OverlaySource> {
     const overlay: OverlaySource = { entry, visible: control.visible, opacity: control.opacity };
-    const pm = window.pmtiles;
-    if (entry.format === "geojson" || !pm) return overlay;
+    if (entry.format === "geojson") return overlay;
     const url = absolute(`/archives/${entry.id}`);
     overlay.pmtilesURL = `pmtiles://${url}`;
     try {
-      const metadata = (await new pm.PMTiles(url).getMetadata()) as { vector_layers?: { id: string }[] };
+      const metadata = (await open(url).getMetadata()) as { vector_layers?: { id: string }[] };
       overlay.sourceLayer = metadata.vector_layers?.[0]?.id ?? entry.role ?? "default";
-    } catch {
+    } catch (error) {
+      // Guessing the layer name after a dropout would hide the overlay until the
+      // next mount. Fail instead, so the map mounts again once the rig answers.
+      if (isConnectionFailure(String(error))) throw error;
       overlay.sourceLayer = entry.role || "default";
     }
     return overlay;

@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import type { Bounds, LibraryEntry, LngLat } from "@/lib/api";
 import type { EngineEvents, MountOptions, ViewState } from "./engine";
 
@@ -35,7 +35,11 @@ class FakeMap {
   getCenter = () => ({ lng: 528.5, lat: -45 });
   getBounds = () => ({ getWest: () => 528, getSouth: () => -46, getEast: () => 529, getNorth: () => -44 });
   getZoom = () => 10;
-  getSource = () => undefined;
+  readonly reloaded: [string, unknown][] = [];
+  getSource = (id: string) => ({
+    setUrl: (url: string) => this.reloaded.push([id, url]),
+    setData: (data: unknown) => this.reloaded.push([id, data]),
+  });
   getLayer = () => undefined;
   // One degree per pixel, on the world copy to the east.
   unproject = ([x, y]: [number, number]) => ({ lng: 360 + x, lat: y });
@@ -44,15 +48,15 @@ class FakeMap {
   remove() {}
 }
 
-let protocols = 0;
+type TileLoader = (request: { type: string; url: string }, abort: AbortController) => Promise<{ data: unknown }>;
+const protocols: TileLoader[] = [];
 mock.module("/vendor/maplibre-gl.mjs", () => ({
   Map: FakeMap,
   NavigationControl: class {},
   ScaleControl: class {},
-  addProtocol: () => protocols++,
+  addProtocol: (_scheme: string, load: TileLoader) => protocols.push(load),
 }));
-const { MapEngine } = await import("./engine");
-const { isConnectionFailure } = await import("./useMapEngineController");
+const { isConnectionFailure, MapEngine } = await import("./engine");
 
 const headers = new Map<string, () => Promise<{ tileType: number; maxZoom: number }>>();
 const scope = globalThis as unknown as Record<string, unknown>;
@@ -61,6 +65,7 @@ const fakeWindow = Object.assign(new EventTarget(), {
   pmtiles: {
     Protocol: class {
       tile = () => {};
+      add() {}
     },
     TileType: { Mvt: 1 },
     PMTiles: class {
@@ -158,15 +163,136 @@ describe("map engine", () => {
     const engine = newEngine();
     expect(engine.mounted).toBe(false);
     await engine.mount(options("nz"));
-    const before = protocols;
+    const before = protocols.length;
     engine.reloadTiles();
-    expect(protocols).toBe(before + 1);
+    expect(protocols).toHaveLength(before + 1);
     expect(FakeMap.created[0]!.refreshed).toEqual(["archive"]);
+  });
+
+  test("loads sources again that failed before their first tile", async () => {
+    headers.set("nz", png);
+    const raster = { id: "hillshade", role: "terrain" } as LibraryEntry;
+    const land = { id: "blm", role: "land-management", format: "geojson" } as LibraryEntry;
+    const control = { visible: true, opacity: 1 };
+    const engine = newEngine();
+    await engine.mount({ ...options("nz"), rasters: [{ entry: raster, control }], overlays: [{ entry: land, control }] });
+    const map = FakeMap.created[0]!;
+    map.emit("error", { error: new Error("Bad response code: 502"), sourceId: "raster-hillshade" });
+    map.emit("error", { error: new Error("AJAXError: Failed to fetch (0): x"), sourceId: "overlay-blm" });
+    map.emit("error", { error: new Error("Failed to fetch"), sourceId: "archive", tile: {} });
+
+    engine.reloadTiles();
+    expect(map.refreshed).toEqual(["archive"]);
+    expect(map.reloaded.map(([id, from]) => [id, String(from)])).toEqual([
+      ["raster-hillshade", "pmtiles://http://rig.local/archives/hillshade"],
+      ["overlay-blm", expect.stringContaining("/archives/blm")],
+    ]);
+    // Once is enough: the next dropout only refreshes tiles unless a source fails again.
+    engine.reloadTiles();
+    expect(map.reloaded).toHaveLength(2);
+  });
+
+  describe("with real archive readers", () => {
+    const fakes = fakeWindow.pmtiles;
+    const realFetch = globalThis.fetch;
+    let requests: string[] = [];
+    let answer: (id: string) => Uint8Array | Response | Promise<Uint8Array | Response>;
+    const headerReads = () => requests.filter(request => request.endsWith(" bytes=0-16383")).toSorted();
+
+    beforeEach(async () => {
+      (fakeWindow as { pmtiles: unknown }).pmtiles = await import("pmtiles");
+      requests = [];
+      answer = id => archive(id === "blm" ? "land" : "roads");
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const id = String(input instanceof Request ? input.url : input).split("/").pop()!;
+        const range = new Headers(init?.headers).get("range") ?? "";
+        requests.push(`${id} ${range}`);
+        const body = await answer(id);
+        if (body instanceof Response) return body;
+        const [from, to] = range.replace("bytes=", "").split("-").map(Number) as [number, number];
+        const part = body.slice(from, to + 1);
+        return new Response(part, { status: 206, headers: { ETag: `"${id}"`, "Content-Length": String(part.length) } });
+      }) as typeof fetch;
+    });
+    afterEach(() => {
+      fakeWindow.pmtiles = fakes;
+      globalThis.fetch = realFetch;
+    });
+
+    // The smallest valid vector archive: header, empty directory, metadata.
+    const archive = (layer: string) => {
+      const metadata = new TextEncoder().encode(JSON.stringify({ vector_layers: [{ id: layer, fields: {} }] }));
+      const bytes = new Uint8Array(128 + metadata.length);
+      const view = new DataView(bytes.buffer);
+      bytes.set(new TextEncoder().encode("PMTiles"));
+      bytes[7] = 3;
+      [127, 1, 128, metadata.length, 128 + metadata.length, 0, 128 + metadata.length, 0].forEach((value, index) =>
+        view.setBigUint64(8 + index * 8, BigInt(value), true));
+      bytes[97] = bytes[98] = bytes[99] = 1;
+      bytes[101] = 12;
+      bytes.set(metadata, 128);
+      return bytes;
+    };
+    const withOverlay = () => {
+      const base = options("base");
+      const entry = { ...base.basemap, id: "blm", role: "land-management" } as LibraryEntry;
+      return { ...base, overlays: [{ entry, control: { visible: true, opacity: 1 } }] };
+    };
+    const tileJSON = (id: string) =>
+      protocols.at(-1)!({ type: "json", url: `pmtiles://http://rig.local/archives/${id}` }, new AbortController());
+
+    test("overlay reads do not wait for the basemap, and the map reuses both readers", async () => {
+      let release = () => {};
+      const held = new Promise<void>(resolve => { release = resolve; });
+      const respond = answer;
+      answer = async id => {
+        if (id === "base") await held;
+        return respond(id);
+      };
+      const mounting = newEngine().mount(withOverlay());
+      await Bun.sleep(5);
+      const each = ["base bytes=0-16383", "blm bytes=0-16383"];
+      expect(headerReads()).toEqual(each);
+      release();
+      await mounting;
+      await tileJSON("base");
+      await tileJSON("blm");
+      expect(headerReads()).toEqual(each);
+    });
+
+    test("an archive that failed under one mount is read again under the next", async () => {
+      const respond = answer;
+      answer = id => (id === "aerial" ? new Response("", { status: 404 }) : respond(id));
+      const engine = newEngine();
+      await engine.mount(options("base"));
+      await expect(tileJSON("aerial")).rejects.toThrow("404");
+      answer = respond;
+      await engine.mount(options("base"));
+      expect((await tileJSON("aerial")).data).toBeTruthy();
+    });
+
+    test("a dropout while reading an overlay fails the mount instead of hiding the overlay", async () => {
+      const respond = answer;
+      answer = id => {
+        if (id === "blm") throw new TypeError("Failed to fetch");
+        return respond(id);
+      };
+      const engine = newEngine();
+      await expect(engine.mount(withOverlay())).rejects.toThrow("Failed to fetch");
+      expect(engine.mounted).toBe(false);
+      answer = respond;
+      await engine.mount(withOverlay());
+      const { layers } = FakeMap.created[0]!.options.style as unknown as { layers: { source?: string; "source-layer"?: string }[] };
+      expect(new Set(layers.filter(layer => layer.source === "overlay-blm").map(layer => layer["source-layer"]))).toEqual(new Set(["land"]));
+    });
   });
 
   test("tells a dropped connection from a broken archive", () => {
     expect(isConnectionFailure("Failed to fetch")).toBe(true);
     expect(isConnectionFailure("NetworkError when attempting to fetch resource.")).toBe(true);
+    expect(isConnectionFailure("Bad response code: 502")).toBe(true);
+    expect(isConnectionFailure("AJAXError: Gateway Timeout (504): http://rig.local/archives/a")).toBe(true);
     expect(isConnectionFailure("Bad response code: 404")).toBe(false);
+    expect(isConnectionFailure("AJAXError: Not Found (404): http://rig.local/archives/502")).toBe(false);
   });
 });

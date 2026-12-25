@@ -608,9 +608,9 @@ class ValhallaHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "range_height": [
-                        [0.0, 3094.0],
-                        [8.21, 3148.5],
-                        [16.42, 3060.0],
+                        [0, 3094.0],
+                        [8210, 3148.5],
+                        [16420, 3060.0],
                     ]
                 },
             )

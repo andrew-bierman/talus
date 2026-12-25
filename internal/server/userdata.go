@@ -173,7 +173,7 @@ func (s *userStore) openWritable(ctx context.Context) (*sql.DB, error) {
 	for _, pragma := range []string{
 		"PRAGMA busy_timeout = 5000;",
 		"PRAGMA journal_mode = WAL;",
-		"PRAGMA synchronous = NORMAL;",
+		"PRAGMA synchronous = FULL;", // An acknowledged waypoint must survive a power cut.
 		"PRAGMA foreign_keys = ON;",
 	} {
 		if _, err := db.ExecContext(ctx, pragma); err != nil {

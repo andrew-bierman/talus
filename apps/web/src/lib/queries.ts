@@ -33,10 +33,17 @@ import {
 export const DEFAULT_JOB_POLL_MS = 900;
 
 export const UNREACHABLE_RETRY_MS = 10_000;
+const HEARTBEAT_MS = 30_000;
 
 // Queries heal on their own once the rig is back, whether or not they hold data.
 export function unreachableRetryInterval(error: unknown): number | false {
   return isApplianceUnreachable(error) ? UNREACHABLE_RETRY_MS : false;
+}
+
+// Open endpoints answer 503 while the library or state volume is unavailable.
+// Operator endpoints also use it for "controls are disabled", which is final.
+function temporaryRetryInterval(error: unknown): number | false {
+  return error instanceof APIError && error.status === 503 ? UNREACHABLE_RETRY_MS : unreachableRetryInterval(error);
 }
 
 export function createTalusQueryClient(): QueryClient {
@@ -50,7 +57,7 @@ export function createTalusQueryClient(): QueryClient {
         // LAN. The default "online" mode would pause every request forever.
         networkMode: "always",
         refetchOnReconnect: true,
-        refetchInterval: query => unreachableRetryInterval(query.state.error),
+        refetchInterval: query => temporaryRetryInterval(query.state.error),
       },
       mutations: {
         networkMode: "always",
@@ -124,6 +131,9 @@ export function useLibraryQuery() {
   return useQuery<Library>({
     queryKey: queryKeys.library,
     queryFn: () => api.library(),
+    // The rig cannot announce that it went away. Without this check a map left
+    // open keeps showing a healthy rig until somebody uses it.
+    refetchInterval: query => temporaryRetryInterval(query.state.error) || HEARTBEAT_MS,
   });
 }
 
@@ -250,7 +260,8 @@ export function useCreateWaypointMutation() {
   return useMutation({
     mutationFn: (body: { name: string; lat: number; lon: number; notes: string; category?: WaypointCategory | "" }) =>
       api.createWaypoint(body),
-    onSuccess: async () => {
+    // Also after a failure: a save whose answer was lost may be on the rig.
+    onSettled: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.waypoints });
     },
   });
@@ -367,7 +378,7 @@ export function useCreateTrackMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (body: { name: string; gpx: string }) => api.createTrack(body),
-    onSuccess: async () => {
+    onSettled: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.tracks });
     },
   });
