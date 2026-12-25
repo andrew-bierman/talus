@@ -50,9 +50,24 @@ public final class FieldLocationManager {
     public private(set) var currentFix: FieldGPSFix?
     public private(set) var isUpdatingLocation = false
     public private(set) var lastLocationError: String?
+    public private(set) var isUsingSimulatedFix = false
 
     @ObservationIgnored
     public var onFixReceived: (@MainActor (FieldGPSFix) -> Void)?
+    /// Called when the user refuses location access, including while a recording waits for its first fix.
+    @ObservationIgnored
+    public var onAccessDenied: (@MainActor () -> Void)?
+
+    /// Whether `currentFix` is kept up to date; after GPS is paused it is only the last known position.
+    public var isReceivingFixes: Bool {
+        isUpdatingLocation || isUsingSimulatedFix
+    }
+
+    /// The current fix, unless it is too old to stand for the present position.
+    public var freshFix: FieldGPSFix? {
+        guard let fix = currentFix else { return nil }
+        return isUsingSimulatedFix || fix.timestamp.timeIntervalSinceNow > -30 ? fix : nil
+    }
 
     #if canImport(CoreLocation)
     @ObservationIgnored
@@ -126,6 +141,7 @@ public final class FieldLocationManager {
     public func applySimulatedFix(_ fix: FieldGPSFix) {
         guard fix.coordinate.isValid else { return }
         authorizationSummary = .authorized
+        isUsingSimulatedFix = true
         currentFix = fix
         lastLocationError = nil
         onFixReceived?(fix)
@@ -175,12 +191,16 @@ public final class FieldLocationManager {
                         manager.startUpdatingHeading()
                     }
                     #endif
-                } else if mapped == .denied {
+                } else if mapped == .denied || mapped == .restricted {
                     isUpdatingLocation = false
-                    lastLocationError = "Location access is disabled in Settings."
+                    lastLocationError = "Location access is disabled in Settings. Saved packs, place search, and manual waypoints still work offline."
+                    onAccessDenied?()
+                } else if mapped == .authorized {
+                    lastLocationError = nil
                 }
             }
         case .fix(let fix):
+            isUsingSimulatedFix = false
             currentFix = fix
             lastLocationError = nil
             onFixReceived?(fix)

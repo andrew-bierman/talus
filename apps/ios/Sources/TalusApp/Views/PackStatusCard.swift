@@ -4,17 +4,30 @@ import TalusPackCore
 
 /// Inline progress banner for active or paused HTTP Range transfers.
 public struct PackTransferBannerView: View {
-    @Bindable private var model: TalusAppModel
+    private let model: TalusAppModel
+    /// Prefix for accessibility identifiers, telling the root copy from the copy in a sheet.
+    private let context: String
 
-    public init(model: TalusAppModel) {
+    public init(model: TalusAppModel, context: String = "root") {
         self.model = model
+        self.context = context
+    }
+
+    private var title: String {
+        guard model.isTransferring else { return "Trip Pack Paused" }
+        if model.isPausingTransfer { return "Pausing Trip Pack" }
+        // Hashing a large pack takes a while after the last byte arrives.
+        if let progress = model.transferProgress, progress.completedBytes >= progress.totalBytes {
+            return "Verifying Trip Pack"
+        }
+        return "Staging Trip Pack"
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label(
-                    model.isTransferring ? "Staging Trip Pack" : "Trip Pack Paused",
+                    title,
                     systemImage: model.isTransferring ? "arrow.down.circle" : "pause.circle"
                 )
                 .font(.subheadline.weight(.semibold))
@@ -29,21 +42,25 @@ public struct PackTransferBannerView: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .disabled(model.isPausingTransfer)
+                    .accessibilityLabel("Pause trip pack download")
+                    .accessibilityIdentifier("\(context).transfer.pause")
                 } else if model.hasResumableTransfer {
                     Button("Resume") {
-                        model.startOrResumePackDownload()
+                        model.resumePackDownload()
                     }
                     .font(.caption.weight(.semibold))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .accessibilityLabel("Resume trip pack download")
+                    .accessibilityIdentifier("\(context).transfer.resume")
                 }
             }
 
             if let progress = model.transferProgress {
                 ProgressView(value: progress.fractionCompleted)
+                    .accessibilityLabel("Trip pack download")
                 HStack {
                     Text(progress.currentFile)
                         .font(.caption.monospaced())
@@ -53,6 +70,8 @@ public struct PackTransferBannerView: View {
                         "\(ByteCountFormatter.string(fromByteCount: progress.completedBytes, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: progress.totalBytes, countStyle: .file))",
                         monospaced: true
                     )
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("\(context).transfer.bytes")
                 }
             } else if model.isTransferring {
                 ProgressView()
@@ -76,7 +95,7 @@ public struct PackStatusSheet: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
-    @State private var isVerifying = false
+    @State private var packPendingRemoval: InstalledPack?
 
     public init(model: TalusAppModel, prefersTwoColumns: Bool? = nil) {
         self.model = model
@@ -155,6 +174,22 @@ public struct PackStatusSheet: View {
                 .padding(16)
             }
             .background(TalusTheme.parchment.ignoresSafeArea())
+            .talusSheetNotice(model)
+            .alert(
+                "Remove this offline pack?",
+                isPresented: Binding(
+                    get: { packPendingRemoval != nil },
+                    set: { if !$0 { packPendingRemoval = nil } }
+                ),
+                presenting: packPendingRemoval
+            ) { pack in
+                Button("Remove", role: .destructive) {
+                    Task { await model.deleteInstalledPack(versionID: pack.versionID) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { pack in
+                Text("\(pack.manifest.map.title) will be deleted from this device. Getting it back requires a connection to the rig.")
+            }
             .navigationTitle(model.installedPacks.count > 1 ? "Offline Packs & Integrity" : "Pack & Attribution")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -164,9 +199,12 @@ public struct PackStatusSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("sheet.close")
                 }
             }
         }
+        .talusSheetFrame()
     }
 
     private var installedPacksSwitcherSection: some View {
@@ -188,6 +226,7 @@ public struct PackStatusSheet: View {
 
     private func installedPackCard(_ candidate: InstalledPack) -> some View {
         let isActive = model.installedPack?.versionID == candidate.versionID
+        let isBusy = model.busyPackVersionID == candidate.versionID
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -203,7 +242,7 @@ public struct PackStatusSheet: View {
                 }
             }
 
-            HStack(spacing: 6) {
+            TalusBadgeRow {
                 TalusBadge(
                     ByteCountFormatter.string(fromByteCount: candidate.manifest.totalBytes, countStyle: .file),
                     monospaced: true
@@ -223,12 +262,17 @@ public struct PackStatusSheet: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .accessibilityLabel("Activate \(candidate.manifest.map.title)")
+
+                    if isBusy {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
 
                     Spacer()
 
                     Button(role: .destructive) {
-                        Task { await model.deleteInstalledPack(versionID: candidate.versionID) }
+                        packPendingRemoval = candidate
                     } label: {
                         Label("Remove", systemImage: "trash")
                             .font(.caption.weight(.medium))
@@ -236,8 +280,9 @@ public struct PackStatusSheet: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .accessibilityLabel("Remove \(candidate.manifest.map.title)")
                 }
+                .disabled(model.busyPackVersionID != nil)
             }
         }
         .padding(14)
@@ -265,7 +310,7 @@ public struct PackStatusSheet: View {
                 .font(.headline)
                 .foregroundStyle(TalusTheme.slateInk)
 
-            HStack(spacing: 6) {
+            TalusBadgeRow {
                 TalusBadge(
                     ByteCountFormatter.string(fromByteCount: pack.manifest.totalBytes, countStyle: .file),
                     monospaced: true
@@ -316,11 +361,15 @@ public struct PackStatusSheet: View {
                         systemImage: report.sqliteQuickCheckOK ? "checkmark.shield" : "xmark.shield",
                         isEmphasized: report.sqliteQuickCheckOK
                     )
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("integrity.verified")
+                } else if model.integrityFailure != nil {
+                    TalusBadge("Failed", systemImage: "xmark.shield")
                 }
             }
 
             if let report = model.integrityReport {
-                HStack(spacing: 6) {
+                TalusBadgeRow {
                     if let header = report.pmtilesHeader {
                         TalusBadge("PMTiles v\(header.specVersion) · z\(header.minZoom)–z\(header.maxZoom)", monospaced: true)
                     }
@@ -329,6 +378,10 @@ public struct PackStatusSheet: View {
                 Text("Verified \(ByteCountFormatter.string(fromByteCount: report.verifiedByteCount, countStyle: .file)) across all staged pack files.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            } else if let failure = model.integrityFailure {
+                Text("\(failure) Connect to the rig and download this pack again to repair it.")
+                    .font(.caption)
+                    .foregroundStyle(.red)
             } else {
                 Text("Recompute SHA-256 digests, validate the 127-byte PMTiles v3 header, and run SQLite quick_check.")
                     .font(.caption)
@@ -338,23 +391,20 @@ public struct PackStatusSheet: View {
             Spacer(minLength: 4)
 
             Button {
-                isVerifying = true
-                Task {
-                    await model.runDeepIntegrityVerification()
-                    isVerifying = false
-                }
+                Task { await model.runDeepIntegrityVerification() }
             } label: {
                 HStack {
                     Label("Re-Verify Checksums & SQLite", systemImage: "checkmark.shield.fill")
                     Spacer()
-                    if isVerifying {
+                    if model.isVerifyingIntegrity {
                         ProgressView()
                             .controlSize(.small)
                     }
                 }
             }
             .buttonStyle(.bordered)
-            .disabled(isVerifying)
+            .disabled(model.isVerifyingIntegrity)
+            .accessibilityIdentifier("integrity.verify")
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

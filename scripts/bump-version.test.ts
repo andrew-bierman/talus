@@ -23,6 +23,7 @@ function writeFixtureTree(
     goVersion?: string;
     iosYml?: string;
     androidGradle?: string;
+    androidStore?: string;
   } = {},
 ): void {
   const files: Array<[string, string]> = [
@@ -74,6 +75,8 @@ function writeFixtureTree(
           "",
         ].join("\n"),
     ],
+    ["apps/ios/STORE.md", "| Marketing Version | `0.1.0` | `MARKETING_VERSION` |\n"],
+    ["apps/android/STORE.md", opts.androidStore ?? "| `versionName` | `0.1.0` | User-visible |\n"],
   ];
 
   for (const [rel, content] of files) {
@@ -106,7 +109,7 @@ describe("bump-version", () => {
     });
   });
 
-  test("updates package.json, internal/server/version.go, apps/ios/project.yml, and apps/android/app/build.gradle.kts", () => {
+  test("updates package.json, internal/server/version.go, apps/ios/project.yml, build.gradle.kts, and both STORE.md files", () => {
     const dir = makeSafeScratchDir();
     try {
       writeFixtureTree(dir);
@@ -118,6 +121,8 @@ describe("bump-version", () => {
         { relativePath: "internal/server/version.go", previous: "0.1.0", next: "0.1.1", changed: true },
         { relativePath: "apps/ios/project.yml", previous: "0.1.0", next: "0.1.1", changed: true },
         { relativePath: "apps/android/app/build.gradle.kts", previous: "0.1.0", next: "0.1.1", changed: true },
+        { relativePath: "apps/ios/STORE.md", previous: "0.1.0", next: "0.1.1", changed: true },
+        { relativePath: "apps/android/STORE.md", previous: "0.1.0", next: "0.1.1", changed: true },
       ]);
 
       const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { version: string };
@@ -126,6 +131,12 @@ describe("bump-version", () => {
       expect(readFileSync(join(dir, "apps/ios/project.yml"), "utf8")).toContain('MARKETING_VERSION: "0.1.1"');
       expect(readFileSync(join(dir, "apps/android/app/build.gradle.kts"), "utf8")).toContain(
         'versionName = "0.1.1"',
+      );
+      expect(readFileSync(join(dir, "apps/ios/STORE.md"), "utf8")).toBe(
+        "| Marketing Version | `0.1.1` | `MARKETING_VERSION` |\n",
+      );
+      expect(readFileSync(join(dir, "apps/android/STORE.md"), "utf8")).toBe(
+        "| `versionName` | `0.1.1` | User-visible |\n",
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -181,8 +192,18 @@ describe("bump-version", () => {
       const beforePkgGo = readFileSync(join(dir, "package.json"), "utf8");
       expect(() => bumpRepositoryVersion({ rootDir: dir, version: "0.2.0" })).toThrow(/var Version/);
       expect(readFileSync(join(dir, "package.json"), "utf8")).toBe(beforePkgGo);
+
+      writeFixtureTree(dir, { androidStore: "# No version row\n" });
+      expect(() => bumpRepositoryVersion({ rootDir: dir, version: "0.2.0" })).toThrow(/versionName row/);
+      expect(readFileSync(join(dir, "package.json"), "utf8")).toBe(beforePkgGo);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("every version target in this repository matches package.json", () => {
+    const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { version: string };
+    const res = bumpRepositoryVersion({ rootDir: REPO_ROOT, version: pkg.version, dryRun: true });
+    expect(res.changes.filter((change) => change.previous !== pkg.version)).toEqual([]);
   });
 });

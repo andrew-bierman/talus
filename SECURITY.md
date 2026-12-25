@@ -20,6 +20,8 @@ Talus is designed to run on hardware you own — inside a vehicle, cabin, homela
 - Public viewer endpoints (`/`, `/api/library`, `/api/capabilities`, `/api/search`, `/api/route`, `/archives/{id}`, `/trip-pack/*`) have **no end-user accounts**. Anyone who can reach the configured listener can browse installed maps and download published trip packs.
 - **Deployment guidance**: Bind `TALUS_BIND` / `-listen` only to a trusted local interface, travel router LAN, or encrypted overlay (e.g., Tailscale / WireGuard). Do **not** expose Talus directly to the public internet without an authenticated TLS reverse proxy in front of it.
 
+- `/api/assistant/ask` is off unless `TALUS_OLLAMA_URL` is set. That URL must be a loopback address, and the connection ignores proxies, refuses redirects, and refuses non-loopback addresses after name resolution. It has no end-user accounts, runs one question at a time, and can quote saved notes and tracks. See [`docs/assistant.md`](docs/assistant.md).
+
 ### 2. Authenticated Operator Boundary (`TALUS_OPERATOR_TOKEN`)
 
 - Collection promotion, rollback, job inspection, and companion service health probes (`/api/operator/*`) are **disabled by default** (`503 Service Unavailable`) whenever `TALUS_OPERATOR_TOKEN` is unset or blank.

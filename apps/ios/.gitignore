@@ -11,3 +11,4 @@ ExportOptions.plist
 build/
 *.xcarchive/
 *.ipa
+__pycache__/

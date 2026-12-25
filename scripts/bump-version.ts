@@ -13,6 +13,10 @@ const ANDROID_VERSION_NAME_RE =
 const GO_VERSION_RE =
   /^([ \t]*var[ \t]+Version[ \t]*=[ \t]*)"([^"\r\n]*)"([ \t]*(?:\/\/[^\r\n]*)?)$/gm;
 
+const IOS_STORE_VERSION_RE = /^(\| Marketing Version \| )`([^`\r\n]*)`( \|.*)$/gm;
+
+const ANDROID_STORE_VERSION_RE = /^(\| `versionName` \| )`([^`\r\n]*)`( \|.*)$/gm;
+
 export interface BumpFileChange {
   relativePath: string;
   previous: string;
@@ -150,6 +154,7 @@ function updateQuotedVersionContent(
   nextVersion: string,
   pattern: RegExp,
   notFoundMessage: string,
+  quote = '"',
 ): { updated: string; previous: string } {
   let matchCount = 0;
   let previous = "";
@@ -160,7 +165,7 @@ function updateQuotedVersionContent(
       if (matchCount === 1) {
         previous = current;
       }
-      return `${prefix}"${nextVersion}"${suffix}`;
+      return `${prefix}${quote}${nextVersion}${quote}${suffix}`;
     },
   );
   if (matchCount === 0) {
@@ -187,6 +192,26 @@ function updateGoVersionContent(raw: string, nextVersion: string): { updated: st
   );
 }
 
+function updateIosStoreContent(raw: string, nextVersion: string): { updated: string; previous: string } {
+  return updateQuotedVersionContent(
+    raw,
+    nextVersion,
+    IOS_STORE_VERSION_RE,
+    "Could not locate the Marketing Version row in apps/ios/STORE.md.",
+    "`",
+  );
+}
+
+function updateAndroidStoreContent(raw: string, nextVersion: string): { updated: string; previous: string } {
+  return updateQuotedVersionContent(
+    raw,
+    nextVersion,
+    ANDROID_STORE_VERSION_RE,
+    "Could not locate the versionName row in apps/android/STORE.md.",
+    "`",
+  );
+}
+
 export function bumpRepositoryVersion(opts: {
   rootDir: string;
   version: string;
@@ -203,6 +228,8 @@ export function bumpRepositoryVersion(opts: {
     { relativePath: "internal/server/version.go", transform: updateGoVersionContent },
     { relativePath: "apps/ios/project.yml", transform: updateIosProjectYmlContent },
     { relativePath: "apps/android/app/build.gradle.kts", transform: updateAndroidGradleContent },
+    { relativePath: "apps/ios/STORE.md", transform: updateIosStoreContent },
+    { relativePath: "apps/android/STORE.md", transform: updateAndroidStoreContent },
   ];
 
   // Validate and compute all replacements in memory before touching disk so failures are atomic.
@@ -255,6 +282,7 @@ function printUsage(): void {
   console.log("  - internal/server/version.go (Version)");
   console.log("  - apps/ios/project.yml (MARKETING_VERSION)");
   console.log("  - apps/android/app/build.gradle.kts (versionName)");
+  console.log("  - apps/ios/STORE.md and apps/android/STORE.md (version rows)");
 }
 
 if (import.meta.main) {

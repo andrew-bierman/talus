@@ -702,6 +702,7 @@ export async function startTalusServer(opts: {
   operatorToken?: string;
   acquireScript?: string;
   routingURL?: string;
+  ollamaURL?: string;
 } = {}): Promise<TalusServerInstance> {
   const talusBin = ensureTalusBinary();
   const workDir = makeWorkDir("srv-");
@@ -713,6 +714,7 @@ export async function startTalusServer(opts: {
     if (operatorToken) env.TALUS_OPERATOR_TOKEN = operatorToken;
     if (opts.acquireScript) env.TALUS_ACQUIRE_SCRIPT = opts.acquireScript;
     if (opts.routingURL) env.TALUS_ROUTING_URL = opts.routingURL;
+    if (opts.ollamaURL) env.TALUS_OLLAMA_URL = opts.ollamaURL;
     const server = await spawnTalusServe({ talusBin, libraryDir, stateDir, packDir, env });
     return {
       baseURL: `${server.origin}/`,

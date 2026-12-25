@@ -58,11 +58,11 @@ On a macOS host with Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen)
      build
    ```
 
-3. **Capture 6.9" App Store Connect screenshots (`iPhone 17 Pro Max` Simulator):**
+3. **Capture and frame App Store Connect screenshots (iPhone 6.9" and iPad 13"):** build a real trip pack first with `scripts/leadville-trip-pack.sh`, or pass `--pack <dir>`. Captions, colors and sizes live in `scripts/screenshots.json`. Add `--readme ../../docs/assets/framed` for README copies.
 
    ```sh
    cd apps/ios
-   ./scripts/capture-screenshots.sh
+   ./scripts/app_store_screenshots.sh
    ```
 
 4. **End-to-end offline acceptance check (Issue #5):**

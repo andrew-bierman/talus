@@ -34,14 +34,26 @@ public enum SHA256Digest {
         var hasher = StreamHasher()
         var totalBytes: Int64 = 0
         while true {
-            let chunk = try handle.read(upToCount: 64 * 1024) ?? Data()
-            if chunk.isEmpty {
+            let count = try drainingAutoreleasePool {
+                let chunk = try handle.read(upToCount: 64 * 1024) ?? Data()
+                hasher.update(chunk)
+                return chunk.count
+            }
+            if count == 0 {
                 break
             }
-            totalBytes += Int64(chunk.count)
-            hasher.update(chunk)
+            totalBytes += Int64(count)
         }
         return (totalBytes, hasher.finalizeHex())
+    }
+
+    /// On Darwin `FileHandle` reads are autoreleased, so an undrained loop holds a whole multi-gigabyte pack in memory.
+    private static func drainingAutoreleasePool<R>(_ body: () throws -> R) throws -> R {
+        #if canImport(ObjectiveC)
+        return try autoreleasepool(invoking: body)
+        #else
+        return try body()
+        #endif
     }
 }
 

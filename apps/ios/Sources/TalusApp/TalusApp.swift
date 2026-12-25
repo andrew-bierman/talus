@@ -22,6 +22,7 @@ public enum TalusAppBuildInfo {
 }
 
 #if canImport(SwiftUI)
+import Accessibility
 import SwiftUI
 
 /// Topographic field palette with neutral Liquid Glass tint budgets (`<= 0.08` surface tint).
@@ -64,6 +65,7 @@ public struct TalusBadge: View {
             if let systemImage {
                 Image(systemName: systemImage)
                     .font(.caption2.weight(.semibold))
+                    .accessibilityHidden(true)
             }
             Text(title)
                 .font(monospaced ? .caption.monospacedDigit().weight(.medium) : .caption.weight(.medium))
@@ -84,6 +86,152 @@ public struct TalusBadge: View {
     }
 }
 
+/// Row of badges that scrolls sideways when large text makes it wider than its card.
+struct TalusBadgeRow<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                content
+            }
+        }
+    }
+}
+
+/// The model's current error or confirmation.
+///
+/// Sheets cover the root view, so each sheet shows its own copy next to the control that caused the message.
+struct TalusNoticeView: View {
+    let model: TalusAppModel
+    /// Prefix for accessibility identifiers, telling the root copy from the copy in a sheet.
+    let context: String
+
+    var body: some View {
+        if let errorMessage = model.errorMessage {
+            notice(
+                errorMessage,
+                identifier: "\(context).notice.error",
+                systemImage: "exclamationmark.triangle.fill",
+                tint: .red,
+                fill: Color.red.opacity(0.08),
+                stroke: Color.red.opacity(0.18),
+                dismissTitle: "Dismiss"
+            ) {
+                model.errorMessage = nil
+            }
+        } else if let statusBanner = model.statusBanner {
+            notice(
+                statusBanner,
+                identifier: "\(context).notice.status",
+                systemImage: "checkmark.circle.fill",
+                tint: TalusTheme.pine,
+                fill: TalusTheme.activeChipFill,
+                stroke: TalusTheme.glassStroke,
+                dismissTitle: "OK"
+            ) {
+                model.statusBanner = nil
+            }
+        }
+    }
+
+    private func notice(
+        _ message: String,
+        identifier: String,
+        systemImage: String,
+        tint: Color,
+        fill: Color,
+        stroke: Color,
+        dismissTitle: String,
+        dismiss: @escaping () -> Void
+    ) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: systemImage)
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(identifier)
+            Spacer()
+            Button(dismissTitle, action: dismiss)
+                .font(.footnote.weight(.semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityIdentifier("\(context).notice.dismiss")
+        }
+        .padding(12)
+        .background(fill, in: RoundedRectangle(cornerRadius: 12))
+        .background(TalusTheme.parchment, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(stroke, lineWidth: 1)
+        )
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+    }
+}
+
+extension View {
+    /// Pins the model's current notice above a sheet's scrolling content.
+    func talusSheetNotice(_ model: TalusAppModel) -> some View {
+        safeAreaInset(edge: .top, spacing: 0) {
+            TalusNoticeView(model: model, context: "sheet")
+        }
+    }
+
+    /// Gives a sheet a usable size on macOS, where scrolling content otherwise collapses to a sliver.
+    func talusSheetFrame() -> some View {
+        #if os(macOS)
+        return frame(minWidth: 560, idealWidth: 720, minHeight: 480, idealHeight: 640)
+        #else
+        return self
+        #endif
+    }
+
+    /// Extends a small control label to the 44-point minimum touch target on iOS.
+    func talusHitTarget() -> some View {
+        #if os(iOS)
+        return frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        #else
+        return contentShape(Rectangle())
+        #endif
+    }
+
+    /// Speaks new notices to VoiceOver, which would otherwise not mention a banner appearing.
+    func talusAnnouncesNotices(of model: TalusAppModel) -> some View {
+        onChange(of: model.errorMessage) { _, message in
+            if let message { AccessibilityNotification.Announcement(message).post() }
+        }
+        .onChange(of: model.statusBanner) { _, message in
+            if let message { AccessibilityNotification.Announcement(message).post() }
+        }
+    }
+}
+
+#if os(macOS)
+/// Menu bar access to every sheet, with the same availability rules as the toolbar.
+private struct TalusFieldMenuItems: View {
+    let model: TalusAppModel
+
+    var body: some View {
+        Button("Search Places…") { model.activeSheet = .placeSearch }
+            .keyboardShortcut("f")
+            .disabled(model.installedPack == nil)
+        Button("Field Navigation…") { model.activeSheet = .fieldNavigation }
+            .keyboardShortcut("l")
+            .disabled(model.installedPack == nil)
+        Button("Packs & Integrity…") { model.activeSheet = .packIntegrity }
+            .keyboardShortcut("i")
+            .disabled(model.installedPacks.isEmpty)
+        Divider()
+        Button("Connect to Rig…") { model.activeSheet = .rigConnection }
+            .keyboardShortcut("k")
+    }
+}
+#endif
+
 /// Reusable `Scene` entry point for the iOS 18+ and macOS 15+ app targets.
 public struct TalusFieldScene: Scene {
     @State private var model: TalusAppModel
@@ -100,6 +248,13 @@ public struct TalusFieldScene: Scene {
         }
         #if os(macOS)
         .defaultSize(width: 1080, height: 740)
+        .commands {
+            // Every window would share one model, so a second one would mirror the first and its sheets.
+            CommandGroup(replacing: .newItem) {}
+            CommandMenu("Field") {
+                TalusFieldMenuItems(model: model)
+            }
+        }
         #endif
     }
 }

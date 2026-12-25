@@ -60,7 +60,6 @@ public struct InstalledPack: Sendable, Equatable, Identifiable {
 /// pack remains untouched and immediately usable offline.
 public actor PackStore {
     public let rootDirectoryURL: URL
-    private let transport: any HTTPTransport
     private let downloader: PackDownloader
 
     private static let activePointerFileName = "active"
@@ -71,7 +70,6 @@ public actor PackStore {
         transport: any HTTPTransport = URLSessionHTTPTransport()
     ) {
         self.rootDirectoryURL = rootDirectoryURL.standardizedFileURL
-        self.transport = transport
         self.downloader = PackDownloader(transport: transport)
     }
 
@@ -208,25 +206,36 @@ public actor PackStore {
         }
         try FileManager.default.createDirectory(at: rootDirectoryURL, withIntermediateDirectories: true)
 
-        let (manifestData, meta) = try await transport.data(
-            for: HTTPRequest(url: manifestURL, headers: ["Accept": "application/json"])
-        )
-        guard meta.statusCode == 200 else {
-            throw PackError.transferFailed("manifest request failed (HTTP \(meta.statusCode))")
-        }
-        let manifest = try TripPackManifest.decode(from: manifestData)
+        // One manifest names the directory and drives the transfer, so a rig update between two requests cannot mix packs.
+        let manifest = try await downloader.downloadManifest(from: manifestURL)
         let versionID = SHA256Digest.hex(for: try manifest.canonicalJSONData())
         let destinationURL = rootDirectoryURL.appendingPathComponent(versionID, isDirectory: true)
 
-        if FileManager.default.fileExists(atPath: destinationURL.path) {
-            try PackVerifier.verify(directoryURL: destinationURL)
-        } else {
-            try await downloader.fetchPack(
-                from: manifestURL,
-                to: destinationURL,
-                onProgress: onProgress
-            )
+        let repairURL = rootDirectoryURL.appendingPathComponent("\(versionID).repair", isDirectory: true)
+        if try !Self.holdsVerifiedPack(at: destinationURL, manifest: manifest) {
+            let isDamaged = FileManager.default.fileExists(atPath: destinationURL.path)
+            if isDamaged || FileManager.default.fileExists(atPath: repairURL.path) {
+                // Fetch the replacement beside the damaged pack, which may still be partly usable offline.
+                if try !Self.holdsVerifiedPack(at: repairURL, manifest: manifest) {
+                    try? FileManager.default.removeItem(at: repairURL)
+                    try await downloader.fetchPack(
+                        manifest: manifest,
+                        manifestURL: manifestURL,
+                        to: repairURL,
+                        onProgress: onProgress
+                    )
+                }
+                try promoteRepairedPack(from: repairURL, to: destinationURL)
+            } else {
+                try await downloader.fetchPack(
+                    manifest: manifest,
+                    manifestURL: manifestURL,
+                    to: destinationURL,
+                    onProgress: onProgress
+                )
+            }
         }
+        try Task.checkCancellation()
 
         try PackDownloader.writeSyncedFileAtomically(
             data: Data(versionID.utf8),
@@ -234,7 +243,56 @@ public actor PackStore {
             targetURL: rootDirectoryURL.appendingPathComponent(Self.activePointerFileName, isDirectory: false),
             in: rootDirectoryURL
         )
+        removeSupersededPartials(of: manifest)
         return InstalledPack(versionID: versionID, directoryURL: destinationURL, manifest: manifest)
+    }
+
+    /// Returns `false` for a missing or damaged pack; other I/O errors (such as a locked device) propagate.
+    private static func holdsVerifiedPack(at directoryURL: URL, manifest: TripPackManifest) throws -> Bool {
+        guard FileManager.default.fileExists(atPath: directoryURL.path) else { return false }
+        do {
+            return try PackVerifier.verify(directoryURL: directoryURL) == manifest
+        } catch is PackError {
+            return false
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return false
+        }
+    }
+
+    private func promoteRepairedPack(from repairURL: URL, to destinationURL: URL) throws {
+        let damagedURL = rootDirectoryURL.appendingPathComponent(
+            "\(destinationURL.lastPathComponent).damaged",
+            isDirectory: true
+        )
+        try? FileManager.default.removeItem(at: damagedURL)
+        if FileManager.default.fileExists(atPath: destinationURL.path) {
+            try FileManager.default.moveItem(at: destinationURL, to: damagedURL)
+        }
+        try FileManager.default.moveItem(at: repairURL, to: destinationURL)
+        try PackDownloader.syncDirectory(at: rootDirectoryURL)
+        try? FileManager.default.removeItem(at: damagedURL)
+    }
+
+    /// Deletes staged leftovers of older builds of the same region, which no later transfer would resume.
+    ///
+    /// Paused transfers of other regions, and any staging directory another transfer holds locked, are kept.
+    private func removeSupersededPartials(of manifest: TripPackManifest) {
+        let entries = (try? FileManager.default.contentsOfDirectory(
+            at: rootDirectoryURL,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        for entryURL in entries where entryURL.pathExtension == "partial" {
+            guard let staged = try? PackVerifier.readManifest(in: entryURL),
+                  staged.map.title == manifest.map.title,
+                  staged.map.bounds == manifest.map.bounds,
+                  let lock = try? DirectoryLock(directoryURL: entryURL)
+            else {
+                continue
+            }
+            try? FileManager.default.removeItem(at: entryURL)
+            lock.close()
+        }
     }
 
     /// Searches the installed pack's local `search.sqlite` index with zero network calls.

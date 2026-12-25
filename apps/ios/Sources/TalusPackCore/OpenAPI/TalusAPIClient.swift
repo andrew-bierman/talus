@@ -83,22 +83,26 @@ public final class URLSessionHTTPTransport: HTTPTransport, @unchecked Sendable {
     ) async throws {
         let urlRequest = makeURLRequest(from: request)
         #if canImport(Darwin)
-        let (asyncBytes, rawResponse) = try await session.bytes(for: urlRequest)
-        let meta = try Self.makeResponseMeta(from: rawResponse)
-        try onResponse(meta)
+        do {
+            let (asyncBytes, rawResponse) = try await session.bytes(for: urlRequest)
+            let meta = try Self.makeResponseMeta(from: rawResponse)
+            try onResponse(meta)
 
-        var chunk = Data()
-        chunk.reserveCapacity(64 * 1024)
-        for try await byte in asyncBytes {
-            try Task.checkCancellation()
-            chunk.append(byte)
-            if chunk.count >= 64 * 1024 {
-                try onChunk(chunk)
-                chunk.removeAll(keepingCapacity: true)
+            var chunk = Data()
+            chunk.reserveCapacity(64 * 1024)
+            for try await byte in asyncBytes {
+                try Task.checkCancellation()
+                chunk.append(byte)
+                if chunk.count >= 64 * 1024 {
+                    try onChunk(chunk)
+                    chunk.removeAll(keepingCapacity: true)
+                }
             }
-        }
-        if !chunk.isEmpty {
-            try onChunk(chunk)
+            if !chunk.isEmpty {
+                try onChunk(chunk)
+            }
+        } catch {
+            throw Self.normalizedCancellation(error)
         }
         #else
         let (body, meta) = try await performDataTask(urlRequest)
@@ -125,25 +129,47 @@ public final class URLSessionHTTPTransport: HTTPTransport, @unchecked Sendable {
     }
 
     private func performDataTask(_ request: URLRequest) async throws -> (Data, HTTPResponseMeta) {
-        try await withCheckedThrowingContinuation { continuation in
-            let task = session.dataTask(with: request) { data, response, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                    return
+        let taskBox = LockedBox<URLSessionDataTask?>(nil)
+        do {
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    let task = session.dataTask(with: request) { data, response, error in
+                        if let error {
+                            continuation.resume(throwing: error)
+                            return
+                        }
+                        guard let response else {
+                            continuation.resume(throwing: TalusAPIError.invalidResponse("missing URLResponse"))
+                            return
+                        }
+                        do {
+                            let meta = try Self.makeResponseMeta(from: response)
+                            continuation.resume(returning: (data ?? Data(), meta))
+                        } catch {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                    taskBox.withLock { $0 = task }
+                    task.resume()
+                    // Covers a cancellation that arrived before the handler could see the task.
+                    if Task.isCancelled {
+                        task.cancel()
+                    }
                 }
-                guard let response else {
-                    continuation.resume(throwing: TalusAPIError.invalidResponse("missing URLResponse"))
-                    return
-                }
-                do {
-                    let meta = try Self.makeResponseMeta(from: response)
-                    continuation.resume(returning: (data ?? Data(), meta))
-                } catch {
-                    continuation.resume(throwing: error)
-                }
+            } onCancel: {
+                taskBox.withLock { $0 }?.cancel()
             }
-            task.resume()
+        } catch {
+            throw Self.normalizedCancellation(error)
         }
+    }
+
+    /// `URLSession` reports a cancelled Swift task as `URLError.cancelled`; callers expect `CancellationError`.
+    private static func normalizedCancellation(_ error: any Error) -> any Error {
+        if Task.isCancelled, (error as? URLError)?.code == .cancelled {
+            return CancellationError()
+        }
+        return error
     }
 
     private static func makeResponseMeta(from response: URLResponse) throws -> HTTPResponseMeta {

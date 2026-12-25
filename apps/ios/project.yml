@@ -27,6 +27,7 @@ targets:
           - Info.plist
           - Info-macOS.plist
           - PrivacyInfo.xcprivacy
+          - TalusMac.entitlements
       - path: AppHost/PrivacyInfo.xcprivacy
         buildPhase: resources
     dependencies:
@@ -43,6 +44,8 @@ targets:
         LSRequiresIPhoneOS: true
         ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
+        # TalusTheme is a light-only palette; in dark mode white text lands on its parchment surfaces.
+        UIUserInterfaceStyle: Light
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations:
@@ -69,6 +72,7 @@ targets:
           - Info.plist
           - Info-macOS.plist
           - PrivacyInfo.xcprivacy
+          - TalusMac.entitlements
       - path: AppHost/PrivacyInfo.xcprivacy
         buildPhase: resources
     dependencies:
@@ -80,6 +84,8 @@ targets:
       base:
         PRODUCT_NAME: Talus
         ENABLE_HARDENED_RUNTIME: YES
+        # Browsing the declared _http._tcp service needs only network.client, and ShareLink needs no file access.
+        CODE_SIGN_ENTITLEMENTS: AppHost/TalusMac.entitlements
     info:
       path: AppHost/Info-macOS.plist
       properties:
@@ -87,7 +93,9 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
-        LSApplicationCategoryType: public.app-category.navigation
+        LSApplicationCategoryType: public.app-category.travel
+        # Same light-only palette as UIUserInterfaceStyle on iOS.
+        NSRequiresAquaSystemAppearance: true
         ITSAppUsesNonExemptEncryption: false
         NSLocationUsageDescription: Talus shows your live GPS position and records offline GPX 1.1 tracks on downloaded maps while navigating in the field. Location data stays on your Mac.
         NSLocationWhenInUseUsageDescription: Talus shows your live GPS position and records offline GPX 1.1 tracks on downloaded maps while navigating in the field. Location data stays on your Mac.
@@ -96,11 +104,31 @@ targets:
           - _http._tcp
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+  TalusUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: TalusIOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.biermancollective.talus.app.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        TEST_TARGET_NAME: TalusIOS
+        # XCTestCase setUp and tearDown overrides are not main-actor isolated under Swift 6 rules.
+        SWIFT_VERSION: "5.0"
 schemes:
   TalusIOS:
     build:
       targets:
         TalusIOS: all
+        TalusUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - TalusUITests
   TalusMac:
     build:
       targets:

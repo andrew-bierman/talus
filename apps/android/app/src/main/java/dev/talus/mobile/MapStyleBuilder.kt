@@ -37,12 +37,25 @@ internal fun mapStyle(
 ): String {
     val night = settings.theme == MapTheme.NIGHT_CABIN
     val archiveUrl = "pmtiles://${file.toPath().toUri()}"
-    val available = pmtilesVectorLayers(file).ifEmpty {
-        setOf("earth", "landcover", "landuse", "water", "buildings", "boundaries", "roads", "pois")
+    val rasterBasemap = pmtilesTileType(file) in RASTER_TILE_TYPES
+    val available = if (rasterBasemap) {
+        emptySet()
+    } else {
+        pmtilesVectorLayers(file).ifEmpty {
+            setOf("earth", "landcover", "landuse", "water", "buildings", "boundaries", "roads", "pois")
+        }
+    }
+    // A vector layer without a source-layer, or a PMTiles archive read as GeoJSON, cannot be drawn.
+    fun shapeOverlay(role: OverlayRole): LocalOverlayLayer? = overlays.firstOrNull {
+        it.role == role && (it.isGeoJson || it.isVectorPmtiles && !it.sourceLayer.isNullOrBlank())
     }
 
     val sources = JSONObject()
-        .put("pack", JSONObject().put("type", "vector").put("url", archiveUrl))
+        .put(
+            "pack",
+            JSONObject().put("type", if (rasterBasemap) "raster" else "vector").put("url", archiveUrl)
+                .apply { if (rasterBasemap) put("tileSize", 256) },
+        )
         .put(
             SELECTED_PLACE_SOURCE,
             JSONObject().put("type", "geojson").put("data", JSONObject(selectedPlaceGeoJson(selectedPlace))),
@@ -105,6 +118,16 @@ internal fun mapStyle(
         )
     }
 
+    if (rasterBasemap) {
+        layers.put(
+            JSONObject()
+                .put("id", "basemap-raster")
+                .put("type", "raster")
+                .put("source", "pack")
+                .put("layout", basemapLayout),
+        )
+    }
+
     if (night) {
         addBasemapFill("earth-fill", "earth", "#11151C")
         addBasemapFill("landcover-fill", "landcover", "#13221A", 0.72)
@@ -139,7 +162,7 @@ internal fun mapStyle(
     }
 
     // Optional BLM / Public Lands overlay sits beneath roads & water labels.
-    overlays.firstOrNull { it.role == OverlayRole.PUBLIC_LANDS }?.let { overlay ->
+    shapeOverlay(OverlayRole.PUBLIC_LANDS)?.let { overlay ->
         val srcId = "overlay-public-lands"
         val vis = JSONObject().put("visibility", if (overlay.role in settings.enabledOverlays) "visible" else "none")
         if (overlay.isVectorPmtiles) {
@@ -165,7 +188,7 @@ internal fun mapStyle(
     }
 
     // Optional Topographic Contours overlay.
-    overlays.firstOrNull { it.role == OverlayRole.CONTOURS }?.let { overlay ->
+    shapeOverlay(OverlayRole.CONTOURS)?.let { overlay ->
         val srcId = "overlay-contours"
         val vis = JSONObject().put("visibility", if (overlay.role in settings.enabledOverlays) "visible" else "none")
         if (overlay.isVectorPmtiles) {
@@ -210,7 +233,7 @@ internal fun mapStyle(
     }
 
     // Optional USFS MVUM Motorized Roads overlay sits prominently over standard roads.
-    overlays.firstOrNull { it.role == OverlayRole.MVUM_ROADS }?.let { overlay ->
+    shapeOverlay(OverlayRole.MVUM_ROADS)?.let { overlay ->
         val srcId = "overlay-mvum"
         val vis = JSONObject().put("visibility", if (overlay.role in settings.enabledOverlays) "visible" else "none")
         if (overlay.isVectorPmtiles) {

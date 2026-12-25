@@ -9,7 +9,7 @@
 #   leadville.pmtiles.stamp bbox and maxzoom of that extract
 #   basemap-source.txt      The dated Protomaps build the extract came from
 #   leadville-pois.geojson  Named OSM points inside the bbox
-#   leadville-pois.stamp    bbox of that point extract
+#   leadville-pois.stamp    bbox and tag filter of that point extract
 #   places-source.txt       The OSM extract the points came from
 # A file is reused only when its stamp matches. An explicit Protomaps URL or
 # a different OSM extract URL fetches again. An unset Protomaps URL keeps the
@@ -40,7 +40,19 @@ out=${1:-reference-data/pilot}
 talus=${TALUS_BIN:-./talus}
 bounds=-106.55,39.13,-106.14,39.40
 maxzoom=14
+place_tags=(n/amenity n/tourism n/leisure n/place n/shop n/natural n/information)
 pbf_url=${OSM_PBF_URL:-https://download.geofabrik.de/north-america/us/colorado-latest.osm.pbf}
+
+# --retry alone gives up on a failed connect (exit 7) or a dropped connection.
+# Delays double from 1s, so 7 retries ride out about two minutes of outage, and
+# no retry starts after 10 minutes.
+curl_opts=(--fail --location --silent --show-error
+  --connect-timeout 20 --speed-limit 50000 --speed-time 60
+  --retry 7 --retry-all-errors --retry-max-time 600)
+
+fetch() {
+  curl "${curl_opts[@]}" "$@"
+}
 
 extract_matches() {
   local artifact="$1"
@@ -108,22 +120,70 @@ run_trip_pack_self_test() {
     || { echo "leadville trip pack cache self-test failed: matching source url rejected" >&2; exit 1; }
   printf 'points' > "$root/leadville-pois.geojson"
   printf 'https://download.example/colorado-latest.osm.pbf\n' > "$root/places-source.txt"
-  printf 'bounds=%s\n' "$bounds" > "$root/leadville-pois.stamp"
-  expect=$(printf 'bounds=%s\n' "$bounds")
+  expect=$(printf 'bounds=%s\nfilter=%s\n' "$bounds" "${place_tags[*]}")
+  printf '%s\n' "$expect" > "$root/leadville-pois.stamp"
   extract_matches "$root/leadville-pois.geojson" "$root/places-source.txt" "$root/leadville-pois.stamp" "$expect" "https://download.example/colorado-latest.osm.pbf" \
     || { echo "leadville trip pack cache self-test failed: matching places extract rejected" >&2; exit 1; }
-  if extract_matches "$root/leadville-pois.geojson" "$root/places-source.txt" "$root/leadville-pois.stamp" "$(printf 'bounds=%s\n' "-1,0,1,2")" "https://download.example/colorado-latest.osm.pbf"; then
+  if extract_matches "$root/leadville-pois.geojson" "$root/places-source.txt" "$root/leadville-pois.stamp" "$(printf 'bounds=%s\nfilter=%s\n' "-1,0,1,2" "${place_tags[*]}")" "https://download.example/colorado-latest.osm.pbf"; then
     echo "leadville trip pack cache self-test failed: stale place bounds accepted" >&2
     exit 1
   fi
-  echo "leadville trip pack cache self-test passed"
+  if extract_matches "$root/leadville-pois.geojson" "$root/places-source.txt" "$root/leadville-pois.stamp" "$(printf 'bounds=%s\nfilter=%s\n' "$bounds" "n/other")" "https://download.example/colorado-latest.osm.pbf"; then
+    echo "leadville trip pack cache self-test failed: stale place filter accepted" >&2
+    exit 1
+  fi
+  run_fetch_self_test "$root"
+  echo "leadville trip pack cache and download self-test passed"
+}
+
+# Real curl against a local server that drops its first two connections.
+run_fetch_self_test() {
+  local root="$1"
+  local server_pid port="" got
+  python3 - "$root/port" <<'PY' &
+import os, socket, sys
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+s.listen()
+s.settimeout(30)
+with open(sys.argv[1] + ".part", "w") as f:
+    f.write(str(s.getsockname()[1]))
+os.rename(sys.argv[1] + ".part", sys.argv[1])
+for n in range(3):
+    c, _ = s.accept()
+    c.recv(4096)
+    if n == 2:
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nextract")
+    c.close()
+PY
+  server_pid=$!
+  for _ in $(seq 1 100); do
+    if [ -s "$root/port" ]; then
+      port=$(cat "$root/port")
+      break
+    fi
+    sleep 0.1
+  done
+  [ -n "$port" ] || { echo "leadville download self-test failed: local server did not start" >&2; exit 1; }
+  if ! fetch --noproxy '*' --output "$root/download" "http://127.0.0.1:$port/" 2>/dev/null; then
+    kill "$server_pid" 2>/dev/null || true
+    echo "leadville download self-test failed: dropped connections were not retried" >&2
+    exit 1
+  fi
+  wait "$server_pid"
+  got=$(cat "$root/download")
+  [ "$got" = "extract" ] || { echo "leadville download self-test failed: got '$got'" >&2; exit 1; }
+  # The server is gone, so its port refuses connections (exit 7, as in CI).
+  if fetch --noproxy '*' --retry 1 --output "$root/refused" "http://127.0.0.1:$port/" 2>/dev/null; then
+    echo "leadville download self-test failed: refused connection reported success" >&2
+    exit 1
+  fi
 }
 
 if [ "${1:-}" = "--self-test" ]; then
   run_trip_pack_self_test
   exit 0
 fi
-curl_opts=(--fail --location --silent --show-error --retry 3 --connect-timeout 20 --speed-limit 50000 --speed-time 60)
 
 require() {
   for tool in "$@"; do
@@ -144,8 +204,9 @@ if ! extract_matches "$out/leadville.pmtiles" "$out/basemap-source.txt" "$out/le
   require pmtiles
   build_url=${PROTOMAPS_BUILD_URL:-}
   if [ -z "$build_url" ]; then
-    key=$(curl "${curl_opts[@]}" --max-time 60 https://build-metadata.protomaps.dev/builds.json |
-      python3 -c 'import json, sys; print(sorted(b["key"] for b in json.load(sys.stdin))[-1])')
+    # To a file: a retry after a partial body would corrupt a pipe.
+    fetch --max-time 60 --output "$stage/builds.json" https://build-metadata.protomaps.dev/builds.json
+    key=$(python3 -c 'import json, sys; print(sorted(b["key"] for b in json.load(sys.stdin))[-1])' < "$stage/builds.json")
     build_url="https://build.protomaps.com/$key"
   fi
   echo "==> Extracting Leadville basemap from $build_url"
@@ -160,24 +221,26 @@ if ! extract_matches "$out/leadville.pmtiles" "$out/basemap-source.txt" "$out/le
     sleep 10
   done
   pmtiles verify "$stage/leadville.pmtiles"
+  rm -f "$out/leadville.pmtiles.stamp"
   mv "$stage/leadville.pmtiles" "$out/leadville.pmtiles"
   printf '%s\n' "$build_url" > "$out/basemap-source.txt"
   printf 'bounds=%s\nmaxzoom=%s\n' "$bounds" "$maxzoom" > "$out/leadville.pmtiles.stamp"
 fi
 
-places_stamp=$(printf 'bounds=%s\n' "$bounds")
+places_stamp=$(printf 'bounds=%s\nfilter=%s\n' "$bounds" "${place_tags[*]}")
 if ! extract_matches "$out/leadville-pois.geojson" "$out/places-source.txt" "$out/leadville-pois.stamp" "$places_stamp" "$pbf_url"; then
   require osmium
   echo "==> Exporting named OSM points inside the bbox from $pbf_url"
-  curl "${curl_opts[@]}" --max-time 1200 --output "$stage/region.osm.pbf" "$pbf_url"
+  fetch --max-time 1200 --output "$stage/region.osm.pbf" "$pbf_url"
   osmium extract --bbox="$bounds" "$stage/region.osm.pbf" -o "$stage/leadville.osm.pbf"
   osmium tags-filter --omit-referenced "$stage/leadville.osm.pbf" \
-    n/amenity n/tourism n/leisure n/place n/shop n/natural n/information \
+    "${place_tags[@]}" \
     -o "$stage/pois.osm.pbf"
   osmium export --geometry-types=point "$stage/pois.osm.pbf" -o "$stage/pois.geojson"
+  rm -f "$out/leadville-pois.stamp"
   mv "$stage/pois.geojson" "$out/leadville-pois.geojson"
   printf '%s\n' "$pbf_url" > "$out/places-source.txt"
-  printf 'bounds=%s\n' "$bounds" > "$out/leadville-pois.stamp"
+  printf '%s\n' "$places_stamp" > "$out/leadville-pois.stamp"
 fi
 
 build_url=$(cat "$out/basemap-source.txt")

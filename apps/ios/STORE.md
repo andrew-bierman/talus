@@ -8,8 +8,8 @@ This guide covers building, archiving, signing, and submitting **Talus Field Map
 | --- | --- | --- |
 | Bundle Identifier | `com.biermancollective.talus.app` | `apps/ios/project.yml` |
 | App Store Name | `Talus Field Maps` (`CFBundleDisplayName = Talus`) | App Store Connect / `project.yml` |
-| Marketing Version | `0.1.0` | `MARKETING_VERSION` |
-| Initial Build Number | `1` | `CURRENT_PROJECT_VERSION` |
+| Marketing Version | `0.2.0` | `MARKETING_VERSION` |
+| Build Number | `CURRENT_PROJECT_VERSION` in `project.yml`; CI appends `.<run>.<attempt>` | `apps/ios/project.yml` |
 | Minimum OS | `iOS 18.0` (iPhone & iPad universal) + `macOS 15.0` (`TalusMac`) | `deploymentTarget` |
 | Export Compliance | `ITSAppUsesNonExemptEncryption = false` | Standard Apple OS TLS/HTTPS only |
 | App Icon | `1024×1024` opaque 24-bit sRGB PNG (zero alpha) + macOS sizes | `AppHost/Assets.xcassets/AppIcon.appiconset/` |
@@ -35,7 +35,7 @@ Talus operates strictly as an offline-first geographic field companion connectin
    - Sign in to [App Store Connect](https://appstoreconnect.apple.com/), create an app record with bundle ID `com.biermancollective.talus.app` (App Name: `Talus Field Maps`, SKU: `talus-ios-001`), primary category **Navigation** (secondary **Reference**).
 2. **Provision Distribution Signing on the Build Mac**:
    - **Option A — Xcode Account + Apple Distribution Certificate**: Open **Xcode -> Settings -> Accounts**, sign in with your Apple Developer account, click **Manage Certificates…**, and add an **Apple Distribution** certificate to the login keychain.
-   - **Option B — Headless App Store Connect API Key (recommended for CI / remote SSH builds)**: Generate an API key (`.p8`) with **App Manager** or **Developer** role under **App Store Connect -> Users and Access -> Integrations -> App Store Connect API**. Store the `.p8` file outside the repository (for example `~/.config/appstoreconnect/AuthKey_<KEY_ID>.p8` with `chmod 600`) and pass `ASC_KEY_PATH`, `ASC_KEY_ID`, and `ASC_ISSUER_ID` in the environment.
+   - **Option B — Headless App Store Connect API Key (recommended for CI / remote SSH builds)**: Generate an API key (`.p8`) with the **Admin** role (Xcode signs with a cloud-managed distribution certificate, and other API key roles are refused) under **App Store Connect -> Users and Access -> Integrations -> App Store Connect API**. Store the `.p8` file outside the repository (for example `~/.config/appstoreconnect/AuthKey_<KEY_ID>.p8` with `chmod 600`) and pass `ASC_KEY_PATH`, `ASC_KEY_ID`, and `ASC_ISSUER_ID` in the environment.
 
 > **Security Rule:** Never copy `.p12` certificates, `.mobileprovision` profiles, `.p8` keys, or filled `ExportOptions.plist` files into the repository.
 
@@ -73,8 +73,9 @@ TMPDIR="$HOME/.cache/talus-ios/tmp" nice -n 10 xcodebuild \
   CODE_SIGNING_ALLOWED=NO \
   build
 
-# 5. Capture 6.9" iPhone 17 Pro Max App Store screenshots into ~/.cache/talus-ios-screenshots/6.9-inch/
-./scripts/capture-screenshots.sh
+# 5. Capture iPhone 6.9" and iPad 13" screenshots and add frames and captions, into
+#    ~/.cache/talus-ios-screenshots/framed/ (needs a trip pack: scripts/leadville-trip-pack.sh)
+./scripts/app_store_screenshots.sh
 ```
 
 ## Archiving & Uploading to TestFlight
@@ -86,19 +87,40 @@ cd apps/ios
 
 # Export signed iOS IPA locally to ~/.cache/talus-ios-release/export/
 DEVELOPMENT_TEAM="<YOUR_10_CHAR_TEAM_ID>" \
-CURRENT_PROJECT_VERSION="1" \
+CURRENT_PROJECT_VERSION="3" \
   ./scripts/archive-testflight.sh
 
 # Or archive and upload directly to TestFlight with an App Store Connect API key:
 DEVELOPMENT_TEAM="<YOUR_10_CHAR_TEAM_ID>" \
-CURRENT_PROJECT_VERSION="1" \
+CURRENT_PROJECT_VERSION="3" \
 ASC_KEY_ID="<KEY_ID>" \
 ASC_ISSUER_ID="<ISSUER_UUID>" \
 ASC_KEY_PATH="$HOME/.config/appstoreconnect/AuthKey_<KEY_ID>.p8" \
   ./scripts/archive-testflight.sh --upload
 ```
 
-Increment `CURRENT_PROJECT_VERSION` (`2`, `3`, …) for each new TestFlight upload under the same `MARKETING_VERSION`.
+For a manual upload, use a `CURRENT_PROJECT_VERSION` above every earlier upload under the same `MARKETING_VERSION`, then commit that number to `project.yml` so CI builds stay above it.
+
+CI uploads iOS only. `TalusMac` has the App Sandbox entitlement (network client and location), but a signed macOS upload has not been tried. A sandboxed build keeps its data in its own container, so packs downloaded by an earlier unsandboxed Mac build will not appear.
+
+## Automatic TestFlight Uploads
+
+`.github/workflows/testflight.yaml` archives and uploads the iOS app when a push to `main` changes `apps/ios/` (Markdown excluded). It can also be started by hand on `main`. Until every secret below exists, the run skips the upload and names what is missing.
+
+Create these under **GitHub -> Settings -> Secrets and variables -> Actions**:
+
+| Repository secret | Value |
+| --- | --- |
+| `APPLE_TEAM_ID` | 10-character Apple Developer Team ID |
+| `ASC_KEY_ID` | App Store Connect API Key ID (team key, **Admin** role) |
+| `ASC_ISSUER_ID` | Issuer ID shown above the team keys |
+| `ASC_KEY_P8` | Full text of the `.p8` file, including the `BEGIN` and `END` lines |
+
+The App Store Connect app record must exist and the Apple Developer agreements must be accepted first.
+
+CI archives without signing and signs during export. Signing the archive on a fresh runner would create another Apple Development certificate each time until the account limit is reached. An unsigned archive carries no entitlements, so if the iOS app gains any (push, app groups), CI needs an imported certificate instead.
+
+The build number is `<project.yml build>.<workflow run number>.<run attempt>`. With `"2"` in `project.yml`, run 37 uploads `2.37.1` and its re-run uploads `2.37.2`. Re-running an older run after a newer one has uploaded can be refused because its number is lower; start a new run instead. Run numbers restart if the workflow file is renamed, so raise `CURRENT_PROJECT_VERSION` when doing that.
 
 ## App Review Notes Template (Guideline 2.1 Hardware Companion)
 

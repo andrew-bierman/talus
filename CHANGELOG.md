@@ -7,6 +7,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Local assistant**: opt-in `POST /api/assistant/ask` answers questions about places, GPX tracks, and field notes with Gemma 4 (`gemma4:e2b` or `gemma4:e4b`) on a loopback-only Ollama server. Set `TALUS_OLLAMA_URL` to turn it on. `GET /api/capabilities` reports it as `assistant`, and the Field & Rig view shows it only while it is ready. See [docs/assistant.md](docs/assistant.md).
+- **App Store screenshots**: `apps/ios/scripts/app_store_screenshots.sh` captures the iPhone and iPad apps and adds device frames and captions. `bun run readme:frames` frames the README web screenshots.
+- **Apple CI**: a macOS job runs the new iOS UI tests and builds the Mac app. A TestFlight workflow uploads the iOS app from `main` once signing secrets exist and the native tests pass.
 - `GET /trip-pack/manifest.json.sig` serves a signed pack's detached signature. `talus pack fetch` saves it, so `talus pack verify -pubkey` works on the fetched copy.
 - The elevation profile and radio groups work from the keyboard, and failures are announced to screen readers.
 
@@ -20,6 +23,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **iOS and macOS**: a damaged active pack can be repaired by downloading it again, a download checks free space first, one unreadable waypoint no longer hides the rest, and special characters in a track name no longer make its file unreadable. Errors now appear inside the open sheet, and deleting a pack, track or waypoint asks first.
+- **Android**: recording continues with the screen off, and a track interrupted by a crash or a failed save is recovered. Damaged packs and half-finished downloads can be downloaded again, downloads can be stopped and resumed, a failed map load offers a retry, and packs show their map data credits. Only debug builds accept the `auto_download` launch extra.
+- **Leadville trip pack**: source downloads retry after a failed connection.
 - Canceling an acquisition removes the script's staging data, and a very long Valhalla output line no longer blocks a routing build.
 - `talus pack build` finds archives when the library has an active collection.
 - Reactivating a collection keeps the live copy until its replacement is in place, and a resumed copy sync replaces a stale signature of the same size.

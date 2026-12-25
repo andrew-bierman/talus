@@ -1,0 +1,114 @@
+name: TestFlight
+# Archives TalusIOS from main and uploads it to TestFlight. Setup, secrets and
+# build numbers are described in apps/ios/STORE.md.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/ios/**'
+      - '!apps/ios/**/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# An upload in progress always finishes. A newer push waits for it.
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    if: ${{ !github.event.repository.fork && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      configured: ${{ steps.secrets.outputs.configured }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - name: Check that signing secrets are configured
+        id: secrets
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: bun apps/ios/scripts/testflight-release.ts preflight
+
+  tests:
+    needs: preflight
+    if: ${{ needs.preflight.outputs.configured == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for Native Clients to pass on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          run_id=''
+          for _ in $(seq 30); do
+            run_id="$(gh run list --workflow native.yaml --branch main --event push --commit "$GITHUB_SHA" --limit 1 --json databaseId --jq '.[].databaseId')"
+            [ -n "$run_id" ] && break
+            sleep 10
+          done
+          if [ -z "$run_id" ]; then
+            echo "::error::No Native Clients run found for $GITHUB_SHA."
+            exit 1
+          fi
+          gh run watch "$run_id" --interval 30 --exit-status >/dev/null || {
+            echo "::error::Native Clients did not pass, so nothing was uploaded. Re-run it, then re-run this workflow."
+            exit 1
+          }
+
+  upload:
+    needs: [preflight, tests]
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - name: Install XcodeGen
+        timeout-minutes: 7
+        run: |
+          xcodebuild -version
+          xcodegen_bin="$(bash apps/ios/scripts/install-xcodegen.sh "$RUNNER_TEMP/xcodegen")"
+          echo "$xcodegen_bin" >> "$GITHUB_PATH"
+      - name: Derive the build number
+        id: version
+        run: bun apps/ios/scripts/testflight-release.ts build-number
+      - name: Write the App Store Connect key
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          umask 077
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+          chmod 600 "$RUNNER_TEMP/AuthKey.p8"
+      - name: Archive and upload to TestFlight
+        timeout-minutes: 45
+        env:
+          DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          CURRENT_PROJECT_VERSION: ${{ steps.version.outputs.build_number }}
+        run: |
+          export ASC_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          export OUTPUT_DIR="$RUNNER_TEMP/talus-ios-release"
+          bash apps/ios/scripts/archive-testflight.sh --platform ios --unsigned-archive --upload
+          echo "Uploaded build $CURRENT_PROJECT_VERSION to TestFlight." >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove the App Store Connect key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8"

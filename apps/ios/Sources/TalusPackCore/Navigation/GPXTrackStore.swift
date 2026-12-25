@@ -136,6 +136,8 @@ public struct GPXDocument: Sendable, Equatable {
 
     /// Serializes waypoints (`<wpt>`) and tracks (`<trk><trkseg><trkpt>`) as UTF-8 GPX 1.1 XML with zero external URLs.
     public func serializeXMLString() -> String {
+        // Formatters are costly to create, and every recorded fix rewrites the whole track.
+        let timeFormatter = Self.makeTimeFormatter()
         var lines: [String] = [
             #"<?xml version="1.0" encoding="UTF-8"?>"#,
             #"<gpx version="1.1" creator="\#(Self.escapeXML(Self.creatorName))" xmlns="\#(Self.gpxNamespace)">"#,
@@ -148,7 +150,7 @@ public struct GPXDocument: Sendable, Equatable {
             if let ele = wpt.elevationMeters {
                 lines.append(String(format: "    <ele>%.2f</ele>", ele))
             }
-            lines.append("    <time>\(Self.formatISO8601(wpt.createdAt))</time>")
+            lines.append("    <time>\(timeFormatter.string(from: wpt.createdAt))</time>")
             lines.append("    <name>\(Self.escapeXML(wpt.name))</name>")
             if !wpt.notes.isEmpty {
                 lines.append("    <desc>\(Self.escapeXML(wpt.notes))</desc>")
@@ -169,7 +171,7 @@ public struct GPXDocument: Sendable, Equatable {
                     lines.append(String(format: "        <ele>%.2f</ele>", ele))
                 }
                 if let time = point.timestamp {
-                    lines.append("        <time>\(Self.formatISO8601(time))</time>")
+                    lines.append("        <time>\(timeFormatter.string(from: time))</time>")
                 }
                 lines.append("      </trkpt>")
             }
@@ -211,8 +213,9 @@ public struct GPXDocument: Sendable, Equatable {
     public static func escapeXML(_ raw: String) -> String {
         var escaped = ""
         escaped.reserveCapacity(raw.count)
-        for char in raw {
-            switch char {
+        // Scalars, not characters: "&" plus a combining mark is one `Character` that would slip through unescaped.
+        for scalar in raw.unicodeScalars {
+            switch scalar {
             case "&":
                 escaped.append("&amp;")
             case "<":
@@ -223,31 +226,23 @@ public struct GPXDocument: Sendable, Equatable {
                 escaped.append("&quot;")
             case "'":
                 escaped.append("&apos;")
+            case "\t", "\n", "\r", "\u{20}"..."\u{D7FF}", "\u{E000}"..."\u{FFFD}", "\u{10000}"..."\u{10FFFF}":
+                escaped.unicodeScalars.append(scalar)
             default:
-                escaped.append(char)
+                // XML 1.0 cannot represent other control characters, even escaped; one would make the file unreadable.
+                break
             }
         }
         return escaped
     }
 
-    static func formatISO8601(_ date: Date) -> String {
+    static func makeTimeFormatter(fractionalSeconds: Bool = false) -> ISO8601DateFormatter {
         let formatter = ISO8601DateFormatter()
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.string(from: date)
-    }
-
-    static func parseISO8601(_ value: String) -> Date? {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let parsed = fractional.date(from: trimmed) {
-            return parsed
-        }
-        let standard = ISO8601DateFormatter()
-        standard.formatOptions = [.withInternetDateTime]
-        return standard.date(from: trimmed)
+        formatter.formatOptions = fractionalSeconds
+            ? [.withInternetDateTime, .withFractionalSeconds]
+            : [.withInternetDateTime]
+        return formatter
     }
 }
 
@@ -302,8 +297,9 @@ public actor GPXTrackStore {
             }
         }
         track.points.append(point)
-        try writeTrackAtomically(track)
+        // Keep the fix even if this checkpoint fails; the next one rewrites every point.
         currentTrack = track
+        try writeTrackAtomically(track)
         return track
     }
 
@@ -332,15 +328,27 @@ public actor GPXTrackStore {
         var loaded: [GPXTrack] = []
         for url in urls where url.pathExtension.lowercased() == "gpx" {
             let trackID = url.deletingPathExtension().lastPathComponent
+            if let currentTrack, currentTrack.id == trackID {
+                loaded.append(currentTrack)
+                continue
+            }
             guard let data = try? Data(contentsOf: url),
                   let doc = try? GPXDocument.parse(from: data, defaultTrackID: trackID),
                   var firstTrack = doc.tracks.first
             else {
                 continue
             }
-            if firstTrack.endedAt == nil, currentTrack?.id != firstTrack.id {
+            if firstTrack.endedAt == nil {
+                // No sample carries a time, so the parsed start is the 1970 placeholder; date the track by its file.
                 let modDate = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
-                firstTrack.endedAt = firstTrack.points.compactMap(\.timestamp).last ?? modDate ?? firstTrack.startedAt
+                    ?? firstTrack.startedAt
+                firstTrack = (try? GPXTrack(
+                    id: firstTrack.id,
+                    name: firstTrack.name,
+                    startedAt: modDate,
+                    endedAt: modDate,
+                    points: firstTrack.points
+                )) ?? firstTrack
             }
             loaded.append(firstTrack)
         }
@@ -419,6 +427,8 @@ private final class GPXXMLParserDelegate: NSObject, XMLParserDelegate {
 
     private var contextStack: [ActiveContext] = []
     private var currentText = ""
+    private let fractionalTimeFormatter = GPXDocument.makeTimeFormatter(fractionalSeconds: true)
+    private let timeFormatter = GPXDocument.makeTimeFormatter()
 
     private var wptLat: Double?
     private var wptLon: Double?
@@ -496,6 +506,14 @@ private final class GPXXMLParserDelegate: NSObject, XMLParserDelegate {
         currentText.append(string)
     }
 
+    func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
+        currentText.append(String(decoding: CDATABlock, as: UTF8.self))
+    }
+
+    private func parseTime(_ text: String) -> Date? {
+        fractionalTimeFormatter.date(from: text) ?? timeFormatter.date(from: text)
+    }
+
     func parser(
         _ parser: XMLParser,
         didEndElement elementName: String,
@@ -517,11 +535,11 @@ private final class GPXXMLParserDelegate: NSObject, XMLParserDelegate {
         case (.waypoint, "type"):
             wptType = text
         case (.waypoint, "ele"):
-            if let value = Double(text) {
+            if let value = Double(text), value.isFinite {
                 wptEle = value
             }
         case (.waypoint, "time"):
-            wptTime = GPXDocument.parseISO8601(text)
+            wptTime = parseTime(text)
         case (.waypoint, "wpt"):
             _ = contextStack.popLast()
             guard let lat = wptLat, let lon = wptLon else { return }
@@ -548,11 +566,11 @@ private final class GPXXMLParserDelegate: NSObject, XMLParserDelegate {
         case (.track, "name"):
             trkName = text
         case (.trackPoint, "ele"):
-            if let value = Double(text) {
+            if let value = Double(text), value.isFinite {
                 ptEle = value
             }
         case (.trackPoint, "time"):
-            ptTime = GPXDocument.parseISO8601(text)
+            ptTime = parseTime(text)
         case (.trackPoint, "trkpt"):
             _ = contextStack.popLast()
             guard let lat = ptLat, let lon = ptLon else { return }

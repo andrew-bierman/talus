@@ -23,6 +23,7 @@ public enum PackError: Error, LocalizedError, Sendable, Equatable {
     case activePackCorrupted(String)
     case packNotFound(String)
     case cannotRemoveActivePack(String)
+    case insufficientStorage(requiredBytes: Int64, availableBytes: Int64)
 
     public var errorDescription: String? {
         switch self {
@@ -54,7 +55,13 @@ public enum PackError: Error, LocalizedError, Sendable, Equatable {
             return "Installed trip pack not found: \(versionID)."
         case .cannotRemoveActivePack:
             return "Switch to another pack before removing the active trip pack."
+        case .insufficientStorage(let required, let available):
+            return "Not enough free space for this trip pack: \(Self.megabytes(required)) needed, \(Self.megabytes(available)) available."
         }
+    }
+
+    private static func megabytes(_ bytes: Int64) -> String {
+        String(format: "%.1f MB", Double(bytes) / 1_000_000.0)
     }
 }
 
@@ -172,6 +179,9 @@ public struct TripPackManifest: Sendable, Equatable, Codable {
         }
         guard SHA256Digest.isValidLowercaseHex(map.sha256), map.bytes > 0 else {
             throw PackError.invalidManifest("invalid map digest or byte count")
+        }
+        guard !files[0].bytes.addingReportingOverflow(files[1].bytes).overflow else {
+            throw PackError.invalidManifest("trip pack file sizes are out of range")
         }
         self.version = version
         self.map = map

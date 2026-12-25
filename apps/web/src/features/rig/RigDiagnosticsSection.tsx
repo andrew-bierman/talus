@@ -18,6 +18,7 @@ export const ENGINE_ROWS: { key: keyof Capabilities; label: string }[] = [
   { key: "martin", label: "Martin Tiles" },
   { key: "kiwix", label: "Kiwix Reference" },
   { key: "tripPack", label: "Trip Pack" },
+  { key: "assistant", label: "Assistant" },
 ];
 
 function dotState(capability: Capability): "ok" | "warn" | "error" | "off" {
@@ -215,6 +216,7 @@ export function EngineDiagnosticsSection({ capabilities }: { capabilities: Capab
           <tbody id="capability-matrix" className="divide-y divide-line">
             {capabilities ? ENGINE_ROWS.map(({ key, label }) => {
               const capability = capabilities[key];
+              if (!capability) return null;
               return (
                 <tr key={key} data-capability-cell={key} data-state={capability.state}>
                   <td className="w-[128px] py-2.5 pl-3.5 pr-1.5 font-medium text-fg sm:w-36 sm:pl-4 sm:pr-2">

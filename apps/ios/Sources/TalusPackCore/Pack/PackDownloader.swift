@@ -59,6 +59,24 @@ public struct PackDownloader: Sendable {
         try Self.ensureDestinationDoesNotExist(cleanDestination)
 
         let manifest = try await downloadManifest(from: validatedManifestURL)
+        try await fetchPack(
+            manifest: manifest,
+            manifestURL: validatedManifestURL,
+            to: cleanDestination,
+            onProgress: onProgress
+        )
+        return manifest
+    }
+
+    /// Downloads the files of an already-fetched manifest, so the published directory always holds that exact pack.
+    func fetchPack(
+        manifest: TripPackManifest,
+        manifestURL: URL,
+        to destinationURL: URL,
+        onProgress: @Sendable (TransferProgress) -> Void
+    ) async throws {
+        let cleanDestination = destinationURL.standardizedFileURL
+        try Self.ensureDestinationDoesNotExist(cleanDestination)
         let canonicalManifestBytes = try manifest.canonicalJSONData()
 
         let parentDirectory = cleanDestination.deletingLastPathComponent()
@@ -78,10 +96,16 @@ public struct PackDownloader: Sendable {
             stageURL: stageURL,
             canonicalManifestBytes: canonicalManifestBytes
         )
+        try Self.ensureCapacity(
+            for: manifest,
+            stageURL: stageURL,
+            availableBytes: Self.availableCapacity(at: stageURL)
+        )
 
         var completedPriorFiles: Int64 = 0
         for file in manifest.files {
-            guard let assetURL = URL(string: file.name, relativeTo: validatedManifestURL)?.absoluteURL else {
+            try Task.checkCancellation()
+            guard let assetURL = URL(string: file.name, relativeTo: manifestURL)?.absoluteURL else {
                 throw PackError.invalidManifestURL(file.name)
             }
             try await fetchPackFile(
@@ -96,6 +120,8 @@ public struct PackDownloader: Sendable {
         }
 
         try PackVerifier.verifyFiles(in: stageURL, manifest: manifest)
+        // Hashing a large pack takes seconds; a pause during it keeps the staged files for the next attempt.
+        try Task.checkCancellation()
         try lock.sync()
         try Self.ensureDestinationDoesNotExist(cleanDestination)
 
@@ -107,10 +133,9 @@ public struct PackDownloader: Sendable {
             throw PackError.transferFailed("atomic rename failed (errno \(code))")
         }
         try Self.syncDirectory(at: parentDirectory)
-        return manifest
     }
 
-    private func downloadManifest(from url: URL) async throws -> TripPackManifest {
+    func downloadManifest(from url: URL) async throws -> TripPackManifest {
         let buffer = LockedBox(Data())
         let statusBox = LockedBox(0)
 
@@ -215,6 +240,16 @@ public struct PackDownloader: Sendable {
         try await transport.downloadStream(
             for: HTTPRequest(url: assetURL, headers: headers),
             onResponse: { meta in
+                if meta.statusCode == 412 {
+                    throw PackError.transferFailed(
+                        "\(expected.name): the rig's trip pack changed during the transfer; start the download again"
+                    )
+                }
+                guard (200..<300).contains(meta.statusCode) else {
+                    throw PackError.transferFailed(
+                        "\(expected.name): asset request failed (HTTP \(meta.statusCode))"
+                    )
+                }
                 guard meta.value(forHeader: "ETag") == expected.etag else {
                     throw PackError.transferFailed(
                         "\(expected.name): asset version mismatch (HTTP \(meta.statusCode))"
@@ -277,6 +312,36 @@ public struct PackDownloader: Sendable {
             )
         }
         try handle.synchronize()
+    }
+
+    /// Space left free after a transfer so waypoints and track checkpoints can still be written.
+    static let reservedFreeBytes: Int64 = 16 * 1024 * 1024
+
+    static func ensureCapacity(for manifest: TripPackManifest, stageURL: URL, availableBytes: Int64?) throws {
+        guard let availableBytes else { return }
+        var remaining: Int64 = 0
+        for file in manifest.files {
+            let path = stageURL.appendingPathComponent(file.name, isDirectory: false).path
+            let attributes = try? FileManager.default.attributesOfItem(atPath: path)
+            let staged = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+            remaining += max(0, file.bytes - staged)
+        }
+        guard remaining == 0 || remaining <= availableBytes - reservedFreeBytes else {
+            throw PackError.insufficientStorage(requiredBytes: remaining, availableBytes: max(0, availableBytes))
+        }
+    }
+
+    private static func availableCapacity(at url: URL) -> Int64? {
+        #if canImport(Darwin)
+        // Counts space iOS can purge on demand, which the plain free-block count leaves out.
+        if let capacity = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage, capacity > 0
+        {
+            return capacity
+        }
+        #endif
+        let attributes = try? FileManager.default.attributesOfFileSystem(forPath: url.path)
+        return (attributes?[.systemFreeSize] as? NSNumber)?.int64Value
     }
 
     static func ensureDestinationDoesNotExist(_ url: URL) throws {
@@ -364,7 +429,7 @@ public struct PackDownloader: Sendable {
     }
 }
 
-private final class DirectoryLock {
+final class DirectoryLock {
     private var fd: Int32
 
     init(directoryURL: URL) throws {
