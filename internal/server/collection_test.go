@@ -1039,3 +1039,25 @@ func TestSyncFromReadOnlySourceCanBeRepeated(t *testing.T) {
 		}
 	}
 }
+
+func TestActivateByIDPicksTheHighestVersion(t *testing.T) {
+	source, _, _ := createTestFlatLibrary(t, "Newest", -1061_000_000)
+	root, state := t.TempDir(), t.TempDir()
+	for _, version := range []string{"1.10.0", "1.9.0"} {
+		if err := run([]string{"collection", "stage", "-library", root, "-state", state, buildTestCollection(t, source, version)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := run([]string{"collection", "activate", "-library", root, "-state", state, "leadville"}); err != nil {
+		t.Fatal(err)
+	}
+	if target, _ := os.Readlink(filepath.Join(root, activeLinkName)); target != "versions/leadville@1.10.0" {
+		t.Fatalf("activated %s", target)
+	}
+	ascending := []string{"a@1", "a@1.2", "a@1.09", "a@1.10", "a@2", "a@2026.9.30", "a@2026.12.01", "a@v3"}
+	for i := 1; i < len(ascending); i++ {
+		if compareVersions(ascending[i-1], ascending[i]) >= 0 || compareVersions(ascending[i], ascending[i-1]) <= 0 {
+			t.Errorf("%s is not older than %s", ascending[i-1], ascending[i])
+		}
+	}
+}
