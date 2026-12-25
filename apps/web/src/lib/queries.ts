@@ -33,6 +33,7 @@ import {
 export const DEFAULT_JOB_POLL_MS = 900;
 
 export const UNREACHABLE_RETRY_MS = 10_000;
+const HEARTBEAT_MS = 30_000;
 
 // Queries heal on their own once the rig is back, whether or not they hold data.
 export function unreachableRetryInterval(error: unknown): number | false {
@@ -130,6 +131,9 @@ export function useLibraryQuery() {
   return useQuery<Library>({
     queryKey: queryKeys.library,
     queryFn: () => api.library(),
+    // The rig cannot announce that it went away. Without this check a map left
+    // open keeps showing a healthy rig until somebody uses it.
+    refetchInterval: query => temporaryRetryInterval(query.state.error) || HEARTBEAT_MS,
   });
 }
 
