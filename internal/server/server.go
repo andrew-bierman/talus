@@ -215,8 +215,8 @@ func run(args []string) error {
 			log.Printf("warning: recover interrupted jobs: %v", err)
 		}
 		if *mdns {
-			opts.MDNSResponder = startMDNSAdvertiser(context.Background(), *addr, share != nil)
-			defer opts.MDNSResponder.Close()
+			opts.MDNSAdvertiser = startMDNSAdvertiser(context.Background(), *addr, share != nil)
+			defer opts.MDNSAdvertiser.Close()
 		}
 		webHandler := handlerWithOptions(*root, *web, services, opts, withPackShare(share), withAssistant(localAssistant))
 		if share != nil {

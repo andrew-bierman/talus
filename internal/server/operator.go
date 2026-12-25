@@ -21,15 +21,15 @@ import (
 )
 
 type serveOptions struct {
-	ListenAddr    string
-	StateDir      string
-	OperatorToken string
-	AcquireScript string
-	Acquirer      *regionAcquirer
-	MDNSEnabled   bool
-	MDNSResponder *mdnsResponder
-	HTTPClient    *http.Client
-	Now           func() time.Time
+	ListenAddr     string
+	StateDir       string
+	OperatorToken  string
+	AcquireScript  string
+	Acquirer       *regionAcquirer
+	MDNSEnabled    bool
+	MDNSAdvertiser *mdnsAdvertiser
+	HTTPClient     *http.Client
+	Now            func() time.Time
 }
 
 func defaultServeOptions(root string) serveOptions {
@@ -252,7 +252,7 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 	huma.Get(api, "/api/discovery", func(_ context.Context, _ *struct{}) (*discoveryResponse, error) {
 		svcs := liveServices()
 		hasPack := svcs != nil && svcs["PACK"] != ""
-		info := buildDiscoveryInfo(opts.ListenAddr, opts.MDNSEnabled, opts.MDNSResponder, hasPack)
+		info := buildDiscoveryInfo(opts.ListenAddr, opts.MDNSEnabled, opts.MDNSAdvertiser, hasPack)
 		return &discoveryResponse{CacheControl: "no-store", Body: info}, nil
 	}, func(op *huma.Operation) {
 		op.OperationID = "getDiscovery"
@@ -380,7 +380,7 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 
 		resp.Body.Services = probeAllServices(ctx, client, svcs, cfg.pack)
 		hasPack := svcs != nil && svcs["PACK"] != ""
-		resp.Body.Discovery = buildDiscoveryInfo(opts.ListenAddr, opts.MDNSEnabled, opts.MDNSResponder, hasPack)
+		resp.Body.Discovery = buildDiscoveryInfo(opts.ListenAddr, opts.MDNSEnabled, opts.MDNSAdvertiser, hasPack)
 
 		overall := "healthy"
 		if !resp.Body.LibraryReady {

@@ -8,10 +8,13 @@ import (
 	"log"
 	"net"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -22,8 +25,11 @@ const (
 	mdnsDNSSDMeta     = "_services._dns-sd._udp.local."
 	mdnsInstanceHTTP  = "Talus._http._tcp.local."
 	mdnsInstanceTalus = "Talus._talus._tcp.local."
-	mdnsMulticastIPv4 = "224.0.0.251:5353"
 	mdnsDefaultTTL    = 120
+	mdnsLegacyTTL     = 10
+	mdnsPort          = 5353
+
+	mdnsRefreshInterval = 5 * time.Second
 
 	dnsTypeA   uint16 = 1
 	dnsTypePTR uint16 = 12
@@ -36,6 +42,8 @@ const (
 	dnsClassCacheFlush uint16 = 0x8001
 	dnsFlagResponseAA  uint16 = 0x8400
 )
+
+var mdnsGroup = &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: mdnsPort}
 
 type ManualConnectionInfo struct {
 	PrimaryURL          string `json:"primaryUrl"`
@@ -57,18 +65,43 @@ type DiscoveryInfo struct {
 	ManualConnection ManualConnectionInfo `json:"manualConnection"`
 }
 
+// mdnsAdvertiser runs one responder on every LAN link and follows the links as
+// they come, go and change address: a rig often starts before its network does.
+type mdnsAdvertiser struct {
+	port     uint16
+	txt      []string
+	links    func() []lanLink
+	listen   func(*net.Interface) (net.PacketConn, error)
+	interval time.Duration
+
+	mu     sync.RWMutex
+	active bool
+	note   string
+
+	responders map[string]*mdnsResponder // Used only by the refresh loop until done.
+	cancel     context.CancelFunc
+	done       chan struct{}
+}
+
+// mdnsResponder answers queries on one link with that link's own addresses.
 type mdnsResponder struct {
-	mu       sync.RWMutex
 	port     uint16
 	ipv4s    []net.IP
 	ipv6s    []net.IP
 	txt      []string
 	conn     net.PacketConn
 	mcastDst *net.UDPAddr
-	active   bool
-	note     string
 	cancel   context.CancelFunc
 	done     chan struct{}
+}
+
+type lanLink struct {
+	iface        net.Interface
+	ipv4s, ipv6s []net.IP
+}
+
+func (l lanLink) key() string {
+	return fmt.Sprint(l.iface.Index, l.iface.Name, l.ipv4s, l.ipv6s)
 }
 
 func envMDNSEnabled() bool {
@@ -111,12 +144,22 @@ func detectLANAddresses(bindHost string) ([]net.IP, []net.IP) {
 		}
 		return nil, []net.IP{ip}
 	}
+	var v4s, v6s []net.IP
+	for _, link := range detectLANLinks(nil) {
+		v4s = append(v4s, link.ipv4s...)
+		v6s = append(v6s, link.ipv6s...)
+	}
+	return v4s, v6s
+}
 
+// detectLANLinks lists the interfaces with a LAN address, limited to the one
+// that has the address only when it is set.
+func detectLANLinks(only net.IP) []lanLink {
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return nil, nil
+		return nil
 	}
-	var v4s, v6s []net.IP
+	var links []lanLink
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
@@ -125,6 +168,7 @@ func detectLANAddresses(bindHost string) ([]net.IP, []net.IP) {
 		if err != nil {
 			continue
 		}
+		link := lanLink{iface: iface}
 		for _, raw := range addrs {
 			var ip net.IP
 			switch v := raw.(type) {
@@ -133,23 +177,26 @@ func detectLANAddresses(bindHost string) ([]net.IP, []net.IP) {
 			case *net.IPAddr:
 				ip = v.IP
 			}
-			if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
+			if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || (only != nil && !only.Equal(ip)) {
 				continue
 			}
 			if v4 := ip.To4(); v4 != nil {
-				if v4.IsLinkLocalUnicast() {
+				if v4.IsLinkLocalUnicast() && only == nil {
 					continue
 				}
-				v4s = append(v4s, v4)
+				link.ipv4s = append(link.ipv4s, v4)
 			} else if ip.IsGlobalUnicast() || ip.IsPrivate() {
-				v6s = append(v6s, ip)
+				link.ipv6s = append(link.ipv6s, ip)
 			}
 		}
+		if len(link.ipv4s)+len(link.ipv6s) > 0 {
+			links = append(links, link)
+		}
 	}
-	return v4s, v6s
+	return links
 }
 
-func buildDiscoveryInfo(listenAddr string, mdnsEnabled bool, responder *mdnsResponder, hasPack bool) DiscoveryInfo {
+func buildDiscoveryInfo(listenAddr string, mdnsEnabled bool, advertiser *mdnsAdvertiser, hasPack bool) DiscoveryInfo {
 	bindHost, port, loopbackOnly := parseListenHostPort(listenAddr)
 	v4s, _ := detectLANAddresses(bindHost)
 	lanURLs := make([]string, 0, len(v4s))
@@ -160,8 +207,8 @@ func buildDiscoveryInfo(listenAddr string, mdnsEnabled bool, responder *mdnsResp
 	primaryURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 	if len(lanURLs) > 0 {
 		primaryURL = lanURLs[0]
-	} else if !loopbackOnly && bindHost != "" && bindHost != "0.0.0.0" && bindHost != "::" {
-		primaryURL = fmt.Sprintf("http://%s:%d", bindHost, port)
+	} else if bindHost != "" && bindHost != "0.0.0.0" && bindHost != "::" {
+		primaryURL = "http://" + net.JoinHostPort(bindHost, strconv.Itoa(int(port)))
 	}
 
 	info := DiscoveryInfo{
@@ -176,11 +223,11 @@ func buildDiscoveryInfo(listenAddr string, mdnsEnabled bool, responder *mdnsResp
 
 	if mdnsEnabled {
 		info.MDNSURL = fmt.Sprintf("http://%s:%d", mdnsHostname, port)
-		if responder != nil {
-			responder.mu.RLock()
-			info.MDNSActive = responder.active
-			info.MDNSNote = responder.note
-			responder.mu.RUnlock()
+		if advertiser != nil {
+			advertiser.mu.RLock()
+			info.MDNSActive = advertiser.active
+			info.MDNSNote = advertiser.note
+			advertiser.mu.RUnlock()
 		}
 		if info.MDNSActive {
 			info.MDNSStatus = "advertising"
@@ -211,59 +258,150 @@ func buildDiscoveryInfo(listenAddr string, mdnsEnabled bool, responder *mdnsResp
 	return info
 }
 
-func startMDNSAdvertiser(ctx context.Context, listenAddr string, hasPack bool) *mdnsResponder {
+func startMDNSAdvertiser(ctx context.Context, listenAddr string, hasPack bool) *mdnsAdvertiser {
 	bindHost, port, loopbackOnly := parseListenHostPort(listenAddr)
-	r := &mdnsResponder{
-		port: port,
-		txt:  buildMDNSTXT(hasPack),
-		done: make(chan struct{}),
+	a := &mdnsAdvertiser{
+		port:     port,
+		txt:      buildMDNSTXT(hasPack),
+		listen:   listenMDNS,
+		interval: mdnsRefreshInterval,
 	}
 	if loopbackOnly {
-		r.note = "mDNS skipped because server is bound to loopback only; use a LAN bind address for talus.local discovery."
-		close(r.done)
-		log.Printf("mDNS warning: %s", r.note)
-		return r
+		a.setStatus(false, "mDNS skipped because server is bound to loopback only; use a LAN bind address for talus.local discovery.")
+		return a
 	}
-	v4s, v6s := detectLANAddresses(bindHost)
-	if len(v4s) == 0 && len(v6s) == 0 {
-		r.note = "no active non-loopback LAN interface detected for mDNS advertisement; use manual URL fallback."
-		close(r.done)
-		log.Printf("mDNS warning: %s", r.note)
-		return r
+	only := net.ParseIP(bindHost)
+	if only != nil && only.IsUnspecified() {
+		only = nil
 	}
-	r.ipv4s = v4s
-	r.ipv6s = v6s
+	a.links = func() []lanLink { return detectLANLinks(only) }
+	a.start(ctx)
+	return a
+}
 
-	mcastAddr, err := net.ResolveUDPAddr("udp4", mdnsMulticastIPv4)
+// listenMDNS joins the mDNS group on one interface. Joining without naming one
+// needs a default route, which an offline rig does not have.
+func listenMDNS(iface *net.Interface) (net.PacketConn, error) {
+	conn, err := net.ListenMulticastUDP("udp4", iface, mdnsGroup)
 	if err != nil {
-		r.note = fmt.Sprintf("resolve mDNS multicast group: %v", err)
-		close(r.done)
-		return r
-	}
-	conn, err := net.ListenMulticastUDP("udp4", nil, mcastAddr)
-	if err != nil {
-		r.note = fmt.Sprintf("bind UDP 5353 unavailable (%v); clients can connect via manual LAN URL", err)
-		close(r.done)
-		log.Printf("mDNS fallback: %s", r.note)
-		return r
+		return nil, err
 	}
 	_ = conn.SetReadBuffer(64 << 10)
-	r.startOnPacketConn(ctx, conn, mcastAddr)
-	log.Printf("Advertising http://%s:%d via mDNS", mdnsHostname, port)
-	return r
+	if runtime.GOOS == "linux" {
+		// By default Linux also delivers what other sockets joined on other interfaces.
+		const ipMulticastAll = 0x31
+		raw, err := conn.SyscallConn()
+		if err == nil {
+			ctlErr := raw.Control(func(fd uintptr) {
+				err = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, ipMulticastAll, 0)
+			})
+			err = errors.Join(err, ctlErr)
+		}
+		if err != nil {
+			conn.Close()
+			return nil, err
+		}
+	}
+	return conn, nil
+}
+
+func (a *mdnsAdvertiser) start(ctx context.Context) {
+	runCtx, cancel := context.WithCancel(ctx)
+	a.cancel = cancel
+	a.done = make(chan struct{})
+	a.responders = map[string]*mdnsResponder{}
+	a.refresh(runCtx)
+	go func() {
+		defer close(a.done)
+		ticker := time.NewTicker(a.interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+				a.refresh(runCtx)
+			}
+		}
+	}()
+}
+
+// refresh matches the responders to the links that exist now.
+func (a *mdnsAdvertiser) refresh(ctx context.Context) {
+	links := map[string]lanLink{}
+	for _, link := range a.links() {
+		links[link.key()] = link
+	}
+	for key, responder := range a.responders {
+		if _, present := links[key]; !present || responder.stopped() {
+			_ = responder.Close()
+			delete(a.responders, key)
+		}
+	}
+	var failed error
+	for key, link := range links {
+		if a.responders[key] != nil {
+			continue
+		}
+		conn, err := a.listen(&link.iface)
+		if err != nil {
+			failed = fmt.Errorf("%s: %w", link.iface.Name, err)
+			continue
+		}
+		responder := &mdnsResponder{port: a.port, ipv4s: link.ipv4s, ipv6s: link.ipv6s, txt: a.txt, done: make(chan struct{})}
+		responder.startOnPacketConn(ctx, conn, mdnsGroup)
+		a.responders[key] = responder
+	}
+	switch {
+	case len(a.responders) > 0:
+		a.setStatus(true, fmt.Sprintf("advertising %s on port %d", mdnsHostname, a.port))
+	case failed != nil:
+		a.setStatus(false, fmt.Sprintf("bind UDP 5353 unavailable (%v); clients can connect via manual LAN URL", failed))
+	default:
+		a.setStatus(false, "no active non-loopback LAN interface detected for mDNS advertisement; use manual URL fallback.")
+	}
+}
+
+func (a *mdnsAdvertiser) setStatus(active bool, note string) {
+	a.mu.Lock()
+	changed := a.note != note
+	a.active, a.note = active, note
+	a.mu.Unlock()
+	if changed {
+		log.Printf("mDNS: %s", note)
+	}
+}
+
+func (a *mdnsAdvertiser) Close() {
+	if a.cancel == nil {
+		return
+	}
+	a.cancel()
+	<-a.done
+	for _, responder := range a.responders {
+		_ = responder.Close()
+	}
+	a.mu.Lock()
+	a.active = false
+	a.mu.Unlock()
+}
+
+func (r *mdnsResponder) stopped() bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
 }
 
 func (r *mdnsResponder) startOnPacketConn(ctx context.Context, conn net.PacketConn, announceDst net.Addr) {
 	runCtx, cancel := context.WithCancel(ctx)
-	r.mu.Lock()
 	r.conn = conn
+	r.cancel = cancel
 	if udpDst, ok := announceDst.(*net.UDPAddr); ok {
 		r.mcastDst = udpDst
 	}
-	r.active = true
-	r.note = fmt.Sprintf("advertising %s on port %d", mdnsHostname, r.port)
-	r.cancel = cancel
-	r.mu.Unlock()
 
 	if announceDst != nil {
 		if pkt, err := r.buildAnnouncement(mdnsDefaultTTL); err == nil {
@@ -301,30 +439,15 @@ func (r *mdnsResponder) startOnPacketConn(ctx context.Context, conn net.PacketCo
 }
 
 func (r *mdnsResponder) Close() error {
-	r.mu.Lock()
-	cancel := r.cancel
-	conn := r.conn
-	dst := r.mcastDst
-	wasActive := r.active
-	r.active = false
-	r.mu.Unlock()
-
-	if cancel != nil {
-		cancel()
-	}
-	if wasActive && conn != nil && dst != nil {
+	r.cancel()
+	if r.mcastDst != nil {
 		if bye, err := r.buildAnnouncement(0); err == nil {
-			_, _ = conn.WriteTo(bye, dst)
+			_, _ = r.conn.WriteTo(bye, r.mcastDst)
 		}
 	}
-	var closeErr error
-	if conn != nil {
-		closeErr = conn.Close()
-	}
-	if r.done != nil {
-		<-r.done
-	}
-	return closeErr
+	err := r.conn.Close()
+	<-r.done
+	return err
 }
 
 func buildMDNSTXT(hasPack bool) []string {
@@ -392,10 +515,9 @@ func (r *mdnsResponder) handlePacket(pkt []byte, src net.Addr) ([]byte, bool) {
 
 	var answers []dnsResourceRecord
 	var additionals []dnsResourceRecord
-	preferUnicast := false
-	if udpSrc, ok := src.(*net.UDPAddr); ok && udpSrc.Port != 5353 {
-		preferUnicast = true
-	}
+	udpSrc, ok := src.(*net.UDPAddr)
+	legacy := ok && udpSrc.Port != mdnsPort
+	preferUnicast := legacy
 
 	for _, q := range questions {
 		if q.unicast {
@@ -458,7 +580,20 @@ func (r *mdnsResponder) handlePacket(pkt []byte, src net.Addr) ([]byte, bool) {
 	if preferUnicast {
 		respID = id
 	}
-	encoded, err := encodeDNSResponse(respID, answers, additionals)
+	if legacy {
+		// An ordinary DNS resolver rejects a reply that does not repeat its
+		// question, and does not know the cache-flush bit (RFC 6762 section 6.7).
+		for _, records := range [][]dnsResourceRecord{answers, additionals} {
+			for i := range records {
+				records[i].class &^= 0x8000
+				records[i].ttl = min(records[i].ttl, mdnsLegacyTTL)
+			}
+		}
+		// The copy starts at the same offset, so its compression pointers stay valid.
+		reply, err := encodeDNSResponse(respID, qdCount, pkt[12:offset], answers, additionals)
+		return reply, err == nil
+	}
+	encoded, err := encodeDNSResponse(respID, 0, nil, answers, additionals)
 	if err != nil {
 		return nil, false
 	}
@@ -476,10 +611,8 @@ func (r *mdnsResponder) buildAnnouncement(ttl uint32) ([]byte, error) {
 		answers = append(answers, rr)
 	}
 	answers = append(answers, r.serviceInstanceRecords(mdnsInstanceHTTP, ttl)...)
-	if len(answers) == 0 {
-		return nil, errors.New("no mDNS records to announce")
-	}
-	return encodeDNSResponse(0, answers, nil)
+	answers = append(answers, r.serviceInstanceRecords(mdnsInstanceTalus, ttl)...)
+	return encodeDNSResponse(0, 0, nil, answers, nil)
 }
 
 func (r *mdnsResponder) aRecords(ttl uint32) []dnsResourceRecord {
@@ -585,14 +718,15 @@ func txtRecord(instance string, kv []string, ttl uint32) dnsResourceRecord {
 	}
 }
 
-func encodeDNSResponse(id uint16, answers, additionals []dnsResourceRecord) ([]byte, error) {
+func encodeDNSResponse(id uint16, questionCount int, questions []byte, answers, additionals []dnsResourceRecord) ([]byte, error) {
 	out := make([]byte, 12)
 	binary.BigEndian.PutUint16(out[0:2], id)
 	binary.BigEndian.PutUint16(out[2:4], dnsFlagResponseAA)
-	binary.BigEndian.PutUint16(out[4:6], 0)
+	binary.BigEndian.PutUint16(out[4:6], uint16(questionCount))
 	binary.BigEndian.PutUint16(out[6:8], uint16(len(answers)))
 	binary.BigEndian.PutUint16(out[8:10], 0)
 	binary.BigEndian.PutUint16(out[10:12], uint16(len(additionals)))
+	out = append(out, questions...)
 
 	appendRR := func(rr dnsResourceRecord) error {
 		nameBytes, err := encodeDNSName(rr.name)
