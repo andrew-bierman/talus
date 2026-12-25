@@ -5,11 +5,11 @@
 
 Talus serves offline maps for overlanding. One Go binary serves vector maps, 3D terrain, place search, and routing over your rig's Wi-Fi. Open it in any browser as an offline web app, or sync a trip pack to the iOS, macOS, or Android app before you lose signal.
 
-![Talus map view](docs/assets/impeccable-daylight-map.png)
+![Talus map view](docs/assets/framed/impeccable-daylight-map.png)
 
 | Offline 3D terrain, Queenstown NZ | Phone web app |
 | --- | --- |
-| ![3D terrain](docs/assets/terrain-3d-queenstown.png) | <img src="docs/assets/impeccable-mobile.png" width="220" alt="Talus on a phone"> |
+| ![3D terrain](docs/assets/framed/terrain-3d-queenstown.png) | <img src="docs/assets/framed/impeccable-mobile.png" width="220" alt="Talus on a phone"> |
 
 ## What it does
 

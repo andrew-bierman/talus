@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "app": {
+    "name": "Talus",
+    "bundle_id": "com.biermancollective.talus.app",
+    "scheme": "TalusIOS"
+  },
+  "background": {
+    "gradient": ["#0B1712", "#172C23", "#315644"]
+  },
+  "targets": {
+    "iphone-6-9": {
+      "label": "iPhone 6.9\" Display",
+      "width": 1320,
+      "height": 2868,
+      "corner_radius": 88,
+      "bezel_width": 16,
+      "device_family": "iphone"
+    },
+    "ipad-13": {
+      "label": "iPad 13\" Display",
+      "width": 2064,
+      "height": 2752,
+      "corner_radius": 64,
+      "bezel_width": 18,
+      "device_family": "ipad"
+    },
+    "macos": {
+      "label": "Mac Desktop",
+      "width": 2880,
+      "height": 1800,
+      "corner_radius": 32,
+      "bezel_width": 12,
+      "device_family": "mac",
+      "slides": ["search", "navigation", "integrity", "connect"]
+    }
+  },
+  "slides": [
+    {
+      "id": "map",
+      "filename": "01-map.png",
+      "title": "Maps That Work Off Grid",
+      "subtitle": "Pan and zoom your whole region with no signal and no account.",
+      "accent": "#8CB4C0"
+    },
+    {
+      "id": "search",
+      "filename": "02-search.png",
+      "title": "Search Without Signal",
+      "subtitle": "Find towns, lakes, passes and camps from an index stored on your device.",
+      "accent": "#8CB4C0"
+    },
+    {
+      "id": "navigation",
+      "filename": "03-navigation.png",
+      "title": "Waypoints and Tracks",
+      "subtitle": "Mark camps, water and hazards, record your route, and export it as GPX.",
+      "accent": "#D9A05B"
+    },
+    {
+      "id": "integrity",
+      "filename": "04-integrity.png",
+      "title": "Verified Before You Leave",
+      "subtitle": "Every map file is checked against its SHA-256 checksum on your device.",
+      "accent": "#7FB69A"
+    },
+    {
+      "id": "connect",
+      "filename": "05-connect.png",
+      "title": "Syncs From Your Own Rig",
+      "subtitle": "Download trip packs from your Talus box over local Wi-Fi.",
+      "accent": "#7FB69A"
+    }
+  ]
+}
