@@ -1,5 +1,6 @@
 import { ChevronRight } from "lucide-react";
 import type { Advisory, Capabilities, Discovery, UserDocument } from "@/lib/api";
+import { AssistantSection, availableAssistant } from "./AssistantSection";
 import { EnginesSection } from "./EnginesSection";
 import { FieldAdvisoriesSection } from "./FieldAdvisoriesSection";
 import { OfflineManualsSection } from "./OfflineManualsSection";
@@ -16,6 +17,7 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
   onShowQR(target: QRTarget): void;
   onClose(): void;
 }) {
+  const assistant = availableAssistant(capabilities);
   return (
     <section id="view-reference" aria-label="Field reference and rig" className="absolute inset-0 z-30 overflow-y-auto bg-bg">
       <div className="mx-auto flex max-w-[1080px] flex-col gap-6 px-4 pb-24 pt-6 sm:px-8 lg:gap-7 lg:pb-14 lg:pt-[76px]">
@@ -32,6 +34,7 @@ export function ReferenceView({ advisories, documents, discovery, capabilities, 
 
         <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-[minmax(0,1.12fr)_minmax(0,1fr)] lg:gap-7">
           <div className="flex min-w-0 flex-col gap-6 lg:gap-7">
+            {assistant && <AssistantSection capability={assistant} />}
             <FieldAdvisoriesSection advisories={advisories} />
             <OfflineManualsSection documents={documents} />
           </div>

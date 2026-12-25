@@ -40,6 +40,7 @@ export interface Capability {
   disclaimer?: string;
   attribution?: string;
   license?: string;
+  profiles?: string[] | null;
 }
 
 export interface Capabilities {
@@ -52,6 +53,37 @@ export interface Capabilities {
   martin: Capability;
   kiwix: Capability;
   tripPack: Capability;
+  // Omitted by rigs that predate the local assistant.
+  assistant?: Capability;
+}
+
+export type AssistantTopic = "places" | "gpx" | "notes";
+
+export interface AssistantAsk {
+  question: string;
+  topic: AssistantTopic;
+  packId?: string;
+  trackId?: string;
+}
+
+export interface AssistantSource {
+  kind: "place" | "track" | "waypoint" | "advisory";
+  id?: string;
+  title: string;
+  latitude?: number;
+  longitude?: number;
+}
+
+export interface AssistantAnswer {
+  answer: string;
+  topic: AssistantTopic;
+  model: string;
+  // False when nothing saved on the rig matched, so the model was not asked.
+  grounded: boolean;
+  sources: AssistantSource[] | null;
+  // True when some matching data was left out or the answer hit its length limit.
+  truncated: boolean;
+  disclaimer: string;
 }
 
 export interface SearchMatch {
@@ -389,6 +421,8 @@ export const api = {
     request<SearchResponse>(`/api/search?${params}`, {}, "Place search is unavailable."),
   route: (body: { costing: Costing; waypoints: { longitude: number; latitude: number; name: string }[] }) =>
     request<RouteResponse>("/api/route", json(body), "Local routing is unavailable."),
+  askAssistant: (body: AssistantAsk) =>
+    request<AssistantAnswer>("/api/assistant/ask", json(body), "The local assistant is unavailable."),
   slicePack: (body: { name: string; archiveId?: string; bbox?: Bounds; gpx?: string; bufferKm?: number }) =>
     request<Pack>("/api/packs/slice", json(body), "Pack slicer is unavailable on this rig."),
   createWaypoint: (body: { name: string; lat: number; lon: number; notes: string; category?: WaypointCategory | "" }) =>
