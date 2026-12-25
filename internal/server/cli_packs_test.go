@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func importTestBasemap(t *testing.T, root, name string, maxZoom byte, bounds [4]float64) entry {
@@ -345,5 +347,63 @@ func TestServeReportsTheAddressItReallyListensOn(t *testing.T) {
 	}
 	if state, err := server.Process.Wait(); err != nil || state.ExitCode() != 0 {
 		t.Fatalf("serve after SIGTERM = %v, %v", state, err)
+	}
+}
+
+func TestInterruptedCommandsRemoveTheirStaging(t *testing.T) {
+	bin := buildTestBinary(t, "")
+	bounds := [4]float64{-107, 38.8, -105.8, 39.6}
+	big := buildSyntheticPMTiles(t, "big.pmtiles", 1, 0, 14, bounds, map[string]any{})
+	if err := os.Truncate(big, 6<<30); err != nil { // Sparse, so it costs no disk to hold.
+		t.Skipf("no sparse files here: %v", err)
+	}
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			root := t.TempDir()
+			cmd := exec.Command(bin, importArgs(big, "-library", root)...)
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			staged := func() []string {
+				found, _ := filepath.Glob(filepath.Join(root, ".import-*", "archive.pmtiles"))
+				return found
+			}
+			for deadline := time.Now().Add(20 * time.Second); len(staged()) == 0 && time.Now().Before(deadline); {
+				time.Sleep(2 * time.Millisecond)
+			}
+			_ = cmd.Process.Signal(sig)
+			_ = cmd.Wait()
+			status := cmd.ProcessState.Sys().(syscall.WaitStatus)
+			if !status.Signaled() || status.Signal() != sig {
+				t.Fatalf("import ended with %v, want %v", cmd.ProcessState, sig)
+			}
+			if left, err := os.ReadDir(root); err != nil || len(left) != 0 {
+				t.Fatalf("interrupted import left %v, %v", left, err)
+			}
+		})
+	}
+}
+
+func TestCanceledPackCommandsRemoveTheirStaging(t *testing.T) {
+	t.Setenv("TALUS_SLICE_NO_PMTILES_CLI", "1")
+	root := t.TempDir()
+	item := importTestBasemap(t, root, "Colorado", 14, [4]float64{-107, 38.8, -105.8, 39.6})
+	points := filepath.Join(t.TempDir(), "points.geojson")
+	if err := os.WriteFile(points, []byte(`{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[-106.2,39.2]},"properties":{"name":"Camp"}}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	out := t.TempDir()
+	for _, args := range [][]string{
+		{"slice", "-library", root, "-bbox", "-106.5,39,-106,39.3", "-out", filepath.Join(out, "slice")},
+		{"build", "-library", root, "-archive", item.ID, "-places", points, "-source", "https://example.org/data", "-license", "CC0", "-attribution", "Example", "-out", filepath.Join(out, "build")},
+	} {
+		if err := runPack(ctx, args); !errors.Is(err, context.Canceled) {
+			t.Errorf("canceled pack %s = %v", args[0], err)
+		}
+	}
+	if left, err := os.ReadDir(out); err != nil || len(left) != 0 {
+		t.Fatalf("canceled pack commands left %v, %v", left, err)
 	}
 }

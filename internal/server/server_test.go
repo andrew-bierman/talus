@@ -29,6 +29,10 @@ func repoRootDir(t *testing.T) string {
 	return ""
 }
 
+func importArchive(root, source string, item entry, expected string) (entry, error) {
+	return importArchiveContext(context.Background(), root, source, item, expected)
+}
+
 func fixture(t *testing.T) ([]byte, string, entry) {
 	t.Helper()
 	header := make([]byte, 127)

@@ -393,7 +393,7 @@ func extractOrClipPMTilesSlice(ctx context.Context, srcPath, dstPath string, bas
 		if err != nil {
 			return entry{}, err
 		}
-		if _, err := io.Copy(out, in); err != nil {
+		if _, err := copyContext(ctx, out, in); err != nil {
 			out.Close()
 			return entry{}, err
 		}

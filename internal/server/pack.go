@@ -193,7 +193,7 @@ func buildPack(ctx context.Context, root, id, source, out string, manifest *pack
 	}
 	defer mapFile.Close()
 	hash := sha256.New()
-	size, err := io.Copy(io.MultiWriter(mapFile, hash), input)
+	size, err := copyContext(ctx, io.MultiWriter(mapFile, hash), input)
 	if err != nil {
 		return err
 	}

@@ -1,11 +1,16 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
+	"time"
 )
 
 type cliUsageError struct {
@@ -105,6 +110,60 @@ func checkFlag(flags *flag.FlagSet, name, usage string) *string {
 		return nil
 	})
 	return value
+}
+
+// runInterruptible cancels work on the first stop signal so its deferred
+// cleanup can delete staged copies, which can be gigabytes. The process then
+// ends by that same signal, so a shell loop around the command stops too. A
+// second signal stops the process at once.
+func runInterruptible(work func(context.Context) error) error {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	signals := make(chan os.Signal, 1)
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
+		if !signal.Ignored(sig) { // For example, under nohup.
+			signal.Notify(signals, sig)
+		}
+	}
+	defer signal.Stop(signals)
+	go func() {
+		select {
+		case sig := <-signals:
+			signal.Stop(signals)
+			cancel(stopSignal{sig.(syscall.Signal)})
+		case <-ctx.Done():
+		}
+	}()
+	err := work(ctx)
+	var stop stopSignal
+	if err != nil && errors.As(context.Cause(ctx), &stop) {
+		if syscall.Kill(os.Getpid(), stop.Signal) == nil {
+			time.Sleep(time.Second) // Delivery is asynchronous.
+		}
+	}
+	return err
+}
+
+type stopSignal struct{ syscall.Signal }
+
+func (s stopSignal) Error() string { return "stopped by signal: " + s.String() }
+
+// copyContext is io.Copy that stops between chunks once ctx is done.
+func copyContext(ctx context.Context, dst io.Writer, src io.Reader) (int64, error) {
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		n, err := io.CopyN(dst, src, 8<<20)
+		total += n
+		if err == io.EOF {
+			return total, nil
+		}
+		if err != nil {
+			return total, err
+		}
+	}
 }
 
 func handleGroupHelp(groupName, usageText string, args []string, validSub func(string) bool, dispatchSubHelp func(string) error) (bool, error) {

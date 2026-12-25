@@ -121,14 +121,18 @@ func run(args []string) error {
 		if flags.NArg() != 1 {
 			return usageError("supply one local PMTiles archive or .geojson overlay\nRun 'talus import -h' for usage.")
 		}
-		item, err := importArchive(*root, flags.Arg(0), entry{
-			Title:       *title,
-			Source:      *source,
-			Attribution: *attribution,
-			License:     *license,
-			Vintage:     strings.TrimSpace(*vintage),
-			Role:        strings.TrimSpace(*role),
-		}, *expected)
+		var item entry
+		err := runInterruptible(func(ctx context.Context) (err error) {
+			item, err = importArchiveContext(ctx, *root, flags.Arg(0), entry{
+				Title:       *title,
+				Source:      *source,
+				Attribution: *attribution,
+				License:     *license,
+				Vintage:     strings.TrimSpace(*vintage),
+				Role:        strings.TrimSpace(*role),
+			}, *expected)
+			return err
+		})
 		if err == nil {
 			fmt.Printf("%s  %s (%d bytes)\n", item.ID, item.Title, item.Bytes)
 		}
@@ -144,7 +148,7 @@ func run(args []string) error {
 		}
 		return verify(*root)
 	case "pack":
-		return runPack(context.Background(), args[1:])
+		return runInterruptible(func(ctx context.Context) error { return runPack(ctx, args[1:]) })
 	case "collection":
 		return runCollection(context.Background(), "./library", args[1:])
 	case "keygen":
@@ -263,7 +267,7 @@ func webURL(value string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil
 }
 
-func importArchive(root, source string, item entry, expected string) (entry, error) {
+func importArchiveContext(ctx context.Context, root, source string, item entry, expected string) (entry, error) {
 	if strings.TrimSpace(item.Title) == "" || !webURL(item.Source) || strings.TrimSpace(item.Attribution) == "" || strings.TrimSpace(item.License) == "" {
 		return item, errors.New("title, HTTP(S) source, attribution and license are required")
 	}
@@ -315,7 +319,7 @@ func importArchive(root, source string, item entry, expected string) (entry, err
 	if item.Format == "geojson" {
 		payload = io.LimitReader(input, overlayLimit+1)
 	}
-	item.Bytes, err = io.Copy(io.MultiWriter(output, hash), payload)
+	item.Bytes, err = copyContext(ctx, io.MultiWriter(output, hash), payload)
 	if err != nil {
 		return item, err
 	}
