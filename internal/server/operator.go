@@ -147,36 +147,36 @@ func sumDirectoryBytes(dir string) (int64, error) {
 	return total, err
 }
 
-func activeCollectionReferencesArchive(root, sha string) (string, bool) {
-	cleanRoot := filepath.Clean(root)
-	activeDir, err := resolveActiveLibrary(cleanRoot)
-	if err != nil {
-		return "", false
+// activeCollectionReferencesArchive fails when the live collection cannot say
+// what it needs, because an archive must not be deleted on a guess.
+func activeCollectionReferencesArchive(root, activeRoot, sha string) (string, bool, error) {
+	if activeRoot == filepath.Clean(root) {
+		return "", false, nil // No collection is active.
 	}
-	manifest, err := readCollectionManifest(activeDir)
+	manifest, err := readCollectionManifest(activeRoot)
 	if err != nil {
-		return "", false
+		return "", false, err
 	}
 	key := collectionKey(manifest.ID, manifest.Version)
 	for _, art := range manifest.Artifacts {
 		if art.ID == sha || art.SHA256 == sha {
-			return key, true
+			return key, true, nil
 		}
 		cleanPath := filepath.ToSlash(filepath.Clean(art.Path))
 		if cleanPath == sha || strings.HasPrefix(cleanPath, sha+"/") {
-			return key, true
+			return key, true, nil
 		}
 	}
 	for _, dep := range manifest.Dependencies {
 		if dep.SHA256 == sha {
-			return key, true
+			return key, true, nil
 		}
 		cleanPath := filepath.ToSlash(filepath.Clean(dep.ArtifactPath))
 		if cleanPath == sha || strings.HasPrefix(cleanPath, sha+"/") {
-			return key, true
+			return key, true, nil
 		}
 	}
-	return "", false
+	return "", false, nil
 }
 
 func authorizeOperator(configuredToken string, authHeader, tokenHeader string) error {
@@ -425,13 +425,23 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 			defer acquirer.importMu.Unlock()
 		}
 
-		if colKey, referenced := activeCollectionReferencesArchive(root, sha); referenced {
-			return nil, huma.Error409Conflict(fmt.Sprintf("archive %s is referenced by active collection %s", sha, colKey))
+		// A command line activation or import must not change the live library
+		// between the check below and the removal.
+		unlock, err := lockLibrary(root)
+		if err != nil {
+			return nil, huma.Error503ServiceUnavailable("Library unavailable")
 		}
-
+		defer unlock()
 		activeRoot, err := resolveActiveLibrary(root)
 		if err != nil {
 			return nil, huma.Error503ServiceUnavailable("Library unavailable")
+		}
+		colKey, referenced, err := activeCollectionReferencesArchive(root, activeRoot, sha)
+		if err != nil {
+			return nil, huma.Error503ServiceUnavailable("Active collection manifest cannot be read, so the archive may still be in use")
+		}
+		if referenced {
+			return nil, huma.Error409Conflict(fmt.Sprintf("archive %s is referenced by active collection %s", sha, colKey))
 		}
 		cleanActiveRoot := filepath.Clean(activeRoot)
 		targetDir := filepath.Join(cleanActiveRoot, sha)
