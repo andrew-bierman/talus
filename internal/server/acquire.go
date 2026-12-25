@@ -42,6 +42,7 @@ const (
 	minCustomRegionSpanDeg = 0.001
 	maxCustomTitleRunes    = 120
 	serverLockFilename     = "server.lock"
+	jobProcessFilename     = "process"
 	subprocessStopGrace    = 3 * time.Second
 	shutdownGrace          = 5 * time.Second
 )
@@ -333,8 +334,10 @@ func (a *regionAcquirer) recoverInterruptedJobs() error {
 	err = errors.Join(err, readErr)
 	for _, e := range entries {
 		// Older releases let the script stage in .prep-* directories next to its output.
+		jobDir := filepath.Join(workRoot, e.Name())
+		stopOrphan(jobDir)
 		if jobIDPattern.MatchString(e.Name()) || strings.HasPrefix(e.Name(), ".prep-") {
-			err = errors.Join(err, os.RemoveAll(filepath.Join(workRoot, e.Name())))
+			err = errors.Join(err, os.RemoveAll(jobDir))
 		}
 	}
 	return err
@@ -693,6 +696,7 @@ func (a *regionAcquirer) runAcquireWorker(ctx context.Context, handle *runningAc
 		return
 	}
 
+	recordProcess(jobDir, cmd.Process.Pid)
 	streamDone := make(chan struct{})
 	var lastNonEmptyLine string
 	go func() {
@@ -839,6 +843,50 @@ func terminateGroupOnCancel(cmd *exec.Cmd) func() {
 	}
 	cmd.WaitDelay = subprocessStopGrace
 	return func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+}
+
+// processStart identifies a running process beyond its reusable ID. It is empty
+// when the process is gone or the system has no /proc.
+func processStart(pid int) string {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return ""
+	}
+	// The command name may contain spaces. The start time is field 22.
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	if len(fields) < 20 {
+		return ""
+	}
+	return fields[19]
+}
+
+// recordProcess notes a job's process group so that the next server can stop it
+// if this one is killed.
+func recordProcess(jobDir string, pid int) {
+	if start := processStart(pid); start != "" {
+		_ = os.WriteFile(filepath.Join(jobDir, jobProcessFilename), fmt.Appendf(nil, "%d %s", pid, start), 0600)
+	}
+}
+
+// stopOrphan ends the process group a killed server left working in jobDir.
+func stopOrphan(jobDir string) {
+	data, err := os.ReadFile(filepath.Join(jobDir, jobProcessFilename))
+	if err != nil {
+		return
+	}
+	pidText, start, _ := strings.Cut(string(data), " ")
+	pid, err := strconv.Atoi(pidText)
+	if err != nil || pid <= 1 || start == "" || processStart(pid) != start {
+		return
+	}
+	log.Printf("stopping acquisition process group %d left by a killed server", pid)
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	for deadline := time.Now().Add(subprocessStopGrace); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if syscall.Kill(-pid, 0) == syscall.ESRCH {
+			return
+		}
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
 }
 
 func (a *regionAcquirer) failJob(jobID string, startedAt time.Time, errMsg string) {
@@ -1389,6 +1437,7 @@ func (a *regionAcquirer) maybeBuildValhallaRoutingTiles(ctx context.Context, han
 		return
 	}
 
+	recordProcess(filepath.Join(a.stateDir, acquisitionsSubdirName, jobID), cmd.Process.Pid)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

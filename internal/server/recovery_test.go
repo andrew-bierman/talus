@@ -208,7 +208,7 @@ func TestServeSignalStopsAcquisitionAndCrashIsRecovered(t *testing.T) {
 	}
 	crashed := startServeProcess(t, bin, library, state, env...)
 	lost := crashed.acquire(t)
-	child, _ = readMarker(t, marker)
+	child, scriptTmp = readMarker(t, marker)
 	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
 
 	// A second server on the same state must not disturb the live one's job.
@@ -230,6 +230,9 @@ func TestServeSignalStopsAcquisitionAndCrashIsRecovered(t *testing.T) {
 	}
 	if !emptyOrMissing(work) {
 		t.Error("restart kept the dead job's partial download")
+	}
+	if _, err := os.Stat(scriptTmp); !processGone(child) || !os.IsNotExist(err) {
+		t.Errorf("the dead server's script is still running (gone %v, scratch %v)", processGone(child), err)
 	}
 	if code := restarted.operator(t, http.MethodPost, "/api/operator/jobs/"+lost+"/retry", nil); code != http.StatusAccepted {
 		t.Errorf("retry after crash = %d, want 202", code)
