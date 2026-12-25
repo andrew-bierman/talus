@@ -526,6 +526,13 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return nil, huma.Error400BadRequest("trip pack entry is not a directory")
 		}
+		if cfg.pack != nil {
+			// The shared pack may be one of the saved packs. Without its files the
+			// server cannot serve it, or start again with the same -pack.
+			if shared, err := os.Stat(cfg.pack.dir); err == nil && os.SameFile(shared, info) {
+				return nil, huma.Error400BadRequest("cannot delete the default mounted trip pack")
+			}
+		}
 
 		freedBytes, sumErr := sumDirectoryBytes(targetDir)
 		if sumErr != nil {
