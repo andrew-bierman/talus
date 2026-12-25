@@ -41,6 +41,7 @@ Groundwork packages Swift website crawl and archive primitives for offline readi
 - **Offline 3D terrain and rasters**: `scripts/prepare-region.sh` and `/api/operator/regions/acquire` build Terrarium RGB 3D elevation DEMs, multidirectional hillshade, 20 m contours, and aerial imagery from USGS 3DEP or global AWS Mapzen DEMs.
 - **Portable trip packs**: Slicing a bounding box or buffered GPX route produces a `trip-pack/` directory (`map.pmtiles`, SQLite FTS5 and R-Tree `search.sqlite`, and `manifest.json`) with resumable HTTP `Range` downloads and Ed25519 signature checks.
 - **Local search, routing, and user data**: Local search queries `search.sqlite`, optional routing proxies Valhalla `overland_4x4` with multi-stop legs and ascent or descent totals, and `user.sqlite` stores waypoints, GPX tracks, PDF or Markdown manuals, and advisories exported through `GET /api/user/export.gpx`.
+- **Optional local assistant**: `POST /api/assistant/ask` gathers context from the search index and `user.sqlite`, then asks a Gemma 4 model through an Ollama server on loopback. It is off unless `TALUS_OLLAMA_URL` is set ([details](assistant.md)).
 - **Atomic collection updates**: Versioned `collection.json` releases stage, activate, and roll back through `active` and `previous` symlinks without interrupting open map readers.
 - **Token-gated operator controls**: Region acquisition, collection switches, archive or pack deletion, and `user.sqlite` backups require `TALUS_OPERATOR_TOKEN` and never mount the host Docker socket.
 

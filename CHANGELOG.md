@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Local assistant**: opt-in `POST /api/assistant/ask` answers questions about places, GPX tracks, and field notes with Gemma 4 (`gemma4:e2b` or `gemma4:e4b`) on a loopback-only Ollama server. Set `TALUS_OLLAMA_URL` to turn it on. `GET /api/capabilities` reports it as `assistant`, and the Field & Rig view shows it only while it is ready. See [docs/assistant.md](docs/assistant.md).
+
 ## [0.2.0] - 2026-12-15
 
 Field-complete release: multi-stop routing, an offline measure tool, GPX export, and rig-state backup, plus matching waypoint, track, and pack features in the iOS, macOS, and Android apps.
