@@ -84,3 +84,37 @@ func TestRouteBetweenInstalledRegionsWarnsAboutTheGap(t *testing.T) {
 		})
 	}
 }
+
+func TestHeightProfileFollowsTheRouteThroughSwitchbacks(t *testing.T) {
+	// A flat leg of tight bends, then a straight climb.
+	var bends, climb [][2]float64
+	for i := range 401 {
+		bends = append(bends, [2]float64{-106.6 + float64(i)*1e-5, 39 + float64(i%2)*0.003})
+	}
+	top := bends[len(bends)-1]
+	for i := range 201 {
+		climb = append(climb, [2]float64{top[0] + float64(i)*0.001, top[1]})
+	}
+	valhalla := stubValhalla(t, []map[string]any{routeLegJSON(133, bends...), routeLegJSON(17, climb...)}, func(lon, _ float64) float64 {
+		return 1000 + max(0, lon-top[0])*5000
+	})
+	server := httptest.NewServer(handler(t.TempDir(), "", map[string]string{"ROUTING": valhalla}))
+	defer server.Close()
+	body := postRoute(t, server.URL, 3)
+	if last := body.ElevationProfile[len(body.ElevationProfile)-1]; last.DistanceKm != 150 {
+		t.Fatalf("profile ends at %v km of 150", last.DistanceKm)
+	}
+	if flat, up := body.Legs[0].AscentMeters, body.Legs[1].AscentMeters; flat > 30 || up < 970 || math.Abs(flat+up-1000) > 0.2 {
+		t.Fatalf("ascent = %v on the flat leg and %v on the climb, want about 0 and 1000", flat, up)
+	}
+}
+
+func TestInlineElevationKeepsThePointAfterAMissingLegStart(t *testing.T) {
+	out, back := routeLegJSON(10, [2]float64{1, 1}, [2]float64{1.1, 1}), routeLegJSON(10, [2]float64{1.1, 1}, [2]float64{1, 1})
+	out["elevation"], back["elevation"] = []any{100, 200}, []any{nil, 900, 100}
+	server := httptest.NewServer(handler(t.TempDir(), "", map[string]string{"ROUTING": stubValhalla(t, []map[string]any{out, back}, nil)}))
+	defer server.Close()
+	if body := postRoute(t, server.URL, 3); body.AscentMeters != 800 || body.DescentMeters != 800 {
+		t.Fatalf("ascent and descent = %v, %v, want 800 each: %+v", body.AscentMeters, body.DescentMeters, body.ElevationProfile)
+	}
+}
