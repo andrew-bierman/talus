@@ -407,3 +407,37 @@ func TestCanceledPackCommandsRemoveTheirStaging(t *testing.T) {
 		t.Fatalf("canceled pack commands left %v, %v", left, err)
 	}
 }
+
+func TestFetchStartsOverWhenRangeIsIgnored(t *testing.T) {
+	root := t.TempDir()
+	importTestBasemap(t, root, "Colorado", 14, [4]float64{-107, 38.8, -105.8, 39.6})
+	published := filepath.Join(t.TempDir(), "published")
+	if err := run([]string{"pack", "slice", "-library", root, "-bbox", "-106.5,39,-106,39.3", "-out", published}); err != nil {
+		t.Fatal(err)
+	}
+	share, err := openPackShare(published)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pack := share.wrap(http.NotFoundHandler())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del("Range")
+		pack.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+
+	out := filepath.Join(t.TempDir(), "received")
+	if err := os.Mkdir(out+".partial", 0700); err != nil {
+		t.Fatal(err)
+	}
+	// What an interrupted attempt leaves, with a byte that must not survive.
+	if err := os.WriteFile(filepath.Join(out+".partial", packMap), []byte("PMTilesX"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"pack", "fetch", "-out", out, server.URL + "/trip-pack/manifest.json"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"pack", "verify", out}); err != nil {
+		t.Fatal(err)
+	}
+}
