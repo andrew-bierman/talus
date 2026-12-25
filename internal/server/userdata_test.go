@@ -14,8 +14,10 @@ import (
 	"net/textproto"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -571,5 +573,69 @@ func TestGPXExportKeepsTracksWithUnreadableElevation(t *testing.T) {
 	}
 	if want := []string{"|2026-01-01T00:00:00.25Z", "|2026-01-01T00:00:00.75Z", "|", "12.5|"}; !slices.Equal(got, want) {
 		t.Fatalf("elevation|time = %q, want %q", got, want)
+	}
+}
+
+func TestRestoredBackupHoldsAcknowledgedWritesAndNoFailedJob(t *testing.T) {
+	library, state, restored := t.TempDir(), t.TempDir(), t.TempDir()
+	bin := buildTestBinary(t, "")
+	rig := startServeProcess(t, bin, library, state)
+	var acknowledged []string
+	for i := range 20 {
+		var w UserWaypoint
+		if code := userDataJSON(t, rig.base, http.MethodPost, "/api/user/waypoints", map[string]any{"name": strconv.Itoa(i), "lat": 1, "lon": 2}, &w); code != http.StatusCreated {
+			t.Fatalf("save = %d", code)
+		}
+		acknowledged = append(acknowledged, w.ID)
+	}
+	stop := make(chan struct{})
+	var writer sync.WaitGroup
+	writer.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				userDataJSON(t, rig.base, http.MethodPost, "/api/user/waypoints", map[string]any{"name": "during", "lat": 1, "lon": 2}, nil)
+			}
+		}
+	})
+	var first, second BackupResult
+	codes := []int{rig.operator(t, http.MethodPost, "/api/operator/backup", &first), rig.operator(t, http.MethodPost, "/api/operator/backup", &second)}
+	close(stop)
+	writer.Wait()
+	if !slices.Equal(codes, []int{http.StatusOK, http.StatusOK}) {
+		t.Fatalf("backups = %v", codes)
+	}
+
+	archive := filepath.Join(state, filepath.FromSlash(second.Path))
+	if out, err := exec.Command("tar", "-C", restored, "-xzf", archive).CombinedOutput(); err != nil {
+		t.Fatalf("extract: %v %s", err, out)
+	}
+	raw, err := os.ReadFile(filepath.Join(restored, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest backupManifest
+	if err := json.Unmarshal(raw, &manifest); err != nil || len(manifest.Files) != 2 {
+		t.Fatalf("manifest %s: %v", raw, err)
+	}
+	for _, file := range manifest.Files {
+		if digest, size, err := hashFile(filepath.Join(restored, file.Name)); err != nil || digest != file.SHA256 || size != file.Bytes {
+			t.Fatalf("%s does not match its manifest entry: %v", file.Name, err)
+		}
+	}
+
+	replacement := startServeProcess(t, bin, library, restored)
+	var list struct{ Waypoints []UserWaypoint }
+	userDataJSON(t, replacement.base, http.MethodGet, "/api/user/waypoints", nil, &list)
+	for _, id := range acknowledged {
+		if !slices.ContainsFunc(list.Waypoints, func(w UserWaypoint) bool { return w.ID == id }) {
+			t.Fatalf("restored rig is missing %s", id)
+		}
+	}
+	jobs, err := readJobRecords(restored)
+	if err != nil || len(jobs) != 1 || jobs[0].Status != "succeeded" {
+		t.Fatalf("restored jobs = %+v, %v, want only the earlier finished backup", jobs, err)
 	}
 }
