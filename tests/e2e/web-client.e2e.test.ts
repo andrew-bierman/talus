@@ -253,4 +253,34 @@ describe("Web client: storage, GPS, saves and live updates", () => {
     },
     180000,
   );
+
+  test(
+    "a layer installed while the map is open is drawn without moving the map",
+    async () => {
+      const server = await startTalusServer();
+      const page = await browser.openPage();
+      const workDir = makeWorkDir("late-layer-");
+      try {
+        await page.goto(server.baseURL);
+        await page.waitForMapReady();
+        await page.evaluate("void window.testMap.jumpTo({ center: [-106.31, 39.21], zoom: 12.5 })");
+        const file = join(workDir, "land.geojson");
+        const ring = [[-106.4, 39.1], [-106.2, 39.1], [-106.2, 39.3], [-106.4, 39.3], [-106.4, 39.1]];
+        writeFileSync(file, JSON.stringify({ type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [ring] } }] }));
+        const imported = runCommandChecked([
+          server.talusBin, "import", "-library", server.libraryDir, "-title", "Late land status", "-role", "land-management",
+          "-source", "https://example.invalid/", "-attribution", "Test", "-license", "CC0-1.0", file,
+        ]);
+        const id = imported.stdout.trim().split(/\s+/)[0];
+        await page.until(`Boolean(window.testMap.getSource("overlay-${id}"))`, "new layer mounted", 45000);
+        const view = await page.evaluate<number[]>("[window.testMap.getCenter().lng, window.testMap.getCenter().lat, window.testMap.getZoom()]");
+        [-106.31, 39.21, 12.5].forEach((value, i) => assert.ok(Math.abs(view[i]! - value) < 0.001, `map moved to ${view}`));
+      } finally {
+        await page.close();
+        await server.stop();
+        rmWorkDir(workDir);
+      }
+    },
+    120000,
+  );
 });

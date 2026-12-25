@@ -169,9 +169,13 @@ export function useMapEngineLifecycle({
     };
   }, [hasLibrary]);
 
-  const mountBasemap = useCallback(async (entry: LibraryEntry) => {
+  const layerIDs = [...lib.rasters, ...lib.overlays].map(entry => entry.id).sort().join();
+  const mountedLayerIDs = useRef<string | null>(null);
+
+  const mountBasemap = useCallback(async (entry: LibraryEntry, keepView = false) => {
     const engine = engineRef.current;
     if (!engine) return;
+    mountedLayerIDs.current = layerIDs;
     setBasemapID(entry.id);
     setMapReady(false);
     setInspection(null);
@@ -187,11 +191,12 @@ export function useMapEngineLifecycle({
         glyphs: glyphs ?? null,
         units,
         terrain3d: terrain3dRef.current,
+        keepView,
       });
     } catch (error) {
       reportMapError(errorText(error, "Could not open the map archive."));
     }
-  }, [demsRef, engineRef, glyphs, lib.controls, lib.overlays, lib.rasters, reportMapError, terrain3dRef, theme, units]);
+  }, [demsRef, engineRef, glyphs, layerIDs, lib.controls, lib.overlays, lib.rasters, reportMapError, terrain3dRef, theme, units]);
 
   // Once tiles stop loading, ask for the library until the appliance answers
   // (its query retries by itself), then reload what failed in the meantime.
@@ -234,6 +239,13 @@ export function useMapEngineLifecycle({
       else setBasemapID(null);
     }
   }, [basemapID, hasLibrary, lib.basemaps, mountBasemap]);
+
+  // Layers join the map only when it is mounted, so one installed or deleted
+  // while the map is open needs a new mount.
+  useEffect(() => {
+    if (!lib.basemap || mountedLayerIDs.current === null || mountedLayerIDs.current === layerIDs) return;
+    void mountBasemap(lib.basemap, true);
+  }, [layerIDs, lib.basemap, mountBasemap]);
 
   useEffect(() => {
     if (!basemapID || packs === null || syncedBasemapPack.current === basemapID) return;
