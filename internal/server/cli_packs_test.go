@@ -111,3 +111,59 @@ func TestSliceNeverPublishesAnUnreadablePack(t *testing.T) {
 		t.Fatalf("rejected slices left %v, %v", left, err)
 	}
 }
+
+func TestEmptyVerificationFlagsAreUsageErrors(t *testing.T) {
+	lib := t.TempDir()
+	importTestBasemap(t, lib, "Colorado", 14, [4]float64{-107, 38.8, -105.8, 39.6})
+	pack := filepath.Join(t.TempDir(), "pack")
+	if err := run([]string{"pack", "slice", "-library", lib, "-bbox", "-106.5,39,-106,39.3", "-out", pack}); err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(t.TempDir(), "bundle")
+	if err := run([]string{"collection", "build", "-from-library", lib, "-id", "demo", "-version", "1", "-title", "Demo",
+		"-vintage", "2026", "-source", "https://example.org/data", "-license", "CC0", "-attribution", "Example", "-out", bundle}); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "library")
+	archive := buildSyntheticPMTiles(t, "other.pmtiles", 1, 0, 5, [4]float64{0, 0, 1, 1}, map[string]any{})
+	// Each is what `-pubkey "$UNSET"` expands to. Nothing here is signed.
+	for _, args := range [][]string{
+		{"pack", "verify", "-pubkey", "", pack},
+		{"pack", "verify", "-pubkey= ", pack},
+		{"collection", "stage", "-library", target, "-pubkey", "", "-activate", bundle},
+		{"collection", "sync", "-library", target, "-method", "copy", "-pubkey", "", bundle},
+		{"collection", "inspect", "-library", target, "-pubkey", "", bundle},
+		{"import", "-library", target, "-title", "x", "-source", "https://example.org/data", "-license", "CC0", "-attribution", "x", "-sha256", "", archive},
+	} {
+		var usage cliUsageError
+		if err := run(args); !errors.As(err, &usage) {
+			t.Errorf("talus %q = %v, want a usage error", args, err)
+		}
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Errorf("a rejected command wrote to the library: %v", err)
+	}
+	if err := run([]string{"pack", "verify", pack}); err != nil {
+		t.Errorf("verify without -pubkey: %v", err)
+	}
+}
+
+func TestCollectionAcceptsEitherDashStyleBeforeTheSubcommand(t *testing.T) {
+	t.Setenv("TALUS_DATA", filepath.Join(t.TempDir(), "missing"))
+	lib, state := t.TempDir(), t.TempDir()
+	for _, args := range [][]string{
+		{"-library", lib, "-state", state, "list"},
+		{"--library", lib, "--state=" + state, "list"},
+		{"-library=" + lib, "list"},
+	} {
+		if err := run(append([]string{"collection"}, args...)); err != nil {
+			t.Errorf("collection %q: %v", args, err)
+		}
+	}
+	for _, args := range [][]string{{"--library"}, {"---library", lib, "list"}, {"-other", lib, "list"}} {
+		var usage cliUsageError
+		if err := run(append([]string{"collection"}, args...)); !errors.As(err, &usage) {
+			t.Errorf("collection %q = %v, want a usage error", args, err)
+		}
+	}
+}

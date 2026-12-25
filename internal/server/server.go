@@ -112,7 +112,7 @@ func run(args []string) error {
 		license := flags.String("license", "", "data license")
 		vintage := flags.String("vintage", "", "optional source date or vintage")
 		role := flags.String("role", "", "optional layer role (basemap, terrain, elevation-dem, contours, imagery, land-management, mvum, overlay)")
-		expected := flags.String("sha256", "", "optional expected SHA-256")
+		expected := checkFlag(flags, "sha256", "optional expected SHA-256 `digest`")
 		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}

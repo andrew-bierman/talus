@@ -102,7 +102,7 @@ func runPack(ctx context.Context, args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(sig)
 	case "verify":
-		pubkey := flags.String("pubkey", "", "optional trusted Ed25519 public key file (.pub)")
+		pubkey := checkFlag(flags, "pubkey", "optional trusted Ed25519 public key `file` (.pub)")
 		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}

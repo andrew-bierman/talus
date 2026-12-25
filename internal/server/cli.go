@@ -94,6 +94,19 @@ func parseCommandFlags(flags *flag.FlagSet, args []string) error {
 	return nil
 }
 
+// checkFlag defines an optional flag that turns on a check. An empty value is a
+// usage error: a script's unset variable must not switch the check off.
+func checkFlag(flags *flag.FlagSet, name, usage string) *string {
+	value := new(string)
+	flags.Func(name, usage, func(raw string) error {
+		if *value = strings.TrimSpace(raw); *value == "" {
+			return errors.New("value is empty")
+		}
+		return nil
+	})
+	return value
+}
+
 func handleGroupHelp(groupName, usageText string, args []string, validSub func(string) bool, dispatchSubHelp func(string) error) (bool, error) {
 	if len(args) == 0 {
 		return true, usageError(strings.TrimRight(usageText, "\n"))

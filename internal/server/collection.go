@@ -250,27 +250,16 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 	preRoot := defaultRoot
 	preState := ""
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
-		if args[0] == "-library" && len(args) >= 2 {
-			preRoot = args[1]
-			args = args[2:]
-			continue
+		name, value, inline := strings.Cut(strings.TrimPrefix(args[0][1:], "-"), "=")
+		target := map[string]*string{"library": &preRoot, "state": &preState}[name]
+		if target == nil || (!inline && len(args) < 2) {
+			break
 		}
-		if v, ok := strings.CutPrefix(args[0], "-library="); ok {
-			preRoot = v
-			args = args[1:]
-			continue
+		rest := args[1:]
+		if !inline {
+			value, rest = args[1], args[2:]
 		}
-		if args[0] == "-state" && len(args) >= 2 {
-			preState = args[1]
-			args = args[2:]
-			continue
-		}
-		if v, ok := strings.CutPrefix(args[0], "-state="); ok {
-			preState = v
-			args = args[1:]
-			continue
-		}
-		break
+		*target, args = value, rest
 	}
 	if handled, err := handleGroupHelp("collection", collectionUsageText(), args, isValidCollectionSubcommand, func(sub string) error {
 		return runCollection(ctx, preRoot, []string{sub, "-h"})
@@ -300,7 +289,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 		return enc.Encode(items)
 
 	case "inspect":
-		pubkey := flags.String("pubkey", "", "optional trusted Ed25519 public key (.pub)")
+		pubkey := checkFlag(flags, "pubkey", "optional trusted Ed25519 public key `file` (.pub)")
 		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
@@ -391,7 +380,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 
 	case "stage":
 		src := flags.String("src", "", "source collection directory")
-		pubkey := flags.String("pubkey", "", "optional trusted Ed25519 public key (.pub)")
+		pubkey := checkFlag(flags, "pubkey", "optional trusted Ed25519 public key `file` (.pub)")
 		activate := flags.Bool("activate", false, "immediately activate after staging passes verification")
 		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
@@ -422,7 +411,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 
 	case "sync":
 		method := flags.String("method", "auto", "transfer method: auto, rsync, or copy")
-		pubkey := flags.String("pubkey", "", "optional trusted Ed25519 public key (.pub)")
+		pubkey := checkFlag(flags, "pubkey", "optional trusted Ed25519 public key `file` (.pub)")
 		activate := flags.Bool("activate", false, "immediately activate after sync passes verification")
 		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
