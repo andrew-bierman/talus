@@ -154,8 +154,14 @@ async function cachedShell(request: Request): Promise<Response | undefined> {
   return (await cache.match(request)) ?? (request.mode === "navigate" ? cache.match("/") : undefined);
 }
 
+// Only an install may write shell files. Storing a newer page or script here
+// would mix two builds, and the older one would no longer start offline.
+function isShellFile(request: Request): boolean {
+  return request.mode === "navigate" || PRECACHE_ASSETS.includes(new URL(request.url).pathname);
+}
+
 async function networkFirst(event: FetchEvent): Promise<Response> {
-  const network = fetchAndStore(event, SHELL_CACHE);
+  const network = isShellFile(event.request) ? fetch(event.request) : fetchAndStore(event, SHELL_CACHE);
   network.then(
     () => {
       skipNetworkUntil = 0;

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useSta
 import type { View } from "@/components/chrome/Rail";
 import type { QRTarget } from "@/features/rig/QrModal";
 import type { PickMode } from "./Cockpit";
-import { MapEngine, type EngineEvents, type LayerControl, type ViewState } from "./engine";
+import { isConnectionFailure, MapEngine, type EngineEvents, type LayerControl, type ViewState } from "./engine";
 import { defaultLayerControl, useClassifiedLibrary } from "./useApplianceData";
 import { errorText, NO_STATUS, type Status } from "./useFieldControllers";
 import { ApplianceUnreachableError, type Advisory, type Bounds, type LibraryEntry, type LngLat, type Pack } from "@/lib/api";
@@ -18,11 +18,6 @@ function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
-}
-
-// Tile and archive reads surface the browser's own fetch failure text.
-export function isConnectionFailure(message: string): boolean {
-  return /failed to fetch|networkerror|load failed|network connection was lost/i.test(message);
 }
 
 const TILE_RECOVERY_INTERVAL_MS = 10_000;

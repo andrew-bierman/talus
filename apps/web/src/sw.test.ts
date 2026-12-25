@@ -123,6 +123,22 @@ describe("offline service worker", () => {
     expect(await (await request("/vendor/pmtiles.js").response)!.text()).toBe("new");
   });
 
+  test("an upgrade cut short leaves the older shell able to start offline", async () => {
+    const shell = await shellCache();
+    await shell.put("/", new Response("page v2"));
+    await shell.put("/app.js", new Response("app v2"));
+    // The rig was upgraded, but went away before this worker's successor installed.
+    network = async () => new Response("v3");
+    for (const [path, navigate] of [["/", true], ["/?view=trips", true], ["/app.js", false]] as const) {
+      const { response, background } = request(path, navigate);
+      expect(await (await response)!.text()).toBe("v3");
+      await background;
+    }
+    network = offline;
+    expect(await (await request("/", true).response)!.text()).toBe("page v2");
+    expect(await (await request("/app.js").response)!.text()).toBe("app v2");
+  });
+
   test("serves the cached shell when a proxy answers for a sleeping rig", async () => {
     await (await shellCache()).put("/", new Response("shell"));
     network = async () => new Response("bad gateway", { status: 502 });

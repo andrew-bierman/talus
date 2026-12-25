@@ -23,6 +23,7 @@ import type { Theme } from "@/lib/cartography";
 import { bearingDeg, boundsMetrics, contains, formatBearing, formatBoxSummary, formatDistance, pathKm, type QuickRegion, type Units } from "@/lib/geo";
 import type { FeatureInspection } from "@/lib/inspector";
 import { cx } from "@/components/ui/primitives";
+import { LoadBoundary } from "@/components/ui/LoadBoundary";
 
 type BoundsMetrics = ReturnType<typeof boundsMetrics>;
 
@@ -425,16 +426,22 @@ function BBoxDrawBanner({
 
 export function SecondaryFullScreenView({
   view,
+  onRetry,
+  onBack,
   children,
 }: {
   view: View;
+  onRetry(): void;
+  onBack(): void;
   children: ReactNode;
 }) {
   if (view !== "library" && view !== "reference") return null;
   return (
-    <Suspense fallback={<div className="absolute inset-0 z-30 bg-bg" aria-busy="true" />}>
-      {children}
-    </Suspense>
+    <LoadBoundary onRetry={onRetry} onBack={onBack}>
+      <Suspense fallback={<div className="absolute inset-0 z-30 bg-bg" aria-busy="true" />}>
+        {children}
+      </Suspense>
+    </LoadBoundary>
   );
 }
 
