@@ -83,6 +83,11 @@ jobs:
           xcodebuild -version
           xcodegen_bin="$(bash apps/ios/scripts/install-xcodegen.sh "$RUNNER_TEMP/xcodegen")"
           echo "$xcodegen_bin" >> "$GITHUB_PATH"
+      - name: Install Pillow for screenshot framing
+        run: |
+          python3 -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/python" -m pip install --quiet pillow
+          echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
       - name: Test Apple release scripts with the macOS system bash
         run: bun test ./apps/ios/scripts/
       - name: Generate the Xcode project
