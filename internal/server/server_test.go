@@ -138,6 +138,53 @@ func TestUnavailableArchiveAndPrivateFiles(t *testing.T) {
 	}
 }
 
+func TestUnreadableArchiveIsReportedUnavailable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	_, source, info := fixture(t)
+	root := t.TempDir()
+	item, err := importArchive(root, source, info, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler(root, "", nil))
+	defer server.Close()
+	get := func(path string, out any) int {
+		t.Helper()
+		resp, err := http.Get(server.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if out != nil {
+			if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return resp.StatusCode
+	}
+	archive := filepath.Join(root, item.ID, item.filename())
+	for _, step := range []struct {
+		mode                 os.FileMode
+		ready, broken, serve int
+	}{{0600, 1, 0, http.StatusOK}, {0, 0, 1, http.StatusNotFound}, {0600, 1, 0, http.StatusOK}} {
+		if err := os.Chmod(archive, step.mode); err != nil {
+			t.Fatal(err)
+		}
+		var library inventory
+		var capabilities capabilitiesBody
+		get("/api/library", &library)
+		get("/api/capabilities", &capabilities)
+		if code := get("/archives/"+item.ID, nil); code != step.serve {
+			t.Fatalf("mode %o: archive = %d, want %d", step.mode, code, step.serve)
+		}
+		if len(library.Entries) != step.ready || len(library.Unavailable) != step.broken || capabilities.UnavailableArchives != step.broken {
+			t.Errorf("mode %o: %d ready, %v unavailable, capabilities count %d", step.mode, len(library.Entries), library.Unavailable, capabilities.UnavailableArchives)
+		}
+	}
+}
+
 func TestMissingLibraryIsUnavailable(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "missing")
 	if err := verify(root); err == nil {

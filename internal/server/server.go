@@ -25,6 +25,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"golang.org/x/sys/unix"
 )
 
 type entry struct {
@@ -469,7 +470,7 @@ func scan(root string) (inventory, error) {
 		if err == nil {
 			archivePath := filepath.Join(activeRoot, item.ID, item.filename())
 			info, statErr := os.Stat(archivePath)
-			if statErr == nil && info.Mode().IsRegular() && info.Size() == item.Bytes {
+			if statErr == nil && info.Mode().IsRegular() && info.Size() == item.Bytes && unix.Access(archivePath, unix.R_OK) == nil {
 				enrichEntryFile(archivePath, &item)
 				result.Entries = append(result.Entries, item)
 				continue
