@@ -744,14 +744,15 @@ func parseRFC3339UTC(raw string) (time.Time, error) {
 	if raw == "" {
 		return time.Time{}, errors.New("timestamp is empty")
 	}
-	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
-		return t.UTC(), nil
-	}
 	t, err := time.Parse(time.RFC3339, raw)
 	if err != nil {
 		return time.Time{}, err
 	}
-	return t.UTC(), nil
+	t = t.UTC()
+	if t.Year() < 0 || t.Year() > 9999 {
+		return time.Time{}, errors.New("timestamp has no RFC 3339 form in UTC")
+	}
+	return t, nil
 }
 
 func isAdvisoryExpired(expiresAt string, now time.Time) bool {

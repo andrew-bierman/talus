@@ -503,3 +503,21 @@ func TestLimitsCountCharactersAndFilenamesKeepTheirMarks(t *testing.T) {
 		}
 	}
 }
+
+func TestAdvisoryExpiryWithoutAUTCFormIsRejected(t *testing.T) {
+	base := newUserDataServer(t, t.TempDir())
+	advisory := map[string]any{"title": "Bridge out", "source": "County", "body": "Closed", "expiresAt": "9999-12-31T23:59:59-08:00"}
+	// Stored in UTC this is year 10000, which reads back as already expired.
+	if code := userDataJSON(t, base, http.MethodPost, "/api/user/advisories", advisory, nil); code != http.StatusUnprocessableEntity {
+		t.Fatalf("expiry past year 9999 in UTC = %d, want 422", code)
+	}
+	advisory["expiresAt"] = "9999-12-31T23:59:59Z"
+	if code := userDataJSON(t, base, http.MethodPost, "/api/user/advisories", advisory, nil); code != http.StatusCreated {
+		t.Fatalf("latest expiry = %d", code)
+	}
+	var list struct{ Advisories []UserAdvisory }
+	userDataJSON(t, base, http.MethodGet, "/api/user/advisories", nil, &list)
+	if len(list.Advisories) != 1 || list.Advisories[0].Expired {
+		t.Fatalf("advisories = %+v", list.Advisories)
+	}
+}
