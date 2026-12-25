@@ -298,17 +298,17 @@ func importArchiveContext(ctx context.Context, root, source string, item entry, 
 	if err = os.MkdirAll(root, 0755); err != nil {
 		return item, err
 	}
+	staging, discardStaging, err := makeLockedStaging(root, ".import-")
+	if err != nil {
+		return item, err
+	}
+	defer discardStaging()
 	// Region installs publish here too. The flat root is not served while a
 	// collection is active.
 	root, err = resolveActiveLibrary(root)
 	if err != nil {
 		return item, err
 	}
-	staging, err := os.MkdirTemp(root, ".import-")
-	if err != nil {
-		return item, err
-	}
-	defer os.RemoveAll(staging)
 	output, err := os.OpenFile(filepath.Join(staging, item.filename()), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0644)
 	if err != nil {
 		return item, err

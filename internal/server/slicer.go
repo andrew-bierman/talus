@@ -283,11 +283,11 @@ func buildSlicedPack(ctx context.Context, opts slicePackOptions) (packManifest, 
 	if err := os.MkdirAll(parent, 0755); err != nil {
 		return manifest, err
 	}
-	stage, err := os.MkdirTemp(parent, ".slice-")
+	stage, discardStage, err := makeLockedStaging(parent, ".slice-")
 	if err != nil {
 		return manifest, err
 	}
-	defer os.RemoveAll(stage)
+	defer discardStage()
 
 	srcArchivePath := filepath.Join(activeRoot, sourceItem.ID, sourceItem.filename())
 	if err := verifyFlatArchive(activeRoot, sourceItem); err != nil {
