@@ -1,5 +1,5 @@
 import type { Bounds, LngLat, RouteResponse } from "./api";
-import { extend, feature, featureCollection, type Feature, type FeatureCollection } from "./geo";
+import { extend, feature, featureCollection, unwrapPath, type Feature, type FeatureCollection } from "./geo";
 
 export interface ParsedGPX {
   data: FeatureCollection;
@@ -46,8 +46,13 @@ export function parseGPX(xml: string, parser: DOMParser = new DOMParser()): Pars
     }
     return Number(value);
   };
+  // Each point stays within half a world of the last, so a file that crosses the
+  // antimeridian has continuous lines and tight bounds that may pass ±180.
+  let previous: LngLat | null = null;
   const point = (element: Element): LngLat => {
-    const lngLat: LngLat = [coordinate(element, "lon", 180), coordinate(element, "lat", 90)];
+    const read: LngLat = [coordinate(element, "lon", 180), coordinate(element, "lat", 90)];
+    const lngLat: LngLat = previous ? unwrapPath([previous, read])[1]! : read;
+    previous = lngLat;
     bounds = extend(bounds, lngLat);
     return lngLat;
   };

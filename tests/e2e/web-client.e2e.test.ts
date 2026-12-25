@@ -136,4 +136,29 @@ describe("Web client: storage, GPS, saves and live updates", () => {
     },
     120000,
   );
+
+  test(
+    "a GPX track across the antimeridian is drawn the short way",
+    async () => {
+      const server = await startTalusServer();
+      const page = await browser.openPage();
+      try {
+        await page.goto(server.baseURL);
+        await page.waitForMapReady();
+        await page.click('[data-view="trips"]');
+        const fiji = LEADVILLE_GPX.replace('lat="39.2508" lon="-106.2925"', 'lat="-16.8" lon="179.9"').replace('lat="39.2120" lon="-106.3550"', 'lat="-16.9" lon="-179.9"');
+        await page.attachFile("#gpx-file", "taveuni.gpx", fiji, "application/gpx+xml");
+        await page.until(`${text("#gpx-status")} === "taveuni.gpx"`, "opened");
+        const lons = await page.evaluate<number[]>(
+          'window.testMap.getSource("field-gpx").getData().then(d => d.features[0].geometry.coordinates.map(c => c[0]))',
+        );
+        assert.ok(Math.abs(lons[0]! - lons[1]!) < 1, `line spans ${lons}`);
+        await page.until("window.testMap.getZoom() > 7", "map frames the track, not the world", 5000);
+      } finally {
+        await page.close();
+        await server.stop();
+      }
+    },
+    120000,
+  );
 });
