@@ -229,7 +229,7 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - CI: `checks.yaml` typechecks `tests/`, fails when `ui/` does not match its source (chunk hashes and the shell version are masked), and runs the script tests and the hygiene and Compose gates.
    - Verified on 2026-12-25 after merging `main` at `175c64d`: `go vet`, `go test -p 3 -parallel 4 ./...`, web typecheck and 90 web tests, `tsc -p tests`, script tests, 7 e2e tests that need no browser, and the `repo-hygiene`, `beads-hygiene` and `ios-contracts` gates.
    - Not run locally: browser e2e and integration suites, Docker, the Android gate, and the full `bun run check`. The `In view (1)` failure in entry 35 came from a fixed count. The test now takes the expected count from `/api/library`, but it has not been run in a browser here.
-   - Known gaps: if the server itself is killed with `SIGKILL`, its acquisition script can keep running. Collection activation is not locked against a region import. Partial BLM or MVUM downloads are not detected. An unsaved recording is lost when the web page reloads.
+   - Known gaps (entry 39 closed the `SIGKILL`, activation lock and unsaved recording gaps): partial BLM or MVUM downloads are not detected.
 
 38. **PMTiles, routing, search, offline recovery and E2E hardening (branch `feat/opus-talus-perf-offline-e2e`)**:
    - Routing (`9de25a7`): Valhalla `/height` distances are read as meters. Timeouts and rate limits answer `503`; an over-long or impossible route answers `422` with the reason.
@@ -241,6 +241,16 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - Hosted CI passed on PR #57 at `8131ee5`, including the Android unit and emulator jobs, `ios-swift` and `apple-ui`.
    - Not run: a real Valhalla server and real power loss.
    - Known gaps: the first Library or Rig check after a start still hashes everything. `serve` still refuses to start with a damaged configured pack. A save that times out and is retried can create a duplicate. The previous route stays on the map after a failed one. `/height` has a 2-second limit, so slow storage can lose the elevation profile. A `.slice-*` directory left by a crash is not removed. `global.e2e.test.ts` once timed out jumping to Queenstown under heavy load and has passed since; the cause is unknown.
+
+39. **Real end-to-end audit by area (branch `opus-real-e2e-audit`)**:
+   - Seven audits drove real `talus` processes, HTTP, CLI and headless Chrome. They reproduced and fixed 52 bugs, each with a regression test that failed without its fix. Two parts were checked only by hand: mDNS replies on a rig with two LANs, and deleting an archive from an unmounted library. Merging them exposed one more: `talus import` now publishes under the library lock. `git log origin/main..` lists every fix.
+   - Shared mechanisms: `lockLibrary` in `collection.go` guards every change to the live library (activate, rollback, region import, `talus import`, archive delete). It goes on without a lock on mounts that have none, which has not been tried on real NFS. `makeLockedStaging` in `crash_recovery.go` lets a starting server tell abandoned staging from staging in use. `runInterruptible` in `cli.go` cleans up after Ctrl-C.
+   - Operator action: let imports and slices from an older binary finish before starting this server. It deletes their staging as abandoned.
+   - Tests: `cli_packs_test.go`, `server_api_test.go`, `routing_e2e_test.go` and `tests/e2e/web-client.e2e.test.ts` are new.
+   - Verified on 2026-12-25 with Go 1.27.4 and Bun 1.4.5, on synthetic fixtures: 132 server tests and the places tests under the race detector with no skips, `go vet`, 106 web tests, both typechecks, 33 e2e tests, 5 explorer tests, and every `check-local.sh` gate except `android-unit`. `go-suite` was run as separate shards.
+   - Not run: a real Valhalla server, NFS, Apple's `rsync`, the `pmtiles` CLI, and a phone on a plain HTTP LAN address.
+   - Decisions needed: where acquired regions should live, because re-staging and activating the live collection version deletes them and activating another hides them; whether to block writes from other websites, because a request without a `Content-Type` is read as JSON and no `Origin` is checked (not tried in a browser); what `-buffer-km 0` means, because it is treated as 5 km.
+   - Known gaps: a retried POST can still create a duplicate, which needs an idempotency key in the API and native clients. User data cannot be read while the state directory is read-only. Three operator routes validate the body before the token, so a bad body answers `400` or `422` instead of `401`. `pack fetch` drops the manifest URL's query string and needs a server that sends the SHA-256 as the `ETag`. Killed `.stage-*`, `.collection-build-*` and `.pack-*` directories are not removed. Search needs exact accents for doubly accented letters such as `ồ`. Route lines across the antimeridian are probably drawn the long way round.
 
 ## Remaining verification & field gates
 
