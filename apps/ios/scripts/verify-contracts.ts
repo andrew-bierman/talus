@@ -324,7 +324,7 @@ function verifyLeadvillePackParity(packDir: string): void {
     join(iosRoot, "Sources/TalusPackCore/Search/PlaceSearchIndex.swift"),
     "utf8",
   );
-  if (!searchSwift.includes("ORDER BY bm25(place_search), p.name, p.id LIMIT")) {
+  if (!searchSwift.includes("ORDER BY bm25(place_search, 10.0, 1.0), p.name, p.id LIMIT")) {
     fail("PlaceSearchIndex.swift missing canonical BM25 ordering clause");
   }
 
@@ -348,7 +348,7 @@ function verifyLeadvillePackParity(packDir: string): void {
          FROM place_search
          JOIN places p ON p.id = place_search.rowid
          WHERE place_search MATCH ?
-         ORDER BY bm25(place_search), p.name, p.id LIMIT 20`,
+         ORDER BY bm25(place_search, 10.0, 1.0), p.name, p.id LIMIT 20`,
       )
       .all('"Leadville"*');
 

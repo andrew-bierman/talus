@@ -172,12 +172,14 @@ func FindLimit(ctx context.Context, path, query string, bounds *[4]float64, limi
  JOIN places p ON p.id=place_search.rowid WHERE place_search MATCH ?`
 	arguments := []any{strings.Join(words, " ")}
 	if bounds != nil {
-		statement += ` AND p.id IN (SELECT id FROM place_bounds WHERE west <= ? AND east >= ? AND south <= ? AND north >= ?)
-    AND p.longitude BETWEEN ? AND ? AND p.latitude BETWEEN ? AND ?`
+		// The text match drives this query, so filter its hits directly. Going
+		// through place_bounds first would visit every place in the box.
+		statement += ` AND p.longitude BETWEEN ? AND ? AND p.latitude BETWEEN ? AND ?`
 		west, south, east, north := bounds[0], bounds[1], bounds[2], bounds[3]
-		arguments = append(arguments, east, west, north, south, west, east, south, north)
+		arguments = append(arguments, west, east, south, north)
 	}
-	statement += ` ORDER BY bm25(place_search), p.name, p.id LIMIT ?`
+	// Names outweigh categories so "park" finds Park before every parking lot.
+	statement += ` ORDER BY bm25(place_search, 10.0, 1.0), p.name, p.id LIMIT ?`
 	arguments = append(arguments, limit)
 	rows, err := db.QueryContext(ctx, statement, arguments...)
 	if err != nil {

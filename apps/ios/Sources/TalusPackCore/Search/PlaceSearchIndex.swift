@@ -112,7 +112,7 @@ public struct PlaceSearchIndex: Sendable {
                  AND p.latitude BETWEEN ? AND ?
                 """
             }
-            sql += " ORDER BY bm25(place_search), p.name, p.id LIMIT \(Self.maxResults)"
+            sql += " ORDER BY bm25(place_search, 10.0, 1.0), p.name, p.id LIMIT \(Self.maxResults)"
 
             var statement: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,

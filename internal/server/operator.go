@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"talus/internal/places"
 )
 
 type serveOptions struct {
@@ -376,7 +378,7 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 			}
 		}
 
-		resp.Body.Services = probeAllServices(ctx, client, svcs)
+		resp.Body.Services = probeAllServices(ctx, client, svcs, cfg.pack)
 		hasPack := svcs != nil && svcs["PACK"] != ""
 		resp.Body.Discovery = buildDiscoveryInfo(opts.ListenAddr, opts.MDNSEnabled, opts.MDNSResponder, hasPack)
 
@@ -565,7 +567,7 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 
 var orderedServiceKeys = []string{"MARTIN", "KIWIX", "ROUTING", "SEARCH", "ATLAS"}
 
-func probeAllServices(ctx context.Context, client *http.Client, configured map[string]string) []ServiceHealthStatus {
+func probeAllServices(ctx context.Context, client *http.Client, configured map[string]string, pack *packShare) []ServiceHealthStatus {
 	results := make([]ServiceHealthStatus, len(orderedServiceKeys))
 	var wg sync.WaitGroup
 	for idx, name := range orderedServiceKeys {
@@ -584,11 +586,45 @@ func probeAllServices(ctx context.Context, client *http.Client, configured map[s
 		wg.Add(1)
 		go func(slot int, svcName, svcURL string) {
 			defer wg.Done()
+			if svcName == "SEARCH" && svcURL == packSearchURL {
+				results[slot] = probePackSearch(ctx, pack)
+				return
+			}
 			results[slot] = probeSingleHTTPService(ctx, client, svcName, svcURL)
 		}(idx, name, rawURL)
 	}
 	wg.Wait()
 	return results
+}
+
+const packSearchURL = "/api/search"
+
+// probePackSearch queries the trip pack's place index, because a damaged index
+// still has the right name and size.
+func probePackSearch(ctx context.Context, pack *packShare) ServiceHealthStatus {
+	status := ServiceHealthStatus{
+		Name:       "SEARCH",
+		Configured: true,
+		Status:     "unhealthy",
+		URL:        packSearchURL,
+		ProbeURL:   packSearchURL,
+		HTTPStatus: http.StatusServiceUnavailable,
+	}
+	searchPath, ok := packSearchFile(pack)
+	if !ok {
+		status.Error = "trip-pack search index is missing or incomplete"
+		return status
+	}
+	start := time.Now()
+	_, err := places.FindLimit(ctx, searchPath, "talus", nil, 1)
+	status.LatencyMs = time.Since(start).Milliseconds()
+	if err != nil {
+		status.Error = "trip-pack search index cannot be read"
+		return status
+	}
+	status.Status = "healthy"
+	status.HTTPStatus = http.StatusOK
+	return status
 }
 
 func probeSingleHTTPService(ctx context.Context, client *http.Client, name, configuredURL string) ServiceHealthStatus {
@@ -597,12 +633,6 @@ func probeSingleHTTPService(ctx context.Context, client *http.Client, name, conf
 		Configured: true,
 		Status:     "unhealthy",
 		URL:        configuredURL,
-	}
-	if name == "SEARCH" && configuredURL == "/api/search" {
-		status.Status = "healthy"
-		status.ProbeURL = "/api/search"
-		status.HTTPStatus = http.StatusOK
-		return status
 	}
 	parsed, err := url.Parse(configuredURL)
 	if err != nil || !webURL(configuredURL) {

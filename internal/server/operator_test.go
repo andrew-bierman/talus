@@ -323,7 +323,7 @@ func TestOperatorServicesHealthInProcessPackSearch(t *testing.T) {
 	}))
 	defer valhallaSrv.Close()
 
-	fieldRoot, _, _ := createTestFlatLibrary(t, "Pack Search Health Lib", -1061_000_000)
+	fieldRoot, share, _ := setupPilotStyleLibraryAndPack(t)
 	const token = "pack-search-health-token"
 
 	// Mirrors `talus serve -pack ...`, which wires services["SEARCH"] = "/api/search".
@@ -336,23 +336,28 @@ func TestOperatorServicesHealthInProcessPackSearch(t *testing.T) {
 		ListenAddr:    "127.0.0.1:8090",
 		StateDir:      t.TempDir(),
 		OperatorToken: token,
-	})
+	}, withPackShare(share))
 
-	req := httptest.NewRequest(http.MethodGet, "/api/operator/services/health", nil)
-	req.Header.Set("Authorization", "Bearer "+token)
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("services/health = %d %s", rec.Code, rec.Body.String())
-	}
-
-	var body struct {
+	type healthBody struct {
 		Status   string                `json:"status"`
 		Services []ServiceHealthStatus `json:"services"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
+	health := func() healthBody {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/operator/services/health", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("services/health = %d %s", rec.Code, rec.Body.String())
+		}
+		var body healthBody
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body
 	}
+	body := health()
 	if body.Status != "healthy" {
 		t.Fatalf("expected overall status healthy with in-process /api/search, got %q (%+v)", body.Status, body.Services)
 	}
@@ -369,6 +374,37 @@ func TestOperatorServicesHealthInProcessPackSearch(t *testing.T) {
 	searchSvc := byName["SEARCH"]
 	if searchSvc.ProbeURL != "/api/search" || searchSvc.HTTPStatus != http.StatusOK {
 		t.Fatalf("expected SEARCH probeUrl=/api/search httpStatus=200, got %+v", searchSvc)
+	}
+
+	// A damaged index keeps its name and size; a lost one does not. Neither can search.
+	index := filepath.Join(share.dir, packSearch)
+	info, err := os.Stat(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, breakIndex := range map[string]func() error{
+		"zeroed":  func() error { return os.WriteFile(index, make([]byte, info.Size()), 0600) },
+		"missing": func() error { return os.Rename(index, index+".gone") },
+	} {
+		original, err := os.ReadFile(index)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := breakIndex(); err != nil {
+			t.Fatal(err)
+		}
+		broken := health()
+		if broken.Status != "degraded" {
+			t.Fatalf("%s index: overall status = %q, want degraded", name, broken.Status)
+		}
+		for _, svc := range broken.Services {
+			if svc.Name == "SEARCH" && (svc.Status != "unhealthy" || svc.Error == "") {
+				t.Fatalf("%s index: SEARCH = %+v, want unhealthy with a reason", name, svc)
+			}
+		}
+		if err := os.WriteFile(index, original, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// Non-/api/search relative URLs must still fail validation as unhealthy.

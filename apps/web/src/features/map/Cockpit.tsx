@@ -128,11 +128,6 @@ export function SearchOmnibox({
   const status = state.pack === selectedPack ? state.status : EMPTY_STATUS;
   const hasOutput = Boolean(results || status.text);
 
-  function selectPack(nextPackID: string) {
-    version.current++;
-    onPackIDChange(nextPackID);
-  }
-
   function resetResults(nextStatus = EMPTY_STATUS) {
     version.current++;
     setState({ pack: selectedPack, results: null, credit: null, status: nextStatus });
@@ -222,7 +217,7 @@ export function SearchOmnibox({
             id="search-pack"
             aria-label="Active search pack"
             value={selectedPack}
-            onChange={event => selectPack(event.currentTarget.value)}
+            onChange={event => onPackIDChange(event.currentTarget.value)}
             className="sr-only"
             tabIndex={-1}
           >
@@ -280,7 +275,7 @@ export function SearchOmnibox({
         <SearchResultsSheet
           regionalPacks={regionalPacks}
           selectedPack={selectedPack}
-          onPackIDChange={selectPack}
+          onPackIDChange={onPackIDChange}
           status={status}
           results={results}
           credit={credit}
