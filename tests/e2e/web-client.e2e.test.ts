@@ -205,4 +205,52 @@ describe("Web client: storage, GPS, saves and live updates", () => {
     },
     120000,
   );
+
+  test(
+    "a region that finishes downloading while the map is open can be searched",
+    async () => {
+      const workDir = makeWorkDir("late-acquire-");
+      const stub = createDeterministicAcquireStub(workDir, ensureTalusBinary());
+      writeFileSync(stub.modeFile, "complete");
+      const release = join(workDir, "release");
+      const script = join(workDir, "slow-acquire.sh");
+      writeFileSync(script, `#!/usr/bin/env bash\nwhile [ ! -f '${release}' ]; do sleep 0.2; done\nexec '${stub.scriptPath}' "$@"\n`);
+      chmodSync(script, 0o755);
+      const server = await startTalusServer({ operatorToken: "web-client-token", acquireScript: script });
+      const page = await browser.openPage();
+      try {
+        // The job list asked for just before the download starts arrives after it.
+        await beforeLoad(page, `(() => {
+          const real = window.fetch;
+          let held = false;
+          window.fetch = async (...args) => {
+            const response = await real(...args);
+            if (!held && String(args[0]) === "/api/operator/jobs") { held = true; await response.clone().text(); await new Promise(done => setTimeout(done, 1500)); }
+            return response;
+          };
+        })()`);
+        await page.goto(server.baseURL);
+        await page.waitForMapReady();
+        await page.click('[data-view="library"]');
+        await page.click('[data-acquire-region="moab-se-utah"]');
+        await page.until('Boolean(document.querySelector("#operator-token-panel"))', "token prompt");
+        await page.fill("#operator-token-input", server.operatorToken);
+        await page.submit("#operator-token-panel");
+        await Bun.sleep(3000);
+        const job = 'Boolean(document.querySelector(\'[data-region-id="moab-se-utah"] .region-job-box\'))';
+        assert.equal(await page.evaluate(job), true, "the running download stays visible");
+
+        await page.click('[data-view="map"]');
+        writeFileSync(release, "");
+        const packs = 'Array.from(document.querySelectorAll("#search-pack option")).some(option => /moab/i.test(option.textContent))';
+        await page.until('Boolean(document.querySelector("#region-switcher")) && /Moab/.test(document.querySelector("#region-switcher").textContent)', "region offered", 60000);
+        await page.until(packs, "its place index is offered too", 10000);
+      } finally {
+        await page.close();
+        await server.stop();
+        rmWorkDir(workDir);
+      }
+    },
+    180000,
+  );
 });

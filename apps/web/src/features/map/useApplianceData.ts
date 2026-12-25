@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Health, View } from "@/components/chrome/Rail";
 import type { LayerControl, ViewState } from "./engine";
 import { isAdvisoryExpired, type Advisory, type Capabilities, type LibraryEntry } from "@/lib/api";
@@ -96,12 +96,21 @@ export function useApplianceData(view: View) {
     }
   }, [view, queryClient]);
 
+  // Only the library is polled. A region that arrives there, from a download
+  // nobody is watching or from another device, brings a pack and a collection.
+  const library = libraryQuery.data;
+  const lastLibrary = useRef(library);
+  useEffect(() => {
+    if (lastLibrary.current && lastLibrary.current !== library) void invalidateApplianceQueries(queryClient);
+    lastLibrary.current = library;
+  }, [library, queryClient]);
+
   const invalidateAll = useCallback(() => {
     void invalidateApplianceQueries(queryClient);
   }, [queryClient]);
 
   return {
-    library: libraryQuery.data ?? null,
+    library: library ?? null,
     libraryError,
     libraryUpdatedAt: libraryQuery.dataUpdatedAt,
     capabilities: capabilitiesQuery.data ?? null,

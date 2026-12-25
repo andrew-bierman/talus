@@ -114,6 +114,14 @@ function upsertJobList(existing: readonly OperatorJob[] | undefined, incoming: O
   return list;
 }
 
+// Polling follows the listed jobs, so a list requested before this job existed
+// must not land on top of it. Asking again drops the request still under way.
+function recordJob(queryClient: QueryClient, token: string, job: OperatorJob): void {
+  const queryKey = queryKeys.operatorJobs(token);
+  queryClient.setQueryData<OperatorJob[]>(queryKey, prev => upsertJobList(prev, job));
+  void queryClient.invalidateQueries({ queryKey });
+}
+
 export async function invalidateApplianceQueries(queryClient: QueryClient): Promise<void> {
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: queryKeys.library }),
@@ -514,7 +522,7 @@ export function useAcquireRegionMutation() {
     }) => api.acquireRegion(regionId, token, options),
     onSuccess: async (job, { regionId, token }) => {
       const tagged = job.regionId ? job : { ...job, regionId };
-      queryClient.setQueryData<OperatorJob[]>(queryKeys.operatorJobs(token), prev => upsertJobList(prev, tagged));
+      recordJob(queryClient, token, tagged);
       if (isJobCompleted(tagged.status)) {
         await invalidateApplianceQueries(queryClient);
       }
@@ -534,7 +542,7 @@ export function useAcquireCustomRegionMutation() {
     }) => api.acquireCustomRegion(input, token),
     onSuccess: async (job, { input, token }) => {
       const tagged = job.regionId ? job : { ...job, regionId: input.id || "custom" };
-      queryClient.setQueryData<OperatorJob[]>(queryKeys.operatorJobs(token), prev => upsertJobList(prev, tagged));
+      recordJob(queryClient, token, tagged);
       if (isJobCompleted(tagged.status)) {
         await invalidateApplianceQueries(queryClient);
       }
@@ -548,7 +556,7 @@ export function useCancelJobMutation() {
     mutationFn: ({ job, token }: { job: OperatorJob; token: string }) => api.cancelJob(job.id, token),
     onSuccess: async (updated, { job, token }) => {
       const tagged = { ...job, ...updated, regionId: updated.regionId || job.regionId };
-      queryClient.setQueryData<OperatorJob[]>(queryKeys.operatorJobs(token), prev => upsertJobList(prev, tagged));
+      recordJob(queryClient, token, tagged);
       await queryClient.invalidateQueries({ queryKey: queryKeys.jobLogs(job.id, token) });
     },
   });
@@ -560,7 +568,7 @@ export function useRetryJobMutation() {
     mutationFn: ({ job, token }: { job: OperatorJob; token: string }) => api.retryJob(job.id, token),
     onSuccess: (nextJob, { job, token }) => {
       const tagged = nextJob.regionId ? nextJob : { ...nextJob, regionId: job.regionId };
-      queryClient.setQueryData<OperatorJob[]>(queryKeys.operatorJobs(token), prev => upsertJobList(prev, tagged));
+      recordJob(queryClient, token, tagged);
     },
   });
 }
