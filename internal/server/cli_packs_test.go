@@ -1,13 +1,17 @@
 package server
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -291,5 +295,55 @@ func TestLibraryDefaultsToTalusDataForEveryCommand(t *testing.T) {
 	}
 	if _, err := os.Stat("library"); !os.IsNotExist(err) {
 		t.Fatalf("a command used ./library instead of TALUS_DATA: %v", err)
+	}
+}
+
+// startServe runs `talus serve` on a port the kernel picks and returns the
+// address it reports.
+func startServe(t *testing.T, bin string, args ...string) (*exec.Cmd, string) {
+	t.Helper()
+	cmd := exec.Command(bin, append([]string{"serve", "-listen", "127.0.0.1:0"}, args...)...)
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	lines := bufio.NewScanner(stderr)
+	for lines.Scan() {
+		if _, address, ok := strings.Cut(lines.Text(), "Listening on "); ok {
+			go func() { _, _ = io.Copy(io.Discard, stderr) }()
+			return cmd, address
+		}
+	}
+	t.Fatalf("serve exited before listening: %v", lines.Err())
+	return nil, ""
+}
+
+func TestServeReportsTheAddressItReallyListensOn(t *testing.T) {
+	bin := buildTestBinary(t, "")
+	library := t.TempDir()
+	server, address := startServe(t, bin, "-library", library)
+	resp, err := http.Get("http://" + address + "/health")
+	if err != nil {
+		t.Fatalf("the reported address %s does not answer: %v", address, err)
+	}
+	resp.Body.Close()
+
+	code, _, stderr := runCLI(t, bin, "serve", "-library", t.TempDir(), "-listen", address)
+	if code != 1 || !strings.Contains(stderr, "address already in use") || strings.Contains(stderr, "Listening on") {
+		t.Fatalf("serve on an occupied port = %d %q", code, stderr)
+	}
+
+	if err := server.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := server.Process.Wait(); err != nil || state.ExitCode() != 0 {
+		t.Fatalf("serve after SIGTERM = %v, %v", state, err)
 	}
 }

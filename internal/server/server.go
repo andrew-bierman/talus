@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -226,12 +228,16 @@ func run(args []string) error {
 // stop. Acquisition subprocesses have their own process group, so without this
 // they would keep downloading after Ctrl-C.
 func serveUntilSignal(server *http.Server, acquirer *regionAcquirer) error {
+	listener, err := net.Listen("tcp", cmp.Or(server.Addr, ":http"))
+	if err != nil {
+		return err
+	}
 	ctx, restoreSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer restoreSignals()
 	served := make(chan error, 1)
 	go func() {
-		log.Printf("Listening on %s", server.Addr)
-		served <- server.ListenAndServe()
+		log.Printf("Listening on %s", listener.Addr())
+		served <- server.Serve(listener)
 	}()
 	select {
 	case err := <-served:
