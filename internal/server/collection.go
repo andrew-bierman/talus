@@ -2147,8 +2147,19 @@ func loadLockedJobRecords(jobsPath string) ([]JobRecord, error) {
 }
 
 func writeLockedJobRecords(stateDir, jobsPath string, records []JobRecord) error {
-	if len(records) > maxJobRecords {
-		records = records[len(records)-maxJobRecords:]
+	// Forget the oldest finished jobs and their logs. An unfinished job must stay,
+	// or nobody could see, cancel or finish it.
+	forgotten := map[string]bool{}
+	for _, rec := range records {
+		if len(records)-len(forgotten) <= maxJobRecords {
+			break
+		}
+		if isTerminalJobStatus(rec.Status) {
+			forgotten[rec.ID] = true
+		}
+	}
+	if len(forgotten) > 0 {
+		records = slices.DeleteFunc(slices.Clone(records), func(rec JobRecord) bool { return forgotten[rec.ID] })
 	}
 	payload, err := json.MarshalIndent(records, "", "  ")
 	if err != nil {
@@ -2176,6 +2187,11 @@ func writeLockedJobRecords(stateDir, jobsPath string, records []JobRecord) error
 	}
 	if err := os.Rename(pending, jobsPath); err != nil {
 		return err
+	}
+	for id := range forgotten {
+		if path, err := jobLogFilePath(stateDir, id); err == nil {
+			_ = os.Remove(path)
+		}
 	}
 	return syncDirectory(stateDir)
 }

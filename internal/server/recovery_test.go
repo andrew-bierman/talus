@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -431,5 +432,53 @@ exit 3
 	eventually(t, "the job to fail", func() bool { return ledgerJob(t, state2, id).Status == "failed" })
 	if n := len(ledgerJob(t, state2, id).Error); n > 20<<10 {
 		t.Errorf("job error is %d bytes", n)
+	}
+}
+
+func TestFullLedgerKeepsUnfinishedJobsAndDropsOldLogs(t *testing.T) {
+	state, marker := t.TempDir(), filepath.Join(t.TempDir(), "started")
+	server := startServeProcess(t, buildTestBinary(t, ""), t.TempDir(), state,
+		"TALUS_ACQUIRE_SCRIPT="+writeTestScript(t, stagingScript), "MARKER="+marker, "TMPDIR="+t.TempDir())
+	finished := func() JobRecord {
+		now := time.Now().UTC()
+		return JobRecord{ID: newJobID(now), Action: "acquire", RegionID: "moab-se-utah", Status: "failed", StartedAt: now.Format(time.RFC3339Nano)}
+	}
+	oldest := finished()
+	if err := upsertJobRecord(state, oldest); err != nil {
+		t.Fatal(err)
+	}
+	oldLog, err := jobLogFilePath(state, oldest.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, oldLog, "old")
+	running := server.acquire(t)
+	child, _ := readMarker(t, marker)
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+
+	records, err := readJobRecords(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(records) // The file is oldest first.
+	for len(records) < maxJobRecords {
+		records = append(records, finished())
+	}
+	if err := writeLockedJobRecords(state, filepath.Join(state, "jobs.json"), records); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // The first pushes out the oldest job. The running one is next.
+		if err := upsertJobRecord(state, finished()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code := server.operator(t, http.MethodPost, "/api/operator/jobs/"+running+"/cancel", nil); code != http.StatusOK {
+		t.Errorf("cancel a running job after 500 later ones = %d", code)
+	}
+	if records, _ = readJobRecords(state); len(records) != maxJobRecords {
+		t.Errorf("ledger holds %d jobs", len(records))
+	}
+	if _, err := os.Stat(oldLog); !os.IsNotExist(err) {
+		t.Errorf("the log of a forgotten job remains: %v", err)
 	}
 }
