@@ -15,6 +15,7 @@
 #   2. ${XDG_CACHE_HOME:-}                 (skipped if /tmp or /tmp/*)
 #   3. ${HOME:+$HOME/.cache}               (skipped if /tmp or /tmp/*)
 #   4. ${repo_root:+$repo_root/.local-tmp} (skipped if /tmp or /tmp/*)
+# Any candidate on a tmpfs or ramfs mount is skipped too, whatever its path.
 
 talus_select_tmp_base() {
   _tt_min_kib="${1:-524288}"
@@ -45,7 +46,12 @@ talus_select_tmp_base() {
     fi
     mkdir -p "$_tt_cand" 2>/dev/null || continue
     [ -d "$_tt_cand" ] && [ -w "$_tt_cand" ] || continue
-    _tt_avail="$(df -Pk "$_tt_cand" 2>/dev/null | awk 'NR==2 {print $4}')"
+    # RAM-backed mounts other than /tmp (/dev/shm, /run/user/*, a symlink to /tmp).
+    _tt_df="$(df -Pk "$_tt_cand" 2>/dev/null | awk 'NR==2 {print $1, $4}')"
+    case "$_tt_df" in
+      tmpfs\ *|ramfs\ *) continue ;;
+    esac
+    _tt_avail="${_tt_df##* }"
     case "$_tt_avail" in
       ''|*[!0-9]*) _tt_avail=0 ;;
     esac

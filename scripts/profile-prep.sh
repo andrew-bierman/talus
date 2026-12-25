@@ -37,7 +37,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-MAIN_WT="$(git worktree list --porcelain 2>/dev/null | awk '/^worktree / && !found {out=$2; found=1} END {print out}')"
+MAIN_WT="$({ git worktree list --porcelain 2>/dev/null || true; } | awk '/^worktree / && !found {out=substr($0, 10); found=1} END {print out}')"
 find_shared() {
   local rel="$1"
   if [ "${TALUS_PREP_SYNTHETIC:-0}" = "1" ]; then

@@ -1,6 +1,12 @@
 #!/bin/sh
 set -eu
 
+case "${1:-}" in
+  -h|--help)
+    echo "usage: $0 [pilot-directory]"
+    exit 0
+    ;;
+esac
 pilot=${1:-reference-data/pilot}
 build_url=${PROTOMAPS_BUILD_URL:-https://build.protomaps.com/20261129.pmtiles}
 bounds=-106.55,39.13,-106.14,39.40
@@ -8,9 +14,17 @@ lands=https://gis.blm.gov/coarcgis/rest/services/lands/BLM_Colorado_Surface_Mana
 roads=https://apps.fs.usda.gov/arcx/rest/services/EDW/EDW_MVUM_02/MapServer/1
 zim=wikivoyage_en_all_nopic_2026-09.zim
 
+for tool in curl jq pmtiles ./talus; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "Missing required tool: $tool (run from the repository root after bun run build)" >&2
+    exit 1
+  fi
+done
+
 mkdir -p "$pilot/zim"
 stage=$(mktemp -d "$pilot/.prepare-XXXXXX")
 trap 'rm -r -- "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
 
 if [ ! -f "$pilot/leadville.pmtiles" ]; then
   pmtiles extract "$build_url" "$stage/leadville.pmtiles" --bbox="$bounds" --maxzoom=14

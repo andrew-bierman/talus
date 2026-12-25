@@ -10,15 +10,35 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
+GATES="repo-hygiene beads-hygiene bun-workspace search-recipes go-suite docker-compose ios-contracts android-unit browser-headless"
+
+usage() {
+  echo "Usage: scripts/check-local.sh [--only <gate>]"
+  echo "Gates: $GATES"
+}
+
 ONLY_GATE=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --only)
       ONLY_GATE="${2:-}"
+      # An unknown gate would match nothing and report success.
+      case " $GATES " in
+        *" ${ONLY_GATE:-<missing>} "*) ;;
+        *)
+          echo "Unknown or missing gate for --only: '$ONLY_GATE'" >&2
+          usage >&2
+          exit 2
+          ;;
+      esac
       shift 2
       ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
     *)
-      echo "Usage: scripts/check-local.sh [--only <gate>]" >&2
+      usage >&2
       exit 2
       ;;
   esac
@@ -50,19 +70,29 @@ WORK_TMP="$(mktemp -d "$TMP_CANDIDATE/tc.XXXXXX")"
 export TMPDIR="$WORK_TMP/t"
 mkdir -p "$TMPDIR"
 
+# Gates run in a subshell, so each gate stops the servers it started itself.
 BG_PIDS=()
-cleanup() {
+stop_gate_servers() {
+  local pid
   for pid in "${BG_PIDS[@]:-}"; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
+      # Waiting on a server that missed or ignores SIGTERM would hang the run.
+      for _ in $(seq 1 30); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+      done
+      kill -9 "$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
     fi
   done
+}
+cleanup() {
   rm -rf "$WORK_TMP"
 }
 trap cleanup EXIT
 
-MAIN_WT="$(git worktree list --porcelain 2>/dev/null | awk '/^worktree / && !found {out=$2; found=1} END {print out}')"
+MAIN_WT="$({ git worktree list --porcelain 2>/dev/null || true; } | awk '/^worktree / && !found {out=substr($0, 10); found=1} END {print out}')"
 find_shared_path() {
   local rel="$1"
   if [ -e "$REPO_ROOT/$rel" ]; then
@@ -107,10 +137,16 @@ run_gate() {
   local t0
   t0="$(python3 -c 'import time; print(time.perf_counter())')"
   local rc=0
+  # `( ... ) || rc=$?` would switch off set -e inside the gate, and every
+  # failure except the last command's would pass. Read the status separately.
+  set +e
   (
     set -euo pipefail
+    trap stop_gate_servers EXIT
     GATE_SKIP_FILE="$skip_file" "$@"
-  ) || rc=$?
+  )
+  rc=$?
+  set -e
   local elapsed
   elapsed="$(python3 -c "import time; print(f'{time.perf_counter() - $t0:.2f}s')")"
   if [ "$rc" -eq 0 ]; then
@@ -130,7 +166,6 @@ skip_with() {
   if [ -n "${GATE_SKIP_FILE:-}" ]; then
     printf '%s' "$1" > "$GATE_SKIP_FILE"
   fi
-  # bash does not leave a set -e function when return runs in an if body.
   exit 99
 }
 
@@ -245,8 +280,11 @@ gate_bun_workspace() {
   bun run --cwd apps/web typecheck
   bun run --cwd apps/web test
   bun run build
-  bun test packages/web-assets/glyphs.test.ts
+  bun test packages/web-assets/glyphs.test.ts scripts/bump-version.test.ts scripts/visual-qa-web.test.ts
   bun run test:dev
+  bash scripts/check-local.test.sh
+  sh scripts/demo.test.sh
+  bash scripts/prepare-region.test.sh
   bash scripts/prepare-region.sh --self-test
 }
 
@@ -323,7 +361,7 @@ gate_android_unit() {
   fi
 
   local java_major
-  java_major="$("$java_bin" -version 2>&1 | awk -F '[\".]' '/version/ {if ($2 == "1") print $3; else print $2; exit}')"
+  java_major="$("$java_bin" -version 2>&1 | awk -F '[\".]' '/version/ && !found {if ($2 == "1") print $3; else print $2; found=1}')"
   if [ -z "$java_major" ] || [ "$java_major" -lt 21 ]; then
     skip_with "JDK 21+ required (found Java ${java_major:-unknown})"
   fi
