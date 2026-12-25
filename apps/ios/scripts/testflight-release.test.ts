@@ -89,12 +89,12 @@ describe("archive-testflight.sh", () => {
   const key = join(scratch, "AuthKey.p8");
   mkdirSync(bin);
   writeFileSync(join(bin, "xcodebuild"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$CALLS"\n', { mode: 0o755 });
-  for (const tool of ["xcodegen", "plutil"]) {
-    writeFileSync(join(bin, tool), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
-  }
+  const generated = join(scratch, "xcodegen.log");
+  writeFileSync(join(bin, "xcodegen"), '#!/bin/bash\nprintf "%s" "${ENABLE_CARPLAY-unset}" > "$GENERATED"\n', { mode: 0o755 });
+  writeFileSync(join(bin, "plutil"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
   writeFileSync(key, "not a real key\n");
 
-  function archive(args: string[], env: Record<string, string> = {}): { code: number; stderr: string; calls: string[] } {
+  function archive(args: string[], env: Record<string, string> = {}): { code: number; stdout: string; stderr: string; calls: string[] } {
     writeFileSync(calls, "");
     // /bin/bash is 3.2 on macOS, where empty arrays trip `set -u`.
     const run = Bun.spawnSync(["/bin/bash", join(SCRIPTS, "archive-testflight.sh"), ...args], {
@@ -102,6 +102,7 @@ describe("archive-testflight.sh", () => {
         PATH: `${bin}:${process.env.PATH ?? ""}`,
         HOME: scratch,
         CALLS: calls,
+        GENERATED: generated,
         OUTPUT_DIR: join(scratch, "out"),
         DEVELOPMENT_TEAM: "ABCDE12345",
         ...env,
@@ -111,6 +112,7 @@ describe("archive-testflight.sh", () => {
     });
     return {
       code: run.exitCode,
+      stdout: run.stdout.toString(),
       stderr: run.stderr.toString(),
       calls: readFileSync(calls, "utf8").split("\n").filter(Boolean),
     };
@@ -146,6 +148,14 @@ describe("archive-testflight.sh", () => {
     expect(archives.every((call) => call.includes("CURRENT_PROJECT_VERSION=7"))).toBe(true);
   });
 
+  test("generates without CarPlay unless ENABLE_CARPLAY=1", () => {
+    for (const [env, flag] of [[{}, "0"], [{ ENABLE_CARPLAY: "" }, "0"], [{ ENABLE_CARPLAY: "1" }, "1"]] as const) {
+      expect(archive(["--dry-run"], env).stdout).toContain(`  ENABLE_CARPLAY=${flag}\n`);
+      expect(archive(["--archive-only"], env).code).toBe(0);
+      expect(readFileSync(generated, "utf8")).toBe(flag);
+    }
+  });
+
   test("rejects invalid input before running xcodebuild", () => {
     const cases: Array<[string[], Record<string, string>, RegExp]> = [
       [[], { CURRENT_PROJECT_VERSION: "2-beta" }, /CURRENT_PROJECT_VERSION/],
@@ -153,6 +163,8 @@ describe("archive-testflight.sh", () => {
       [[], { ASC_KEY_ID: "KEYID" }, /must all be provided together/],
       [["--upload", "--archive-only"], {}, /cannot be combined/],
       [["--unsigned-archive", "--platform", "both"], {}, /ios only/],
+      [["--unsigned-archive"], { ENABLE_CARPLAY: "1" }, /needs a signed archive/],
+      [[], { ENABLE_CARPLAY: "yes" }, /ENABLE_CARPLAY must be 0 or 1/],
     ];
     for (const [args, env, message] of cases) {
       const run = archive(args, env);

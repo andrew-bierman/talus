@@ -7,6 +7,7 @@ xcuserdata/
 Package.resolved
 AppHost/Info.plist
 AppHost/Info-macOS.plist
+Watch/Info.plist
 ExportOptions.plist
 build/
 *.xcarchive/

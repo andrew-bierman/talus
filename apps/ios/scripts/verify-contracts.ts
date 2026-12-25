@@ -215,7 +215,8 @@ function verifySwiftSourceHygiene(): void {
       "for: .navigationBar",
       "\\.horizontalSizeClass",
     ]) {
-      if (source.includes(iosOnlyAPI) && !source.includes("#if os(iOS)")) {
+      // Only the package builds for macOS; Watch and CarPlay sources belong to one platform.
+      if (file.includes("/Sources/") && source.includes(iosOnlyAPI) && !source.includes("#if os(iOS)")) {
         fail(`${file}: iOS-only API ${iosOnlyAPI} must be guarded with #if os(iOS) for macOS SwiftPM builds`);
       }
     }
@@ -485,9 +486,45 @@ function verifyAppStoreReadiness(): void {
   console.log("PASS: App Store & TestFlight metadata, PrivacyInfo.xcprivacy, and 1024x1024 opaque RGB AppIcon verified.");
 }
 
+/** Mistakes that build cleanly and only show up on a device or in App Store review. */
+function verifyCompanionTargets(): void {
+  const swiftIn = (dir: string): string =>
+    collectSwiftFiles(join(iosRoot, dir)).map((file) => readFileSync(file, "utf8")).join("\n");
+
+  const carplayYml = readFileSync(join(iosRoot, "carplay.yml"), "utf8");
+  const delegate = /UISceneDelegateClassName: \$\(PRODUCT_MODULE_NAME\)\.(\w+)/.exec(carplayYml)?.[1];
+  if (!delegate || !new RegExp(`class ${delegate}\\b[^{]*\\bCPTemplateApplicationSceneDelegate\\b`).test(swiftIn("CarPlay"))) {
+    fail(`carplay.yml names scene delegate '${String(delegate)}', but no such CPTemplateApplicationSceneDelegate class is in apps/ios/CarPlay`);
+  }
+  // Location is When-In-Use only, and neither Info.plist carries the Always usage text.
+  for (const dir of ["Sources", "Watch", "CarPlay"]) {
+    if (swiftIn(dir).includes("requestAlwaysAuthorization")) {
+      fail(`apps/ios/${dir} requests Always location access without a usage description`);
+    }
+  }
+
+  const iconDir = join(iosRoot, "Watch/Assets.xcassets/AppIcon.appiconset");
+  if (!existsSync(join(iconDir, "Contents.json"))) {
+    fail("Watch/Assets.xcassets has no AppIcon; App Store Connect rejects a watch app without one");
+  }
+  const icons = JSON.parse(readFileSync(join(iconDir, "Contents.json"), "utf8")) as {
+    images: { filename?: string; platform?: string; size?: string }[];
+  };
+  const icon = icons.images.find((image) => image.platform === "watchos" && image.size === "1024x1024");
+  if (!icon?.filename || !existsSync(join(iconDir, icon.filename))) {
+    fail("Watch AppIcon needs a 1024x1024 image for platform watchos");
+  }
+  const png = readFileSync(join(iconDir, icon.filename));
+  if (png.readUInt32BE(16) !== 1024 || png.readUInt32BE(20) !== 1024 || png[25] !== 2) {
+    fail(`Watch ${icon.filename} must be a 1024x1024 opaque RGB PNG`);
+  }
+  console.log("PASS: Watch app icon, CarPlay scene delegate and location permission scope verified.");
+}
+
 verifyOpenAPIContract();
 verifySwiftSourceHygiene();
 verifyAppStoreReadiness();
+verifyCompanionTargets();
 
 const packDir = parsePackPathArg();
 if (packDir) {

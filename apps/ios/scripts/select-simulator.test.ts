@@ -10,7 +10,8 @@ const runner: SimctlDevices = {
     [`${RUNTIME}iOS-27-0`]: [device("iPhone 17"), device("iPhone 18 Pro")],
     [`${RUNTIME}iOS-27-1`]: [device("iPhone Duo")],
     [`${RUNTIME}iOS-27-2`]: [device("iPad (A16)"), device("iPhone 18 Pro"), device("iPhone 17"), device("iPhone Duo")],
-    [`${RUNTIME}watchOS-27-2`]: [device("Apple Watch Series 11 (46mm)")],
+    [`${RUNTIME}watchOS-27-1`]: [device("Apple Watch Series 10 (46mm)")],
+    [`${RUNTIME}watchOS-27-2`]: [device("Apple Watch Ultra 3 (49mm)"), device("Apple Watch Series 11 (46mm)")],
   },
 };
 
@@ -28,6 +29,16 @@ describe("chooseSimulator", () => {
     expect(chooseSimulator(pro, "28.0").name).toBe("iPhone 19 Pro");
     const duo = { devices: { [`${RUNTIME}iOS-27-1`]: [device("iPhone Duo")] } };
     expect(chooseSimulator(duo, "27.1").name).toBe("iPhone Duo");
+  });
+
+  test("chooses an Apple Watch no newer than the SDK in watch mode", () => {
+    expect(chooseSimulator(runner, "27.2", "watch")).toEqual({
+      udid: "udid-Apple Watch Series 11 (46mm)",
+      name: "Apple Watch Series 11 (46mm)",
+      runtime: "watchOS 27.2",
+    });
+    expect(chooseSimulator(runner, "27.1", "watch").runtime).toBe("watchOS 27.1");
+    expect(() => chooseSimulator(runner, "26.4", "watch")).toThrow(/No available Apple Watch simulator with watchOS 26\.4/);
   });
 
   test("fails when no iPhone can be used", () => {

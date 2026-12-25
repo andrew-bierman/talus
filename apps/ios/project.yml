@@ -1,9 +1,17 @@
 name: TalusIOS
+# CarPlay is off unless ENABLE_CARPLAY=1: Apple must grant the entitlement first.
+# XcodeGen enables the include for any value that starts like a true boolean
+# ("2", "yes"), so preGenCommand stops everything except 0, 1 and unset.
+include:
+  - path: carplay.yml
+    enable: "${ENABLE_CARPLAY}"
 options:
+  preGenCommand: bash scripts/check-carplay-flag.sh
   bundleIdPrefix: com.biermancollective
   deploymentTarget:
     iOS: "18.0"
     macOS: "15.0"
+    watchOS: "11.0"
 settings:
   base:
     PRODUCT_BUNDLE_IDENTIFIER: com.biermancollective.talus.app
@@ -28,6 +36,7 @@ targets:
           - Info-macOS.plist
           - PrivacyInfo.xcprivacy
           - TalusMac.entitlements
+          - TalusCarPlay.entitlements
       - path: AppHost/PrivacyInfo.xcprivacy
         buildPhase: resources
     dependencies:
@@ -35,6 +44,10 @@ targets:
         product: TalusApp
       - package: TalusIOSPackage
         product: TalusPackCore
+      - package: TalusIOSPackage
+        product: TalusCompanionCore
+      - target: TalusWatch
+        embed: true
     info:
       path: AppHost/Info.plist
       properties:
@@ -46,8 +59,9 @@ targets:
         UILaunchScreen: {}
         # TalusTheme is a light-only palette; in dark mode white text lands on its parchment surfaces.
         UIUserInterfaceStyle: Light
-        UIApplicationSceneManifest:
-          UIApplicationSupportsMultipleScenes: false
+        # UIApplicationSupportsMultipleScenes is left out, which means false. This file wins
+        # over carplay.yml on conflicts, so a value here would keep CarPlay from setting it.
+        UIApplicationSceneManifest: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -73,6 +87,7 @@ targets:
           - Info-macOS.plist
           - PrivacyInfo.xcprivacy
           - TalusMac.entitlements
+          - TalusCarPlay.entitlements
       - path: AppHost/PrivacyInfo.xcprivacy
         buildPhase: resources
     dependencies:
@@ -104,6 +119,37 @@ targets:
           - _http._tcp
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+  TalusWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: Watch
+        excludes:
+          - Info.plist
+      # The watch app links TalusPackCore, so it needs the same required-reason API declarations.
+      - path: AppHost/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - package: TalusIOSPackage
+        product: TalusCompanionCore
+      - package: TalusIOSPackage
+        product: TalusPackCore
+    settings:
+      base:
+        # App Store Connect requires the iPhone app's identifier as the prefix.
+        PRODUCT_BUNDLE_IDENTIFIER: com.biermancollective.talus.app.watchkitapp
+        # An installed copy beside TalusIOS.app would turn the archive into a generic one that cannot be exported.
+        SKIP_INSTALL: YES
+    info:
+      path: Watch/Info.plist
+      properties:
+        CFBundleDisplayName: Talus
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.biermancollective.talus.app
+        ITSAppUsesNonExemptEncryption: false
+        NSLocationWhenInUseUsageDescription: Talus uses your watch's GPS to show the distance and direction to your saved waypoints. Location data stays on your devices.
   TalusUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -119,6 +165,21 @@ targets:
         TEST_TARGET_NAME: TalusIOS
         # XCTestCase setUp and tearDown overrides are not main-actor isolated under Swift 6 rules.
         SWIFT_VERSION: "5.0"
+  TalusWatchUITests:
+    type: bundle.ui-testing
+    platform: watchOS
+    sources:
+      - path: WatchUITests
+    dependencies:
+      - target: TalusWatch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.biermancollective.talus.app.watchkitapp.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        TEST_TARGET_NAME: TalusWatch
+        # Same XCTestCase isolation reason as TalusUITests.
+        SWIFT_VERSION: "5.0"
 schemes:
   TalusIOS:
     build:
@@ -129,6 +190,15 @@ schemes:
       config: Debug
       targets:
         - TalusUITests
+  TalusWatch:
+    build:
+      targets:
+        TalusWatch: all
+        TalusWatchUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - TalusWatchUITests
   TalusMac:
     build:
       targets:
