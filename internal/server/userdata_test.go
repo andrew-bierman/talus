@@ -482,3 +482,24 @@ func TestSettingsSurviveAnInterruptedQuery(t *testing.T) {
 		}
 	}
 }
+
+func TestLimitsCountCharactersAndFilenamesKeepTheirMarks(t *testing.T) {
+	base := newUserDataServer(t, t.TempDir())
+	name, notes := strings.Repeat("山", 200), strings.Repeat("水", 4000)
+	var created UserWaypoint
+	if code := userDataJSON(t, base, http.MethodPost, "/api/user/waypoints", map[string]any{"name": name, "notes": notes, "lat": 1, "lon": 2}, &created); code != http.StatusCreated || created.Name != name || created.Notes != notes {
+		t.Fatalf("waypoint at the character limit = %d", code)
+	}
+	if code := userDataJSON(t, base, http.MethodPatch, "/api/user/waypoints/"+created.ID, map[string]any{"name": name, "notes": notes}, nil); code != http.StatusOK {
+		t.Fatalf("patch at the character limit = %d", code)
+	}
+	if code := userDataJSON(t, base, http.MethodPost, "/api/user/waypoints", map[string]any{"name": name + "x", "lat": 1, "lon": 2}, nil); code != http.StatusUnprocessableEntity {
+		t.Fatalf("name over the limit = %d, want 422", code)
+	}
+	for _, filename := range []string{"हिन्दी.txt", "Cafe\u0301.txt"} { // macOS sends accents as separate marks.
+		var doc UserDocument
+		if code := userDataJSON(t, base, http.MethodPost, "/api/user/documents", map[string]any{"filename": filename, "title": name, "text": "x"}, &doc); code != http.StatusCreated || doc.Filename != filename {
+			t.Errorf("filename %q = %d, stored as %q", filename, code, doc.Filename)
+		}
+	}
+}

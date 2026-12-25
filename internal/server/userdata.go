@@ -328,10 +328,10 @@ func (s *userStore) listWaypoints(ctx context.Context) ([]UserWaypoint, error) {
 func (s *userStore) createWaypoint(ctx context.Context, name string, lat, lon *float64, notes, category string) (UserWaypoint, error) {
 	name = strings.TrimSpace(name)
 	notes = strings.TrimSpace(notes)
-	if name == "" || len(name) > 200 {
+	if name == "" || utf8.RuneCountInString(name) > 200 {
 		return UserWaypoint{}, errValidation{"waypoint name must be 1–200 characters"}
 	}
-	if len(notes) > 4000 {
+	if utf8.RuneCountInString(notes) > 4000 {
 		return UserWaypoint{}, errValidation{"waypoint notes must not exceed 4000 characters"}
 	}
 	cat, err := normalizeWaypointCategory(category)
@@ -561,7 +561,7 @@ func (s *userStore) createTrack(ctx context.Context, name, gpx string) (UserTrac
 	if name == "" {
 		name = derivedName
 	}
-	if name == "" || len(name) > 200 {
+	if name == "" || utf8.RuneCountInString(name) > 200 {
 		return UserTrack{}, errValidation{"track name must be 1–200 characters"}
 	}
 	db, err := s.openWritable(ctx)
@@ -591,7 +591,7 @@ func sanitizeDocumentFilename(raw string) string {
 	var b strings.Builder
 	for _, r := range base {
 		switch {
-		case unicode.IsLetter(r) || unicode.IsDigit(r):
+		case unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsDigit(r): // Marks are accents and vowel signs.
 			b.WriteRune(r)
 		case r == '.' || r == '-' || r == '_' || r == ' ':
 			b.WriteRune(r)
@@ -691,7 +691,7 @@ func (s *userStore) createDocument(ctx context.Context, title, filename, content
 	if title == "" {
 		title = safeName
 	}
-	if len(title) > 200 {
+	if utf8.RuneCountInString(title) > 200 {
 		return UserDocument{}, errValidation{"document title must be 1–200 characters"}
 	}
 
@@ -789,13 +789,13 @@ func (s *userStore) createAdvisory(ctx context.Context, title, source, body, iss
 	title = strings.TrimSpace(title)
 	source = strings.TrimSpace(source)
 	body = strings.TrimSpace(body)
-	if title == "" || len(title) > 200 {
+	if title == "" || utf8.RuneCountInString(title) > 200 {
 		return UserAdvisory{}, errValidation{"advisory title must be 1–200 characters"}
 	}
-	if source == "" || len(source) > 300 {
+	if source == "" || utf8.RuneCountInString(source) > 300 {
 		return UserAdvisory{}, errValidation{"advisory source must be 1–300 characters"}
 	}
-	if body == "" || len(body) > 16000 {
+	if body == "" || utf8.RuneCountInString(body) > 16000 {
 		return UserAdvisory{}, errValidation{"advisory body must be 1–16000 characters"}
 	}
 	expiresTime, err := parseRFC3339UTC(expiresAtRaw)
