@@ -212,6 +212,16 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - Not verified: a real Ollama server or Gemma 4 model. No Ollama was installed on the test host, so answer quality, speed, and `think: false` behavior are unmeasured.
    - `browser-headless` exited 1 with 4 pass and 1 fail. The BBox and Feature Inspector test timed out waiting for `In view (1)` in `#layers-scope-filter`. Clean `main` at `bfca804` failed the same way in two of two runs on the same host.
 
+36. **Native client audit, first UI test suites, TestFlight workflow and framed screenshots (branch `feat/opus-talus-native-e2e`)**:
+   - `TalusPackCore`: 16 fixes with `PackRecoveryTests.swift` and `NavigationRecoveryTests.swift`. `swift test` in `swift:6.0-noble` passed 36 tests on 2026-12-24.
+   - `apps/ios/UITests/` holds the `TalusUITests` XCUITest target. A loopback fixture rig inside the test process serves a generated pack. `TALUS_UI_TEST_SESSION` gives each test its own storage and is compiled out of Release builds. The `apple-ui` job in `native.yaml` runs it and builds `TalusMac`.
+   - `TalusMac` now has the App Sandbox entitlement, so it no longer sees packs an unsandboxed build downloaded.
+   - Android: storage and recording recovery fixes, a foreground service for recording, and the first Compose UI tests (Robolectric, `src/testDebug`). Play Console needs a location foreground-service declaration (`apps/android/STORE.md`). `auto_download` works in debug builds only.
+   - `.github/workflows/testflight.yaml` uploads iOS builds from `main` as `<project build>.<run>.<attempt>` after Native Clients passes on the same commit. It skips until `APPLE_TEAM_ID`, `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_KEY_P8` exist. No upload has run.
+   - `scripts/leadville-trip-pack.sh` retries failed connections. Native Clients run 50684458571 on `main` failed on one refused Geofabrik connection.
+   - `apps/ios/scripts/app_store_screenshots.sh` is ported from Cirque and frames simulator captures with captions into `~/.cache/talus-ios-screenshots/framed/`. Framing is tested with generated images. The capture step needs a Mac and has not been run. `bun run readme:frames` writes `docs/assets/framed/`.
+   - Known gaps: iOS stops recording in the background, every GPS fix rewrites the whole iOS GPX file, and Android hides GPX tracks over 16 MiB.
+
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):

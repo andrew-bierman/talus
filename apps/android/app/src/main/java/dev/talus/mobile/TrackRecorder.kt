@@ -6,13 +6,11 @@ import org.w3c.dom.Element
 import org.xml.sax.InputSource
 import java.io.File
 import java.io.StringReader
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.UUID
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.asin
 import kotlin.math.cos
@@ -23,6 +21,7 @@ import kotlin.math.sqrt
 private const val EARTH_RADIUS_METERS = 6_371_008.8
 private const val METERS_PER_MILE = 1_609.344
 private const val MAX_GPX_BYTES = 16 * 1024 * 1024
+private const val JOURNAL_PREFIX = ".recording-"
 private val trackIdPattern = Regex("[a-z0-9][a-z0-9._-]{0,79}")
 
 internal data class GpsFix(
@@ -73,10 +72,15 @@ internal data class SavedTrack(
 
 /**
  * Pure Kotlin/JVM offline breadcrumb track recorder + GPX 1.1 persistence store (`tracks/<id>.gpx`).
+ *
+ * Each recording is journaled to `tracks/.recording-*.jsonl` as fixes arrive. When Android kills the process
+ * mid-recording, the next [listSavedTracks] turns the journal into a saved track. Use one recorder per
+ * directory at a time: listing from a second instance would claim the first one's live journal.
  */
 internal class TrackRecorder(private val tracksDirectory: File) {
     private var recordingName: String? = null
     private val activePoints = mutableListOf<TrackPoint>()
+    private var journal: File? = null
 
     val isRecording: Boolean get() = recordingName != null
     val currentPoints: List<TrackPoint> get() = activePoints.toList()
@@ -85,6 +89,14 @@ internal class TrackRecorder(private val tracksDirectory: File) {
     fun start(name: String = defaultTrackName()): List<TrackPoint> {
         recordingName = name.trim().ifEmpty { defaultTrackName() }
         activePoints.clear()
+        // An unwritable journal must not stop the recording itself.
+        journal = runCatching {
+            tracksDirectory.mkdirs()
+            File(tracksDirectory, "$JOURNAL_PREFIX${UUID.randomUUID()}.jsonl").apply {
+                val header = JSONObject().put("name", recordingName).put("startedAt", Instant.now().toString())
+                writeText("$header\n")
+            }
+        }.getOrNull()
         return emptyList()
     }
 
@@ -98,12 +110,16 @@ internal class TrackRecorder(private val tracksDirectory: File) {
             return activePoints.toList()
         }
         activePoints.add(point)
+        // No fsync: this runs on the location callback thread, and the page cache outlives a killed process.
+        runCatching { journal?.appendText("${point.toJournalLine()}\n") }
         return activePoints.toList()
     }
 
     fun discard() {
         recordingName = null
         activePoints.clear()
+        journal?.delete()
+        journal = null
     }
 
     fun stopAndSave(customName: String? = null, now: Instant = Instant.now()): SavedTrack {
@@ -114,9 +130,10 @@ internal class TrackRecorder(private val tracksDirectory: File) {
             ?: recordingName
             ?: defaultTrackName(now)
 
-        recordingName = null
-        activePoints.clear()
-        return saveTrack(finalName, points, now)
+        // Forget the recording only once it is on disk, so a full device can be cleaned up and retried.
+        val saved = saveTrack(finalName, points, now)
+        discard()
+        return saved
     }
 
     fun saveTrack(name: String, points: List<TrackPoint>, now: Instant = Instant.now()): SavedTrack {
@@ -141,10 +158,8 @@ internal class TrackRecorder(private val tracksDirectory: File) {
         }
 
         val xml = toGpx11Xml(cleanName, points, now.toString())
-        val stagingFile = File(tracksDirectory, ".$candidateId.gpx.staging")
         val targetFile = File(tracksDirectory, "$candidateId.gpx")
-        stagingFile.writeSynced(xml.encodeToByteArray())
-        Files.move(stagingFile.toPath(), targetFile.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        targetFile.writeAtomically(xml.encodeToByteArray())
 
         return SavedTrack(
             id = candidateId,
@@ -158,6 +173,7 @@ internal class TrackRecorder(private val tracksDirectory: File) {
 
     fun listSavedTracks(): List<SavedTrack> {
         if (!tracksDirectory.isDirectory) return emptyList()
+        recoverInterruptedRecordings()
         return tracksDirectory.listFiles().orEmpty()
             .filter { file ->
                 file.isFile &&
@@ -177,6 +193,27 @@ internal class TrackRecorder(private val tracksDirectory: File) {
         require(trackIdPattern.matches(cleanId)) { "Invalid track identifier." }
         val target = File(tracksDirectory, "$cleanId.gpx")
         return target.isFile && target.delete()
+    }
+
+    private fun recoverInterruptedRecordings() {
+        val interrupted = tracksDirectory.listFiles().orEmpty()
+            .filter { it.isFile && it.name.startsWith(JOURNAL_PREFIX) && it != journal }
+        for (file in interrupted) {
+            // A journal that cannot be saved yet, for example on a full device, stays for the next attempt.
+            runCatching {
+                // The header and a line torn by the kill have no coordinates and are skipped as points.
+                val lines = file.readLines().mapNotNull { runCatching { JSONObject(it) }.getOrNull() }
+                val points = lines.mapNotNull { runCatching { it.toJournaledPoint() }.getOrNull() }
+                if (points.isNotEmpty()) {
+                    val name = lines.firstNotNullOfOrNull { it.optString("name").ifBlank { null } } ?: "Trail"
+                    val startedAt = lines.firstNotNullOfOrNull {
+                        runCatching { Instant.parse(it.optString("startedAt")) }.getOrNull()
+                    } ?: Instant.ofEpochMilli(file.lastModified())
+                    saveTrack("$name (recovered)", points, startedAt)
+                }
+                file.delete()
+            }
+        }
     }
 
     private fun loadTrackFile(file: File): SavedTrack {
@@ -203,6 +240,22 @@ internal class TrackRecorder(private val tracksDirectory: File) {
         }
     }
 }
+
+private fun TrackPoint.toJournalLine(): String = JSONObject()
+    .put("lat", latitude)
+    .put("lon", longitude)
+    .apply {
+        elevationMeters?.let { put("ele", it) }
+        timeIso?.let { put("time", it) }
+    }
+    .toString()
+
+private fun JSONObject.toJournaledPoint(): TrackPoint = TrackPoint(
+    latitude = getDouble("lat"),
+    longitude = getDouble("lon"),
+    elevationMeters = if (has("ele")) getDouble("ele") else null,
+    timeIso = if (has("time")) getString("time") else null,
+)
 
 internal data class ParsedGpxTrack(
     val name: String,
@@ -425,15 +478,19 @@ internal fun trackGeoJson(points: List<TrackPoint>): String {
         .toString()
 }
 
+/** Escapes markup and drops characters XML 1.0 forbids, which would make the whole GPX file unreadable. */
 internal fun escapeXml(raw: String): String = buildString(raw.length) {
-    for (ch in raw) {
-        when (ch) {
-            '&' -> append("&amp;")
-            '<' -> append("&lt;")
-            '>' -> append("&gt;")
-            '"' -> append("&quot;")
-            '\'' -> append("&apos;")
-            else -> append(ch)
+    var index = 0
+    while (index < raw.length) {
+        val codePoint = raw.codePointAt(index)
+        index += Character.charCount(codePoint)
+        when (codePoint) {
+            '&'.code -> append("&amp;")
+            '<'.code -> append("&lt;")
+            '>'.code -> append("&gt;")
+            '"'.code -> append("&quot;")
+            '\''.code -> append("&apos;")
+            0x9, 0xA, 0xD, in 0x20..0xD7FF, in 0xE000..0xFFFD, in 0x10000..0x10FFFF -> appendCodePoint(codePoint)
         }
     }
 }

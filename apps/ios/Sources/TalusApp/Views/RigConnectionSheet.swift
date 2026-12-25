@@ -17,12 +17,26 @@ public struct RigConnectionSheet: View {
         let url: String
     }
 
-    private static let presets: [ConnectionPreset] = [
+    private static let presets: [ConnectionPreset] = fieldPresets + loopbackPresets
+
+    private static let fieldPresets: [ConnectionPreset] = [
         ConnectionPreset(id: "mdns", label: "talus.local", url: TalusAppBuildInfo.defaultRigAddress),
         ConnectionPreset(id: "hotspot", label: "Hotspot 192.168.4.1", url: TalusAppBuildInfo.hotspotGatewayAddress),
         ConnectionPreset(id: "lan", label: "LAN 192.168.1.10", url: TalusAppBuildInfo.cabinLanAddress),
+    ]
+
+    // On a real phone 127.0.0.1 is the phone itself, which never runs the rig.
+    #if os(macOS)
+    private static let loopbackPresets = [
+        ConnectionPreset(id: "loopback", label: "This Mac 127.0.0.1", url: TalusAppBuildInfo.simulatorLoopbackAddress),
+    ]
+    #elseif targetEnvironment(simulator)
+    private static let loopbackPresets = [
         ConnectionPreset(id: "loopback", label: "Simulator 127.0.0.1", url: TalusAppBuildInfo.simulatorLoopbackAddress),
     ]
+    #else
+    private static let loopbackPresets: [ConnectionPreset] = []
+    #endif
 
     public init(model: TalusAppModel, prefersTwoColumns: Bool? = nil) {
         self.model = model
@@ -62,6 +76,7 @@ public struct RigConnectionSheet: View {
                 .padding(16)
             }
             .background(TalusTheme.parchment.ignoresSafeArea())
+            .talusSheetNotice(model)
             .navigationTitle("Connect to Rig")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -71,6 +86,8 @@ public struct RigConnectionSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("sheet.close")
                 }
             }
             .onAppear {
@@ -80,6 +97,14 @@ public struct RigConnectionSheet: View {
                 model.rigBrowser.stopBonjourDiscovery()
             }
         }
+        .talusSheetFrame()
+    }
+
+    private var discoveryBadgeTitle: String {
+        if !model.rigBrowser.discoveredRigs.isEmpty {
+            return "\(model.rigBrowser.discoveredRigs.count) found"
+        }
+        return model.rigBrowser.isBrowsing ? "Scanning" : "Not scanning"
     }
 
     private var discoveryCard: some View {
@@ -89,13 +114,13 @@ public struct RigConnectionSheet: View {
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 TalusBadge(
-                    model.rigBrowser.discoveredRigs.isEmpty ? "Scanning" : "\(model.rigBrowser.discoveredRigs.count) found",
+                    discoveryBadgeTitle,
                     systemImage: "dot.radiowaves.left.and.right",
                     monospaced: true
                 )
             }
 
-            if model.rigBrowser.discoveredRigs.isEmpty {
+            if model.rigBrowser.discoveredRigs.isEmpty, model.rigBrowser.isBrowsing {
                 HStack(spacing: 10) {
                     ProgressView()
                         .controlSize(.small)
@@ -127,6 +152,7 @@ public struct RigConnectionSheet: View {
                         .background(TalusTheme.glassTint, in: RoundedRectangle(cornerRadius: 10))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(model.rigAddress == rig.suggestedURL ? .isSelected : [])
                 }
             }
 
@@ -156,8 +182,10 @@ public struct RigConnectionSheet: View {
                                             lineWidth: 1
                                         )
                                 )
+                                .talusHitTarget()
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
             }
@@ -184,6 +212,10 @@ public struct RigConnectionSheet: View {
 
             TextField("Rig base URL (http://talus.local:8090)", text: $model.rigAddress)
                 .textFieldStyle(.roundedBorder)
+                .submitLabel(.go)
+                .onSubmit { Task { await model.probeRig() } }
+                .accessibilityLabel("Rig base URL")
+                .accessibilityIdentifier("rig.address")
                 .autocorrectionDisabled()
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
@@ -192,6 +224,7 @@ public struct RigConnectionSheet: View {
 
             TextField("Optional manifest URL override", text: $model.customManifestURL)
                 .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Manifest URL override, optional")
                 .autocorrectionDisabled()
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
@@ -212,6 +245,7 @@ public struct RigConnectionSheet: View {
             }
             .buttonStyle(.bordered)
             .disabled(model.rigAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isCheckingRig)
+            .accessibilityIdentifier("rig.check")
         }
         .padding(14)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
@@ -226,6 +260,7 @@ public struct RigConnectionSheet: View {
             HStack(spacing: 8) {
                 Text("Rig Library")
                     .font(.subheadline.weight(.semibold))
+                    .accessibilityIdentifier("rig.library")
                 Spacer()
                 TalusBadge(
                     model.rigHealth?.status ?? "unknown",
@@ -251,7 +286,7 @@ public struct RigConnectionSheet: View {
                         Text(entry.title)
                             .font(.subheadline.weight(.medium))
                             .lineLimit(1)
-                        HStack(spacing: 6) {
+                        TalusBadgeRow {
                             TalusBadge(
                                 ByteCountFormatter.string(fromByteCount: entry.bytes, countStyle: .file),
                                 monospaced: true
@@ -271,6 +306,12 @@ public struct RigConnectionSheet: View {
         }
     }
 
+    private var hasDownloadAddress: Bool {
+        !(model.rigAddress + model.customManifestURL)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty
+    }
+
     private var transferCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Trip Pack Transfer")
@@ -285,6 +326,11 @@ public struct RigConnectionSheet: View {
                     .textSelection(.enabled)
             }
 
+            // The root view's progress banner is hidden behind this sheet.
+            if model.isTransferring || model.hasResumableTransfer {
+                PackTransferBannerView(model: model, context: "sheet")
+            }
+
             Button {
                 model.startOrResumePackDownload()
             } label: {
@@ -297,7 +343,27 @@ public struct RigConnectionSheet: View {
                 .padding(.vertical, 4)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(model.isTransferring)
+            .disabled(model.isTransferring || !hasDownloadAddress)
+            .accessibilityIdentifier("rig.download")
+
+            if model.transferNeedsSpace {
+                // The active pack cannot be removed, so the pack list helps only when others are stored.
+                if model.installedPacks.contains(where: { $0.versionID != model.installedPack?.versionID }) {
+                    Button {
+                        model.activeSheet = .packIntegrity
+                    } label: {
+                        Label("Remove Stored Packs", systemImage: "externaldrive.badge.minus")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("rig.managePacks")
+                } else {
+                    Text("Free up space in this device's storage settings, then try again.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
 
             Text("Files stage in a .partial directory with If-Match and HTTP Range headers, and activate only after SHA-256 verification.")
                 .font(.caption)

@@ -73,7 +73,7 @@ public final class RigBrowser {
             case .ready:
                 (true, nil)
             case .waiting(let error):
-                (false, "Local discovery waiting (\(error.localizedDescription)). Use manual URL if your hotspot filters multicast.")
+                (false, "Local discovery waiting (\(error.localizedDescription)). Allow Local Network access for Talus in Settings, or enter the rig URL directly.")
             case .failed(let error):
                 (false, "Bonjour unavailable (\(error.localizedDescription)). Enter the rig IP or URL directly.")
             case .cancelled:

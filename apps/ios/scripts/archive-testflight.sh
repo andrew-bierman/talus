@@ -9,23 +9,33 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IOS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
+project_setting() {
+  sed -n "s/^[[:space:]]*$1:[[:space:]]*[\"']\{0,1\}\([^\"'[:space:]]*\).*/\1/p" "${IOS_DIR}/project.yml" | head -n 1
+}
+
 usage() {
-  cat <<'EOF'
+  cat <<EOF
 Usage: DEVELOPMENT_TEAM=<APPLE_TEAM_ID> ./scripts/archive-testflight.sh [options]
 
 Options:
   --platform <ios|macos|both>  Target Apple platform(s) to archive (default: ios)
   --archive-only Build signed Release .xcarchive without running -exportArchive
+  --unsigned-archive
+                 Archive without signing and let -exportArchive sign with the
+                 cloud-managed distribution certificate. For CI: a signed archive
+                 creates a new Apple Development certificate on every clean
+                 machine until the account limit is reached. iOS only, and the
+                 App Store Connect key needs the Admin role.
   --upload       Export and upload directly to App Store Connect / TestFlight
   --dry-run      Validate prerequisites and print planned commands without archiving
   -h, --help     Show this help text
 
 Environment variables:
   DEVELOPMENT_TEAM          Required Apple Developer 10-character Team ID (never committed)
-  MARKETING_VERSION         Optional version override (default: 0.1.0 from project.yml)
-  CURRENT_PROJECT_VERSION   Optional build number override (default: 1 from project.yml)
+  MARKETING_VERSION         Optional version override (default: $(project_setting MARKETING_VERSION) from project.yml)
+  CURRENT_PROJECT_VERSION   Optional build number override (default: $(project_setting CURRENT_PROJECT_VERSION) from project.yml)
   TALUS_IOS_MAPLIBRE        Link MapLibre Native PMTiles XCFramework (default: 1)
-  OUTPUT_DIR                Archive/IPA output folder (default: $HOME/.cache/talus-ios-release)
+  OUTPUT_DIR                Archive/IPA output folder (default: \$HOME/.cache/talus-ios-release)
   ASC_KEY_PATH              Optional App Store Connect .p8 key path for headless signing/upload
   ASC_KEY_ID                Optional App Store Connect Key ID (used with ASC_KEY_PATH)
   ASC_ISSUER_ID             Optional App Store Connect Issuer ID (used with ASC_KEY_PATH)
@@ -35,6 +45,7 @@ EOF
 TARGET_PLATFORM="ios"
 ARCHIVE_ONLY=0
 UPLOAD_MODE=0
+UNSIGNED_ARCHIVE=0
 DRY_RUN=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -44,6 +55,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --archive-only)
       ARCHIVE_ONLY=1
+      shift
+      ;;
+    --unsigned-archive)
+      UNSIGNED_ARCHIVE=1
       shift
       ;;
     --upload)
@@ -84,6 +99,54 @@ case "${TARGET_PLATFORM}" in
     ;;
 esac
 
+if [[ "${ARCHIVE_ONLY}" -eq 1 && "${UPLOAD_MODE}" -eq 1 ]]; then
+  echo "ERROR: --archive-only and --upload cannot be combined." >&2
+  exit 2
+fi
+if [[ "${UNSIGNED_ARCHIVE}" -eq 1 && "${TARGET_PLATFORM}" != "ios" ]]; then
+  # An unsigned macOS archive carries no entitlements, so export would drop App Sandbox.
+  echo "ERROR: --unsigned-archive supports --platform ios only." >&2
+  exit 2
+fi
+if [[ "${UPLOAD_MODE}" -eq 1 && "${TARGET_PLATFORM}" != "ios" ]] &&
+  ! grep -rqs 'com\.apple\.security\.app-sandbox' "${IOS_DIR}/project.yml" "${IOS_DIR}/AppHost"; then
+  echo "ERROR: TalusMac has no com.apple.security.app-sandbox entitlement; the Mac App Store rejects uploads without it." >&2
+  exit 1
+fi
+
+AUTH_ARGS=(-allowProvisioningUpdates)
+if [[ -n "${ASC_KEY_PATH:-}" || -n "${ASC_KEY_ID:-}" || -n "${ASC_ISSUER_ID:-}" ]]; then
+  if [[ -z "${ASC_KEY_PATH:-}" || -z "${ASC_KEY_ID:-}" || -z "${ASC_ISSUER_ID:-}" ]]; then
+    echo "ERROR: ASC_KEY_PATH, ASC_KEY_ID, and ASC_ISSUER_ID must all be provided together." >&2
+    exit 1
+  fi
+  if [[ ! -f "${ASC_KEY_PATH}" ]]; then
+    echo "ERROR: ASC_KEY_PATH does not point to an existing .p8 file." >&2
+    exit 1
+  fi
+  AUTH_ARGS+=(
+    -authenticationKeyPath "${ASC_KEY_PATH}"
+    -authenticationKeyID "${ASC_KEY_ID}"
+    -authenticationKeyIssuerID "${ASC_ISSUER_ID}"
+  )
+fi
+
+VERSION_ARGS=()
+if [[ -n "${MARKETING_VERSION:-}" ]]; then
+  if [[ ! "${MARKETING_VERSION}" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+    echo "ERROR: MARKETING_VERSION must be one to three period-separated integers (got '${MARKETING_VERSION}')." >&2
+    exit 1
+  fi
+  VERSION_ARGS+=("MARKETING_VERSION=${MARKETING_VERSION}")
+fi
+if [[ -n "${CURRENT_PROJECT_VERSION:-}" ]]; then
+  if [[ ! "${CURRENT_PROJECT_VERSION}" =~ ^[0-9]+(\.[0-9]+){0,2}$ || "${#CURRENT_PROJECT_VERSION}" -gt 18 ]]; then
+    echo "ERROR: CURRENT_PROJECT_VERSION must be one to three period-separated integers of at most 18 characters (got '${CURRENT_PROJECT_VERSION}')." >&2
+    exit 1
+  fi
+  VERSION_ARGS+=("CURRENT_PROJECT_VERSION=${CURRENT_PROJECT_VERSION}")
+fi
+
 CACHE_BASE="${XDG_CACHE_HOME:-$HOME/.cache}/talus-ios-archive"
 export TMPDIR="${CACHE_BASE}/tmp"
 OUT_ROOT="${OUTPUT_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/talus-ios-release}"
@@ -100,6 +163,9 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   echo "  ARCHIVE_PATH=${ARCHIVE_PATH}"
   echo "  EXPORT_DIR=${EXPORT_DIR}"
   echo "  MODE=$([[ "${ARCHIVE_ONLY}" -eq 1 ]] && echo archive-only || ([[ "${UPLOAD_MODE}" -eq 1 ]] && echo upload || echo export))"
+  echo "  UNSIGNED_ARCHIVE=${UNSIGNED_ARCHIVE}"
+  echo "  MARKETING_VERSION=${MARKETING_VERSION:-$(project_setting MARKETING_VERSION)}"
+  echo "  CURRENT_PROJECT_VERSION=${CURRENT_PROJECT_VERSION:-$(project_setting CURRENT_PROJECT_VERSION)}"
   echo "  TALUS_IOS_MAPLIBRE=${TALUS_IOS_MAPLIBRE:-1}"
   exit 0
 fi
@@ -126,31 +192,6 @@ sed \
   "${IOS_DIR}/ExportOptions.plist.example" > "${EXPORT_PLIST}"
 plutil -lint "${EXPORT_PLIST}" >/dev/null
 
-AUTH_ARGS=(-allowProvisioningUpdates)
-if [[ -n "${ASC_KEY_PATH:-}" || -n "${ASC_KEY_ID:-}" || -n "${ASC_ISSUER_ID:-}" ]]; then
-  if [[ -z "${ASC_KEY_PATH:-}" || -z "${ASC_KEY_ID:-}" || -z "${ASC_ISSUER_ID:-}" ]]; then
-    echo "ERROR: ASC_KEY_PATH, ASC_KEY_ID, and ASC_ISSUER_ID must all be provided together." >&2
-    exit 1
-  fi
-  if [[ ! -f "${ASC_KEY_PATH}" ]]; then
-    echo "ERROR: ASC_KEY_PATH does not point to an existing .p8 file." >&2
-    exit 1
-  fi
-  AUTH_ARGS+=(
-    -authenticationKeyPath "${ASC_KEY_PATH}"
-    -authenticationKeyID "${ASC_KEY_ID}"
-    -authenticationKeyIssuerID "${ASC_ISSUER_ID}"
-  )
-fi
-
-VERSION_ARGS=()
-if [[ -n "${MARKETING_VERSION:-}" ]]; then
-  VERSION_ARGS+=("MARKETING_VERSION=${MARKETING_VERSION}")
-fi
-if [[ -n "${CURRENT_PROJECT_VERSION:-}" ]]; then
-  VERSION_ARGS+=("CURRENT_PROJECT_VERSION=${CURRENT_PROJECT_VERSION}")
-fi
-
 cd "${IOS_DIR}"
 export TALUS_IOS_MAPLIBRE="${TALUS_IOS_MAPLIBRE:-1}"
 
@@ -162,7 +203,14 @@ run_platform_archive() {
   local destination="$2"
   local archive_out="$3"
   local export_out="$4"
+  local signing_args=("CODE_SIGN_STYLE=Automatic")
+  if [[ "${UNSIGNED_ARCHIVE}" -eq 1 ]]; then
+    signing_args+=("CODE_SIGNING_ALLOWED=NO")
+  else
+    signing_args+=("${AUTH_ARGS[@]}")
+  fi
 
+  # The ${array[@]+...} form keeps macOS bash 3.2 from treating an empty array as unset.
   echo "==> Archiving ${scheme} for ${destination}..."
   nice -n 10 "${XCODEBUILD_CMD}" archive \
     -project TalusIOS.xcodeproj \
@@ -173,12 +221,11 @@ run_platform_archive() {
     -derivedDataPath "${DERIVED_DATA}" \
     -jobs 3 \
     DEVELOPMENT_TEAM="${TEAM_ID}" \
-    CODE_SIGN_STYLE=Automatic \
-    "${VERSION_ARGS[@]}" \
-    "${AUTH_ARGS[@]}"
+    ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} \
+    "${signing_args[@]}"
 
   if [[ "${ARCHIVE_ONLY}" -eq 1 ]]; then
-    echo "==> Done (archive-only). Signed Release archive: ${archive_out}"
+    echo "==> Done (archive-only). Release archive: ${archive_out}"
     return 0
   fi
 

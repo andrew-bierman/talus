@@ -1,34 +1,35 @@
 package dev.talus.mobile
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.RectF
 import android.location.Location
-import android.location.LocationListener
-import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Looper
-import android.graphics.RectF
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,24 +39,33 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -67,6 +77,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -78,8 +89,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -93,8 +107,11 @@ import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -109,12 +126,16 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -135,7 +156,6 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 
-private const val DEFAULT_EMULATOR_MANIFEST_URL = "http://10.0.2.2:8090/trip-pack/manifest.json"
 private const val PREFS_NAME = "talus_prefs"
 
 private const val PREF_THEME = "map_theme"
@@ -144,11 +164,16 @@ private const val PREF_SHOW_GPS_TRACKS = "show_gps_tracks"
 private const val PREF_ENABLED_OVERLAYS = "enabled_overlays"
 private const val PREF_DISPLAYED_TRACK_ID = "displayed_track_id"
 private const val PREF_ACTIVE_WAYPOINT_ID = "active_waypoint_id"
+private const val PREF_RIG_ADDRESS = "rig_address"
+
+private const val PENDING_MANIFEST_URL = "pending_manifest_url"
+private const val PENDING_AUTO_DOWNLOAD = "pending_auto_download"
+private const val PENDING_INITIAL_SEARCH = "pending_initial_search"
 
 /**
  * Apple Maps / iOS 18 HIG surface, vibrancy, and semantic color tokens.
  */
-private data class ApplePalette(
+internal data class ApplePalette(
     val glassSurface: Color,
     val bottomBarGlass: Color,
     val glassBorder: Color,
@@ -169,7 +194,7 @@ private data class ApplePalette(
     val mapGround: Color,
 )
 
-private val AppleLightPalette = ApplePalette(
+internal val AppleLightPalette = ApplePalette(
     glassSurface = Color(0xDBFFFFFF),     // rgba(255, 255, 255, 0.86)
     bottomBarGlass = Color(0xEBFFFFFF),   // rgba(255, 255, 255, 0.92)
     glassBorder = Color(0x14000000),      // rgba(0, 0, 0, 0.08)
@@ -190,7 +215,7 @@ private val AppleLightPalette = ApplePalette(
     mapGround = Color(0xFFF5F5F2),
 )
 
-private val AppleDarkPalette = ApplePalette(
+internal val AppleDarkPalette = ApplePalette(
     glassSurface = Color(0xD91C1C1E),     // rgba(28, 28, 30, 0.85)
     bottomBarGlass = Color(0xE81C1C1E),   // rgba(28, 28, 30, 0.91)
     glassBorder = Color(0x1FFFFFFF),      // rgba(255, 255, 255, 0.12)
@@ -239,20 +264,48 @@ private val AppleDarkColorScheme = darkColorScheme(
     error = Color(0xFFFF453A),
 )
 
-private enum class DrawerTab {
+internal enum class DrawerTab {
     PACKS,
     WAYPOINTS,
     TRACKS,
     RIG_SYNC,
 }
 
-private data class WaypointDraft(
+internal data class WaypointDraft(
     val latitude: Double,
     val longitude: Double,
     val suggestedName: String = "",
     val suggestedCategory: WaypointCategory = WaypointCategory.CAMP,
     val elevationMeters: Double? = null,
 )
+
+/** Keeps a half-typed pin open across rotation and process death. */
+internal val WaypointDraftSaver: Saver<WaypointDraft?, Any> = listSaver(
+    save = { draft ->
+        if (draft == null) {
+            emptyList()
+        } else {
+            listOf(
+                draft.latitude,
+                draft.longitude,
+                draft.suggestedName,
+                draft.suggestedCategory.name,
+                draft.elevationMeters,
+            )
+        }
+    },
+    restore = { saved ->
+        WaypointDraft(
+            latitude = saved[0] as Double,
+            longitude = saved[1] as Double,
+            suggestedName = saved[2] as String,
+            suggestedCategory = WaypointCategory.fromText(saved[3] as String),
+            elevationMeters = saved[4] as Double?,
+        )
+    },
+)
+
+private enum class LocationAction { FOLLOW, RECORD }
 
 class MainActivity : ComponentActivity() {
     private val incomingManifestUrl = MutableStateFlow("")
@@ -264,9 +317,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         MapLibre.getInstance(applicationContext)
         ProofSession.requested = intent?.getBooleanExtra(PROOF_EXTRA, false) == true
-        incomingManifestUrl.value = extractIncomingRigAddress(intent)
-        incomingAutoDownload.value = intent?.getBooleanExtra("auto_download", false) == true
-        incomingInitialSearch.value = intent?.getStringExtra("initial_search")?.trim().orEmpty()
+        if (savedInstanceState == null) {
+            incomingManifestUrl.value = extractIncomingRigAddress(intent)
+            incomingAutoDownload.value = requestsAutoDownload(intent)
+            incomingInitialSearch.value = intent?.getStringExtra("initial_search")?.trim().orEmpty()
+        } else {
+            // A rotation redelivers the launch intent; only carry over what was not handled yet.
+            incomingManifestUrl.value = savedInstanceState.getString(PENDING_MANIFEST_URL).orEmpty()
+            incomingAutoDownload.value = savedInstanceState.getBoolean(PENDING_AUTO_DOWNLOAD)
+            incomingInitialSearch.value = savedInstanceState.getString(PENDING_INITIAL_SEARCH).orEmpty()
+        }
         setContent {
             val model: TalusViewModel = viewModel()
             val state by model.state.collectAsStateWithLifecycle()
@@ -295,6 +355,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(PENDING_MANIFEST_URL, incomingManifestUrl.value)
+        outState.putBoolean(PENDING_AUTO_DOWNLOAD, incomingAutoDownload.value)
+        outState.putString(PENDING_INITIAL_SEARCH, incomingInitialSearch.value)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -302,7 +369,7 @@ class MainActivity : ComponentActivity() {
         if (incoming.isNotBlank()) {
             incomingManifestUrl.value = incoming
         }
-        if (intent.getBooleanExtra("auto_download", false)) {
+        if (requestsAutoDownload(intent)) {
             incomingAutoDownload.value = true
         }
         if (intent.getBooleanExtra(PROOF_EXTRA, false)) {
@@ -313,6 +380,10 @@ class MainActivity : ComponentActivity() {
             incomingInitialSearch.value = incomingSearch
         }
     }
+
+    // Any app can start this exported activity, so only debug builds (the offline proof) may skip the tap.
+    private fun requestsAutoDownload(intent: Intent?): Boolean =
+        BuildConfig.DEBUG && intent?.getBooleanExtra("auto_download", false) == true
 
     private fun extractIncomingRigAddress(intent: Intent?): String {
         if (intent == null) return ""
@@ -360,16 +431,26 @@ internal data class ConnectivityState(
         get() = if (isOffline) "Offline" else "Online"
 }
 
+/** A settings screen that can resolve the current error. */
+internal enum class ErrorAction { APP_SETTINGS, LOCATION_SETTINGS }
+
 internal data class ScreenState(
+    val starting: Boolean = false,
     val pack: InstalledPack? = null,
     val packVerified: Boolean = false,
     val installedPacks: List<InstalledPack> = emptyList(),
     val preview: RemotePackPreview? = null,
     val inspecting: Boolean = false,
     val loading: Boolean = false,
+    val cancelling: Boolean = false,
     val progress: TransferProgress? = null,
+    val failedDownloadAddress: String? = null,
+    val completedDownloads: Int = 0,
+    val busyPackId: String? = null,
     val results: List<Place> = emptyList(),
     val searched: Boolean = false,
+    val searching: Boolean = false,
+    val searchError: String? = null,
     val filterInBounds: Boolean = true,
     val selected: Place? = null,
     val gpsFix: GpsFix? = null,
@@ -381,200 +462,328 @@ internal data class ScreenState(
     val displayedTrack: SavedTrack? = null,
     val waypoints: List<Waypoint> = emptyList(),
     val activeWaypoint: Waypoint? = null,
+    val savingWaypoint: Boolean = false,
+    val waypointError: String? = null,
+    val overviewRequest: Int = 0,
     val layerSettings: MapLayerSettings = MapLayerSettings(),
     val error: String? = null,
+    val errorAction: ErrorAction? = null,
 )
 
-internal class TalusViewModel(application: Application) : AndroidViewModel(application) {
+internal fun interface PlaceSearch {
+    suspend fun find(pack: InstalledPack, query: String, bounds: GeoBounds?): List<Place>
+}
+
+internal class TalusViewModel @JvmOverloads constructor(
+    application: Application,
+    placeSearch: PlaceSearch? = null,
+) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val packs = PackStore(
         directory = File(application.filesDir, "packs"),
         sharedOverlaysDirectory = File(application.filesDir, "overlays"),
     )
-    private val trackRecorder = TrackRecorder(File(application.filesDir, "tracks"))
+    private val placeSearch = placeSearch ?: PlaceSearch { pack, query, bounds -> packs.search(pack, query, bounds) }
+    private val trackSession = (application as TalusApplication).trackSession
     private val waypointStore = WaypointStore(File(application.filesDir, "waypoints"))
     private val exportsDirectory = File(application.filesDir, "exports")
-    private val recorderLock = Any()
 
-    private val current = MutableStateFlow(ScreenState(layerSettings = loadLayerSettings()))
+    private val current = MutableStateFlow(ScreenState(starting = true, layerSettings = loadLayerSettings()))
     val state = current.asStateFlow()
+
+    /** The last rig that answered, so a cold start doesn't ask for its address again. */
+    val lastRigAddress: String get() = prefs.getString(PREF_RIG_ADDRESS, null).orEmpty()
+
+    private val startup: Job
+    private var inspectJob: Job? = null
+    private var downloadJob: Job? = null
+    private var searchJob: Job? = null
+    private var savingTrack = false
+    private var backgroundWarningShown = false
 
     init {
         viewModelScope.launch {
-            attempt {
-                val snapshot = withContext(Dispatchers.IO) {
-                    val activePack = runCatching { packs.installed() }.getOrNull()
-                    val isVerified = activePack?.let { packs.verify(it) } ?: false
-                    val installedList = packs.listInstalled()
-                    val savedList = synchronized(recorderLock) { trackRecorder.listSavedTracks() }
-                    val persistedTrackId = prefs.getString(PREF_DISPLAYED_TRACK_ID, null)
-                    val restoredTrack = persistedTrackId?.let { id -> savedList.firstOrNull { it.id == id } }
-                    val savedWaypoints = waypointStore.list()
-                    val persistedWaypointId = prefs.getString(PREF_ACTIVE_WAYPOINT_ID, null)
-                    val restoredWaypoint = persistedWaypointId?.let { id -> savedWaypoints.firstOrNull { it.id == id } }
-                    StartupSnapshot(
-                        active = activePack,
-                        verified = isVerified,
-                        allPacks = installedList,
-                        tracks = savedList,
-                        initialTrack = restoredTrack,
-                        waypoints = savedWaypoints,
-                        initialWaypoint = restoredWaypoint,
-                    )
-                }
-                proofLogI("startup active=${snapshot.active?.id ?: "none"} sha256_verified=${snapshot.verified}")
+            trackSession.fix.collect { fix -> current.update { it.copy(gpsFix = fix) } }
+        }
+        viewModelScope.launch {
+            trackSession.recording.collect { recording ->
+                val blocked = recording.backgroundBlocked
                 current.update {
                     it.copy(
-                        pack = snapshot.active,
-                        packVerified = snapshot.verified,
-                        installedPacks = snapshot.allPacks,
-                        savedTracks = snapshot.tracks,
-                        displayedTrack = snapshot.initialTrack,
-                        waypoints = snapshot.waypoints,
-                        activeWaypoint = snapshot.initialWaypoint,
+                        isRecordingTrack = recording.active,
+                        activeTrackPoints = recording.points,
+                        activeTrackDistanceMeters = recording.distanceMeters,
                     )
                 }
+                if (blocked && !backgroundWarningShown) {
+                    reportError("Android blocked background recording. Keep Talus on screen until you save this track.")
+                }
+                backgroundWarningShown = blocked
             }
+        }
+        startup = viewModelScope.launch {
+            attempt("Couldn't open your offline maps. Restart Talus to try again.") { openStoredData() }
+            current.update { it.copy(starting = false) }
+            attempt("Couldn't list the installed trip packs.") {
+                val installed = withContext(Dispatchers.IO) { packs.listInstalled() }
+                current.update { it.copy(installedPacks = installed) }
+            }
+        }
+    }
+
+    private suspend fun openStoredData() {
+        var problem: String? = null
+        val snapshot = withContext(Dispatchers.IO) {
+            var activePack = try {
+                packs.installed()
+            } catch (error: Exception) {
+                proofLogW("error active pack unreadable: ${error.message}")
+                problem = "Your last trip pack couldn't be opened. Download it again from the rig."
+                null
+            }
+            var isVerified = activePack?.let { packs.verify(it) } ?: false
+            if (activePack != null && !isVerified) {
+                problem = "${activePack.manifest.title} failed its SHA-256 check and may be damaged. " +
+                    "Download it again from the rig to repair it."
+            }
+            if (activePack == null) {
+                // Another verified pack beats an onboarding screen when there is no signal.
+                activePack = packs.listInstalled().firstOrNull { it.verified }?.let { packs.activate(it.id) }
+                isVerified = activePack != null
+                if (activePack != null && problem != null) {
+                    problem = "Your last trip pack couldn't be opened, so Talus switched to ${activePack.manifest.title}."
+                }
+            }
+            val savedList = trackSession.listSavedTracks()
+            val persistedTrackId = prefs.getString(PREF_DISPLAYED_TRACK_ID, null)
+            val savedWaypoints = waypointStore.list()
+            problem = problem ?: waypointStore.loadIssue
+            val persistedWaypointId = prefs.getString(PREF_ACTIVE_WAYPOINT_ID, null)
+            StartupSnapshot(
+                active = activePack?.copy(verified = isVerified),
+                verified = isVerified,
+                tracks = savedList,
+                initialTrack = savedList.firstOrNull { it.id == persistedTrackId },
+                waypoints = savedWaypoints,
+                initialWaypoint = savedWaypoints.firstOrNull { it.id == persistedWaypointId },
+            )
+        }
+        proofLogI("startup active=${snapshot.active?.id ?: "none"} sha256_verified=${snapshot.verified}")
+        current.update {
+            it.copy(
+                pack = snapshot.active,
+                packVerified = snapshot.verified,
+                installedPacks = listOfNotNull(snapshot.active),
+                savedTracks = snapshot.tracks,
+                displayedTrack = snapshot.initialTrack,
+                waypoints = snapshot.waypoints,
+                activeWaypoint = snapshot.initialWaypoint,
+                error = problem ?: it.error,
+            )
         }
     }
 
     private data class StartupSnapshot(
         val active: InstalledPack?,
         val verified: Boolean,
-        val allPacks: List<InstalledPack>,
         val tracks: List<SavedTrack>,
         val initialTrack: SavedTrack?,
         val waypoints: List<Waypoint>,
         val initialWaypoint: Waypoint?,
     )
 
-    fun dismissError() = current.update { it.copy(error = null) }
+    fun dismissError() = current.update { it.copy(error = null, errorAction = null) }
 
-    fun reportError(message: String) = current.update { it.copy(error = message) }
+    fun reportError(message: String, action: ErrorAction? = null) =
+        current.update { it.copy(error = message, errorAction = action) }
 
     fun resolvePastedRigLink(rawText: String, onResolved: (String) -> Unit) {
         runCatching { parseRigLink(rawText) }
             .onSuccess { normalized ->
-                current.update { it.copy(error = null) }
+                dismissError()
                 onResolved(normalized)
             }
-            .onFailure { error ->
-                current.update { it.copy(error = error.message ?: "Clipboard has no valid Talus rig link.") }
-            }
+            .onFailure { error -> reportError(error.message ?: "Clipboard has no valid Talus rig link.") }
+    }
+
+    /** Drops a preview that describes a different address from the one now in the field. */
+    fun discardPreview() {
+        inspectJob?.cancel()
+        current.update { it.copy(preview = null, inspecting = false) }
     }
 
     fun inspect(address: String) {
         if (current.value.loading || current.value.inspecting) return
-        current.update { it.copy(inspecting = true, error = null) }
-        viewModelScope.launch {
-            attempt {
+        current.update { it.copy(inspecting = true, preview = null, error = null, errorAction = null) }
+        inspectJob = viewModelScope.launch {
+            attempt("Couldn't inspect that rig. Check the address and try again.") {
                 val normalized = parseRigLink(address)
                 val preview = packs.inspect(normalized)
-                current.update { it.copy(preview = preview, error = null) }
+                current.update { it.copy(preview = preview, error = null, errorAction = null) }
+                rememberRigAddress(address)
             }
+            // Skipped when cancelled: whoever cancelled this already owns the flag.
             current.update { it.copy(inspecting = false) }
         }
     }
 
     fun download(address: String) {
-        if (current.value.loading) return
-        current.update { it.copy(loading = true, error = null, progress = null) }
-        viewModelScope.launch {
-            var installed: InstalledPack? = null
-            var allPacks: List<InstalledPack> = emptyList()
-            attempt {
+        if (current.value.loading || current.value.busyPackId != null) return
+        inspectJob?.cancel()
+        current.update {
+            it.copy(
+                loading = true,
+                cancelling = false,
+                inspecting = false,
+                progress = null,
+                failedDownloadAddress = null,
+                error = null,
+                errorAction = null,
+            )
+        }
+        downloadJob = viewModelScope.launch {
+            try {
+                // Startup writes the active pack too; let it finish so it can't undo this one.
+                startup.join()
                 val normalized = parseRigLink(address)
                 val startedAssets = mutableSetOf<String>()
-                installed = packs.fetch(normalized) { progress ->
+                val installed = packs.fetch(normalized) { progress ->
                     if (startedAssets.add(progress.currentAsset)) {
                         proofLogI("transfer_start asset=${progress.currentAsset} progress=${progress.bytes} total=${progress.total}")
                     }
                     current.update { it.copy(progress = progress) }
                 }
-                allPacks = withContext(Dispatchers.IO) { packs.listInstalled() }
-            }
-            val activated = installed
-            if (activated != null) {
-                proofLogI(
-                    "pack_installed id=${activated.id} sha256_verified=true " +
-                        activated.manifest.assets.joinToString(" ") { "${it.name}=${it.sha256}" },
-                )
+                val allPacks = withContext(Dispatchers.IO) { packs.listInstalled() }
+                rememberRigAddress(address)
+                publishDownloaded(installed, allPacks)
+            } catch (cancelled: CancellationException) {
+                if (current.value.cancelling) withContext(NonCancellable) { finishCancelledDownload() }
+                throw cancelled
+            } catch (error: Exception) {
+                if (current.value.cancelling) {
+                    withContext(NonCancellable) { finishCancelledDownload() }
+                    return@launch
+                }
+                proofLogW("error ${error.message}")
                 current.update {
                     it.copy(
-                        pack = activated,
-                        packVerified = true,
-                        installedPacks = allPacks,
-                        preview = null,
                         loading = false,
+                        cancelling = false,
                         progress = null,
-                        results = emptyList(),
-                        searched = false,
-                        selected = null,
-                        error = null,
-                    )
-                }
-            } else {
-                current.update { it.copy(loading = false, progress = null) }
-            }
-        }
-    }
-
-    fun activatePack(packId: String) {
-        if (current.value.loading) return
-        viewModelScope.launch {
-            attempt {
-                val (activated, allPacks) = withContext(Dispatchers.IO) {
-                    val next = packs.activate(packId)
-                    next to packs.listInstalled()
-                }
-                current.update {
-                    it.copy(
-                        pack = activated,
-                        packVerified = true,
-                        installedPacks = allPacks,
-                        results = emptyList(),
-                        searched = false,
-                        selected = null,
-                        followGps = false,
-                        error = null,
+                        failedDownloadAddress = address,
+                        error = friendlyError(error, "Couldn't download the trip pack. Try again."),
+                        errorAction = null,
                     )
                 }
             }
         }
     }
 
-    fun deletePack(packId: String) {
-        if (current.value.loading) return
+    /** Stops the transfer. Finished bytes stay staged, so downloading again resumes from there. */
+    fun cancelDownload() {
+        if (!current.value.loading || current.value.cancelling) return
+        current.update { it.copy(cancelling = true) }
+        downloadJob?.cancel()
+    }
+
+    private suspend fun finishCancelledDownload() {
+        // The pack may have been activated just before the cancel arrived.
+        val active = withContext(Dispatchers.IO) { runCatching { packs.installed() }.getOrNull() }
+        if (active != null && active.id != current.value.pack?.id) {
+            publishDownloaded(active, withContext(Dispatchers.IO) { packs.listInstalled() })
+        } else {
+            current.update { it.copy(loading = false, cancelling = false, progress = null) }
+        }
+    }
+
+    private fun publishDownloaded(installed: InstalledPack, allPacks: List<InstalledPack>) {
+        proofLogI(
+            "pack_installed id=${installed.id} sha256_verified=true " +
+                installed.manifest.assets.joinToString(" ") { "${it.name}=${it.sha256}" },
+        )
+        searchJob?.cancel()
+        current.update {
+            it.withPack(installed, verified = true, allPacks = allPacks).copy(
+                preview = null,
+                loading = false,
+                cancelling = false,
+                progress = null,
+                completedDownloads = it.completedDownloads + 1,
+            )
+        }
+    }
+
+    private fun ScreenState.withPack(
+        next: InstalledPack?,
+        verified: Boolean,
+        allPacks: List<InstalledPack>,
+    ): ScreenState = copy(
+        pack = next,
+        packVerified = verified,
+        installedPacks = allPacks,
+        results = emptyList(),
+        searched = false,
+        searching = false,
+        searchError = null,
+        selected = null,
+        error = null,
+        errorAction = null,
+    )
+
+    fun activatePack(packId: String) = changePack(packId, "Couldn't switch trip packs. Try again.") {
+        val (activated, allPacks) = withContext(Dispatchers.IO) {
+            val next = packs.activate(packId)
+            next to packs.listInstalled()
+        }
+        searchJob?.cancel()
+        current.update { it.withPack(activated, verified = true, allPacks = allPacks).copy(followGps = false) }
+    }
+
+    fun deletePack(packId: String) = changePack(packId, "Couldn't delete that trip pack. Try again.") {
+        val previousActiveId = current.value.pack?.id
+        val (remainingActive, allPacks) = withContext(Dispatchers.IO) {
+            val next = packs.delete(packId)
+            next to packs.listInstalled()
+        }
+        if (previousActiveId != remainingActive?.id) {
+            searchJob?.cancel()
+            current.update { it.withPack(remainingActive, remainingActive?.verified == true, allPacks) }
+        } else {
+            current.update { it.copy(installedPacks = allPacks, error = null, errorAction = null) }
+        }
+    }
+
+    /** One pack change at a time, so two quick taps can't leave the map and disk disagreeing. */
+    private fun changePack(packId: String, failure: String, change: suspend () -> Unit) {
+        if (current.value.loading || current.value.busyPackId != null) return
+        current.update { it.copy(busyPackId = packId) }
         viewModelScope.launch {
-            attempt {
-                val previousActiveId = current.value.pack?.id
-                val (remainingActive, allPacks) = withContext(Dispatchers.IO) {
-                    val next = packs.delete(packId)
-                    next to packs.listInstalled()
-                }
-                val activeChanged = previousActiveId != remainingActive?.id
-                current.update {
-                    it.copy(
-                        pack = remainingActive,
-                        packVerified = remainingActive?.verified == true,
-                        installedPacks = allPacks,
-                        results = if (activeChanged) emptyList() else it.results,
-                        searched = if (activeChanged) false else it.searched,
-                        selected = if (activeChanged) null else it.selected,
-                        error = null,
-                    )
+            startup.join()
+            var succeeded = false
+            attempt(failure) {
+                change()
+                succeeded = true
+            }
+            if (!succeeded) {
+                attempt(failure) {
+                    val installed = withContext(Dispatchers.IO) { packs.listInstalled() }
+                    current.update { it.copy(installedPacks = installed) }
                 }
             }
+            current.update { it.copy(busyPackId = null) }
         }
     }
 
     fun search(query: String) {
-        val snapshot = current.value
-        val pack = snapshot.pack ?: return
-        viewModelScope.launch {
-            attempt {
-                val bounds = if (snapshot.filterInBounds) pack.manifest.bounds else null
-                val results = packs.search(pack, query, bounds)
+        val pack = current.value.pack ?: return
+        // Only the newest query may publish; a slow older one would replace its results.
+        searchJob?.cancel()
+        current.update { it.copy(searching = true, searchError = null) }
+        searchJob = viewModelScope.launch {
+            try {
+                val bounds = if (current.value.filterInBounds) pack.manifest.bounds else null
+                val results = placeSearch.find(pack, query, bounds)
+                ensureActive()
                 searchProofMessage(
                     debugBuild = BuildConfig.DEBUG,
                     proofRequested = ProofSession.requested,
@@ -584,27 +793,38 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
                     names = results.map { it.name },
                 )?.let(::proofLogI)
                 current.update { state ->
-                    if (state.pack?.id == pack.id) {
-                        state.copy(
-                            results = results,
-                            searched = true,
-                            selected = results.firstOrNull() ?: state.selected,
-                            followGps = if (results.isNotEmpty()) false else state.followGps,
-                            error = null,
-                        )
-                    } else {
-                        state
-                    }
+                    state.copy(
+                        results = results,
+                        searched = true,
+                        searching = false,
+                        selected = results.firstOrNull() ?: state.selected,
+                        followGps = if (results.isNotEmpty()) false else state.followGps,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                proofLogW("error ${error.message}")
+                current.update {
+                    it.copy(
+                        results = emptyList(),
+                        searched = true,
+                        searching = false,
+                        searchError = friendlyError(error, "Search couldn't read this trip pack. Try again."),
+                    )
                 }
             }
         }
     }
 
     fun clearSearch() {
+        searchJob?.cancel()
         current.update {
             it.copy(
                 results = emptyList(),
                 searched = false,
+                searching = false,
+                searchError = null,
             )
         }
     }
@@ -612,7 +832,7 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
     fun toggleBoundsFilter(query: String) {
         val next = !current.value.filterInBounds
         current.update { it.copy(filterInBounds = next) }
-        if (current.value.searched && query.isNotBlank()) {
+        if ((current.value.searched || current.value.searching) && query.isNotBlank()) {
             search(query)
         }
     }
@@ -624,29 +844,6 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
         )
     }
 
-    fun onGpsFix(fix: GpsFix) {
-        val (recording, points, distance) = synchronized(recorderLock) {
-            if (trackRecorder.isRecording) {
-                val updated = trackRecorder.recordFix(fix)
-                Triple(true, updated, trackRecorder.currentDistanceMeters)
-            } else {
-                Triple(false, emptyList(), 0.0)
-            }
-        }
-        current.update {
-            if (recording) {
-                it.copy(
-                    gpsFix = fix,
-                    isRecordingTrack = true,
-                    activeTrackPoints = points,
-                    activeTrackDistanceMeters = distance,
-                )
-            } else {
-                it.copy(gpsFix = fix)
-            }
-        }
-    }
-
     fun setFollowGps(enabled: Boolean) {
         current.update {
             it.copy(
@@ -654,49 +851,71 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
                 selected = if (enabled) null else it.selected,
             )
         }
+        if (enabled) warnIfLocationIsOff()
     }
 
-    fun startTrackRecording(customName: String? = null) {
-        val existingFix = current.value.gpsFix
-        val (points, distance) = synchronized(recorderLock) {
-            val defaultName = customName?.takeIf { it.isNotBlank() }
-                ?: current.value.pack?.manifest?.title?.substringBefore(",")?.trim()?.let { "$it Trail" }
-                ?: TrackRecorder.defaultTrackName()
-            trackRecorder.start(defaultName)
-            val initial = if (existingFix != null) trackRecorder.recordFix(existingFix) else emptyList()
-            initial to trackRecorder.currentDistanceMeters
-        }
+    fun showOverview() {
+        persistActiveWaypointId(null)
         current.update {
             it.copy(
-                isRecordingTrack = true,
-                activeTrackPoints = points,
-                activeTrackDistanceMeters = distance,
-                error = null,
+                selected = null,
+                activeWaypoint = null,
+                followGps = false,
+                overviewRequest = it.overviewRequest + 1,
             )
         }
     }
 
+    fun setScreenVisible(visible: Boolean) = trackSession.setScreenVisible(visible)
+
+    fun onLocationPermissionChanged() = trackSession.refreshLocationUpdates()
+
+    fun reportLocationDenied() = reportError(
+        "Talus needs location access to show your position and record tracks.",
+        ErrorAction.APP_SETTINGS,
+    )
+
+    private fun warnIfLocationIsOff() {
+        if (!trackSession.isLocationEnabled()) {
+            reportError("Location is turned off on this device.", ErrorAction.LOCATION_SETTINGS)
+        }
+    }
+
+    fun startTrackRecording(customName: String? = null) {
+        if (current.value.isRecordingTrack || savingTrack) return
+        dismissError()
+        trackSession.start(
+            customName?.takeIf { it.isNotBlank() }
+                ?: current.value.pack?.manifest?.title?.substringBefore(",")?.trim()?.let { "$it Trail" }
+                ?: TrackRecorder.defaultTrackName(),
+        )
+        if (!hasFineLocationPermission(getApplication())) {
+            reportError(
+                "Only approximate location is allowed, so this track will be rough. Turn on precise location for Talus.",
+                ErrorAction.APP_SETTINGS,
+            )
+        }
+        warnIfLocationIsOff()
+    }
+
     fun stopAndSaveTrackRecording() {
+        if (savingTrack || !current.value.isRecordingTrack) return
+        savingTrack = true
         viewModelScope.launch {
-            attempt {
+            attempt("Couldn't save the track. It is still recording, so try again.") {
                 val (saved, allTracks) = withContext(Dispatchers.IO) {
-                    synchronized(recorderLock) {
-                        val track = trackRecorder.stopAndSave()
-                        track to trackRecorder.listSavedTracks()
+                    trackSession.finish() to trackSession.listSavedTracks()
+                }
+                if (saved == null) {
+                    reportError("No GPS points arrived, so there was no track to save.")
+                } else {
+                    persistDisplayedTrackId(saved.id)
+                    current.update {
+                        it.copy(savedTracks = allTracks, displayedTrack = saved, error = null, errorAction = null)
                     }
                 }
-                persistDisplayedTrackId(saved.id)
-                current.update {
-                    it.copy(
-                        isRecordingTrack = false,
-                        activeTrackPoints = emptyList(),
-                        activeTrackDistanceMeters = 0.0,
-                        savedTracks = allTracks,
-                        displayedTrack = saved,
-                        error = null,
-                    )
-                }
             }
+            savingTrack = false
         }
     }
 
@@ -714,12 +933,10 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
 
     fun deleteSavedTrack(trackId: String) {
         viewModelScope.launch {
-            attempt {
+            attempt("Couldn't delete that track. Try again.") {
                 val remaining = withContext(Dispatchers.IO) {
-                    synchronized(recorderLock) {
-                        trackRecorder.deleteTrack(trackId)
-                        trackRecorder.listSavedTracks()
-                    }
+                    trackSession.deleteTrack(trackId)
+                    trackSession.listSavedTracks()
                 }
                 val wasDisplayed = current.value.displayedTrack?.id == trackId
                 if (wasDisplayed) persistDisplayedTrackId(null)
@@ -741,9 +958,12 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
         category: WaypointCategory,
         note: String,
         elevationMeters: Double? = null,
+        onSaved: () -> Unit = {},
     ) {
+        if (current.value.savingWaypoint) return
+        current.update { it.copy(savingWaypoint = true, waypointError = null) }
         viewModelScope.launch {
-            attempt {
+            try {
                 val (created, all) = withContext(Dispatchers.IO) {
                     val wp = waypointStore.add(
                         name = name,
@@ -761,12 +981,25 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
                         waypoints = all,
                         activeWaypoint = created,
                         selected = null,
-                        error = null,
+                        savingWaypoint = false,
+                    )
+                }
+                onSaved()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                proofLogW("error ${error.message}")
+                current.update {
+                    it.copy(
+                        savingWaypoint = false,
+                        waypointError = friendlyError(error, "Couldn't save the waypoint. Try again."),
                     )
                 }
             }
         }
     }
+
+    fun clearWaypointError() = current.update { it.copy(waypointError = null) }
 
     fun toggleActiveWaypoint(waypoint: Waypoint?) {
         val next = when {
@@ -786,7 +1019,7 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
 
     fun deleteWaypoint(id: String) {
         viewModelScope.launch {
-            attempt {
+            attempt("Couldn't delete that waypoint. Try again.") {
                 val remaining = withContext(Dispatchers.IO) {
                     waypointStore.delete(id)
                     waypointStore.list()
@@ -806,7 +1039,7 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
 
     fun exportWaypointsGpx(onReady: (File) -> Unit) {
         viewModelScope.launch {
-            attempt {
+            attempt("Couldn't export the waypoints. Try again.") {
                 val exported = withContext(Dispatchers.IO) {
                     waypointStore.exportGpx(exportsDirectory)
                 }
@@ -890,71 +1123,16 @@ internal class TalusViewModel(application: Application) : AndroidViewModel(appli
         }.apply()
     }
 
-    private suspend fun attempt(block: suspend () -> Unit) {
+    private fun rememberRigAddress(address: String) = prefs.edit().putString(PREF_RIG_ADDRESS, address.trim()).apply()
+
+    private suspend fun attempt(fallback: String, block: suspend () -> Unit) {
         try {
             block()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             proofLogW("error ${error.message}")
-            current.update { it.copy(error = error.message ?: "The operation failed.") }
-        }
-    }
-}
-
-private fun hasLocationPermission(context: Context): Boolean =
-    context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-        context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-
-@SuppressLint("MissingPermission")
-@Composable
-private fun rememberLiveGpsUpdates(
-    hasPermission: Boolean,
-    onFix: (GpsFix) -> Unit,
-) {
-    val context = LocalContext.current
-    DisposableEffect(context, hasPermission) {
-        if (!hasPermission) return@DisposableEffect onDispose {}
-        val locationManager = context.getSystemService(LocationManager::class.java)
-            ?: return@DisposableEffect onDispose {}
-
-        val listener = object : LocationListener {
-            override fun onLocationChanged(location: Location) {
-                val fix = runCatching {
-                    GpsFix(
-                        latitude = location.latitude,
-                        longitude = location.longitude,
-                        elevationMeters = if (location.hasAltitude()) location.altitude else null,
-                        accuracyMeters = if (location.hasAccuracy()) location.accuracy else null,
-                        timeEpochMs = location.time.takeIf { it > 0L } ?: System.currentTimeMillis(),
-                    )
-                }.getOrNull() ?: return
-                onFix(fix)
-            }
-
-            @Deprecated("Deprecated in Java")
-            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
-            override fun onProviderEnabled(provider: String) = Unit
-            override fun onProviderDisabled(provider: String) = Unit
-        }
-
-        val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
-        for (provider in providers) {
-            runCatching {
-                if (locationManager.allProviders.contains(provider)) {
-                    locationManager.requestLocationUpdates(
-                        provider,
-                        400L,
-                        0f,
-                        listener,
-                        Looper.getMainLooper(),
-                    )
-                }
-            }
-        }
-
-        onDispose {
-            runCatching { locationManager.removeUpdates(listener) }
+            reportError(friendlyError(error, fallback))
         }
     }
 }
@@ -1012,8 +1190,19 @@ private fun readConnectivity(context: Context): ConnectivityState {
     return ConnectivityState(hasNetwork = connected, airplaneMode = airplane)
 }
 
+/** What the map reports back to the screen around it. */
+internal class MapEvents(
+    val onLongPress: (Double, Double) -> Unit,
+    val onUserPan: () -> Unit,
+    val onLoadFailed: () -> Unit,
+    val onLoaded: () -> Unit,
+)
+
+/** The map slot. Tests replace it because MapLibre's native library only loads on a device. */
+internal typealias CockpitMap = @Composable (pack: InstalledPack, state: ScreenState, attempt: Int, events: MapEvents) -> Unit
+
 @Composable
-private fun TalusCockpitScreen(
+internal fun TalusCockpitScreen(
     manifestOverride: String,
     onConsumeManifestOverride: () -> Unit,
     autoDownloadOverride: Boolean = false,
@@ -1021,6 +1210,7 @@ private fun TalusCockpitScreen(
     initialSearchOverride: String = "",
     onConsumeInitialSearch: () -> Unit = {},
     model: TalusViewModel = viewModel(),
+    map: CockpitMap = { pack, state, attempt, events -> FullBleedOfflineMap(pack, state, attempt, events) },
 ) {
     val context = LocalContext.current
     val state by model.state.collectAsStateWithLifecycle()
@@ -1029,25 +1219,69 @@ private fun TalusCockpitScreen(
     val night = state.layerSettings.theme == MapTheme.NIGHT_CABIN
     val palette = if (night) AppleDarkPalette else AppleLightPalette
 
-    var hasLocPerm by remember { mutableStateOf(hasLocationPermission(context)) }
+    var pendingLocationAction by rememberSaveable { mutableStateOf<LocationAction?>(null) }
+    val performLocationAction: (LocationAction) -> Unit = { action ->
+        when (action) {
+            LocationAction.FOLLOW -> model.setFollowGps(true)
+            LocationAction.RECORD -> model.startTrackRecording()
+        }
+    }
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
-        hasLocPerm = grants.values.any { it } || hasLocationPermission(context)
+        val action = pendingLocationAction
+        pendingLocationAction = null
+        model.onLocationPermissionChanged()
+        when {
+            hasLocationPermission(context) -> action?.let(performLocationAction)
+            // An empty result means the prompt was interrupted, not refused.
+            grants.isNotEmpty() -> model.reportLocationDenied()
+        }
+    }
+    val requestLocation: (LocationAction) -> Unit = { action ->
+        val missing = missingPermissions(context, forRecording = action == LocationAction.RECORD)
+        if (missing.isEmpty() || (action == LocationAction.FOLLOW && hasLocationPermission(context))) {
+            performLocationAction(action)
+        } else {
+            pendingLocationAction = action
+            permissionLauncher.launch(missing)
+        }
     }
 
-    rememberLiveGpsUpdates(hasPermission = hasLocPerm, onFix = model::onGpsFix)
+    LifecycleStartEffect(model) {
+        // Also picks up a permission granted in Settings while Talus was away.
+        model.setScreenVisible(true)
+        onStopOrDispose { model.setScreenVisible(false) }
+    }
 
     var address by rememberSaveable {
-        mutableStateOf(manifestOverride.ifBlank { DEFAULT_EMULATOR_MANIFEST_URL })
+        mutableStateOf(manifestOverride.ifBlank { model.lastRigAddress })
     }
     var search by rememberSaveable { mutableStateOf("") }
     var showSearchOverlay by rememberSaveable { mutableStateOf(false) }
     var showLayersSheet by rememberSaveable { mutableStateOf(false) }
     var activeDrawerTab by rememberSaveable { mutableStateOf<DrawerTab?>(null) }
-    var waypointDraft by remember { mutableStateOf<WaypointDraft?>(null) }
-    var overviewTrigger by remember { mutableIntStateOf(0) }
-    var wasLoading by remember { mutableStateOf(false) }
+    var waypointDraft by rememberSaveable(stateSaver = WaypointDraftSaver) { mutableStateOf(null) }
+    var seenDownloads by remember { mutableIntStateOf(state.completedDownloads) }
+    var mapFailed by remember(state.pack?.id) { mutableStateOf(false) }
+    var mapAttempt by remember { mutableIntStateOf(0) }
+
+    val changeAddress: (String) -> Unit = {
+        address = it
+        model.discardPreview()
+    }
+    val runErrorAction: (ErrorAction) -> Unit = { action ->
+        val intent = when (action) {
+            ErrorAction.APP_SETTINGS -> Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null),
+            )
+            ErrorAction.LOCATION_SETTINGS -> Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+        }
+        runCatching { context.startActivity(intent) }
+            .onSuccess { model.dismissError() }
+            .onFailure { model.reportError("Open Android Settings and allow location for Talus.") }
+    }
 
     val pasteFromClipboard: () -> Unit = {
         val clipboard = context.getSystemService(ClipboardManager::class.java)
@@ -1060,21 +1294,21 @@ private fun TalusCockpitScreen(
         if (rawClip.isBlank()) {
             model.reportError("Clipboard is empty — copy a Talus rig URL or QR text first.")
         } else {
-            model.resolvePastedRigLink(rawClip) { normalized ->
-                address = normalized
-            }
+            model.resolvePastedRigLink(rawClip, changeAddress)
         }
     }
 
-    LaunchedEffect(manifestOverride, autoDownloadOverride) {
-        if (manifestOverride.isNotBlank()) {
-            address = manifestOverride
-            if (autoDownloadOverride) {
-                model.download(manifestOverride)
-                onConsumeAutoDownload()
-            } else if (state.pack != null) {
-                activeDrawerTab = DrawerTab.RIG_SYNC
-            }
+    LaunchedEffect(manifestOverride, autoDownloadOverride, state.starting) {
+        if (manifestOverride.isBlank()) return@LaunchedEffect
+        if (autoDownloadOverride) {
+            changeAddress(manifestOverride)
+            model.download(manifestOverride)
+            onConsumeAutoDownload()
+            onConsumeManifestOverride()
+        } else if (!state.starting) {
+            // Wait for startup, or a link opened cold looks like there is no pack and shows nothing.
+            changeAddress(manifestOverride)
+            if (state.pack != null) activeDrawerTab = DrawerTab.RIG_SYNC
             onConsumeManifestOverride()
         }
     }
@@ -1087,11 +1321,21 @@ private fun TalusCockpitScreen(
         }
     }
 
-    LaunchedEffect(state.loading, state.pack?.id) {
-        if (wasLoading && !state.loading && state.pack != null) {
-            activeDrawerTab = null
+    LaunchedEffect(state.pack?.id) {
+        // After process death the query text comes back but its results do not.
+        if (showSearchOverlay && search.isNotBlank() && !state.searched && !state.searching && initialSearchOverride.isBlank()) {
+            model.search(search)
         }
-        wasLoading = state.loading
+    }
+
+    LaunchedEffect(state.completedDownloads) {
+        if (state.completedDownloads != seenDownloads) activeDrawerTab = null
+        seenDownloads = state.completedDownloads
+    }
+
+    BackHandler(enabled = showSearchOverlay || state.searchError != null) {
+        showSearchOverlay = false
+        model.clearSearch()
     }
 
     if (showLayersSheet) {
@@ -1111,7 +1355,12 @@ private fun TalusCockpitScreen(
         AppleWaypointComposerSheet(
             draft = draft,
             palette = palette,
-            onDismiss = { waypointDraft = null },
+            saving = state.savingWaypoint,
+            error = state.waypointError,
+            onDismiss = {
+                waypointDraft = null
+                model.clearWaypointError()
+            },
             onSave = { name, category, note ->
                 model.addWaypoint(
                     name = name,
@@ -1120,100 +1369,102 @@ private fun TalusCockpitScreen(
                     category = category,
                     note = note,
                     elevationMeters = draft.elevationMeters,
+                    onSaved = { waypointDraft = null },
                 )
-                waypointDraft = null
             },
         )
     }
 
     activeDrawerTab?.let { tab ->
-        AppleFieldDrawerSheet(
-            currentTab = tab,
-            onSelectTab = { activeDrawerTab = it },
-            onDismiss = { activeDrawerTab = null },
-            palette = palette,
-            packs = state.installedPacks,
-            activePackId = state.pack?.id,
-            onActivatePack = model::activatePack,
-            onDeletePack = model::deletePack,
-            waypoints = state.waypoints,
-            activeWaypointId = state.activeWaypoint?.id,
-            gpsFix = state.gpsFix,
-            onDropPinAtCenter = {
-                val centerLat = state.gpsFix?.latitude ?: state.pack?.manifest?.bounds?.centerLatitude ?: 39.2508
-                val centerLon = state.gpsFix?.longitude ?: state.pack?.manifest?.bounds?.centerLongitude ?: -106.2925
-                activeDrawerTab = null
-                waypointDraft = WaypointDraft(
-                    latitude = centerLat,
-                    longitude = centerLon,
-                    elevationMeters = state.gpsFix?.elevationMeters,
-                )
-            },
-            onToggleTargetWaypoint = { wp ->
-                model.toggleActiveWaypoint(wp)
-                activeDrawerTab = null
-            },
-            onDeleteWaypoint = model::deleteWaypoint,
-            onExportAndShareWaypoints = {
-                model.exportWaypointsGpx { exportedFile ->
-                    runCatching {
-                        shareGpxFile(context, exportedFile, "Share Talus waypoints GPX")
-                    }.onFailure { err ->
-                        model.reportError(err.message ?: "Unable to open Android GPX share sheet.")
-                    }
-                }
-            },
-            savedTracks = state.savedTracks,
-            displayedTrackId = state.displayedTrack?.id,
-            isRecording = state.isRecordingTrack,
-            activePointCount = state.activeTrackPoints.size,
-            activeDistanceMeters = state.activeTrackDistanceMeters,
-            onStartRecording = {
-                if (!hasLocPerm) {
-                    permissionLauncher.launch(
-                        arrayOf(
-                            Manifest.permission.ACCESS_FINE_LOCATION,
-                            Manifest.permission.ACCESS_COARSE_LOCATION,
-                        ),
+        AppleFieldDrawerSheet(palette = palette, onDismiss = { activeDrawerTab = null }) {
+            AppleFieldDrawerContent(
+                currentTab = tab,
+                onSelectTab = { activeDrawerTab = it },
+                palette = palette,
+                packs = state.installedPacks,
+                activePackId = state.pack?.id,
+                busyPackId = state.busyPackId,
+                packChangesEnabled = !state.loading && state.busyPackId == null,
+                onActivatePack = { packId ->
+                    showSearchOverlay = false
+                    model.activatePack(packId)
+                },
+                onDeletePack = model::deletePack,
+                waypoints = state.waypoints,
+                activeWaypointId = state.activeWaypoint?.id,
+                gpsFix = state.gpsFix,
+                onDropPinAtCenter = {
+                    val centerLat = state.gpsFix?.latitude ?: state.pack?.manifest?.bounds?.centerLatitude ?: 39.2508
+                    val centerLon = state.gpsFix?.longitude ?: state.pack?.manifest?.bounds?.centerLongitude ?: -106.2925
+                    activeDrawerTab = null
+                    waypointDraft = WaypointDraft(
+                        latitude = centerLat,
+                        longitude = centerLon,
+                        elevationMeters = state.gpsFix?.elevationMeters,
                     )
-                }
-                model.startTrackRecording()
-            },
-            onStopRecording = model::stopAndSaveTrackRecording,
-            onToggleTrackDisplay = { track ->
-                model.toggleSavedTrackDisplay(track)
-                activeDrawerTab = null
-            },
-            onShareTrack = { track ->
-                runCatching {
-                    shareGpxFile(context, track.file, "Share ${track.name} GPX")
-                }.onFailure { err ->
-                    model.reportError(err.message ?: "Unable to share GPX track.")
-                }
-            },
-            onDeleteTrack = model::deleteSavedTrack,
-            address = address,
-            onAddressChange = { address = it },
-            onPasteClipboardLink = pasteFromClipboard,
-            loading = state.loading,
-            inspecting = state.inspecting,
-            progress = state.progress,
-            preview = state.preview,
-            error = state.error,
-            onInspect = {
-                focusManager.clearFocus()
-                model.inspect(address)
-            },
-            onDownload = {
-                focusManager.clearFocus()
-                model.download(address)
-            },
-            onDownloadRigPack = { rigPack ->
-                focusManager.clearFocus()
-                address = rigPack.manifestUri.toString()
-                model.download(rigPack.manifestUri.toString())
-            },
-        )
+                },
+                onToggleTargetWaypoint = { wp ->
+                    model.toggleActiveWaypoint(wp)
+                    activeDrawerTab = null
+                },
+                onDeleteWaypoint = model::deleteWaypoint,
+                onExportAndShareWaypoints = {
+                    model.exportWaypointsGpx { exportedFile ->
+                        runCatching {
+                            shareGpxFile(context, exportedFile, "Share Talus waypoints GPX")
+                        }.onFailure { err ->
+                            model.reportError(err.message ?: "Unable to open Android GPX share sheet.")
+                        }
+                    }
+                },
+                savedTracks = state.savedTracks,
+                displayedTrackId = state.displayedTrack?.id,
+                isRecording = state.isRecordingTrack,
+                activePointCount = state.activeTrackPoints.size,
+                activeDistanceMeters = state.activeTrackDistanceMeters,
+                onStartRecording = { requestLocation(LocationAction.RECORD) },
+                onStopRecording = model::stopAndSaveTrackRecording,
+                onToggleTrackDisplay = { track ->
+                    model.toggleSavedTrackDisplay(track)
+                    activeDrawerTab = null
+                },
+                onShareTrack = { track ->
+                    runCatching {
+                        shareGpxFile(context, track.file, "Share ${track.name} GPX")
+                    }.onFailure { err ->
+                        model.reportError(err.message ?: "Unable to share GPX track.")
+                    }
+                },
+                onDeleteTrack = model::deleteSavedTrack,
+                address = address,
+                onAddressChange = changeAddress,
+                onPasteClipboardLink = pasteFromClipboard,
+                loading = state.loading,
+                cancelling = state.cancelling,
+                downloadFailed = state.failedDownloadAddress == address,
+                inspecting = state.inspecting,
+                progress = state.progress,
+                preview = state.preview,
+                error = state.error,
+                errorAction = state.errorAction,
+                onErrorAction = runErrorAction,
+                onDismissError = model::dismissError,
+                onCancelDownload = model::cancelDownload,
+                onInspect = {
+                    focusManager.clearFocus()
+                    model.inspect(address)
+                },
+                onDownload = {
+                    focusManager.clearFocus()
+                    model.download(address)
+                },
+                onDownloadRigPack = { rigPack ->
+                    focusManager.clearFocus()
+                    address = rigPack.manifestUri.toString()
+                    model.download(rigPack.manifestUri.toString())
+                },
+            )
+        }
     }
 
     Box(
@@ -1223,25 +1474,20 @@ private fun TalusCockpitScreen(
     ) {
         val activePack = state.pack
         if (activePack != null) {
-            FullBleedOfflineMap(
-                pack = activePack,
-                layerSettings = state.layerSettings,
-                selected = state.selected,
-                gpsFix = state.gpsFix,
-                followGps = state.followGps,
-                activeTrackPoints = state.activeTrackPoints,
-                displayedTrack = state.displayedTrack,
-                waypoints = state.waypoints,
-                activeWaypoint = state.activeWaypoint,
-                overviewTrigger = overviewTrigger,
-                onMapLongPress = { lat, lon ->
-                    focusManager.clearFocus()
-                    showSearchOverlay = false
-                    waypointDraft = WaypointDraft(
-                        latitude = lat,
-                        longitude = lon,
-                    )
-                },
+            map(
+                activePack,
+                state,
+                mapAttempt,
+                MapEvents(
+                    onLongPress = { lat, lon ->
+                        focusManager.clearFocus()
+                        showSearchOverlay = false
+                        waypointDraft = WaypointDraft(latitude = lat, longitude = lon)
+                    },
+                    onUserPan = { model.setFollowGps(false) },
+                    onLoadFailed = { mapFailed = true },
+                    onLoaded = { mapFailed = false },
+                ),
             )
         } else {
             EmptyCartographicBackdrop(palette = palette)
@@ -1251,7 +1497,9 @@ private fun TalusCockpitScreen(
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .statusBarsPadding()
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                )
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp)
                 .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1286,11 +1534,12 @@ private fun TalusCockpitScreen(
             if (activePack != null && state.isRecordingTrack) {
                 Surface(
                     onClick = model::stopAndSaveTrackRecording,
-                    enabled = state.activeTrackPoints.isNotEmpty(),
                     color = palette.red,
                     shape = RoundedCornerShape(999.dp),
                     shadowElevation = 6.dp,
-                    modifier = Modifier.height(30.dp),
+                    modifier = Modifier
+                        .height(30.dp)
+                        .semantics { onClick(label = "Stop and save GPX", action = null) },
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp),
@@ -1303,7 +1552,11 @@ private fun TalusCockpitScreen(
                                 .background(Color.White, RoundedCornerShape(1.5.dp)),
                         )
                         Text(
-                            text = "REC · ${state.activeTrackPoints.size} pts · ${formatCompactDistance(state.activeTrackDistanceMeters)}",
+                            text = if (state.activeTrackPoints.isEmpty()) {
+                                "REC · Waiting for GPS"
+                            } else {
+                                "REC · ${state.activeTrackPoints.size} pts · ${formatCompactDistance(state.activeTrackDistanceMeters)}"
+                            },
                             style = TextStyle(
                                 color = Color.White,
                                 fontSize = 12.sp,
@@ -1315,44 +1568,38 @@ private fun TalusCockpitScreen(
                 }
             }
 
-            state.error?.takeIf { activePack != null && activeDrawerTab == null }?.let { message ->
-                Surface(
-                    color = palette.glassSurface,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(0.5.dp, palette.red.copy(alpha = 0.45f)),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = message,
-                            color = palette.red,
-                            fontSize = 13.sp,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = "Dismiss",
-                            color = palette.blue,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .padding(start = 12.dp)
-                                .clickable(onClick = model::dismissError),
-                        )
-                    }
-                }
+            if (activePack != null && mapFailed) {
+                MessageBanner(
+                    message = "The offline map couldn't be drawn.",
+                    actionLabel = "Retry",
+                    palette = palette,
+                    onAction = {
+                        mapFailed = false
+                        mapAttempt++
+                    },
+                )
             }
 
-            if (activePack != null && showSearchOverlay && state.searched) {
+            state.error?.takeIf { activePack != null && activeDrawerTab == null }?.let { message ->
+                MessageBanner(
+                    message = message,
+                    actionLabel = state.errorAction?.let { "Settings" },
+                    palette = palette,
+                    onAction = { state.errorAction?.let(runErrorAction) },
+                    onDismiss = model::dismissError,
+                )
+            }
+
+            val searchVisible = showSearchOverlay && (state.searched || state.searching)
+            if (activePack != null && (searchVisible || state.searchError != null)) {
                 AppleSearchDropdownCard(
                     results = state.results,
+                    searching = state.searching,
+                    error = state.searchError,
                     selected = state.selected,
                     filterInBounds = state.filterInBounds,
                     palette = palette,
+                    onRetry = { model.search(search) },
                     onToggleBounds = { model.toggleBoundsFilter(search) },
                     onSelectPlace = { place ->
                         focusManager.clearFocus()
@@ -1366,17 +1613,22 @@ private fun TalusCockpitScreen(
                         waypointDraft = WaypointDraft(
                             latitude = place.latitude,
                             longitude = place.longitude,
-                            suggestedName = place.name,
+                            suggestedName = place.name.take(MAX_WAYPOINT_NAME),
                             suggestedCategory = inferWaypointCategory(place.category),
                         )
                     },
-                    onClose = { showSearchOverlay = false },
+                    onClose = {
+                        showSearchOverlay = false
+                        if (state.searchError != null) model.clearSearch()
+                    },
                 )
             }
         }
 
-        // Onboarding Inset-Grouped Card when no local pack is installed yet
-        if (activePack == null && activeDrawerTab == null) {
+        if (activePack == null && state.starting && !state.loading) {
+            StartupCard(palette = palette, modifier = Modifier.align(Alignment.Center))
+        } else if (activePack == null && activeDrawerTab == null) {
+            // Onboarding Inset-Grouped Card when no local pack is installed yet
             Surface(
                 color = palette.glassSurface,
                 shape = RoundedCornerShape(20.dp),
@@ -1384,21 +1636,29 @@ private fun TalusCockpitScreen(
                 shadowElevation = 12.dp,
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .padding(horizontal = 16.dp)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(start = 16.dp, end = 16.dp, top = 64.dp)
                     .fillMaxWidth(),
             ) {
-                Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 8.dp),
+                ) {
                     RigTransferInsetContent(
                         address = address,
-                        onAddressChange = { address = it },
+                        onAddressChange = changeAddress,
                         onPasteClipboardLink = pasteFromClipboard,
                         loading = state.loading,
+                        cancelling = state.cancelling,
+                        downloadFailed = state.failedDownloadAddress == address,
                         inspecting = state.inspecting,
                         progress = state.progress,
                         preview = state.preview,
                         error = state.error,
                         palette = palette,
                         insideGroupedSheet = false,
+                        onCancelDownload = model::cancelDownload,
                         onInspect = {
                             focusManager.clearFocus()
                             model.inspect(address)
@@ -1423,36 +1683,17 @@ private fun TalusCockpitScreen(
                 night = night,
                 followGps = state.followGps,
                 isRecording = state.isRecordingTrack,
-                canSaveRecording = state.activeTrackPoints.isNotEmpty(),
                 palette = palette,
                 onOpenLayers = { showLayersSheet = true },
                 onToggleTheme = model::toggleTheme,
                 onToggleFollow = {
-                    if (!hasLocPerm) {
-                        permissionLauncher.launch(
-                            arrayOf(
-                                Manifest.permission.ACCESS_FINE_LOCATION,
-                                Manifest.permission.ACCESS_COARSE_LOCATION,
-                            ),
-                        )
-                    } else {
-                        model.setFollowGps(!state.followGps)
-                    }
+                    if (state.followGps) model.setFollowGps(false) else requestLocation(LocationAction.FOLLOW)
                 },
-                onStartRecording = {
-                    if (!hasLocPerm) {
-                        permissionLauncher.launch(
-                            arrayOf(
-                                Manifest.permission.ACCESS_FINE_LOCATION,
-                                Manifest.permission.ACCESS_COARSE_LOCATION,
-                            ),
-                        )
-                    }
-                    model.startTrackRecording()
-                },
+                onStartRecording = { requestLocation(LocationAction.RECORD) },
                 onStopAndSaveRecording = model::stopAndSaveTrackRecording,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
                     .padding(end = 14.dp),
             )
 
@@ -1475,16 +1716,134 @@ private fun TalusCockpitScreen(
                 onExpandTracks = { activeDrawerTab = DrawerTab.TRACKS },
                 onExpandRigSync = { activeDrawerTab = DrawerTab.RIG_SYNC },
                 onClearActiveWaypoint = { model.toggleActiveWaypoint(null) },
-                onResetOverview = {
-                    model.select(null)
-                    model.toggleActiveWaypoint(null)
-                    model.setFollowGps(false)
-                    overviewTrigger++
-                },
+                onResetOverview = model::showOverview,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
     }
+}
+
+private fun missingPermissions(context: Context, forRecording: Boolean): Array<String> = buildList {
+    if (!hasFineLocationPermission(context)) {
+        // Android 12+ ignores a precise-only request, so always ask for both.
+        add(Manifest.permission.ACCESS_FINE_LOCATION)
+        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+    }
+    if (
+        forRecording &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+    ) {
+        add(Manifest.permission.POST_NOTIFICATIONS)
+    }
+}.toTypedArray()
+
+@Composable
+private fun StartupCard(palette: ApplePalette, modifier: Modifier = Modifier) {
+    Surface(
+        color = palette.glassSurface,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(0.5.dp, palette.glassBorder),
+        shadowElevation = 12.dp,
+        modifier = modifier
+            .padding(horizontal = 16.dp)
+            .fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                text = "Opening offline maps…",
+                color = palette.label,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            LinearProgressIndicator(
+                color = palette.blue,
+                trackColor = palette.secondaryFill,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun MessageBanner(
+    message: String,
+    palette: ApplePalette,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: () -> Unit = {},
+    onDismiss: (() -> Unit)? = null,
+) {
+    Surface(
+        color = palette.glassSurface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(0.5.dp, palette.red.copy(alpha = 0.45f)),
+        shadowElevation = 6.dp,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = message,
+                color = palette.red,
+                fontSize = 13.sp,
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            if (actionLabel != null) {
+                Text(
+                    text = actionLabel,
+                    color = palette.blue,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .padding(start = 12.dp)
+                        .clickable(role = Role.Button, onClick = onAction),
+                )
+            }
+            if (onDismiss != null) {
+                Text(
+                    text = "Dismiss",
+                    color = palette.blue,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .padding(start = 12.dp)
+                        .clickable(role = Role.Button, onClick = onDismiss),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfirmDeleteDialog(
+    title: String,
+    message: String,
+    palette: ApplePalette,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.groupedCard,
+        titleContentColor = palette.label,
+        textContentColor = palette.secondaryLabel,
+        title = { Text(text = title, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+        text = { Text(text = message, fontSize = 14.sp) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(text = "Delete", color = palette.red, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(text = "Cancel", color = palette.blue) }
+        },
+    )
 }
 
 @Composable
@@ -1629,7 +1988,7 @@ private fun AppleSearchCapsule(
                     .clip(RoundedCornerShape(999.dp))
                     .background(palette.secondaryFill)
                     .padding(horizontal = 9.dp, vertical = 5.dp)
-                    .semantics { contentDescription = connectivity.badgeLabel },
+                    .semantics(mergeDescendants = true) { contentDescription = connectivity.badgeLabel },
             ) {
                 Box(
                     modifier = Modifier
@@ -1649,11 +2008,14 @@ private fun AppleSearchCapsule(
 }
 
 @Composable
-private fun AppleSearchDropdownCard(
+internal fun AppleSearchDropdownCard(
     results: List<Place>,
+    searching: Boolean,
+    error: String?,
     selected: Place?,
     filterInBounds: Boolean,
     palette: ApplePalette,
+    onRetry: () -> Unit,
     onToggleBounds: () -> Unit,
     onSelectPlace: (Place) -> Unit,
     onPinPlace: (Place) -> Unit,
@@ -1675,7 +2037,7 @@ private fun AppleSearchDropdownCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Matching places (${results.size})",
+                    text = if (searching) "Searching…" else "Matching places (${results.size})",
                     style = TextStyle(
                         color = palette.label,
                         fontSize = 14.sp,
@@ -1708,9 +2070,46 @@ private fun AppleSearchDropdownCard(
             }
             HorizontalDivider(thickness = 0.5.dp, color = palette.separator)
 
-            if (results.isEmpty()) {
+            if (error != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = error,
+                        color = palette.red,
+                        fontSize = 14.sp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                    Text(
+                        text = "Retry",
+                        color = palette.blue,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .padding(start = 12.dp)
+                            .clickable(role = Role.Button, onClick = onRetry),
+                    )
+                }
+            } else if (results.isEmpty() && searching) {
+                LinearProgressIndicator(
+                    color = palette.blue,
+                    trackColor = palette.secondaryFill,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                )
+            } else if (results.isEmpty()) {
                 Text(
-                    text = "No matching offline places in this pack.",
+                    text = if (filterInBounds) {
+                        "No matching places inside this pack's map area. Tap In Bounds to search the whole pack."
+                    } else {
+                        "No matching offline places in this pack."
+                    },
                     color = palette.secondaryLabel,
                     fontSize = 14.sp,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -1723,7 +2122,8 @@ private fun AppleSearchDropdownCard(
                 ) {
                     itemsIndexed(
                         items = results,
-                        key = { _, it -> "${it.name}:${it.longitude}:${it.latitude}" },
+                        // Packs can list the same name and coordinates twice, and a repeated key crashes.
+                        key = { index, it -> "$index:${it.name}:${it.longitude}:${it.latitude}" },
                     ) { index, place ->
                         if (index > 0) {
                             HorizontalDivider(
@@ -1799,7 +2199,6 @@ private fun AppleRightControlPill(
     night: Boolean,
     followGps: Boolean,
     isRecording: Boolean,
-    canSaveRecording: Boolean,
     palette: ApplePalette,
     onOpenLayers: () -> Unit,
     onToggleTheme: () -> Unit,
@@ -1889,7 +2288,6 @@ private fun AppleRightControlPill(
                         .size(44.dp)
                         .background(palette.red)
                         .clickable(
-                            enabled = canSaveRecording,
                             role = Role.Button,
                             onClick = onStopAndSaveRecording,
                         )
@@ -1926,7 +2324,7 @@ private fun ApplePillCell(
 }
 
 @Composable
-private fun AppleBottomGrabberBar(
+internal fun AppleBottomGrabberBar(
     pack: InstalledPack,
     packCount: Int,
     verified: Boolean,
@@ -1957,7 +2355,10 @@ private fun AppleBottomGrabberBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding(),
+                .windowInsetsPadding(
+                    WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
+                ),
         ) {
             // iOS 36dp × 5dp grabber handle pill
             Box(
@@ -1965,7 +2366,8 @@ private fun AppleBottomGrabberBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(role = Role.Button, onClick = onExpandPacks)
-                    .padding(top = 8.dp, bottom = 6.dp),
+                    .padding(top = 8.dp, bottom = 6.dp)
+                    .semantics { contentDescription = "Open trip packs" },
             ) {
                 Box(
                     modifier = Modifier
@@ -2092,7 +2494,7 @@ private fun AppleBottomGrabberBar(
                             ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.semantics { contentDescription = "Active waypoint bearing and distance" },
+                            modifier = Modifier.semantics { contentDescription = "Active waypoint ${navText.removePrefix("→ ")}" },
                         )
                     }
                     Text(
@@ -2133,6 +2535,7 @@ private fun AppleBottomGrabberBar(
                             .background(if (gpsFix != null) palette.blue else palette.green),
                     )
                     val telemetryLine = when {
+                        followGps && gpsFix == null -> "Waiting for a GPS fix…"
                         gpsFix != null && displayedTrack != null -> buildString {
                             append(formatCoordinate(gpsFix.latitude, gpsFix.longitude))
                             gpsFix.elevationMeters?.let { append(String.format(Locale.US, " · %,.0f m", it)) }
@@ -2148,7 +2551,7 @@ private fun AppleBottomGrabberBar(
                             "${selected.name} · ${formatCoordinate(selected.latitude, selected.longitude)}"
                         else -> buildString {
                             append(formatBytes(pack.diskBytes))
-                            if (verified) append(" · SHA-256 verified")
+                            append(if (verified) " · SHA-256 verified" else " · Not verified")
                             append(" · Apple Maps Topo")
                         }
                     }
@@ -2211,12 +2614,28 @@ private fun AppleCapsuleActionButton(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AppleFieldDrawerSheet(
+    palette: ApplePalette,
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = palette.sheetCanvas,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+    ) {
+        content()
+    }
+}
+
+@Composable
+internal fun AppleFieldDrawerContent(
     currentTab: DrawerTab,
     onSelectTab: (DrawerTab) -> Unit,
-    onDismiss: () -> Unit,
     palette: ApplePalette,
     packs: List<InstalledPack>,
     activePackId: String?,
+    busyPackId: String?,
+    packChangesEnabled: Boolean,
     onActivatePack: (String) -> Unit,
     onDeletePack: (String) -> Unit,
     waypoints: List<Waypoint>,
@@ -2240,81 +2659,285 @@ private fun AppleFieldDrawerSheet(
     onAddressChange: (String) -> Unit,
     onPasteClipboardLink: () -> Unit,
     loading: Boolean,
+    cancelling: Boolean,
+    downloadFailed: Boolean,
     inspecting: Boolean,
     progress: TransferProgress?,
     preview: RemotePackPreview?,
     error: String?,
+    errorAction: ErrorAction?,
+    onErrorAction: (ErrorAction) -> Unit,
+    onDismissError: () -> Unit,
+    onCancelDownload: () -> Unit,
     onInspect: () -> Unit,
     onDownload: () -> Unit,
     onDownloadRigPack: (RemoteRigPack) -> Unit,
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = palette.sheetCanvas,
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+    var pendingDelete by rememberSaveable { mutableStateOf<String?>(null) }
+    PendingDeleteDialog(
+        pendingDelete = pendingDelete,
+        packs = packs,
+        activePackId = activePackId,
+        waypoints = waypoints,
+        savedTracks = savedTracks,
+        palette = palette,
+        onDeletePack = onDeletePack,
+        onDeleteWaypoint = onDeleteWaypoint,
+        onDeleteTrack = onDeleteTrack,
+        onClose = { pendingDelete = null },
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(remember(currentTab) { ScrollState(0) })
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            // Authentic iOS Segmented Control
-            AppleSegmentedControl(
-                options = DrawerTab.entries,
-                selected = currentTab,
+        // Authentic iOS Segmented Control
+        AppleSegmentedControl(
+            options = DrawerTab.entries,
+            selected = currentTab,
+            palette = palette,
+            labelFor = { tab ->
+                when (tab) {
+                    DrawerTab.PACKS -> "Packs (${packs.size})"
+                    DrawerTab.WAYPOINTS -> "Pins (${waypoints.size})"
+                    DrawerTab.TRACKS -> "Tracks (${savedTracks.size})"
+                    DrawerTab.RIG_SYNC -> "Rig"
+                }
+            },
+            onSelect = onSelectTab,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+
+        // The Rig tab shows errors next to its own controls.
+        if (error != null && currentTab != DrawerTab.RIG_SYNC) {
+            MessageBanner(
+                message = error,
+                actionLabel = errorAction?.let { "Settings" },
                 palette = palette,
-                labelFor = { tab ->
-                    when (tab) {
-                        DrawerTab.PACKS -> "Packs (${packs.size})"
-                        DrawerTab.WAYPOINTS -> "Pins (${waypoints.size})"
-                        DrawerTab.TRACKS -> "Tracks (${savedTracks.size})"
-                        DrawerTab.RIG_SYNC -> "Rig"
-                    }
-                },
-                onSelect = onSelectTab,
+                onAction = { errorAction?.let(onErrorAction) },
+                onDismiss = onDismissError,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
+        }
 
-            when (currentTab) {
-                DrawerTab.PACKS -> {
-                    val totalDisk = packs.sumOf { it.diskBytes }
+        when (currentTab) {
+            DrawerTab.PACKS -> {
+                val totalDisk = packs.sumOf { it.diskBytes }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Installed trip packs (${packs.size}) · ${formatBytes(totalDisk)}",
+                        style = TextStyle(
+                            color = palette.secondaryLabel,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum",
+                        ),
+                    )
+                    Text(
+                        text = "Add Pack",
+                        color = palette.blue,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable(role = Role.Button) {
+                            onSelectTab(DrawerTab.RIG_SYNC)
+                        },
+                    )
+                }
+
+                // iOS Inset Grouped Card
+                Column(
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.groupedCard),
+                ) {
+                    if (packs.isEmpty()) {
+                        Text(
+                            text = "No trip packs installed. Tap Add Pack to download one from your rig.",
+                            color = palette.secondaryLabel,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                        )
+                    }
+                    for ((index, item) in packs.withIndex()) {
+                        if (index > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 16.dp),
+                                thickness = 0.5.dp,
+                                color = palette.separator,
+                            )
+                        }
+                        val isActive = item.id == activePackId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (isActive) palette.blueTint else Color.Transparent)
+                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = item.manifest.title + if (isActive) " · Active" else "",
+                                    color = palette.label,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = (-0.2).sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(formatBytes(item.diskBytes))
+                                        append(" · ${item.manifest.placeCount} places · ")
+                                        append(if (item.verified) "Verified" else "Damaged")
+                                    },
+                                    style = TextStyle(
+                                        color = palette.secondaryLabel,
+                                        fontSize = 12.sp,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                )
+                                // The map hides MapLibre's own credit, so the data licence is met here.
+                                if (item.manifest.displayAttribution.isNotBlank()) {
+                                    Text(
+                                        text = item.manifest.displayAttribution,
+                                        color = palette.secondaryLabel,
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                            }
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 12.dp),
+                            ) {
+                                if (item.id == busyPackId) {
+                                    Text(text = "Working…", color = palette.secondaryLabel, fontSize = 14.sp)
+                                } else {
+                                    if (!item.verified) {
+                                        // Downloading the same pack replaces only its damaged files.
+                                        Text(
+                                            text = "Download again",
+                                            color = palette.blue,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clickable(enabled = packChangesEnabled, role = Role.Button) {
+                                                    onSelectTab(DrawerTab.RIG_SYNC)
+                                                }
+                                                .padding(vertical = 4.dp)
+                                                .semantics { contentDescription = "Download ${item.manifest.title} again" },
+                                        )
+                                    } else if (!isActive) {
+                                        Text(
+                                            text = "Switch",
+                                            color = palette.blue,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clickable(enabled = packChangesEnabled, role = Role.Button) { onActivatePack(item.id) }
+                                                .padding(vertical = 4.dp)
+                                                .semantics { contentDescription = "Switch to ${item.manifest.title}" },
+                                        )
+                                    }
+                                    Text(
+                                        text = "Delete",
+                                        color = palette.red,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier
+                                            .clickable(enabled = packChangesEnabled, role = Role.Button) {
+                                                pendingDelete = DELETE_PACK + item.id
+                                            }
+                                            .padding(vertical = 4.dp)
+                                            .semantics { contentDescription = "Delete ${item.manifest.title}" },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            DrawerTab.WAYPOINTS -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Offline waypoints (${waypoints.size})",
+                        style = TextStyle(
+                            color = palette.secondaryLabel,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum",
+                        ),
+                    )
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Installed trip packs (${packs.size}) · ${formatBytes(totalDisk)}",
-                            style = TextStyle(
-                                color = palette.secondaryLabel,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontFeatureSettings = "tnum",
-                            ),
-                        )
-                        Text(
-                            text = "Add Pack",
+                            text = "New Pin",
                             color = palette.blue,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clickable(role = Role.Button) {
-                                onSelectTab(DrawerTab.RIG_SYNC)
-                            },
+                            modifier = Modifier.clickable(role = Role.Button, onClick = onDropPinAtCenter),
                         )
+                        if (waypoints.isNotEmpty()) {
+                            Text(
+                                text = "Share GPX",
+                                color = palette.blue,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clickable(role = Role.Button, onClick = onExportAndShareWaypoints)
+                                    .semantics { contentDescription = "Export and share waypoints GPX" },
+                            )
+                        }
                     }
+                }
 
-                    // iOS Inset Grouped Card
-                    Column(
-                        modifier = Modifier
-                            .padding(horizontal = 16.dp)
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(palette.groupedCard),
-                    ) {
-                        for ((index, item) in packs.withIndex()) {
+                LazyColumn(
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp)
+                        .fillMaxWidth()
+                        .heightIn(max = 300.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.groupedCard),
+                ) {
+                    if (waypoints.isEmpty()) {
+                        item {
+                            Text(
+                                text = "Long-press anywhere on the map or tap + Pin in search results to save an offline waypoint.",
+                                color = palette.secondaryLabel,
+                                fontSize = 14.sp,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                            )
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = waypoints,
+                            key = { _, wp -> wp.id },
+                        ) { index, wp ->
                             if (index > 0) {
                                 HorizontalDivider(
                                     modifier = Modifier.padding(start = 16.dp),
@@ -2322,11 +2945,166 @@ private fun AppleFieldDrawerSheet(
                                     color = palette.separator,
                                 )
                             }
-                            val isActive = item.id == activePackId
+                            val isTarget = wp.id == activeWaypointId
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(if (isActive) palette.blueTint else Color.Transparent)
+                                    .background(if (isTarget) palette.blueTint else Color.Transparent)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(categoryColor(wp.category)),
+                                        )
+                                        Text(
+                                            text = wp.name,
+                                            color = palette.label,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            letterSpacing = (-0.2).sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    val detail = if (gpsFix != null) {
+                                        "${wp.category.label} · ${navigationReadout(gpsFix, wp).summary}"
+                                    } else {
+                                        "${wp.category.label} · ${formatCoordinate(wp.latitude, wp.longitude)}"
+                                    }
+                                    Text(
+                                        text = detail,
+                                        style = TextStyle(
+                                            color = palette.secondaryLabel,
+                                            fontSize = 12.sp,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (wp.note.isNotBlank()) {
+                                        Text(
+                                            text = wp.note,
+                                            color = palette.secondaryLabel,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(start = 10.dp),
+                                ) {
+                                    Text(
+                                        text = if (isTarget) "Active" else "Target",
+                                        color = palette.blue,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clickable(role = Role.Button) { onToggleTargetWaypoint(wp) }
+                                            .padding(vertical = 4.dp)
+                                            .semantics { contentDescription = "${if (isTarget) "Stop navigating to" else "Navigate to"} ${wp.name}" },
+                                    )
+                                    Text(
+                                        text = "Delete",
+                                        color = palette.red,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier
+                                            .clickable(role = Role.Button) { pendingDelete = DELETE_WAYPOINT + wp.id }
+                                            .padding(vertical = 4.dp)
+                                            .semantics { contentDescription = "Delete waypoint ${wp.name}" },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            DrawerTab.TRACKS -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (isRecording) {
+                            "Recording · $activePointCount pts · ${formatDistance(activeDistanceMeters)}"
+                        } else {
+                            "Saved GPX 1.1 trails"
+                        },
+                        style = TextStyle(
+                            color = if (isRecording) palette.red else palette.secondaryLabel,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!isRecording) {
+                        Text(
+                            text = "New Track",
+                            color = palette.blue,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clickable(role = Role.Button, onClick = onStartRecording),
+                        )
+                    } else {
+                        Text(
+                            text = "Stop & save GPX",
+                            color = palette.red,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clickable(role = Role.Button, onClick = onStopRecording),
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.groupedCard),
+                ) {
+                    if (savedTracks.isEmpty()) {
+                        Text(
+                            text = "No saved GPX tracks yet.",
+                            color = palette.secondaryLabel,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                        )
+                    } else {
+                        for ((index, track) in savedTracks.withIndex()) {
+                            if (index > 0) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 16.dp),
+                                    thickness = 0.5.dp,
+                                    color = palette.separator,
+                                )
+                            }
+                            val isShown = track.id == displayedTrackId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(if (isShown) palette.blueTint else Color.Transparent)
                                     .padding(horizontal = 16.dp, vertical = 13.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2336,7 +3114,7 @@ private fun AppleFieldDrawerSheet(
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Text(
-                                        text = item.manifest.title + if (isActive) " · Active" else "",
+                                        text = track.name,
                                         color = palette.label,
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -2345,11 +3123,7 @@ private fun AppleFieldDrawerSheet(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = buildString {
-                                            append(formatBytes(item.diskBytes))
-                                            append(" · ${item.manifest.placeCount} places · ")
-                                            append(if (item.verified) "Verified" else "Unverified")
-                                        },
+                                        text = "${track.pointCount} pts · ${formatDistance(track.distanceMeters)}",
                                         style = TextStyle(
                                             color = palette.secondaryLabel,
                                             fontSize = 12.sp,
@@ -2357,369 +3131,141 @@ private fun AppleFieldDrawerSheet(
                                         ),
                                     )
                                 }
-
                                 Row(
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(start = 12.dp),
+                                    modifier = Modifier.padding(start = 10.dp),
                                 ) {
-                                    if (!isActive) {
-                                        Text(
-                                            text = "Switch",
-                                            color = palette.blue,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier
-                                                .clickable(role = Role.Button) { onActivatePack(item.id) }
-                                                .padding(vertical = 4.dp),
-                                        )
-                                    }
+                                    Text(
+                                        text = if (isShown) "Showing" else "Show",
+                                        color = palette.blue,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clickable(role = Role.Button) { onToggleTrackDisplay(track) }
+                                            .padding(vertical = 4.dp)
+                                            .semantics { contentDescription = "${if (isShown) "Hide" else "Show"} track ${track.name}" },
+                                    )
+                                    Text(
+                                        text = "Share",
+                                        color = palette.blue,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clickable(role = Role.Button) { onShareTrack(track) }
+                                            .padding(vertical = 4.dp)
+                                            .semantics { contentDescription = "Share GPX track ${track.name}" },
+                                    )
                                     Text(
                                         text = "Delete",
                                         color = palette.red,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Medium,
                                         modifier = Modifier
-                                            .clickable(role = Role.Button) { onDeletePack(item.id) }
+                                            .clickable(role = Role.Button) { pendingDelete = DELETE_TRACK + track.id }
                                             .padding(vertical = 4.dp)
-                                            .semantics { contentDescription = "Delete ${item.manifest.title}" },
+                                            .semantics { contentDescription = "Delete track ${track.name}" },
                                     )
                                 }
                             }
                         }
                     }
                 }
+            }
 
-                DrawerTab.WAYPOINTS -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Offline waypoints (${waypoints.size})",
-                            style = TextStyle(
-                                color = palette.secondaryLabel,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontFeatureSettings = "tnum",
-                            ),
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "New Pin",
-                                color = palette.blue,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.clickable(role = Role.Button, onClick = onDropPinAtCenter),
-                            )
-                            if (waypoints.isNotEmpty()) {
-                                Text(
-                                    text = "Share GPX",
-                                    color = palette.blue,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier
-                                        .clickable(role = Role.Button, onClick = onExportAndShareWaypoints)
-                                        .semantics { contentDescription = "Export and share waypoints GPX" },
-                                )
-                            }
-                        }
-                    }
-
-                    LazyColumn(
-                        modifier = Modifier
-                            .padding(horizontal = 16.dp)
-                            .fillMaxWidth()
-                            .heightIn(max = 300.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(palette.groupedCard),
-                    ) {
-                        if (waypoints.isEmpty()) {
-                            item {
-                                Text(
-                                    text = "Long-press anywhere on the map or tap + Pin in search results to save an offline waypoint.",
-                                    color = palette.secondaryLabel,
-                                    fontSize = 14.sp,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-                                )
-                            }
-                        } else {
-                            itemsIndexed(
-                                items = waypoints,
-                                key = { _, wp -> wp.id },
-                            ) { index, wp ->
-                                if (index > 0) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(start = 16.dp),
-                                        thickness = 0.5.dp,
-                                        color = palette.separator,
-                                    )
-                                }
-                                val isTarget = wp.id == activeWaypointId
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(if (isTarget) palette.blueTint else Color.Transparent)
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(8.dp)
-                                                    .clip(CircleShape)
-                                                    .background(categoryColor(wp.category)),
-                                            )
-                                            Text(
-                                                text = wp.name,
-                                                color = palette.label,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                letterSpacing = (-0.2).sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        val detail = if (gpsFix != null) {
-                                            "${wp.category.label} · ${navigationReadout(gpsFix, wp).summary}"
-                                        } else {
-                                            "${wp.category.label} · ${formatCoordinate(wp.latitude, wp.longitude)}"
-                                        }
-                                        Text(
-                                            text = detail,
-                                            style = TextStyle(
-                                                color = palette.secondaryLabel,
-                                                fontSize = 12.sp,
-                                                fontFeatureSettings = "tnum",
-                                            ),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (wp.note.isNotBlank()) {
-                                            Text(
-                                                text = wp.note,
-                                                color = palette.secondaryLabel,
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(start = 10.dp),
-                                    ) {
-                                        Text(
-                                            text = if (isTarget) "Active" else "Target",
-                                            color = palette.blue,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier
-                                                .clickable(role = Role.Button) { onToggleTargetWaypoint(wp) }
-                                                .padding(vertical = 4.dp),
-                                        )
-                                        Text(
-                                            text = "Delete",
-                                            color = palette.red,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            modifier = Modifier
-                                                .clickable(role = Role.Button) { onDeleteWaypoint(wp.id) }
-                                                .padding(vertical = 4.dp)
-                                                .semantics { contentDescription = "Delete waypoint ${wp.name}" },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                DrawerTab.TRACKS -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (isRecording) {
-                                "Recording · $activePointCount pts · ${formatDistance(activeDistanceMeters)}"
-                            } else {
-                                "Saved GPX 1.1 trails"
-                            },
-                            style = TextStyle(
-                                color = if (isRecording) palette.red else palette.secondaryLabel,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (!isRecording) {
-                            Text(
-                                text = "New Track",
-                                color = palette.blue,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.clickable(role = Role.Button, onClick = onStartRecording),
-                            )
-                        } else {
-                            Text(
-                                text = "Stop & save GPX",
-                                color = palette.red,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.clickable(
-                                    enabled = activePointCount > 0,
-                                    role = Role.Button,
-                                    onClick = onStopRecording,
-                                ),
-                            )
-                        }
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .padding(horizontal = 16.dp)
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(palette.groupedCard),
-                    ) {
-                        if (savedTracks.isEmpty()) {
-                            Text(
-                                text = "No saved GPX tracks yet.",
-                                color = palette.secondaryLabel,
-                                fontSize = 14.sp,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-                            )
-                        } else {
-                            for ((index, track) in savedTracks.withIndex()) {
-                                if (index > 0) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(start = 16.dp),
-                                        thickness = 0.5.dp,
-                                        color = palette.separator,
-                                    )
-                                }
-                                val isShown = track.id == displayedTrackId
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(if (isShown) palette.blueTint else Color.Transparent)
-                                        .padding(horizontal = 16.dp, vertical = 13.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = track.name,
-                                            color = palette.label,
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            letterSpacing = (-0.2).sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = "${track.pointCount} pts · ${formatDistance(track.distanceMeters)}",
-                                            style = TextStyle(
-                                                color = palette.secondaryLabel,
-                                                fontSize = 12.sp,
-                                                fontFeatureSettings = "tnum",
-                                            ),
-                                        )
-                                    }
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(start = 10.dp),
-                                    ) {
-                                        Text(
-                                            text = if (isShown) "Showing" else "Show",
-                                            color = palette.blue,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier
-                                                .clickable(role = Role.Button) { onToggleTrackDisplay(track) }
-                                                .padding(vertical = 4.dp),
-                                        )
-                                        Text(
-                                            text = "Share",
-                                            color = palette.blue,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier
-                                                .clickable(role = Role.Button) { onShareTrack(track) }
-                                                .padding(vertical = 4.dp)
-                                                .semantics { contentDescription = "Share GPX track ${track.name}" },
-                                        )
-                                        Text(
-                                            text = "Delete",
-                                            color = palette.red,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            modifier = Modifier
-                                                .clickable(role = Role.Button) { onDeleteTrack(track.id) }
-                                                .padding(vertical = 4.dp)
-                                                .semantics { contentDescription = "Delete track ${track.name}" },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                DrawerTab.RIG_SYNC -> {
-                    RigTransferInsetContent(
-                        address = address,
-                        onAddressChange = onAddressChange,
-                        onPasteClipboardLink = onPasteClipboardLink,
-                        loading = loading,
-                        inspecting = inspecting,
-                        progress = progress,
-                        preview = preview,
-                        error = error,
-                        palette = palette,
-                        insideGroupedSheet = true,
-                        onInspect = onInspect,
-                        onDownload = onDownload,
-                        onDownloadRigPack = onDownloadRigPack,
-                    )
-                }
+            DrawerTab.RIG_SYNC -> {
+                RigTransferInsetContent(
+                    address = address,
+                    onAddressChange = onAddressChange,
+                    onPasteClipboardLink = onPasteClipboardLink,
+                    loading = loading,
+                    cancelling = cancelling,
+                    downloadFailed = downloadFailed,
+                    inspecting = inspecting,
+                    progress = progress,
+                    preview = preview,
+                    error = error,
+                    palette = palette,
+                    insideGroupedSheet = true,
+                    onInspect = onInspect,
+                    onCancelDownload = onCancelDownload,
+                    onDownload = onDownload,
+                    onDownloadRigPack = onDownloadRigPack,
+                )
             }
         }
     }
 }
 
+private const val DELETE_PACK = "pack:"
+private const val DELETE_WAYPOINT = "waypoint:"
+private const val DELETE_TRACK = "track:"
+
+@Composable
+private fun PendingDeleteDialog(
+    pendingDelete: String?,
+    packs: List<InstalledPack>,
+    activePackId: String?,
+    waypoints: List<Waypoint>,
+    savedTracks: List<SavedTrack>,
+    palette: ApplePalette,
+    onDeletePack: (String) -> Unit,
+    onDeleteWaypoint: (String) -> Unit,
+    onDeleteTrack: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    if (pendingDelete == null) return
+    val id = pendingDelete.substringAfter(':')
+    val pack = packs.firstOrNull { pendingDelete == DELETE_PACK + it.id }
+    val waypoint = waypoints.firstOrNull { pendingDelete == DELETE_WAYPOINT + it.id }
+    val track = savedTracks.firstOrNull { pendingDelete == DELETE_TRACK + it.id }
+    when {
+        pack != null -> ConfirmDeleteDialog(
+            title = "Delete ${pack.manifest.title}?",
+            message = buildString {
+                append("This removes ${formatBytes(pack.diskBytes)} of offline maps. ")
+                if (pack.id == activePackId) append("It is the map you are using now. ")
+                append("You need the rig to download it again.")
+            },
+            palette = palette,
+            onConfirm = {
+                onClose()
+                onDeletePack(id)
+            },
+            onDismiss = onClose,
+        )
+        waypoint != null -> ConfirmDeleteDialog(
+            title = "Delete ${waypoint.name}?",
+            message = "This waypoint and its note can't be recovered.",
+            palette = palette,
+            onConfirm = {
+                onClose()
+                onDeleteWaypoint(id)
+            },
+            onDismiss = onClose,
+        )
+        track != null -> ConfirmDeleteDialog(
+            title = "Delete ${track.name}?",
+            message = "This ${formatDistance(track.distanceMeters)} track can't be recovered. Share it first to keep a copy.",
+            palette = palette,
+            onConfirm = {
+                onClose()
+                onDeleteTrack(id)
+            },
+            onDismiss = onClose,
+        )
+    }
+}
+
 @Suppress("DEPRECATION")
 @Composable
-private fun RigTransferInsetContent(
+internal fun RigTransferInsetContent(
     address: String,
     onAddressChange: (String) -> Unit,
     onPasteClipboardLink: () -> Unit,
     loading: Boolean,
+    cancelling: Boolean,
+    downloadFailed: Boolean,
     inspecting: Boolean,
     progress: TransferProgress?,
     preview: RemotePackPreview?,
@@ -2728,6 +3274,7 @@ private fun RigTransferInsetContent(
     insideGroupedSheet: Boolean,
     onInspect: () -> Unit,
     onDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
     onDownloadRigPack: (RemoteRigPack) -> Unit,
 ) {
     Column(
@@ -2778,7 +3325,7 @@ private fun RigTransferInsetContent(
             ) {
                 if (address.isEmpty()) {
                     Text(
-                        text = "http://10.0.2.2:8090/trip-pack/manifest.json",
+                        text = "talus.local:8090",
                         color = palette.secondaryLabel,
                         fontSize = 14.sp,
                     )
@@ -2832,7 +3379,7 @@ private fun RigTransferInsetContent(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 ) {
                     Text(
-                        text = "Download trip pack",
+                        text = if (downloadFailed) "Retry download" else "Download trip pack",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -2844,6 +3391,7 @@ private fun RigTransferInsetContent(
                     text = msg,
                     color = palette.red,
                     fontSize = 13.sp,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
 
@@ -2867,7 +3415,11 @@ private fun RigTransferInsetContent(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        text = "Staging ${progress.currentAsset} · ${formatBytes(progress.bytes)} / ${formatBytes(progress.total)}",
+                        text = if (progress.bytes >= progress.total) {
+                            "Checking the downloaded pack…"
+                        } else {
+                            "Staging ${progress.currentAsset} · ${formatBytes(progress.bytes)} / ${formatBytes(progress.total)}"
+                        },
                         style = TextStyle(
                             color = palette.secondaryLabel,
                             fontSize = 12.sp,
@@ -2875,6 +3427,17 @@ private fun RigTransferInsetContent(
                         ),
                     )
                 }
+                Text(
+                    text = if (cancelling) "Stopping…" else "Stop download",
+                    color = if (cancelling) palette.secondaryLabel else palette.red,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable(
+                        enabled = !cancelling,
+                        role = Role.Button,
+                        onClick = onCancelDownload,
+                    ),
+                )
             }
         }
 
@@ -2949,7 +3512,8 @@ private fun RigTransferInsetContent(
                                     .padding(start = 12.dp)
                                     .clickable(enabled = !loading, role = Role.Button) {
                                         onDownloadRigPack(rigPack)
-                                    },
+                                    }
+                                    .semantics { contentDescription = "Install ${rigPack.name}" },
                             )
                         }
                     }
@@ -2980,6 +3544,7 @@ private fun AppleLayersSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -3098,7 +3663,7 @@ private fun <T> AppleSegmentedControl(
                     .weight(1f)
                     .clip(RoundedCornerShape(7.dp))
                     .background(if (isActive) palette.segmentedActive else Color.Transparent)
-                    .clickable(role = Role.Tab) { onSelect(option) }
+                    .selectable(selected = isActive, role = Role.Tab) { onSelect(option) }
                     .padding(vertical = 7.dp),
             ) {
                 Text(
@@ -3117,7 +3682,7 @@ private fun <T> AppleSegmentedControl(
 }
 
 @Composable
-private fun AppleInsetSwitchRow(
+internal fun AppleInsetSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -3128,6 +3693,9 @@ private fun AppleInsetSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            // One labelled switch for TalkBack, and the whole row is tappable.
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch) { onToggle() }
+            .heightIn(min = 68.dp)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
@@ -3148,7 +3716,7 @@ private fun AppleInsetSwitchRow(
         }
         Switch(
             checked = checked,
-            onCheckedChange = { onToggle() },
+            onCheckedChange = null,
             enabled = enabled,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
@@ -3167,7 +3735,33 @@ private fun AppleInsetSwitchRow(
 private fun AppleWaypointComposerSheet(
     draft: WaypointDraft,
     palette: ApplePalette,
+    saving: Boolean,
+    error: String?,
     onDismiss: () -> Unit,
+    onSave: (name: String, category: WaypointCategory, note: String) -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = palette.sheetCanvas,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+    ) {
+        AppleWaypointComposerContent(
+            draft = draft,
+            palette = palette,
+            saving = saving,
+            error = error,
+            onSave = onSave,
+        )
+    }
+}
+
+@Suppress("DEPRECATION")
+@Composable
+internal fun AppleWaypointComposerContent(
+    draft: WaypointDraft,
+    palette: ApplePalette,
+    saving: Boolean,
+    error: String?,
     onSave: (name: String, category: WaypointCategory, note: String) -> Unit,
 ) {
     var name by rememberSaveable(draft.latitude, draft.longitude, draft.suggestedName) {
@@ -3180,157 +3774,162 @@ private fun AppleWaypointComposerSheet(
         mutableStateOf("")
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = palette.sheetCanvas,
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Pin offline waypoint",
+                color = palette.label,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.35).sp,
+            )
+            Text(
+                text = formatCoordinate(draft.latitude, draft.longitude),
+                style = TextStyle(
+                    color = palette.secondaryLabel,
+                    fontSize = 12.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (option in WaypointCategory.entries) {
+                val selected = option == category
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (selected) palette.blueTint else palette.groupedCard)
+                        .border(
+                            width = 0.75.dp,
+                            color = if (selected) palette.blue else palette.glassBorder,
+                            shape = RoundedCornerShape(999.dp),
+                        )
+                        .selectable(selected = selected, role = Role.RadioButton) { category = option }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(categoryColor(option)),
+                    )
+                    Text(
+                        text = option.label,
+                        color = if (selected) palette.blue else palette.label,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    )
+                }
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.groupedCard)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.secondaryFill)
+                    .padding(horizontal = 12.dp, vertical = 11.dp),
             ) {
-                Text(
-                    text = "Pin offline waypoint",
-                    color = palette.label,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.35).sp,
-                )
-                Text(
-                    text = formatCoordinate(draft.latitude, draft.longitude),
-                    style = TextStyle(
-                        color = palette.secondaryLabel,
-                        fontSize = 12.sp,
-                        fontFeatureSettings = "tnum",
-                    ),
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (option in WaypointCategory.entries) {
-                    val selected = option == category
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (selected) palette.blueTint else palette.groupedCard)
-                            .border(
-                                width = 0.75.dp,
-                                color = if (selected) palette.blue else palette.glassBorder,
-                                shape = RoundedCornerShape(999.dp),
-                            )
-                            .clickable(role = Role.RadioButton) { category = option }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(categoryColor(option)),
-                        )
-                        Text(
-                            text = option.label,
-                            color = if (selected) palette.blue else palette.label,
-                            fontSize = 13.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        )
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(palette.groupedCard)
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.secondaryFill)
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
-                ) {
-                    if (name.isEmpty()) {
-                        Text(
-                            text = "Waypoint name (optional — e.g. ${category.label} 1)",
-                            color = palette.secondaryLabel,
-                            fontSize = 14.sp,
-                        )
-                    }
-                    BasicTextField(
-                        value = name,
-                        onValueChange = { if (it.length <= MAX_WAYPOINT_NAME) name = it },
-                        singleLine = true,
-                        textStyle = TextStyle(color = palette.label, fontSize = 14.sp),
-                        cursorBrush = SolidColor(palette.blue),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .semantics { contentDescription = "Waypoint name" },
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.secondaryFill)
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
-                ) {
-                    if (note.isEmpty()) {
-                        Text(
-                            text = "Field note (water status, gate code, hazard…)",
-                            color = palette.secondaryLabel,
-                            fontSize = 14.sp,
-                        )
-                    }
-                    BasicTextField(
-                        value = note,
-                        onValueChange = { if (it.length <= MAX_WAYPOINT_NOTE) note = it },
-                        singleLine = false,
-                        textStyle = TextStyle(color = palette.label, fontSize = 14.sp),
-                        cursorBrush = SolidColor(palette.blue),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .semantics { contentDescription = "Waypoint note" },
-                    )
-                }
-
-                Button(
-                    onClick = { onSave(name, category, note) },
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.blue,
-                        contentColor = Color.White,
-                    ),
-                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+                if (name.isEmpty()) {
                     Text(
-                        text = "Save Waypoint",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        text = "Waypoint name (optional — e.g. ${category.label} 1)",
+                        color = palette.secondaryLabel,
+                        fontSize = 14.sp,
                     )
                 }
+                BasicTextField(
+                    value = name,
+                    onValueChange = { name = it.take(MAX_WAYPOINT_NAME) },
+                    singleLine = true,
+                    textStyle = TextStyle(color = palette.label, fontSize = 14.sp),
+                    cursorBrush = SolidColor(palette.blue),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = "Waypoint name" },
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.secondaryFill)
+                    .padding(horizontal = 12.dp, vertical = 11.dp),
+            ) {
+                if (note.isEmpty()) {
+                    Text(
+                        text = "Field note (water status, gate code, hazard…)",
+                        color = palette.secondaryLabel,
+                        fontSize = 14.sp,
+                    )
+                }
+                BasicTextField(
+                    value = note,
+                    onValueChange = { note = it.take(MAX_WAYPOINT_NOTE) },
+                    singleLine = false,
+                    textStyle = TextStyle(color = palette.label, fontSize = 14.sp),
+                    cursorBrush = SolidColor(palette.blue),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = "Waypoint note" },
+                )
+            }
+
+            error?.let { message ->
+                Text(
+                    text = message,
+                    color = palette.red,
+                    fontSize = 13.sp,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+
+            Button(
+                onClick = { onSave(name, category, note) },
+                enabled = !saving,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.blue,
+                    contentColor = Color.White,
+                ),
+                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = if (saving) "Saving…" else "Save Waypoint",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }
@@ -3352,29 +3951,63 @@ private fun renderedPackFeatureCount(map: MapLibreMap, width: Int, height: Int):
     return map.queryRenderedFeatures(RectF(0f, 0f, width.toFloat(), height.toFloat()), *packLayers.toTypedArray()).size
 }
 
+/**
+ * Rebuilds one GeoJSON source off the main thread, always finishing on the newest value. A new
+ * [styleRevision] sends the value again, because the style may have been built from an older one.
+ */
 @Composable
-private fun FullBleedOfflineMap(
-    pack: InstalledPack,
-    layerSettings: MapLayerSettings,
-    selected: Place?,
-    gpsFix: GpsFix?,
-    followGps: Boolean,
-    activeTrackPoints: List<TrackPoint>,
-    displayedTrack: SavedTrack?,
-    waypoints: List<Waypoint>,
-    activeWaypoint: Waypoint?,
-    overviewTrigger: Int,
-    onMapLongPress: (Double, Double) -> Unit,
+private fun <T> GeoJsonSourceUpdates(
+    view: MapView,
+    sourceId: String,
+    styleRevision: Int,
+    value: T,
+    toGeoJson: (T) -> String,
 ) {
+    val latest by rememberUpdatedState(value)
+    LaunchedEffect(view, sourceId, styleRevision) {
+        snapshotFlow { latest }.collect { next ->
+            val json = withContext(Dispatchers.Default) { toGeoJson(next) }
+            view.getMapAsync { map ->
+                val update: (Style) -> Unit = { style -> style.getSourceAs<GeoJsonSource>(sourceId)?.setGeoJson(json) }
+                val currentStyle = map.style
+                if (currentStyle != null && currentStyle.isFullyLoaded) update(currentStyle) else map.getStyle(update)
+            }
+        }
+    }
+}
+
+private fun MapLibreMap.moveTo(latitude: Double, longitude: Double, zoom: Double) {
+    cameraPosition = CameraPosition.Builder().target(LatLng(latitude, longitude)).zoom(zoom).build()
+}
+
+@Composable
+private fun FullBleedOfflineMap(pack: InstalledPack, state: ScreenState, attempt: Int, events: MapEvents) {
+    val layerSettings = state.layerSettings
+    val selected = state.selected
+    val gpsFix = state.gpsFix
+    val followGps = state.followGps
+    val activeTrackPoints = state.activeTrackPoints
+    val displayedTrack = state.displayedTrack
+    val waypoints = state.waypoints
+    val activeWaypoint = state.activeWaypoint
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val mapFile = remember(pack.directory) { File(pack.directory, MAP_FILE) }
-    val currentOnLongPress by rememberUpdatedState(onMapLongPress)
+    val currentEvents by rememberUpdatedState(events)
+    // Latitude, longitude, zoom, bearing, tilt; restored after rotation.
+    var savedCamera by rememberSaveable(pack.id) { mutableStateOf<DoubleArray?>(null) }
+    // Not keyed on the pack: switching packs shows the new map, not the old target.
+    var handledFocusKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var handledOverview by remember { mutableIntStateOf(state.overviewRequest) }
 
     val view = remember {
         MapView(context).apply {
             onCreate(null)
-            addOnDidFailLoadingMapListener { message -> proofLogW("map_failed $message") }
+            addOnDidFailLoadingMapListener { message ->
+                proofLogW("map_failed $message")
+                currentEvents.onLoadFailed()
+            }
+            addOnDidFinishLoadingStyleListener { currentEvents.onLoaded() }
             getMapAsync { map ->
                 addOnDidFinishRenderingMapListener { fully ->
                     if (!fully || !proofLoggingEnabled(BuildConfig.DEBUG, ProofSession.requested)) return@addOnDidFinishRenderingMapListener
@@ -3386,8 +4019,22 @@ private fun FullBleedOfflineMap(
                 map.uiSettings.isLogoEnabled = false
                 map.uiSettings.isCompassEnabled = false
                 map.addOnMapLongClickListener { latLng ->
-                    currentOnLongPress(latLng.latitude, latLng.longitude)
+                    currentEvents.onLongPress(latLng.latitude, latLng.longitude)
                     true
+                }
+                map.addOnCameraMoveStartedListener { reason ->
+                    if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) currentEvents.onUserPan()
+                }
+                map.addOnCameraIdleListener {
+                    val camera = map.cameraPosition
+                    val target = camera.target ?: return@addOnCameraIdleListener
+                    savedCamera = doubleArrayOf(
+                        target.latitude,
+                        target.longitude,
+                        camera.zoom,
+                        camera.bearing,
+                        camera.tilt,
+                    )
                 }
             }
         }
@@ -3412,118 +4059,86 @@ private fun FullBleedOfflineMap(
         }
     }
 
-    LaunchedEffect(view, pack.id, layerSettings) {
-        val styleJson = mapStyle(
-            file = mapFile,
-            settings = layerSettings,
-            overlays = pack.overlays,
-            selectedPlace = selected,
-            gpsFix = gpsFix,
-            activeTrackPoints = activeTrackPoints,
-            savedTrackPoints = displayedTrack?.points.orEmpty(),
-            waypoints = waypoints,
-            activeWaypointId = activeWaypoint?.id,
-        )
+    DisposableEffect(view, context) {
+        val callbacks = object : ComponentCallbacks {
+            override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+            @Deprecated("Deprecated in Java")
+            override fun onLowMemory() = view.onLowMemory()
+        }
+        context.registerComponentCallbacks(callbacks)
+        onDispose { context.unregisterComponentCallbacks(callbacks) }
+    }
+
+    var styleRevision by remember { mutableIntStateOf(0) }
+    LaunchedEffect(view, pack.id, layerSettings, attempt) {
+        // Reads the archive header from disk.
+        val styleJson = withContext(Dispatchers.IO) {
+            mapStyle(
+                file = mapFile,
+                settings = layerSettings,
+                overlays = pack.overlays,
+                selectedPlace = selected,
+                gpsFix = gpsFix,
+                activeTrackPoints = activeTrackPoints,
+                savedTrackPoints = displayedTrack?.points.orEmpty(),
+                waypoints = waypoints,
+                activeWaypointId = activeWaypoint?.id,
+            )
+        }
         view.getMapAsync { map ->
-            map.setStyle(Style.Builder().fromJson(styleJson))
+            map.setStyle(Style.Builder().fromJson(styleJson)) { styleRevision++ }
         }
     }
 
     LaunchedEffect(view, pack.id) {
+        val restored = savedCamera
         view.getMapAsync { map ->
-            val bounds = pack.manifest.bounds
-            val trackMid = displayedTrack?.points?.takeIf { it.isNotEmpty() }
-                ?.let { pts -> pts[pts.size / 2] }
-                ?.takeIf { bounds.contains(it.longitude, it.latitude) }
-            if (trackMid != null && selected == null && !followGps) {
+            if (restored != null) {
                 map.cameraPosition = CameraPosition.Builder()
-                    .target(LatLng(trackMid.latitude, trackMid.longitude))
-                    .zoom(13.5)
+                    .target(LatLng(restored[0], restored[1]))
+                    .zoom(restored[2])
+                    .bearing(restored[3])
+                    .tilt(restored[4])
                     .build()
             } else {
-                map.cameraPosition = CameraPosition.Builder()
-                    .target(LatLng(bounds.centerLatitude, bounds.centerLongitude))
-                    .zoom(11.0)
-                    .build()
+                map.moveTo(pack.manifest.bounds.centerLatitude, pack.manifest.bounds.centerLongitude, 11.0)
             }
         }
     }
 
-    LaunchedEffect(
+    val showLive = layerSettings.showGpsAndTracks
+    GeoJsonSourceUpdates(view, SELECTED_PLACE_SOURCE, styleRevision, selected) { selectedPlaceGeoJson(it) }
+    GeoJsonSourceUpdates(view, GPS_LOCATION_SOURCE, styleRevision, gpsFix.takeIf { showLive }) { gpsLocationGeoJson(it) }
+    GeoJsonSourceUpdates(
         view,
-        selected,
-        gpsFix,
-        activeTrackPoints,
-        displayedTrack?.id,
-        waypoints,
-        activeWaypoint?.id,
-        layerSettings.showGpsAndTracks,
-    ) {
-        val placeJson = selectedPlaceGeoJson(selected)
-        val gpsJson = gpsLocationGeoJson(if (layerSettings.showGpsAndTracks) gpsFix else null)
-        val activeJson = trackGeoJson(if (layerSettings.showGpsAndTracks) activeTrackPoints else emptyList())
-        val savedJson = trackGeoJson(
-            if (layerSettings.showGpsAndTracks) displayedTrack?.points.orEmpty() else emptyList(),
-        )
-        val waypointsJson = waypointsGeoJson(
-            if (layerSettings.showGpsAndTracks) waypoints else emptyList(),
-            activeWaypoint?.id,
-        )
-        view.getMapAsync { map ->
-            val updateSources: (Style) -> Unit = { style ->
-                style.getSourceAs<GeoJsonSource>(SELECTED_PLACE_SOURCE)?.setGeoJson(placeJson)
-                style.getSourceAs<GeoJsonSource>(GPS_LOCATION_SOURCE)?.setGeoJson(gpsJson)
-                style.getSourceAs<GeoJsonSource>(ACTIVE_TRACK_SOURCE)?.setGeoJson(activeJson)
-                style.getSourceAs<GeoJsonSource>(SAVED_TRACK_SOURCE)?.setGeoJson(savedJson)
-                style.getSourceAs<GeoJsonSource>(WAYPOINTS_SOURCE)?.setGeoJson(waypointsJson)
-            }
-            val currentStyle = map.style
-            if (currentStyle != null && currentStyle.isFullyLoaded) {
-                updateSources(currentStyle)
-            } else {
-                map.getStyle(updateSources)
-            }
-        }
-    }
+        ACTIVE_TRACK_SOURCE,
+        styleRevision,
+        if (showLive) activeTrackPoints else emptyList(),
+    ) { trackGeoJson(it) }
+    GeoJsonSourceUpdates(
+        view,
+        SAVED_TRACK_SOURCE,
+        styleRevision,
+        if (showLive) displayedTrack?.points.orEmpty() else emptyList(),
+    ) { trackGeoJson(it) }
+    GeoJsonSourceUpdates(
+        view,
+        WAYPOINTS_SOURCE,
+        styleRevision,
+        (if (showLive) waypoints else emptyList()) to activeWaypoint?.id,
+    ) { (shown, activeId) -> waypointsGeoJson(shown, activeId) }
 
-    LaunchedEffect(view, selected, followGps, gpsFix, activeWaypoint?.id, displayedTrack?.id, overviewTrigger) {
-        view.getMapAsync { map ->
-            when {
-                selected != null -> {
-                    map.cameraPosition = CameraPosition.Builder()
-                        .target(LatLng(selected.latitude, selected.longitude))
-                        .zoom(13.6)
-                        .build()
-                }
-                followGps && gpsFix != null -> {
-                    map.cameraPosition = CameraPosition.Builder()
-                        .target(LatLng(gpsFix.latitude, gpsFix.longitude))
-                        .zoom(13.8)
-                        .build()
-                }
-                activeWaypoint != null -> {
-                    map.cameraPosition = CameraPosition.Builder()
-                        .target(LatLng(activeWaypoint.latitude, activeWaypoint.longitude))
-                        .zoom(13.6)
-                        .build()
-                }
-                displayedTrack != null && displayedTrack.points.isNotEmpty() -> {
-                    val mid = displayedTrack.points[displayedTrack.points.size / 2]
-                    if (pack.manifest.bounds.contains(mid.longitude, mid.latitude)) {
-                        map.cameraPosition = CameraPosition.Builder()
-                            .target(LatLng(mid.latitude, mid.longitude))
-                            .zoom(13.5)
-                            .build()
-                    }
-                }
-                overviewTrigger > 0 -> {
-                    val bounds = pack.manifest.bounds
-                    map.cameraPosition = CameraPosition.Builder()
-                        .target(LatLng(bounds.centerLatitude, bounds.centerLongitude))
-                        .zoom(11.0)
-                        .build()
-                }
-            }
+    val focus = cameraFocus(pack.manifest.bounds, selected, followGps, gpsFix, activeWaypoint, displayedTrack)
+    LaunchedEffect(view, focus?.key, state.overviewRequest) {
+        if (state.overviewRequest != handledOverview) {
+            handledOverview = state.overviewRequest
+            handledFocusKey = focus?.key
+            val bounds = pack.manifest.bounds
+            view.getMapAsync { map -> map.moveTo(bounds.centerLatitude, bounds.centerLongitude, 11.0) }
+        } else if (focus?.key != handledFocusKey) {
+            handledFocusKey = focus?.key
+            if (focus != null) view.getMapAsync { map -> map.moveTo(focus.latitude, focus.longitude, focus.zoom) }
         }
     }
 

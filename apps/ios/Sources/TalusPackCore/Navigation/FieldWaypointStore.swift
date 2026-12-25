@@ -10,6 +10,7 @@ public enum NavigationStoreError: Error, LocalizedError, Sendable, Equatable {
     case noActiveRecording
     case invalidGPXDocument(String)
     case storageFailure(String)
+    case damagedWaypointFile
 
     public var errorDescription: String? {
         switch self {
@@ -29,6 +30,8 @@ public enum NavigationStoreError: Error, LocalizedError, Sendable, Equatable {
             return "Invalid GPX 1.1 file: \(detail)."
         case .storageFailure(let detail):
             return "Could not save offline navigation data: \(detail)."
+        case .damagedWaypointFile:
+            return "Saved waypoints could not be read. The damaged file is kept; pinning a new waypoint recovers what is readable."
         }
     }
 }
@@ -162,14 +165,15 @@ public actor FieldWaypointStore {
         directoryURL.appendingPathComponent(Self.storeFileName, isDirectory: false)
     }
 
-    /// Loads all saved waypoints ordered newest-first.
+    /// Loads all saved waypoints ordered newest-first, throwing `damagedWaypointFile` when the file is unreadable.
     public func listWaypoints() throws -> [FieldWaypoint] {
         guard FileManager.default.fileExists(atPath: waypointsFileURL.path) else {
             return []
         }
         let data = try Data(contentsOf: waypointsFileURL)
-        let decoder = Self.makeDecoder()
-        let decoded = try decoder.decode([FieldWaypoint].self, from: data)
+        guard let decoded = try? Self.makeDecoder().decode([FieldWaypoint].self, from: data) else {
+            throw NavigationStoreError.damagedWaypointFile
+        }
         return decoded.sorted { lhs, rhs in
             if lhs.createdAt != rhs.createdAt {
                 return lhs.createdAt > rhs.createdAt
@@ -198,7 +202,12 @@ public actor FieldWaypointStore {
             elevationMeters: elevationMeters,
             createdAt: createdAt
         )
-        var current = try listWaypoints()
+        var current: [FieldWaypoint]
+        do {
+            current = try listWaypoints()
+        } catch NavigationStoreError.damagedWaypointFile {
+            current = try recoverDamagedFile()
+        }
         current.insert(waypoint, at: 0)
         try saveAll(current)
         return waypoint
@@ -262,6 +271,26 @@ public actor FieldWaypointStore {
             in: cleanDir
         )
         return targetURL
+    }
+
+    /// Copies the damaged file aside, then returns the entries that still decode so new waypoints can be saved.
+    private func recoverDamagedFile() throws -> [FieldWaypoint] {
+        let backupURL = directoryURL.appendingPathComponent(
+            "waypoints-damaged-\(UUID().uuidString.lowercased()).json",
+            isDirectory: false
+        )
+        try FileManager.default.copyItem(at: waypointsFileURL, to: backupURL)
+        let data = try Data(contentsOf: waypointsFileURL)
+        let entries = (try? Self.makeDecoder().decode([RecoverableWaypoint].self, from: data)) ?? []
+        return entries.compactMap(\.waypoint).filter(\.coordinate.isValid)
+    }
+
+    private struct RecoverableWaypoint: Decodable {
+        let waypoint: FieldWaypoint?
+
+        init(from decoder: any Decoder) throws {
+            waypoint = try? FieldWaypoint(from: decoder)
+        }
     }
 
     private func saveAll(_ waypoints: [FieldWaypoint]) throws {

@@ -7,7 +7,7 @@ This document covers Google Play Console configuration, Data Safety declarations
 | Property | Value | Notes |
 | --- | --- | --- |
 | `applicationId` | `com.biermancollective.talus.app` | Stable Play Store package identifier (aligned with iOS bundle ID; Kotlin `namespace` remains `dev.talus.mobile`) |
-| `versionName` | `0.1.0` | User-visible semantic version |
+| `versionName` | `0.2.0` | User-visible semantic version |
 | `versionCode` | `1` | Monotonically increasing integer per Play upload |
 | `minSdk` | `26` (Android 8.0) | Adaptive vector launcher icons + `java.time` |
 | `targetSdk` | `36` | Meets Google Play target API level policy |
@@ -25,6 +25,8 @@ Use the following exact answers in **Play Console → App content → Data safet
 | **Does your app collect or share any of the required user data types?** | **No** | No personal, location, or usage data is transmitted off the user's device to the developer or any third party. |
 | **Does your app use Advertising ID?** | **No** | No ad SDKs or `AD_ID` permission are included in the merged release manifest. |
 | **Location permissions (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`)** | **On-device only (Not collected / Not shared)** | Read via `android.location.LocationManager` solely on-device to render the live GPS blue puck over local `map.pmtiles` archives and write user-initiated GPX 1.1 files under app-private `files/tracks/<id>.gpx`. Coordinates never leave the device. (Per Google Play Data Safety rules, data processed strictly locally on-device is not "collected".) |
+| **Foreground service (`FOREGROUND_SERVICE_LOCATION`)** | **Declaration required** | Keeps recording a track the user started while the screen is off, with an ongoing notification. Complete **App content -> Foreground service permissions** in Play Console, which asks for a video of the feature. |
+| **Notifications (`POST_NOTIFICATIONS`)** | **Recording notification only** | Shows that a track is being recorded. Recording works if the user declines. |
 | **Network permissions (`INTERNET`, `ACCESS_NETWORK_STATE`, `usesCleartextTraffic="true"`)** | **User-directed local rig sync only** | Used exclusively when the user enters or scans a self-hosted Talus rig URL (including offline vehicle/camp LAN HTTP addresses such as `http://192.168.x.x:8090` or `http://talus.local:8090`) to inspect `/health`, `/api/library`, `/api/packs`, and download SHA-256 verified regional trip packs. MapLibre renders `pmtiles://file:///...` archives directly from local storage without external tile or font requests. |
 | **Cloud backup (`android:allowBackup="false"`)** | **Disabled** | Multi-megabyte PMTiles packs and recorded GPX 1.1 tracks remain strictly on-device rather than being auto-uploaded to cloud app-data backups. |
 
@@ -98,7 +100,7 @@ Upload `app-release.aab` to **Play Console → Testing → Internal testing** (o
 
 ## 5. Release Cut Checklist
 
-- [ ] Increment `versionCode` (integer `+1`) and update `versionName` (`SemVer`) in `apps/android/app/build.gradle.kts`.
+- [ ] Increment `versionCode` (integer `+1`) in `apps/android/app/build.gradle.kts`, and set the shared version with `bun run bump <version>` (updates `versionName`).
 - [ ] Run `bash apps/android/scripts/build-aab.sh --require-signed` and confirm unit tests pass, R8 minification + resource shrinking succeed, and `jarsigner -verify` reports `jar verified`.
 - [ ] Archive `app/build/outputs/mapping/release/mapping.txt` alongside the tagged release artifact.
 - [ ] Verify offline Airplane Mode trip-pack playback, multi-pack switching, SQLite FTS5 + R-Tree search, and GPX 1.1 track recording on a clean device or KVM emulator.

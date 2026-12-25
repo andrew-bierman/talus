@@ -33,20 +33,12 @@ public struct TalusRootView: View {
                 headerStatusStrip
 
                 if model.isTransferring || model.hasResumableTransfer {
-                    PackTransferBannerView(model: model)
+                    PackTransferBannerView(model: model, context: "root")
                         .padding(.horizontal, 16)
                         .padding(.top, 10)
                 }
 
-                if let errorMessage = model.errorMessage {
-                    errorBanner(errorMessage)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-                } else if let statusBanner = model.statusBanner {
-                    infoBanner(statusBanner)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-                }
+                TalusNoticeView(model: model, context: "root")
 
                 if let pack = model.installedPack {
                     ZStack(alignment: .bottom) {
@@ -59,6 +51,7 @@ public struct TalusRootView: View {
                             gpsFix: model.locationManager.currentFix,
                             showsHardwareUserLocation: model.locationManager.isUpdatingLocation
                                 && model.locationManager.authorizationSummary.isAuthorized,
+                            focusRequest: model.mapFocusRequest,
                             onRender: { model.recordMapRender(featuresByLayer: $0) }
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -95,24 +88,32 @@ public struct TalusRootView: View {
                         } label: {
                             Label("Field Navigation", systemImage: "location.north.line")
                         }
+                        .help("Field Navigation")
+                        .accessibilityIdentifier("toolbar.navigation")
 
                         Button {
                             model.activeSheet = .placeSearch
                         } label: {
                             Label("Search Places", systemImage: "magnifyingglass")
                         }
+                        .help("Search Places")
+                        .accessibilityIdentifier("toolbar.search")
 
                         Button {
                             model.activeSheet = .packIntegrity
                         } label: {
                             Label("Packs & Integrity", systemImage: "checkmark.shield")
                         }
+                        .help("Packs & Integrity")
+                        .accessibilityIdentifier("toolbar.packs")
                     } else if !model.installedPacks.isEmpty {
                         Button {
                             model.activeSheet = .packIntegrity
                         } label: {
                             Label("Offline Packs", systemImage: "square.stack.3d.up")
                         }
+                        .help("Offline Packs")
+                        .accessibilityIdentifier("toolbar.packs")
                     }
 
                     Button {
@@ -120,6 +121,8 @@ public struct TalusRootView: View {
                     } label: {
                         Label("Connect Rig", systemImage: "antenna.radiowaves.left.and.right")
                     }
+                    .help("Connect to Rig")
+                    .accessibilityIdentifier("toolbar.connectRig")
                 }
             }
             .sheet(item: $model.activeSheet) { destination in
@@ -137,9 +140,19 @@ public struct TalusRootView: View {
                         .presentationSizing(.page)
                 }
             }
+            .talusAnnouncesNotices(of: model)
             .task {
                 await model.onLaunch()
             }
+        }
+    }
+
+    private var linkStateSymbol: String {
+        switch model.rigBrowser.linkState {
+        case .offline: "airplane"
+        case .wiredOrLoopback: "network"
+        case .cellular: "antenna.radiowaves.left.and.right"
+        case .localWiFi, .unknown: "wifi"
         }
     }
 
@@ -148,7 +161,7 @@ public struct TalusRootView: View {
             HStack(spacing: 8) {
                 TalusBadge(
                     model.rigBrowser.linkState.rawValue,
-                    systemImage: model.rigBrowser.linkState == .offline ? "airplane" : "wifi",
+                    systemImage: linkStateSymbol,
                     isEmphasized: model.rigBrowser.linkState != .offline
                 )
 
@@ -162,6 +175,7 @@ public struct TalusRootView: View {
                             isEmphasized: true,
                             monospaced: true
                         )
+                        .talusHitTarget()
                     }
                     .buttonStyle(.plain)
                 } else if let fix = model.locationManager.currentFix {
@@ -169,11 +183,12 @@ public struct TalusRootView: View {
                         model.activeSheet = .fieldNavigation
                     } label: {
                         TalusBadge(
-                            "GPS ±\(Int(fix.horizontalAccuracyMeters.rounded()))m",
-                            systemImage: "location.fill",
-                            isEmphasized: true,
+                            "\(model.locationManager.isReceivingFixes ? "GPS" : "Last fix") ±\(Int(fix.horizontalAccuracyMeters.rounded()))m",
+                            systemImage: model.locationManager.isReceivingFixes ? "location.fill" : "location.slash",
+                            isEmphasized: model.locationManager.isReceivingFixes,
                             monospaced: true
                         )
+                        .talusHitTarget()
                     }
                     .buttonStyle(.plain)
                 }
@@ -187,6 +202,7 @@ public struct TalusRootView: View {
                             systemImage: "square.stack.3d.up.fill",
                             monospaced: true
                         )
+                        .talusHitTarget()
                     }
                     .buttonStyle(.plain)
                 }
@@ -210,6 +226,7 @@ public struct TalusRootView: View {
                                 systemImage: "flag.fill",
                                 monospaced: true
                             )
+                            .talusHitTarget()
                         }
                         .buttonStyle(.plain)
                     }
@@ -221,7 +238,7 @@ public struct TalusRootView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .frame(minHeight: 44)
         }
         .background(.ultraThinMaterial)
         .overlay(alignment: .bottom) {
@@ -235,6 +252,8 @@ public struct TalusRootView: View {
                 Text("Offline Field Library")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(TalusTheme.slateInk)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("root.emptyState")
 
                 Text("Download regional PMTiles basemaps and SQLite place indexes from your Talus appliance over local Wi-Fi. After SHA-256 verification, maps, search, GPS track recording, and waypoints run on device without internet or server access.")
                     .font(.body)
@@ -272,6 +291,7 @@ public struct TalusRootView: View {
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("root.connectRig")
             }
             .frame(maxWidth: 760, alignment: .leading)
             .padding(24)
@@ -308,6 +328,7 @@ public struct TalusRootView: View {
                     .font(.headline)
                     .foregroundStyle(TalusTheme.slateInk)
                     .lineLimit(1)
+                    .accessibilityIdentifier("root.selectedPlace")
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         if !place.category.isEmpty {
@@ -340,7 +361,8 @@ public struct TalusRootView: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
             .buttonStyle(.bordered)
-            .controlSize(.small)
+            .disabled(model.isSavingWaypoint)
+            .accessibilityLabel("Pin \(place.name) as waypoint")
 
             Button {
                 model.selectedPlace = nil
@@ -348,6 +370,7 @@ public struct TalusRootView: View {
                 Image(systemName: "xmark.circle.fill")
                     .font(.title3)
                     .foregroundStyle(.secondary)
+                    .talusHitTarget()
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Clear selected place")
@@ -369,6 +392,7 @@ public struct TalusRootView: View {
                     .font(.headline)
                     .foregroundStyle(TalusTheme.slateInk)
                     .lineLimit(1)
+                    .accessibilityIdentifier("root.selectedWaypoint")
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -408,6 +432,7 @@ public struct TalusRootView: View {
                 Image(systemName: "xmark.circle.fill")
                     .font(.title3)
                     .foregroundStyle(.secondary)
+                    .talusHitTarget()
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Clear selected waypoint")
@@ -421,6 +446,17 @@ public struct TalusRootView: View {
     }
 
     private func attributionFooter(_ manifest: TripPackManifest) -> some View {
+        Button {
+            model.activeSheet = .packIntegrity
+        } label: {
+            attributionFooterLabel(manifest)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Map credits: \(manifest.combinedAttribution), \(manifest.map.license)")
+        .accessibilityHint("Shows pack details and attribution")
+    }
+
+    private func attributionFooterLabel(_ manifest: TripPackManifest) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "info.circle")
                 .font(.caption2)
@@ -443,54 +479,7 @@ public struct TalusRootView: View {
             Capsule()
                 .strokeBorder(TalusTheme.glassStroke, lineWidth: 1)
         )
-        .onTapGesture {
-            model.activeSheet = .packIntegrity
-        }
-    }
-
-    private func errorBanner(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
-            Text(message)
-                .font(.footnote)
-                .foregroundStyle(.primary)
-            Spacer()
-            Button("Dismiss") {
-                model.errorMessage = nil
-            }
-            .font(.footnote.weight(.semibold))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-        }
-        .padding(12)
-        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(Color.red.opacity(0.18), lineWidth: 1)
-        )
-    }
-
-    private func infoBanner(_ message: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(TalusTheme.pine)
-            Text(message)
-                .font(.footnote)
-            Spacer()
-            Button("OK") {
-                model.statusBanner = nil
-            }
-            .font(.footnote.weight(.semibold))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-        }
-        .padding(12)
-        .background(TalusTheme.activeChipFill, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(TalusTheme.glassStroke, lineWidth: 1)
-        )
+        .contentShape(Capsule())
     }
 }
 #endif

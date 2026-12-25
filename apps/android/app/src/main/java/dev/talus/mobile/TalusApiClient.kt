@@ -5,9 +5,15 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
 import java.net.URI
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
 private const val MAX_API_RESPONSE_BYTES = 256 * 1024
 private const val DEFAULT_PACK_PATH = "/trip-pack/manifest.json"
@@ -91,9 +97,12 @@ internal class TalusApiClient(
         val path = raw.path.orEmpty()
         if (path.endsWith(".json")) return@withContext raw
         if (path.isEmpty() || path == "/") {
-            val packHref = runCatching { getLibrary(raw).services["PACK"] }.getOrNull()
-                ?.takeIf { it.isNotBlank() } ?: DEFAULT_PACK_PATH
-            return@withContext raw.resolve(packHref)
+            // java.net.URI only resolves relative references correctly against a non-empty path.
+            val root = raw.resolve("/")
+            val advertised = runCatching {
+                getLibrary(raw).services["PACK"]?.takeIf { it.isNotBlank() }?.let { validateHttpUri(root.resolve(it)) }
+            }.getOrNull()
+            return@withContext advertised ?: root.resolve(DEFAULT_PACK_PATH)
         }
         raw
     }
@@ -124,6 +133,8 @@ internal class TalusApiClient(
             connection.readTimeout = readTimeoutMs
             connection.setRequestProperty("Accept", "application/json")
             return block(connection)
+        } catch (error: IOException) {
+            throw networkFailure(uri, error)
         } finally {
             connection.disconnect()
         }
@@ -143,7 +154,7 @@ internal class TalusApiClient(
 
         fun validateHttpUri(uri: URI): URI {
             require(
-                uri.scheme in listOf("http", "https") &&
+                uri.scheme?.lowercase() in listOf("http", "https") &&
                     !uri.host.isNullOrBlank() &&
                     uri.userInfo == null &&
                     uri.fragment == null,
@@ -199,6 +210,20 @@ internal class TalusApiClient(
             }
         }
     }
+}
+
+/** Replaces platform text such as `unexpected end of stream on com.android.okhttp.Address@1f2e` for the UI. */
+internal fun networkFailure(uri: URI, error: IOException): IOException {
+    val rig = uri.authority
+    val message = when (error) {
+        is UnknownHostException -> "Could not find $rig on this network."
+        is SocketTimeoutException -> "$rig did not respond in time."
+        is ConnectException, is NoRouteToHostException ->
+            "Could not connect to $rig. Check that the rig is on and shares this network."
+        is SSLException -> "Could not make a secure connection to $rig."
+        else -> "The connection to $rig was interrupted. Try again to continue."
+    }
+    return IOException(message, error)
 }
 
 internal fun InputStream.readLimited(maxBytes: Int): ByteArray {
