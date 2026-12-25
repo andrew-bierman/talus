@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -210,6 +211,20 @@ func TestMDNSAnswersOrdinaryDNSResolvers(t *testing.T) {
 		if rec.class != dnsClassIN || rec.ttl > mdnsLegacyTTL {
 			t.Errorf("%s type %d has class %#x and TTL %d", rec.name, rec.rtype, rec.class, rec.ttl)
 		}
+	}
+}
+
+func TestServeTakesThePortBeforeAdvertising(t *testing.T) {
+	bin := buildTestBinary(t, "")
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	// On a loopback address the advertiser only logs why it stays quiet.
+	out, err := exec.Command(bin, "serve", "-mdns", "-library", t.TempDir(), "-state", t.TempDir(), "-listen", busy.Addr().String()).CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "address already in use") || strings.Contains(string(out), "mDNS") {
+		t.Fatalf("serve on a busy port = %v:\n%s", err, out)
 	}
 }
 

@@ -214,6 +214,13 @@ func run(args []string) error {
 		if err := opts.Acquirer.recoverInterruptedJobs(); err != nil {
 			log.Printf("warning: recover interrupted jobs: %v", err)
 		}
+		// Take the port before advertising it. A second copy that cannot have it
+		// would otherwise announce, then withdraw, the running server's records.
+		listener, err := net.Listen("tcp", cmp.Or(*addr, ":http"))
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
 		if *mdns {
 			opts.MDNSAdvertiser = startMDNSAdvertiser(context.Background(), *addr, share != nil)
 			defer opts.MDNSAdvertiser.Close()
@@ -223,7 +230,7 @@ func run(args []string) error {
 			webHandler = share.wrap(webHandler)
 		}
 		server := &http.Server{Addr: *addr, Handler: webHandler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
-		return serveUntilSignal(server, opts.Acquirer)
+		return serveUntilSignal(server, listener, opts.Acquirer)
 	default:
 		return cliUsageError{msg: fmt.Sprintf("unknown command %q\nRun 'talus --help' for usage.", args[0])}
 	}
@@ -232,11 +239,7 @@ func run(args []string) error {
 // serveUntilSignal runs the server until it fails or the process is asked to
 // stop. Acquisition subprocesses have their own process group, so without this
 // they would keep downloading after Ctrl-C.
-func serveUntilSignal(server *http.Server, acquirer *regionAcquirer) error {
-	listener, err := net.Listen("tcp", cmp.Or(server.Addr, ":http"))
-	if err != nil {
-		return err
-	}
+func serveUntilSignal(server *http.Server, listener net.Listener, acquirer *regionAcquirer) error {
 	ctx, restoreSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer restoreSignals()
 	served := make(chan error, 1)
