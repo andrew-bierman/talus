@@ -37,15 +37,16 @@ describe("appliance connectivity", () => {
     expect(isApplianceUnreachable(new APIError("bad token", 401))).toBe(false);
   });
 
-  test("reads give up on a silent rig, long-running writes do not", async () => {
+  test("reads and routing give up on a silent rig, long-running writes do not", async () => {
     const signals: Record<string, boolean> = {};
     respondWith((url, init) => {
       signals[url] = Boolean(init?.signal);
       return Response.json({});
     });
     await api.library();
+    await api.route({ costing: "auto", waypoints: [] });
     await api.slicePack({ name: "Big slice" });
-    expect(signals).toEqual({ "/api/library": true, "/api/packs/slice": false });
+    expect(signals).toEqual({ "/api/library": true, "/api/route": true, "/api/packs/slice": false });
 
     respondWith(() => {
       throw new DOMException("signal timed out", "TimeoutError");

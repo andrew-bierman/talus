@@ -384,6 +384,8 @@ export function isApplianceUnreachable(error: unknown): boolean {
 }
 
 export const READ_TIMEOUT_MS = 30_000;
+// The server gives Valhalla at most 12 s for a route plus its elevation.
+export const ROUTE_TIMEOUT_MS = 20_000;
 
 // Huma reports failures as RFC 9457 problem details.
 async function problem(response: Response, fallback: string): Promise<APIError> {
@@ -450,7 +452,7 @@ export const api = {
   search: (params: URLSearchParams) =>
     request<SearchResponse>(`/api/search?${params}`, {}, "Place search is unavailable."),
   route: (body: { costing: Costing; waypoints: { longitude: number; latitude: number; name: string }[] }) =>
-    request<RouteResponse>("/api/route", json(body), "Local routing is unavailable."),
+    request<RouteResponse>("/api/route", { ...json(body), signal: AbortSignal.timeout(ROUTE_TIMEOUT_MS) }, "Local routing is unavailable."),
   askAssistant: (body: AssistantAsk) =>
     request<AssistantAnswer>("/api/assistant/ask", json(body), "The local assistant is unavailable."),
   slicePack: (body: { name: string; archiveId?: string; bbox?: Bounds; gpx?: string; bufferKm?: number }) =>

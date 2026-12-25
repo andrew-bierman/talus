@@ -82,9 +82,9 @@ func TestMultiStopRouteLegsAndElevation(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"range_height": [][]float64{
 					{0.0, 3090.0},
-					{8.0, 3210.0},
-					{13.0, 3150.0},
-					{18.5, 3360.0},
+					{8000, 3210.0},
+					{13000, 3150.0},
+					{18500, 3360.0},
 				},
 			})
 		default:
@@ -151,6 +151,13 @@ func TestMultiStopRouteLegsAndElevation(t *testing.T) {
 	}
 	if body2.AscentMeters != 330.0 || body2.DescentMeters != 60.0 || len(body2.ElevationProfile) != 4 {
 		t.Fatalf("/height route body mismatch: ascent=%v descent=%v profile=%+v", body2.AscentMeters, body2.DescentMeters, body2.ElevationProfile)
+	}
+	if last := body2.ElevationProfile[3]; last.DistanceKm != body2.DistanceKm {
+		t.Fatalf("/height profile ends at %v km, want the route distance %v km", last.DistanceKm, body2.DistanceKm)
+	}
+	if body2.Legs[0].AscentMeters != 120.0 || body2.Legs[0].DescentMeters != 0 ||
+		body2.Legs[1].AscentMeters != 210.0 || body2.Legs[1].DescentMeters != 60.0 {
+		t.Fatalf("/height per-leg climb mismatch: %+v", body2.Legs)
 	}
 
 	// 3. No elevation available -> ascentMeters=0 and descentMeters=0 (never NaN/null).

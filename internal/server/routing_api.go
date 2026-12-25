@@ -18,6 +18,9 @@ import (
 
 const (
 	maxValhallaResponseBytes = 4 << 20
+	valhallaErrDistanceLimit = 154
+	valhallaErrNoPath        = 442
+	routingTimeoutDetail     = "Local Valhalla routing timed out; try closer stops or retry"
 	routingMVUMDisclaimer    = "OpenStreetMap routing does not enforce USFS Motor Vehicle Use Map (MVUM) designations, seasonal open dates, vehicle width/clearance classes, or emergency closures. Verify legal access on MVUM and BLM overlays before travel."
 )
 
@@ -191,11 +194,17 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 		req.Header.Set("Accept", "application/json")
 
 		resp, err := cfg.httpClient().Do(req)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, huma.Error503ServiceUnavailable(routingTimeoutDetail)
+		}
 		if err != nil {
 			return nil, huma.Error503ServiceUnavailable("Local Valhalla routing engine is unreachable")
 		}
 		defer resp.Body.Close()
 		rawBody, err := io.ReadAll(io.LimitReader(resp.Body, maxValhallaResponseBytes+1))
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, huma.Error503ServiceUnavailable(routingTimeoutDetail)
+		}
 		if err != nil || len(rawBody) > maxValhallaResponseBytes {
 			return nil, huma.Error502BadGateway("Invalid response from local Valhalla routing engine")
 		}
@@ -210,8 +219,14 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 			if detail == "" {
 				detail = fmt.Sprintf("Valhalla HTTP %d", resp.StatusCode)
 			}
-			if resp.StatusCode >= 500 {
+			if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
 				return nil, huma.Error503ServiceUnavailable("Local Valhalla routing engine failed: " + detail)
+			}
+			switch vErr.ErrorCode {
+			case valhallaErrDistanceLimit:
+				return nil, huma.Error422UnprocessableEntity("Route is too long for this profile; try closer stops: " + detail)
+			case valhallaErrNoPath:
+				return nil, huma.Error422UnprocessableEntity("No route found between these stops for this profile: " + detail)
 			}
 			if isValhallaCoverageError(vErr.ErrorCode, detail) {
 				return nil, huma.Error422UnprocessableEntity("Requested waypoints are outside local Valhalla routing coverage: " + detail)
@@ -336,7 +351,7 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 
 func isValhallaCoverageError(code int, detail string) bool {
 	switch code {
-	case 170, 171, 172, 442, 443, 444:
+	case 170, 171, 172, 443, 444:
 		return true
 	}
 	lower := strings.ToLower(detail)
@@ -462,7 +477,6 @@ func fetchValhallaHeightProfile(ctx context.Context, client *http.Client, height
 
 	reqBody, err := json.Marshal(map[string]any{
 		"range": true,
-		"units": "kilometers",
 		"shape": shape,
 	})
 	if err != nil {
@@ -499,7 +513,7 @@ func fetchValhallaHeightProfile(ctx context.Context, client *http.Client, height
 			continue
 		}
 		out = append(out, elevationPoint{
-			DistanceKm: math.Round(*pair[0]*1000) / 1000,
+			DistanceKm: math.Round(*pair[0]) / 1000, // Valhalla reports range in meters.
 			ElevationM: math.Round(*pair[1]*10) / 10,
 		})
 	}

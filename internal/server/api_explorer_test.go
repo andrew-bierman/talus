@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func buildSyntheticPMTiles(t *testing.T, name string, tileType byte, minZoom, maxZoom byte, bounds [4]float64, metadata map[string]any) string {
@@ -601,6 +602,58 @@ func TestRouteAPIValhallaProxyAndCoverage(t *testing.T) {
 	}
 }
 
+func TestRouteAPIExplainsEngineFailures(t *testing.T) {
+	root, share, _ := setupPilotStyleLibraryAndPack(t)
+	const payload = `{"costing":"auto","waypoints":[{"longitude":-106.2925,"latitude":39.2508},{"longitude":-106.4250,"latitude":39.1605}]}`
+
+	for name, tc := range map[string]struct {
+		status, want int
+		body, detail string
+	}{
+		"distance limit": {400, 422, `{"error_code":154,"error":"Path distance exceeds the max distance limit"}`, "too long for this profile"},
+		"no path":        {400, 422, `{"error_code":442,"error":"No path could be found for input"}`, "No route found between these stops"},
+		"off the graph":  {400, 422, `{"error_code":171,"error":"No suitable edges near location"}`, "outside local Valhalla routing coverage"},
+		"overloaded":     {429, 503, `{"error":"busy"}`, "routing engine failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			valhalla := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer valhalla.Close()
+			assertRouteFailure(t, handler(root, "", map[string]string{"ROUTING": valhalla.URL}, withPackShare(share)), payload, tc.want, tc.detail)
+		})
+	}
+
+	for name, stall := range map[string]func(http.ResponseWriter){
+		"slow to answer":  func(http.ResponseWriter) {},
+		"stalls mid-body": func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"trip":`)); w.(http.Flusher).Flush() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			release := make(chan struct{})
+			valhalla := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				stall(w)
+				<-release
+			}))
+			defer valhalla.Close()
+			defer close(release)
+			client := &http.Client{Timeout: 100 * time.Millisecond}
+			assertRouteFailure(t, handler(root, "", map[string]string{"ROUTING": valhalla.URL}, withPackShare(share), withHTTPClient(client)), payload, 503, "timed out")
+		})
+	}
+}
+
+func assertRouteFailure(t *testing.T, h http.Handler, payload string, status int, detail string) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/route", strings.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != status || !strings.Contains(rec.Body.String(), detail) {
+		t.Fatalf("route = %d %s, want %d mentioning %q", rec.Code, rec.Body.String(), status, detail)
+	}
+}
+
 func TestOverland4x4RoutingElevationContoursAndOfflineGlyphs(t *testing.T) {
 	root, share, _ := setupPilotStyleLibraryAndPack(t)
 	bounds := [4]float64{-106.55, 39.13, -106.14, 39.40}
@@ -669,7 +722,7 @@ func TestOverland4x4RoutingElevationContoursAndOfflineGlyphs(t *testing.T) {
 		case "/height":
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"range_height": [][]float64{{0.0, 3094.2}, {7.4, 3560.8}, {14.8, 4018.5}},
+				"range_height": [][]float64{{0, 3094.2}, {7400, 3560.8}, {14800, 4018.5}},
 			})
 		default:
 			http.NotFound(w, r)
@@ -714,7 +767,7 @@ func TestOverland4x4RoutingElevationContoursAndOfflineGlyphs(t *testing.T) {
 		t.Fatal(err)
 	}
 	if routed.Costing != "overland_4x4" || len(routed.ElevationProfile) != 3 ||
-		routed.ElevationProfile[2].ElevationM != 4018.5 || !strings.Contains(routed.Disclaimer, "High-clearance 4x4") {
+		routed.ElevationProfile[2].ElevationM != 4018.5 || routed.ElevationProfile[2].DistanceKm != 14.8 || !strings.Contains(routed.Disclaimer, "High-clearance 4x4") {
 		t.Fatalf("unexpected overland_4x4 routeBody: %+v", routed)
 	}
 
