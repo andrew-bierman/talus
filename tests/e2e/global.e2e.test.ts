@@ -154,7 +154,7 @@ function readFileSyncSafe(path: string): Uint8Array {
 }
 
 async function startGlobalFourHemisphereServer(): Promise<
-  TalusServerInstance & { basemapIDBySlug: Record<string, string> }
+  Omit<TalusServerInstance, "crash" | "restart"> & { basemapIDBySlug: Record<string, string> }
 > {
   const talusBin = ensureTalusBinary();
   const workDir = makeWorkDir("global-srv-");

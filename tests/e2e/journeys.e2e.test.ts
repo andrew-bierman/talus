@@ -444,10 +444,11 @@ describe("Talus end-to-end user journeys", () => {
           'document.querySelector(\'[data-region-id="moab-se-utah"] .region-job-box\')?.dataset?.jobStatus === "running"',
           "Moab job status running in UI",
         );
-        const runningProgress = await page.evaluate<number>(
-          'Number(document.querySelector(\'[data-region-id="moab-se-utah"] [role="progressbar"]\')?.getAttribute("aria-valuenow") ?? "0")',
+        // The UI polls, so its first "running" snapshot can predate Stage 2.
+        await page.until(
+          'Number(document.querySelector(\'[data-region-id="moab-se-utah"] [role="progressbar"]\')?.getAttribute("aria-valuenow") ?? "0") >= 35',
+          "Moab running progress reaches 35%",
         );
-        assert.ok(runningProgress >= 35, `Expected running progress >= 35%, got ${runningProgress}`);
 
         // Open expandable live log tail and verify real subprocess lines stream into the UI.
         await page.click('[data-region-id="moab-se-utah"] .job-logs-toggle');

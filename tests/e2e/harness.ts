@@ -615,6 +615,8 @@ export async function spawnTalusServe(opts: {
   stateDir: string;
   packDir?: string;
   env?: Record<string, string>;
+  /** Set to restart on the origin an open page already uses. */
+  port?: number;
 }): Promise<TalusProcess> {
   mkdirSync(opts.stateDir, { recursive: true });
   const env: Record<string, string> = {};
@@ -626,7 +628,7 @@ export async function spawnTalusServe(opts: {
   Object.assign(env, opts.env);
 
   for (let attempt = 1; ; attempt++) {
-    const port = await getFreePort();
+    const port = opts.port ?? (await getFreePort());
     const origin = `http://127.0.0.1:${port}`;
     // A file, not a pipe: nobody drains a pipe while the test runs, so a chatty server would block on it.
     const logPath = `${opts.stateDir}.${port}.log`;
@@ -695,6 +697,10 @@ export interface TalusServerInstance {
   stateDir: string;
   operatorToken: string;
   talusBin: string;
+  /** SIGKILL, as in a power cut. The library, pack and state stay on disk. */
+  crash(): Promise<void>;
+  /** Starts the server again on the same origin and data after crash(). */
+  restart(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -715,7 +721,9 @@ export async function startTalusServer(opts: {
     if (opts.acquireScript) env.TALUS_ACQUIRE_SCRIPT = opts.acquireScript;
     if (opts.routingURL) env.TALUS_ROUTING_URL = opts.routingURL;
     if (opts.ollamaURL) env.TALUS_OLLAMA_URL = opts.ollamaURL;
-    const server = await spawnTalusServe({ talusBin, libraryDir, stateDir, packDir, env });
+    const run = { talusBin, libraryDir, stateDir, packDir, env };
+    let server = await spawnTalusServe(run);
+    const port = Number(new URL(server.origin).port);
     return {
       baseURL: `${server.origin}/`,
       origin: server.origin,
@@ -724,6 +732,10 @@ export async function startTalusServer(opts: {
       stateDir,
       operatorToken,
       talusBin,
+      crash: () => server.crash(),
+      async restart() {
+        server = await spawnTalusServe({ ...run, port });
+      },
       async stop() {
         await server.stop();
         rmWorkDir(workDir);
@@ -750,7 +762,8 @@ export interface E2EPage {
   evaluate<T = any>(expression: string): Promise<T>;
   until<T = any>(expression: string, description?: string, timeoutMs?: number): Promise<T>;
   goto(url: string): Promise<void>;
-  reload(): Promise<void>;
+  /** Bypasses the HTTP cache and the service worker unless `soft`, which is what a person's reload does. */
+  reload(opts?: { soft?: boolean }): Promise<void>;
   setViewport(opts: { width: number; height: number; mobile?: boolean; deviceScaleFactor?: number }): Promise<void>;
   click(selector: string): Promise<void>;
   fill(selector: string, value: string): Promise<void>;
@@ -878,7 +891,8 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
   for (const [k, v] of Object.entries(process.env)) {
     if (v !== undefined && k !== "DISPLAY" && k !== "WAYLAND_DISPLAY") env[k] = v;
   }
-  env.TMPDIR = resolveSafeTmpBase();
+  // Chrome leaves its socket directory behind when it is killed, so keep it where stop() deletes it.
+  env.TMPDIR = workDir;
   env.XDG_CONFIG_HOME = xdgDir;
 
   const proc = Bun.spawn(
@@ -1062,6 +1076,8 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
           'window.__e2eStaleDocument === undefined && document.readyState !== "loading"',
           "navigation to a new document",
         );
+        const landed = await evaluate<string>("location.href");
+        if (landed.startsWith("chrome-error:")) throw new Error("Navigation ended on the browser's error page");
       }
 
       async function setViewport(vp: {
@@ -1100,9 +1116,9 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
             if (res.errorText) throw new Error(`Navigation to ${url} failed: ${res.errorText}`);
           });
         },
-        async reload() {
+        async reload(opts = {}) {
           await navigate(async () => {
-            await call("Page.reload", { ignoreCache: true });
+            await call("Page.reload", { ignoreCache: !opts.soft });
           });
         },
         async waitForMapReady(opts = {}) {
