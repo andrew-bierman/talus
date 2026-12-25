@@ -187,7 +187,26 @@ jobs:
         working-directory: apps/ios
         run: |
           set -o pipefail
-          xcodebuild test \
+          xcodebuild build-for-testing \
+            -project TalusIOS.xcodeproj \
+            -scheme TalusWatch \
+            -destination "platform=watchOS Simulator,id=$WATCH_UDID" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -jobs 3 \
+            CODE_SIGN_IDENTITY=- |
+            xcbeautify --renderer github-actions
+          # The first launch on a freshly booted watch simulator can take minutes and
+          # time out inside XCUITest, so it happens here instead of in the first test.
+          bundle=com.biermancollective.talus.app.watchkitapp
+          xcrun simctl install "$WATCH_UDID" "$RUNNER_TEMP/DerivedData/Build/Products/Debug-watchsimulator/TalusWatch.app"
+          for attempt in 1 2 3; do
+            SIMCTL_CHILD_TALUS_WATCH_UI_TEST="$(uuidgen)" xcrun simctl launch "$WATCH_UDID" "$bundle" && break
+            echo "Warm-up launch $attempt failed"
+            sleep 10
+          done
+          sleep 15
+          xcrun simctl terminate "$WATCH_UDID" "$bundle" || true
+          xcodebuild test-without-building \
             -project TalusIOS.xcodeproj \
             -scheme TalusWatch \
             -destination "platform=watchOS Simulator,id=$WATCH_UDID" \
@@ -196,8 +215,7 @@ jobs:
             -parallel-testing-enabled NO \
             -test-timeouts-enabled YES \
             -maximum-test-execution-time-allowance 300 \
-            -jobs 3 \
-            CODE_SIGN_IDENTITY=- |
+            -jobs 3 |
             xcbeautify --renderer github-actions
           # xcodebuild succeeds when a scheme runs no tests at all.
           passed="$(xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/TalusWatchUITests.xcresult" | jq -r '.passedTests')"
