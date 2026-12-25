@@ -41,6 +41,11 @@ const (
 	largeUploadReadTimeout = 5 * time.Minute
 )
 
+// The driver replaces a connection whose query was interrupted, for example by a
+// client that hung up, so these settings belong in the DSN and not on one connection.
+// synchronous=FULL: an acknowledged waypoint must survive a power cut.
+const userDBOptions = "mode=rwc&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)"
+
 const userDataSchema = `
 PRAGMA user_version = 1;
 
@@ -164,23 +169,12 @@ func (s *userStore) openWritable(ctx context.Context) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=rwc"}
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: userDBOptions}
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // Serialize writers cleanly over WAL; SQLite handles busy_timeout across processes.
-	for _, pragma := range []string{
-		"PRAGMA busy_timeout = 5000;",
-		"PRAGMA journal_mode = WAL;",
-		"PRAGMA synchronous = FULL;", // An acknowledged waypoint must survive a power cut.
-		"PRAGMA foreign_keys = ON;",
-	} {
-		if _, err := db.ExecContext(ctx, pragma); err != nil {
-			_ = db.Close()
-			return nil, err
-		}
-	}
 	if _, err := db.ExecContext(ctx, userDataSchema); err != nil {
 		_ = db.Close()
 		return nil, err

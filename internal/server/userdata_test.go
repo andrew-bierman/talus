@@ -460,3 +460,25 @@ func TestConcurrentEditsOfDifferentFieldsAreAllKept(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsSurviveAnInterruptedQuery(t *testing.T) {
+	store := newUserStore(t.TempDir())
+	t.Cleanup(func() { _ = store.Close() })
+	db, err := store.openWritable(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	var n int
+	err = db.QueryRowContext(ctx, `WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT COUNT(*) FROM c`).Scan(&n)
+	if err == nil {
+		t.Fatal("endless query was not interrupted")
+	}
+	for pragma, want := range map[string]string{"busy_timeout": "5000", "journal_mode": "wal", "synchronous": "2", "foreign_keys": "1"} {
+		var got string
+		if err := db.QueryRow("PRAGMA " + pragma).Scan(&got); err != nil || got != want {
+			t.Errorf("%s = %q, %v after an interrupted query, want %q", pragma, got, err, want)
+		}
+	}
+}
