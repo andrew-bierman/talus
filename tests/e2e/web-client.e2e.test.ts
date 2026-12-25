@@ -69,4 +69,30 @@ describe("Web client: storage, GPS, saves and live updates", () => {
     },
     120000,
   );
+
+  test(
+    "an opened GPX file can be saved once, whatever other tracks are called",
+    async () => {
+      const server = await startTalusServer();
+      const page = await browser.openPage();
+      try {
+        await page.goto(server.baseURL);
+        await page.waitForMapReady();
+        await page.click('[data-view="trips"]');
+        await page.attachFile("#gpx-file", "loop.gpx", LEADVILLE_GPX, "application/gpx+xml");
+        await page.until('Boolean(document.querySelector("#track-save-btn"))', "save offered");
+        await page.click("#track-save-btn");
+        await page.until(`/^Saved/.test(${text("#track-store-status")})`, "saved");
+        assert.equal(await page.evaluate('Boolean(document.querySelector("#track-save-btn"))'), false, "a saved file is not offered again");
+
+        await page.attachFile("#gpx-file", "loop", LEADVILLE_GPX.replace("39.2120", "39.3000"), "application/gpx+xml");
+        await page.until('document.querySelector("#gpx-status")?.textContent === "loop"', "other file opened");
+        assert.equal(await page.evaluate('Boolean(document.querySelector("#track-save-btn"))'), true, "another file with a used name can be saved");
+      } finally {
+        await page.close();
+        await server.stop();
+      }
+    },
+    120000,
+  );
 });

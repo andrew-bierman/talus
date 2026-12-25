@@ -47,6 +47,7 @@ export interface WaypointProps {
 
 export interface TrackProps {
   gpxName: string | null;
+  gpxSaved: boolean;
   gpxStatus: { text: string; error: boolean };
   onFile(file: File): void;
   onFocus(): void;
@@ -567,7 +568,6 @@ function Tracks(props: TrackProps) {
 
 function ActiveGpxCard(props: TrackProps) {
   const statusMatchesTitle = Boolean(props.gpxName && !props.gpxStatus.error && props.gpxStatus.text === props.gpxName);
-  const alreadySaved = Boolean(props.gpxName && props.tracks?.some(track => track.name === props.gpxName));
 
   return (
     <div className="inset-group flex flex-col gap-2 px-3.5 py-2.5">
@@ -587,7 +587,7 @@ function ActiveGpxCard(props: TrackProps) {
       {!statusMatchesTitle && (
         <Message id="gpx-status" text={props.gpxStatus.text} error={props.gpxStatus.error} className={cx(!props.gpxStatus.error && "font-medium text-fg")} />
       )}
-      {props.gpxName && !alreadySaved && (
+      {props.gpxName && !props.gpxSaved && (
         <div id="track-save-box" className="flex gap-1.5">
           <input id="track-save-name" className="field-input" value={props.saveName} onChange={event => props.onSaveName(event.currentTarget.value)} aria-label="Track name on rig" />
           <button id="track-save-btn" type="button" className="btn btn-sm btn-primary shrink-0" onClick={props.onSave}>Save</button>

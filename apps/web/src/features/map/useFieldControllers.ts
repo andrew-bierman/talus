@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { SliceMode } from "@/features/trips/TripsPanel";
 import type { MapEngine, ViewState } from "./engine";
@@ -34,6 +35,7 @@ import {
 import { buildGPX, buildRouteGPX, decodeGPX, parseGPX, type ParsedGPX } from "@/lib/gpx";
 import type { FeatureInspection } from "@/lib/inspector";
 import {
+  queryKeys,
   useCreateTrackMutation,
   useCreateWaypointMutation,
   useDeletePackMutation,
@@ -243,6 +245,7 @@ export function useRouteController(
 }
 
 export function useGpxTrackController(engineRef: RefObject<MapEngine | null>) {
+  const queryClient = useQueryClient();
   const createTrackMutation = useCreateTrackMutation();
   const deleteTrackMutation = useDeleteTrackMutation();
   const [gpx, setGPX] = useState<LoadedGPX | null>(null);
@@ -285,12 +288,18 @@ export function useGpxTrackController(engineRef: RefObject<MapEngine | null>) {
 
   const saveTrack = useCallback(async (name: string, xml: string, onStatus: (status: Status) => void) => {
     try {
-      await once(`save:${name}:${xml}`, () => createTrackMutation.mutateAsync({ name, gpx: xml }));
+      await once(`save:${name}:${xml}`, async () => {
+        // The list is refreshed after every save, including one that timed out
+        // but reached the rig, so saving again finds the track already there.
+        const tracks = queryClient.getQueryData<Track[] | null>(queryKeys.tracks);
+        if (tracks?.some(track => track.name === name && track.gpx === xml)) return;
+        await createTrackMutation.mutateAsync({ name, gpx: xml });
+      });
       onStatus({ text: `Saved “${name}” to the rig.`, error: false });
     } catch (error) {
       onStatus({ text: errorText(error, "The rig track store is unavailable."), error: true });
     }
-  }, [createTrackMutation, once]);
+  }, [createTrackMutation, once, queryClient]);
 
   const deleteTrack = useCallback(async (track: Track) => {
     try {
