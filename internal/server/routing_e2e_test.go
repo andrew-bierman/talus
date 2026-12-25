@@ -118,3 +118,13 @@ func TestInlineElevationKeepsThePointAfterAMissingLegStart(t *testing.T) {
 		t.Fatalf("ascent and descent = %v, %v, want 800 each: %+v", body.AscentMeters, body.DescentMeters, body.ElevationProfile)
 	}
 }
+
+func TestVintageComesFromPMTilesTimestamps(t *testing.T) {
+	for _, key := range []string{"planetiler:osm:osmosisreplicationtime", "planetiler:buildtime"} {
+		archive := buildSyntheticPMTiles(t, "map.pmtiles", 1, 0, 14, [4]float64{0, 0, 1, 1}, map[string]any{key: "2026-11-29T04:00:00Z"})
+		item, err := importArchive(t.TempDir(), archive, entry{Title: "Map", Source: "https://example.org", Attribution: "A", License: "CC0"}, "")
+		if err != nil || item.Vintage != "2026-11-29" {
+			t.Fatalf("%s: vintage = %q, %v", key, item.Vintage, err)
+		}
+	}
+}
