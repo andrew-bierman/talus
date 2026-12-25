@@ -66,7 +66,24 @@ public final class FieldLocationManager {
     /// The current fix, unless it is too old to stand for the present position.
     public var freshFix: FieldGPSFix? {
         guard let fix = currentFix else { return nil }
-        return isUsingSimulatedFix || fix.timestamp.timeIntervalSinceNow > -30 ? fix : nil
+        return isUsingSimulatedFix || fix.timestamp.timeIntervalSinceNow > -Self.freshFixLifetime ? fix : nil
+    }
+
+    /// When `freshFix` becomes `nil` unless a newer fix arrives; `nil` when there is none or it does not expire.
+    var freshFixExpiry: Date? {
+        isUsingSimulatedFix ? nil : freshFix?.timestamp.addingTimeInterval(Self.freshFixLifetime)
+    }
+
+    private static let freshFixLifetime: TimeInterval = 30
+    private static let movementFilterMeters = 2.0
+
+    /// Keeps fixes arriving while standing still. Otherwise `freshFix` expires in a stopped car.
+    public var reportsWhileStationary = false {
+        didSet {
+            #if canImport(CoreLocation)
+            manager.distanceFilter = reportsWhileStationary ? kCLDistanceFilterNone : Self.movementFilterMeters
+            #endif
+        }
     }
 
     #if canImport(CoreLocation)
@@ -80,7 +97,7 @@ public final class FieldLocationManager {
         #if canImport(CoreLocation)
         let clManager = CLLocationManager()
         clManager.desiredAccuracy = kCLLocationAccuracyBest
-        clManager.distanceFilter = 2.0
+        clManager.distanceFilter = Self.movementFilterMeters
         self.manager = clManager
         self.authorizationSummary = Self.mapAuthorization(clManager.authorizationStatus)
 
