@@ -95,4 +95,45 @@ describe("Web client: storage, GPS, saves and live updates", () => {
     },
     120000,
   );
+
+  test(
+    "a recording starts where the rig is, survives a reload, and is saved once",
+    async () => {
+      const server = await startTalusServer();
+      const page = await browser.openPage();
+      try {
+        await beforeLoad(page, FAKE_GPS);
+        await page.goto(server.baseURL);
+        await page.waitForMapReady();
+
+        // Located at breakfast in Leadville, recording from a trailhead 60 km away.
+        await page.evaluate("window.testPosition = [-106.2925, 39.2508]");
+        await page.click("#locate");
+        await page.until(`/accuracy/.test(${text("#location-status")})`, "located");
+        await page.click("#record-track-btn");
+        await page.evaluate("window.emitTestGPS(-106.9000, 39.6000)");
+        await page.evaluate("window.emitTestGPS(-106.9010, 39.6010)");
+        await page.until(`/Recording/.test(${text("#record-track-status")})`, "recording");
+        assert.match(await page.evaluate<string>(text("#record-track-status")), /Recording · 2 pts · 0\.\d+ mi/);
+
+        await page.reload({ soft: true });
+        await page.until(`/Recorded · 2 pts/.test(${text("#record-track-status")})`, "recording kept through a reload", 8000);
+        await page.fill("#record-track-name", "Trailhead");
+        for (let tap = 0; tap < 2; tap++) {
+          await page.click("#record-save-btn");
+          await page.until(`/^Saved/.test(${text("#record-track-status")})`, "saved");
+        }
+        assert.equal((await listOf(server.origin, "tracks")).length, 1, "a second tap must not save the recording again");
+
+        await page.click("#record-clear-btn");
+        await page.reload({ soft: true });
+        await page.until('Boolean(document.querySelector("#record-track-btn"))', "reloaded");
+        assert.equal(await page.evaluate('Boolean(document.querySelector("#record-save-btn"))'), false, "a discarded recording stays gone");
+      } finally {
+        await page.close();
+        await server.stop();
+      }
+    },
+    120000,
+  );
 });
