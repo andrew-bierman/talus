@@ -143,6 +143,95 @@ jobs:
           path: ${{ runner.temp }}/TalusUITests.xcresult
           if-no-files-found: warn
 
+  apple-companion:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      # apple-ui covers the MapLibre build; neither the watch app nor CarPlay draws a map.
+      TALUS_IOS_MAPLIBRE: '0'
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - name: Install XcodeGen
+        timeout-minutes: 7
+        run: |
+          xcodebuild -version
+          xcodegen_bin="$(bash apps/ios/scripts/install-xcodegen.sh "$RUNNER_TEMP/xcodegen")"
+          echo "$xcodegen_bin" >> "$GITHUB_PATH"
+      - name: Generate the Xcode project
+        id: project
+        working-directory: apps/ios
+        run: xcodegen generate
+      - name: Test the iPhone side of the companion on macOS
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        working-directory: apps/ios
+        run: |
+          swift test -j 3 --filter TalusAppTests 2>&1 | tee "$RUNNER_TEMP/app-tests.log"
+          # A filter that matches nothing also succeeds.
+          grep -Eq 'Test run with [1-9][0-9]* tests?.* passed' "$RUNNER_TEMP/app-tests.log"
+      - name: Choose and boot an Apple Watch simulator
+        id: watch
+        if: ${{ !cancelled() && steps.project.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          udid="$(bun apps/ios/scripts/select-simulator.ts watch)"
+          echo "WATCH_UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$udid" -b
+      - name: Run watch UI tests
+        if: ${{ !cancelled() && steps.watch.outcome == 'success' }}
+        timeout-minutes: 25
+        working-directory: apps/ios
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project TalusIOS.xcodeproj \
+            -scheme TalusWatch \
+            -destination "platform=watchOS Simulator,id=$WATCH_UDID" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -resultBundlePath "$RUNNER_TEMP/TalusWatchUITests.xcresult" \
+            -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES \
+            -maximum-test-execution-time-allowance 300 \
+            -jobs 3 \
+            CODE_SIGN_IDENTITY=- |
+            xcbeautify --renderer github-actions
+          # xcodebuild succeeds when a scheme runs no tests at all.
+          passed="$(xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/TalusWatchUITests.xcresult" | jq -r '.passedTests')"
+          echo "Passed watch UI tests: $passed"
+          test "$passed" -gt 0
+      - name: Build the iPhone app with CarPlay off, then on
+        if: ${{ !cancelled() && steps.project.outcome == 'success' }}
+        timeout-minutes: 25
+        working-directory: apps/ios
+        run: |
+          set -o pipefail
+          for carplay in 0 1; do
+            echo "==> ENABLE_CARPLAY=$carplay"
+            ENABLE_CARPLAY="$carplay" xcodegen generate
+            xcodebuild build \
+              -project TalusIOS.xcodeproj \
+              -scheme TalusIOS \
+              -destination 'generic/platform=iOS Simulator' \
+              -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+              -jobs 3 \
+              ARCHS=arm64 \
+              CODE_SIGN_IDENTITY=- |
+              xcbeautify --renderer github-actions
+            bash scripts/verify-app-bundle.sh \
+              "$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/TalusIOS.app" "$carplay"
+          done
+      - name: Upload the watch test result bundle
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: apple-companion-xcresult
+          path: ${{ runner.temp }}/TalusWatchUITests.xcresult
+          if-no-files-found: warn
+
   android-unit:
     runs-on: ubuntu-latest
     timeout-minutes: 30
