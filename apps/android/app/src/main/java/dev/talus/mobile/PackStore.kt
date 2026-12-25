@@ -2,26 +2,36 @@ package dev.talus.mobile
 
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_READONLY
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.StandardOpenOption.READ
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
@@ -51,7 +61,8 @@ internal data class LocalOverlayLayer(
     val isRasterPmtiles: Boolean,
     val sourceLayer: String? = null,
 ) {
-    val isGeoJson: Boolean get() = !isVectorPmtiles && !isRasterPmtiles
+    val isGeoJson: Boolean
+        get() = !isVectorPmtiles && !isRasterPmtiles && !file.name.endsWith(".pmtiles", ignoreCase = true)
 }
 
 internal data class GeoBounds(
@@ -133,6 +144,19 @@ internal data class TripManifest(
     companion object {
         fun decode(bytes: ByteArray): TripManifest {
             require(bytes.size <= MAX_MANIFEST_BYTES) { "Trip pack manifest exceeds 64 KiB." }
+            return try {
+                parse(bytes)
+            } catch (error: JSONException) {
+                throw IllegalArgumentException(INVALID_MANIFEST, error)
+            } catch (error: StackOverflowError) {
+                // Android's JSON tokener recurses once per nesting level without a depth limit.
+                throw IllegalArgumentException(INVALID_MANIFEST, error)
+            }
+        }
+
+        private const val INVALID_MANIFEST = "This is not a valid Talus trip pack manifest."
+
+        private fun parse(bytes: ByteArray): TripManifest {
             val document = JSONObject(bytes.decodeToString())
             require(document.getInt("version") == 1) { "Unsupported trip pack version." }
             val files = document.getJSONArray("files")
@@ -143,6 +167,7 @@ internal data class TripManifest(
             }
             require(assets.map { it.name } == listOf(MAP_FILE, SEARCH_FILE)) { "Unexpected trip pack filenames." }
             require(assets.all { it.bytes > 0 && sha256Pattern.matches(it.sha256) }) { "Invalid trip pack file metadata." }
+            require(assets[0].bytes <= Long.MAX_VALUE - assets[1].bytes) { "Invalid trip pack file metadata." }
 
             val map = document.getJSONObject("map")
             require(map.optString("format", "").isEmpty()) { "Trip pack basemap must be PMTiles." }
@@ -156,7 +181,8 @@ internal data class TripManifest(
             val placesObj = document.getJSONObject("places")
             val placeCount = placesObj.getInt("count")
             val placesSource = placesObj.optString("source", "").trim()
-            require(placeCount > 0) { "Trip pack has no indexed places." }
+            // The rig slicer publishes packs with zero places for corridors that have no named points.
+            require(placeCount >= 0) { "Invalid trip pack place count." }
             require(placesSource.isNotEmpty() && isWebUrl(placesSource)) { "Invalid place data source URL." }
 
             return TripManifest(
@@ -175,7 +201,7 @@ internal data class TripManifest(
 
         private fun isWebUrl(value: String): Boolean = runCatching {
             val uri = URI(value)
-            uri.scheme in listOf("http", "https") && !uri.host.isNullOrBlank()
+            uri.scheme?.lowercase() in listOf("http", "https") && !uri.host.isNullOrBlank()
         }.getOrDefault(false)
     }
 }
@@ -199,8 +225,10 @@ internal class PackStore(
     private val sharedOverlaysDirectory: File? = null,
     private val connectTimeoutMs: Int = 15_000,
     private val readTimeoutMs: Int = 30_000,
+    private val usableBytes: (File) -> Long = File::getUsableSpace,
 ) {
-    private val transfers = Mutex()
+    // Shared by every store on this directory: a replaced ViewModel's transfer can still be winding down.
+    private val transfers = transferLocks.computeIfAbsent(directory.absolutePath) { Mutex() }
 
     fun installed(): InstalledPack? {
         val version = readActiveId() ?: return null
@@ -228,6 +256,7 @@ internal class PackStore(
         )
     }
 
+    /** Every pack on disk, including damaged ones (`verified = false`) so they can be repaired or deleted. */
     fun listInstalled(): List<InstalledPack> {
         if (!directory.isDirectory) return emptyList()
         val activeId = runCatching { readActiveId() }.getOrNull()
@@ -242,11 +271,6 @@ internal class PackStore(
                     val manifest = File(dir, MANIFEST_FILE).inputStream().use {
                         TripManifest.decode(it.readLimited(MAX_MANIFEST_BYTES))
                     }
-                    val sizeComplete = manifest.assets.all { asset ->
-                        val f = File(dir, asset.name)
-                        f.isFile && f.length() == asset.bytes
-                    }
-                    if (!sizeComplete) return@runCatching null
                     val shaVerified = manifest.assets.all { asset -> File(dir, asset.name).matches(asset) }
                     InstalledPack(
                         directory = dir,
@@ -300,11 +324,16 @@ internal class PackStore(
         require(targetDir.isDirectory) { "Trip pack is not installed ($cleanId)." }
         val wasActive = runCatching { readActiveId() }.getOrNull() == cleanId
 
-        check(targetDir.deleteRecursively()) { "Could not delete trip pack ($cleanId)." }
+        // The manifest goes last so an interrupted delete leaves a pack that is still listed and deletable.
+        val assetsDeleted = targetDir.listFiles().orEmpty()
+            .filter { it.name != MANIFEST_FILE }
+            .all { it.deleteRecursively() }
+        check(assetsDeleted && targetDir.deleteRecursively()) { "Could not delete trip pack ($cleanId)." }
         File(directory, "$cleanId.partial").takeIf { it.exists() }?.deleteRecursively()
 
         if (!wasActive) {
-            return installed()
+            // The delete already succeeded, so a damaged active pack must not turn it into an error.
+            return runCatching { installed() }.getOrNull()?.let { it.copy(verified = verify(it)) }
         }
         val fallback = listInstalled().firstOrNull { it.verified }
         return if (fallback != null) {
@@ -332,40 +361,14 @@ internal class PackStore(
                 val manifest = TripManifest.decode(manifestBytes)
                 val version = MessageDigest.getInstance("SHA-256").digest(manifestBytes).toHex()
                 val destination = File(directory, version)
-                if (!destination.isDirectory) {
-                    val partial = File(directory, "$version.partial")
-                    check(partial.mkdirs() || partial.isDirectory) { "Could not create the transfer directory." }
-                    val storedManifest = File(partial, MANIFEST_FILE)
-                    if (storedManifest.exists()) {
-                        check(storedManifest.readBytes().contentEquals(manifestBytes)) {
-                            "Partial pack manifest changed; retry from a clean staging state."
-                        }
-                    } else {
-                        storedManifest.writeSynced(manifestBytes)
-                    }
-
-                    var completed = 0L
-                    val total = manifest.totalBytes
-                    for (asset in manifest.assets) {
-                        download(source.resolve(asset.name), File(partial, asset.name), asset) { bytes ->
-                            progress(TransferProgress(completed + bytes, total, asset.name))
-                        }
-                        completed += asset.bytes
-                    }
-                    for (asset in manifest.assets) {
-                        require(File(partial, asset.name).matches(asset)) {
-                            "Staged trip pack failed SHA-256 verification (${asset.name})."
-                        }
-                    }
-                    Files.move(partial.toPath(), destination.toPath(), ATOMIC_MOVE)
-                } else {
-                    for (asset in manifest.assets) {
-                        require(File(destination, asset.name).matches(asset)) {
-                            "Installed pack failed SHA-256 verification (${asset.name})."
-                        }
-                    }
+                val missing = manifest.assets.filterNot { File(destination, it.name).matches(it) }
+                if (missing.isNotEmpty()) {
+                    transfer(source, manifest, manifestBytes, missing, destination, progress)
                 }
+                val installedManifest = File(destination, MANIFEST_FILE)
+                if (!installedManifest.holds(manifestBytes)) installedManifest.writeAtomically(manifestBytes)
                 writeActivePointer(version)
+                removeSupersededPartials(manifest)
                 InstalledPack(
                     directory = destination,
                     manifest = manifest,
@@ -378,6 +381,82 @@ internal class PackStore(
             }
         }
 
+    /** Stages [missing] assets, then publishes a new pack or repairs the damaged one at [destination]. */
+    private suspend fun transfer(
+        source: URI,
+        manifest: TripManifest,
+        manifestBytes: ByteArray,
+        missing: List<Asset>,
+        destination: File,
+        progress: (TransferProgress) -> Unit,
+    ) {
+        val partial = File(directory, "${destination.name}.partial")
+        check(partial.mkdirs() || partial.isDirectory) { "Could not create the transfer directory." }
+        // The directory name is the manifest digest, so different content here is a torn write, not a new pack.
+        val stagedManifest = File(partial, MANIFEST_FILE)
+        if (!stagedManifest.holds(manifestBytes)) stagedManifest.writeAtomically(manifestBytes)
+        requireSpace(partial, missing)
+
+        val total = manifest.totalBytes
+        var completed = total - missing.sumOf { it.bytes }
+        for (asset in missing) {
+            download(source.resolve(asset.name), File(partial, asset.name), asset) { bytes ->
+                progress(TransferProgress(completed + bytes, total, asset.name))
+            }
+            completed += asset.bytes
+        }
+        for (asset in missing) {
+            require(File(partial, asset.name).matches(asset)) {
+                "Staged trip pack failed SHA-256 verification (${asset.name})."
+            }
+        }
+        if (destination.isDirectory) {
+            // Replace files one by one: the pack directory may also hold the user's overlays.
+            for (asset in missing) {
+                Files.move(
+                    File(partial, asset.name).toPath(),
+                    File(destination, asset.name).toPath(),
+                    ATOMIC_MOVE,
+                    REPLACE_EXISTING,
+                )
+            }
+            syncDirectory(destination)
+            partial.deleteRecursively()
+        } else {
+            syncDirectory(partial)
+            Files.move(partial.toPath(), destination.toPath(), ATOMIC_MOVE)
+        }
+        syncDirectory(directory)
+    }
+
+    private fun requireSpace(partial: File, missing: List<Asset>) {
+        val needed = missing.sumOf { it.bytes - File(partial, it.name).length().coerceAtMost(it.bytes) }
+        var available = usableBytes(directory)
+        if (available < needed) {
+            // Other paused transfers are only worth keeping while they do not block this one.
+            val paused = partialDirectories().filter { it != partial }
+            if (available + paused.sumOf(::directoryDiskBytes) >= needed) {
+                paused.forEach { it.deleteRecursively() }
+                available = usableBytes(directory)
+            }
+        }
+        check(available >= needed) {
+            "Not enough storage for this trip pack: ${formatBytes(needed)} needed, ${formatBytes(available)} free."
+        }
+    }
+
+    /** Deletes staged leftovers of older builds of this region, which no later transfer would resume. */
+    private fun removeSupersededPartials(manifest: TripManifest) {
+        for (partial in partialDirectories()) {
+            val staged = runCatching { TripManifest.decode(File(partial, MANIFEST_FILE).readBytes()) }.getOrNull()
+                ?: continue
+            if (staged.title == manifest.title && staged.bounds == manifest.bounds) partial.deleteRecursively()
+        }
+    }
+
+    private fun partialDirectories(): List<File> =
+        directory.listFiles().orEmpty().filter { it.isDirectory && it.name.endsWith(".partial") }
+
     private fun readActiveId(): String? {
         val active = File(directory, "active")
         if (!active.isFile) return null
@@ -388,9 +467,10 @@ internal class PackStore(
 
     private fun writeActivePointer(packId: String) {
         check(directory.mkdirs() || directory.isDirectory) { "Could not create packs root." }
-        val activeStage = File(directory, "active.staging")
-        activeStage.writeSynced(packId.encodeToByteArray())
-        Files.move(activeStage.toPath(), File(directory, "active").toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        File(directory, "active").writeAtomically(
+            packId.encodeToByteArray(),
+            staging = File(directory, "active.staging"),
+        )
     }
 
     private suspend fun download(uri: URI, path: File, asset: Asset, report: (Long) -> Unit) {
@@ -410,35 +490,36 @@ internal class PackStore(
             setRequestProperty("Accept-Encoding", "identity")
             if (start > 0) setRequestProperty("Range", "bytes=$start-")
         }) { response ->
-            require(response.getHeaderField("ETag") == asset.etag) { "Trip pack changed during transfer." }
+            val status = response.responseCode
+            require(status in setOf(200, 206, 412)) { "Trip pack download failed (HTTP $status)." }
+            require(status != 412 && response.getHeaderField("ETag") == asset.etag) { "Trip pack changed during transfer." }
             val encoding = response.contentEncoding
             require(encoding == null || encoding.equals("identity", ignoreCase = true)) {
                 "Encoded trip pack response is unsupported."
             }
+            // A server or proxy may ignore Range and send the whole file: start over instead of never resuming.
+            if (status == 200) received = 0L
             require(
-                if (start == 0L) {
-                    response.responseCode == 200
-                } else {
-                    response.responseCode == 206 &&
-                        response.getHeaderField("Content-Range") == "bytes $start-${asset.bytes - 1}/${asset.bytes}"
-                },
+                status == 200 || start > 0 &&
+                    response.getHeaderField("Content-Range") == "bytes $start-${asset.bytes - 1}/${asset.bytes}",
             ) { "Talus did not return the expected byte range." }
-            require(response.contentLengthLong in listOf(-1L, asset.bytes - start)) { "Unexpected file size." }
+            require(response.contentLengthLong in listOf(-1L, asset.bytes - received)) { "Unexpected file size." }
             response.inputStream.use { input ->
-                FileOutputStream(path, start > 0).use { output ->
+                writing { FileOutputStream(path, received > 0) }.use { output ->
                     val buffer = ByteArray(64 * 1024)
                     while (received < asset.bytes) {
-                        coroutineContext.ensureActive()
                         val size = input.read(buffer, 0, minOf(asset.bytes - received, buffer.size.toLong()).toInt())
+                        // Cancelled while blocked in read: do not touch the file or report a short transfer.
+                        coroutineContext.ensureActive()
                         if (size < 0) break
-                        output.write(buffer, 0, size)
+                        writing { output.write(buffer, 0, size) }
                         received += size
                         report(received)
                     }
                     val endedCleanly = received == asset.bytes && input.read() == -1
-                    output.fd.sync()
+                    writing { output.fd.sync() }
                     if (!endedCleanly) {
-                        if (received > asset.bytes) path.delete()
+                        coroutineContext.ensureActive()
                         throw IllegalArgumentException("Trip pack transfer ended at the wrong size.")
                     }
                 }
@@ -511,24 +592,44 @@ internal class PackStore(
         }
     }
 
-    private inline fun <T> request(
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun <T> request(
         uri: URI,
         configure: HttpURLConnection.() -> Unit = {},
-        use: (HttpURLConnection) -> T,
-    ): T {
+        use: suspend (HttpURLConnection) -> T,
+    ): T = coroutineScope {
         val connection = uri.toURL().openConnection() as HttpURLConnection
+        // Socket reads ignore coroutine cancellation, so close the connection to release the transfer lock.
+        val canceller = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                connection.disconnect()
+            }
+        }
         try {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = connectTimeoutMs
             connection.readTimeout = readTimeoutMs
             connection.configure()
-            return use(connection)
+            use(connection)
+        } catch (error: IOException) {
+            ensureActive()
+            throw networkFailure(uri, error)
         } finally {
-            connection.disconnect()
+            canceller.cancel()
         }
     }
 
+    private inline fun <T> writing(block: () -> T): T = try {
+        block()
+    } catch (error: IOException) {
+        throw IllegalStateException("Could not save the trip pack. Free some storage and try again.", error)
+    }
+
     companion object {
+        private val transferLocks = ConcurrentHashMap<String, Mutex>()
+
         fun isValidPackId(id: String): Boolean =
             packIdPattern.matches(id) &&
                 !id.endsWith(".partial") &&
@@ -550,37 +651,33 @@ internal fun discoverLocalOverlays(packDir: File, sharedOverlaysDir: File? = nul
         OverlayRole.CONTOURS to listOf("contours.pmtiles", "contours.geojson"),
     )
 
-    return buildList {
-        for ((role, filenames) in candidatesByRole) {
-            val found = searchRoots.firstNotNullOfOrNull { root ->
-                filenames.map { File(root, it) }.firstOrNull { it.isFile && it.length() > 0L }
-            } ?: continue
-            if (found.name.endsWith(".pmtiles", ignoreCase = true)) {
-                val tileType = pmtilesTileType(found)
-                val vectorLayers = if (tileType == 1) pmtilesVectorLayers(found) else emptySet()
-                add(
-                    LocalOverlayLayer(
-                        role = role,
-                        file = found,
-                        isVectorPmtiles = tileType == 1,
-                        isRasterPmtiles = tileType in 2..5,
-                        sourceLayer = vectorLayers.firstOrNull(),
-                    ),
-                )
-            } else {
-                add(
-                    LocalOverlayLayer(
-                        role = role,
-                        file = found,
-                        isVectorPmtiles = false,
-                        isRasterPmtiles = false,
-                        sourceLayer = null,
-                    ),
-                )
-            }
-        }
+    // Skip files the map cannot draw so a damaged archive neither shows a dead toggle nor hides a usable sibling.
+    return candidatesByRole.mapNotNull { (role, filenames) ->
+        searchRoots.asSequence()
+            .flatMap { root -> filenames.asSequence().map { File(root, it) } }
+            .filter { it.isFile && it.length() > 0L }
+            .mapNotNull { localOverlay(role, it) }
+            .firstOrNull()
     }
 }
+
+private fun localOverlay(role: OverlayRole, file: File): LocalOverlayLayer? {
+    if (!file.name.endsWith(".pmtiles", ignoreCase = true)) {
+        return LocalOverlayLayer(role, file, isVectorPmtiles = false, isRasterPmtiles = false)
+    }
+    val tileType = pmtilesTileType(file)
+    if (role == OverlayRole.HILLSHADE || role == OverlayRole.IMAGERY) {
+        if (tileType !in RASTER_TILE_TYPES) return null
+        return LocalOverlayLayer(role, file, isVectorPmtiles = false, isRasterPmtiles = true)
+    }
+    val sourceLayer = if (tileType == 1) pmtilesVectorLayers(file).firstOrNull() else null
+    return sourceLayer?.let {
+        LocalOverlayLayer(role, file, isVectorPmtiles = true, isRasterPmtiles = false, sourceLayer = it)
+    }
+}
+
+/** PMTiles v3 tile types MapLibre draws as raster: PNG, JPEG, WebP, and AVIF. */
+internal val RASTER_TILE_TYPES = 2..5
 
 internal fun pmtilesTileType(file: File): Int = runCatching {
     RandomAccessFile(file, "r").use { raf ->
@@ -652,7 +749,27 @@ private fun File.matches(asset: Asset): Boolean {
 
 private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 
+private fun File.holds(bytes: ByteArray): Boolean =
+    isFile && length() == bytes.size.toLong() && readBytes().contentEquals(bytes)
+
 internal fun File.writeSynced(bytes: ByteArray) = FileOutputStream(this).use {
     it.write(bytes)
     it.fd.sync()
+}
+
+/** Replaces this file through a synced [staging] sibling, which is removed again if anything fails. */
+internal fun File.writeAtomically(bytes: ByteArray, staging: File = File(parentFile, ".$name.staging")) {
+    try {
+        staging.writeSynced(bytes)
+        Files.move(staging.toPath(), toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+    } catch (error: IOException) {
+        staging.delete()
+        throw error
+    }
+    parentFile?.let(::syncDirectory)
+}
+
+/** Makes renames inside [directory] survive power loss, where the filesystem allows syncing directories. */
+internal fun syncDirectory(directory: File) {
+    runCatching { FileChannel.open(directory.toPath(), READ).use { it.force(true) } }
 }

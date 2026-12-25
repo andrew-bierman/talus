@@ -27,6 +27,7 @@ internal fun parseRigLink(raw: String): String {
         text.startsWith("{") -> jsonCandidate(text)
         else -> urlInTextPattern.find(text)?.value ?: text.lineSequence().first { it.isNotBlank() }.trim()
     }.trimEnd('.', ',', ')', ']')
+        .let { if ('[' in it && ']' !in it) "$it]" else it } // keep the bracket of a bare IPv6 host
 
     val normalized = when {
         candidate.startsWith("talus+https://", ignoreCase = true) ->
@@ -47,7 +48,9 @@ internal fun parseRigLink(raw: String): String {
     require(scheme == "http" || scheme == "https") { "Talus rigs are reached over HTTP or HTTPS." }
     val port = uri.port
     require(port == -1 || port in 1..65535) { "That rig address has an invalid port." }
-    return TalusApiClient.validateHttpUri(uri).toString()
+    // QR alphanumeric mode and auto-capitalizing keyboards produce HTTP:// and Http://.
+    TalusApiClient.validateHttpUri(uri)
+    return scheme + normalized.substring(scheme.length)
 }
 
 private fun jsonCandidate(text: String): String {

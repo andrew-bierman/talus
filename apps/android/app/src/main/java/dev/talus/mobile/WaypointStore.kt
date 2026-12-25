@@ -3,8 +3,8 @@ package dev.talus.mobile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.time.Instant
 import java.time.ZoneOffset
@@ -15,7 +15,7 @@ import java.util.UUID
 internal const val MAX_WAYPOINTS = 5_000
 internal const val MAX_WAYPOINT_NAME = 80
 internal const val MAX_WAYPOINT_NOTE = 500
-private const val MAX_WAYPOINT_FILE_BYTES = 8 * 1024 * 1024
+private const val MAX_WAYPOINT_FILE_BYTES = 32 * 1024 * 1024
 private const val WAYPOINT_FILE = "waypoints.json"
 
 internal enum class WaypointCategory(val label: String, val gpxType: String, val colorHex: String) {
@@ -73,8 +73,20 @@ internal class WaypointStore(private val directory: File) {
     private val lock = Any()
     private val file: File get() = File(directory, WAYPOINT_FILE)
 
-    /** Newest first. */
-    fun list(): List<Waypoint> = synchronized(lock) { readAll().sortedByDescending { it.createdInstant() } }
+    /** Why the latest load problem hid saved waypoints, for the UI to show; `null` when there was none. */
+    @Volatile
+    var loadIssue: String? = null
+        private set
+
+    /** Newest first. Empty with [loadIssue] set when the file cannot be read, so startup never fails on it. */
+    fun list(): List<Waypoint> = synchronized(lock) {
+        try {
+            readAll().sortedByDescending { it.createdInstant() }
+        } catch (error: IOException) {
+            loadIssue = "Saved waypoints could not be read from storage. They have not been changed."
+            emptyList()
+        }
+    }
 
     fun add(
         name: String,
@@ -117,9 +129,7 @@ internal class WaypointStore(private val directory: File) {
         check(exportsDirectory.mkdirs() || exportsDirectory.isDirectory) { "Could not create exports directory." }
         val stamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US).withZone(ZoneOffset.UTC).format(now)
         val target = File(exportsDirectory, "talus-waypoints-$stamp.gpx")
-        val staging = File(exportsDirectory, ".${target.name}.staging")
-        staging.writeSynced(waypointsToGpx11Xml(all, now.toString()).encodeToByteArray())
-        Files.move(staging.toPath(), target.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        target.writeAtomically(waypointsToGpx11Xml(all, now.toString()).encodeToByteArray())
         target
     }
 
@@ -148,15 +158,14 @@ internal class WaypointStore(private val directory: File) {
                     createdAtIso = item.optString("createdAt", Instant.EPOCH.toString()),
                 )
             }
+        } catch (error: IOException) {
+            // The file may be intact; failing here keeps add() and delete() from overwriting it.
+            throw error
         } catch (error: Exception) {
-            // Never silently destroy user data: move the unreadable file aside and start fresh.
-            runCatching {
-                Files.move(
-                    source.toPath(),
-                    File(directory, "$WAYPOINT_FILE.corrupt-${System.currentTimeMillis()}").toPath(),
-                    REPLACE_EXISTING,
-                )
-            }
+            // Never silently destroy user data: move the damaged file aside and start fresh.
+            val aside = File(directory, "$WAYPOINT_FILE.corrupt-${System.currentTimeMillis()}")
+            Files.move(source.toPath(), aside.toPath(), REPLACE_EXISTING)
+            loadIssue = "Saved waypoints were damaged and have been set aside as ${aside.name}."
             emptyList()
         }
     }
@@ -178,9 +187,7 @@ internal class WaypointStore(private val directory: File) {
             )
         }
         val body = JSONObject().put("version", 1).put("waypoints", items).toString()
-        val staging = File(directory, "$WAYPOINT_FILE.staging")
-        staging.writeSynced(body.encodeToByteArray())
-        Files.move(staging.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        file.writeAtomically(body.encodeToByteArray(), staging = File(directory, "$WAYPOINT_FILE.staging"))
     }
 }
 

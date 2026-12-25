@@ -86,6 +86,11 @@ android {
         compose = true
         buildConfig = true
     }
+
+    testOptions {
+        // Robolectric UI tests (src/testDebug) need the merged manifest and resources.
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 configurations.matching { it.name.contains("UnitTest") }.configureEach {
@@ -100,6 +105,10 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.sqlite.bundled)
     implementation(libs.maplibre)
+    // Debug only: the manifest entry hosts Compose tests and must not ship in the release app.
+    debugImplementation(libs.compose.ui.test.manifest)
+    "testDebugImplementation"(libs.compose.ui.test.junit4)
+    "testDebugImplementation"(libs.robolectric)
     testImplementation(libs.junit)
     testImplementation(libs.json)
     testImplementation("androidx.sqlite:sqlite-bundled-jvm:${libs.versions.sqlite.get()}")
