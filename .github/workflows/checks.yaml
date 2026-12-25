@@ -71,13 +71,13 @@ jobs:
       - run: go vet ./...
       - run: bun run test:dev
       - run: bun build ui/app.js --target browser --external '/vendor/*' > /dev/null
-      - name: Syntax-check every shell script with the shell its shebang names
+      - name: Syntax-check every shell script with the shell its first line names
         run: |
           git ls-files -z '*.sh' | while IFS= read -r -d '' script; do
             case "$(head -n 1 "$script")" in
               '#!/bin/sh') sh -n "$script" ;;
-              '#!/usr/bin/env bash') bash -n "$script" ;;
-              *) echo "$script: unexpected shebang" >&2; exit 1 ;;
+              '#!/usr/bin/env bash'|'# shellcheck shell=bash') bash -n "$script" ;;
+              *) echo "$script: first line names no known shell" >&2; exit 1 ;;
             esac
           done
       - name: Test workspace scripts and offline glyphs
