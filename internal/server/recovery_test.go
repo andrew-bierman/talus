@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -56,6 +57,7 @@ type servedProcess struct {
 	cmd  *exec.Cmd
 	base string
 	done chan error
+	log  bytes.Buffer // Read it only after done.
 }
 
 func startServeProcess(t *testing.T, bin, library, state string, env ...string) *servedProcess {
@@ -68,6 +70,7 @@ func startServeProcess(t *testing.T, bin, library, state string, env ...string) 
 	listener.Close()
 	p := &servedProcess{cmd: exec.Command(bin, "serve", "-library", library, "-state", state, "-listen", addr), base: "http://" + addr, done: make(chan error, 1)}
 	p.cmd.Env = append(os.Environ(), append([]string{"TALUS_OPERATOR_TOKEN=recovery-token"}, env...)...)
+	p.cmd.Stderr = &p.log
 	if err := p.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -234,6 +237,41 @@ func TestServeSignalStopsAcquisitionAndCrashIsRecovered(t *testing.T) {
 	// Stop cleanly so the retried job's subprocess does not outlive the test.
 	_ = restarted.cmd.Process.Signal(syscall.SIGTERM)
 	<-restarted.done
+}
+
+func TestShutdownWithHungClientDoesNotBlameAcquisitions(t *testing.T) {
+	server := startServeProcess(t, buildTestBinary(t, ""), t.TempDir(), t.TempDir())
+	conn, err := net.Dial("tcp", strings.TrimPrefix(server.base, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "POST /api/packs/slice HTTP/1.1\r\nHost: rig\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"); err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := http.Get(server.base + "/health"); err != nil { // The hung request was accepted first.
+		t.Fatal(err)
+	} else {
+		resp.Body.Close()
+	}
+	started := time.Now()
+	if err := server.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-server.done:
+		if err != nil {
+			t.Errorf("serve after SIGTERM = %v, want a clean exit", err)
+		}
+	case <-time.After(4 * shutdownGrace):
+		t.Fatal("a hung client blocked shutdown")
+	}
+	if time.Since(started) < shutdownGrace/2 {
+		t.Fatal("test did not hold the connection open during shutdown")
+	}
+	if log := server.log.String(); strings.Contains(log, "acquisition cleanup") {
+		t.Errorf("shutdown without acquisitions logged:\n%s", log)
+	}
 }
 
 func TestCanceledAcquisitionRemovesScriptStaging(t *testing.T) {

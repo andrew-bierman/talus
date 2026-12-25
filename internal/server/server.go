@@ -253,10 +253,12 @@ func serveUntilSignal(server *http.Server, acquirer *regionAcquirer) error {
 	acquirer.stop()
 	grace, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
+	cleaned := make(chan error, 1)
+	go func() { cleaned <- acquirer.Wait(grace) }() // A hung client can use up the whole grace period.
 	if err := server.Shutdown(grace); err != nil {
 		_ = server.Close() // Pack downloads can outlast the grace period and are resumable.
 	}
-	if err := acquirer.Wait(grace); err != nil {
+	if err := <-cleaned; err != nil {
 		log.Printf("warning: acquisition cleanup did not finish: %v", err)
 	}
 	return nil
