@@ -157,6 +157,118 @@
                 ],
                 "type": "object"
             },
+            "AskAssistantInputBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "packId": {
+                        "description": "Trip pack to search when topic is places. Defaults to the configured trip pack.",
+                        "type": "string"
+                    },
+                    "question": {
+                        "description": "Question to answer from local data",
+                        "maxLength": 1000,
+                        "minLength": 1,
+                        "type": "string"
+                    },
+                    "topic": {
+                        "description": "Local data to use: trip-pack places, saved GPX tracks, or waypoint notes and advisories",
+                        "enum": [
+                            "places",
+                            "gpx",
+                            "notes"
+                        ],
+                        "type": "string"
+                    },
+                    "trackId": {
+                        "description": "Saved track to use when topic is gpx. Defaults to recent tracks.",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "question",
+                    "topic"
+                ],
+                "type": "object"
+            },
+            "AssistantAnswerBody": {
+                "additionalProperties": false,
+                "properties": {
+                    "answer": {
+                        "type": "string"
+                    },
+                    "disclaimer": {
+                        "type": "string"
+                    },
+                    "grounded": {
+                        "description": "False when no local data matched and the model was not asked",
+                        "type": "boolean"
+                    },
+                    "model": {
+                        "type": "string"
+                    },
+                    "sources": {
+                        "items": {
+                            "$ref": "#/components/schemas/AssistantSource"
+                        },
+                        "type": "array"
+                    },
+                    "topic": {
+                        "enum": [
+                            "places",
+                            "gpx",
+                            "notes"
+                        ],
+                        "type": "string"
+                    },
+                    "truncated": {
+                        "description": "True when some matching data was left out or the answer hit its length limit",
+                        "type": "boolean"
+                    }
+                },
+                "required": [
+                    "answer",
+                    "topic",
+                    "model",
+                    "grounded",
+                    "sources",
+                    "truncated",
+                    "disclaimer"
+                ],
+                "type": "object"
+            },
+            "AssistantSource": {
+                "additionalProperties": false,
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "kind": {
+                        "enum": [
+                            "place",
+                            "track",
+                            "waypoint",
+                            "advisory"
+                        ],
+                        "type": "string"
+                    },
+                    "latitude": {
+                        "format": "double",
+                        "type": "number"
+                    },
+                    "longitude": {
+                        "format": "double",
+                        "type": "number"
+                    },
+                    "title": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "kind",
+                    "title"
+                ],
+                "type": "object"
+            },
             "BackupResult": {
                 "additionalProperties": false,
                 "properties": {
@@ -183,6 +295,9 @@
             "CapabilitiesBody": {
                 "additionalProperties": false,
                 "properties": {
+                    "assistant": {
+                        "$ref": "#/components/schemas/CapabilityStatus"
+                    },
                     "basemap": {
                         "$ref": "#/components/schemas/CapabilityStatus"
                     },
@@ -234,7 +349,8 @@
                     "routing",
                     "martin",
                     "kiwix",
-                    "tripPack"
+                    "tripPack",
+                    "assistant"
                 ],
                 "type": "object"
             },
@@ -2259,6 +2375,101 @@
     },
     "openapi": "3.1.0",
     "paths": {
+        "/api/assistant/ask": {
+            "post": {
+                "operationId": "askAssistant",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/AskAssistantInputBody"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/AssistantAnswerBody"
+                                }
+                            }
+                        },
+                        "description": "OK",
+                        "headers": {
+                            "Cache-Control": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Bad Request"
+                    },
+                    "404": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "422": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    },
+                    "502": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Bad Gateway"
+                    },
+                    "503": {
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorModel"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "summary": "Ask the optional on-device assistant about local places, tracks, or notes"
+            }
+        },
         "/api/capabilities": {
             "get": {
                 "operationId": "getCapabilities",

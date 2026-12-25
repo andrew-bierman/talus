@@ -521,12 +521,19 @@ func parseAndValidateGPX(raw string) (derivedName string, bounds [4]float64, poi
 	return derivedName, bounds, points, nil
 }
 
+const recentTracksOrder = `ORDER BY created_at DESC, id DESC`
+
 func (s *userStore) listTracks(ctx context.Context) ([]UserTrack, error) {
+	return s.queryTracks(ctx, recentTracksOrder)
+}
+
+// queryTracks appends fixed SQL clauses to the track SELECT; values go in args.
+func (s *userStore) queryTracks(ctx context.Context, clauses string, args ...any) ([]UserTrack, error) {
 	db, err := s.openForRead(ctx)
 	if err != nil || db == nil {
 		return []UserTrack{}, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT id, name, gpx, west, south, east, north, points, created_at FROM tracks ORDER BY created_at DESC, id DESC`)
+	rows, err := db.QueryContext(ctx, `SELECT id, name, gpx, west, south, east, north, points, created_at FROM tracks `+clauses, args...)
 	if err != nil {
 		return nil, err
 	}
