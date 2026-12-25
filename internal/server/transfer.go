@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -19,16 +20,23 @@ import (
 
 const maxPackManifest = 64 << 10
 
-func decodePackManifest(input io.Reader) (packManifest, error) {
-	var manifest packManifest
+// decodePackManifest returns the validated manifest and its exact source
+// bytes, which is what a detached signature covers.
+func decodePackManifest(input io.Reader) (packManifest, []byte, error) {
 	data, err := io.ReadAll(io.LimitReader(input, maxPackManifest+1))
 	if err != nil {
-		return manifest, err
+		return packManifest{}, nil, err
 	}
 	if len(data) > maxPackManifest {
-		return manifest, errors.New("trip pack manifest exceeds 64 KiB")
+		return packManifest{}, nil, errors.New("trip pack manifest exceeds 64 KiB")
 	}
-	if err = json.Unmarshal(data, &manifest); err != nil {
+	manifest, err := parsePackManifest(data)
+	return manifest, data, err
+}
+
+func parsePackManifest(data []byte) (packManifest, error) {
+	var manifest packManifest
+	if err := json.Unmarshal(data, &manifest); err != nil {
 		return manifest, err
 	}
 	if manifest.Version != 1 || len(manifest.Files) != 2 ||
@@ -48,27 +56,60 @@ func decodePackManifest(input io.Reader) (packManifest, error) {
 type packShare struct {
 	dir      string
 	manifest packManifest
+	raw      []byte
 }
 
 func openPackShare(dir string) (*packShare, error) {
-	manifest, err := readPackManifest(dir)
+	manifest, raw, err := readRawPackManifest(dir)
 	if err != nil {
 		return nil, err
 	}
 	if err := verifyPackFiles(dir, manifest); err != nil {
 		return nil, err
 	}
-	return &packShare{dir: dir, manifest: manifest}, nil
+	return &packShare{dir: dir, manifest: manifest, raw: raw}, nil
+}
+
+// servePackManifest sends a signed pack's manifest byte for byte, because its
+// detached signature covers those bytes. Unsigned packs keep the compact
+// encoding: Android derives its installed pack version from the served bytes.
+func servePackManifest(w http.ResponseWriter, dir string, manifest packManifest, raw []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if info, err := os.Stat(filepath.Join(dir, packSigFilename)); err == nil && info.Mode().IsRegular() && len(raw) > 0 {
+		_, _ = w.Write(raw)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(manifest)
+}
+
+func servePackSignature(w http.ResponseWriter, r *http.Request, dir string) {
+	f, err := os.Open(filepath.Join(dir, packSigFilename))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxSigFileBytes {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, packSigFilename, info.ModTime(), f)
 }
 
 func (s *packShare) wrap(fallback http.Handler) http.Handler {
 	router := http.NewServeMux()
 	router.Handle("/", fallback)
 	router.HandleFunc("GET /trip-pack/manifest.json", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		_ = json.NewEncoder(w).Encode(s.manifest)
+		servePackManifest(w, s.dir, s.manifest, s.raw)
+	})
+	router.HandleFunc("GET /trip-pack/"+packSigFilename, func(w http.ResponseWriter, r *http.Request) {
+		servePackSignature(w, r, s.dir)
 	})
 	for _, expected := range s.manifest.Files {
 		router.HandleFunc("GET /trip-pack/"+expected.Name, func(w http.ResponseWriter, r *http.Request) {
@@ -128,11 +169,15 @@ func fetchPack(ctx context.Context, manifestAddress, out string) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("manifest request: %s", resp.Status)
 	}
-	manifest, err := decodePackManifest(resp.Body)
+	manifest, data, err := decodePackManifest(resp.Body)
 	if err != nil {
 		return err
 	}
 	resp.Body.Close()
+	signature, err := fetchPackSignature(ctx, client, manifestURL.ResolveReference(&url.URL{Path: packSigFilename}).String())
+	if err != nil {
+		return fmt.Errorf("%s: %w", packSigFilename, err)
+	}
 
 	stage := out + ".partial"
 	if err = os.Mkdir(stage, 0700); err != nil && !os.IsExist(err) {
@@ -149,20 +194,29 @@ func fetchPack(ctx context.Context, manifestAddress, out string) error {
 	if err = checkPackDestination(out); err != nil {
 		return err
 	}
-	data, err := json.Marshal(manifest)
-	if err != nil {
-		return err
-	}
 	path := filepath.Join(stage, packManifestName)
 	stored, err := os.ReadFile(path)
-	if err == nil && !bytes.Equal(data, stored) {
-		return errors.New("partial pack has a different manifest; choose a new destination")
+	if err != nil && !os.IsNotExist(err) {
+		return err
 	}
-	if os.IsNotExist(err) {
-		if err = writePackManifest(stage, path, data); err != nil {
+	if err == nil && !bytes.Equal(data, stored) {
+		// The same pack may be re-encoded, for example when it is signed mid-transfer.
+		previous, parseErr := parsePackManifest(stored)
+		if parseErr != nil || !reflect.DeepEqual(previous, manifest) {
+			return errors.New("partial pack has a different manifest; choose a new destination")
+		}
+	}
+	if err != nil || !bytes.Equal(data, stored) {
+		if err = writePackMetadata(stage, path, data); err != nil {
 			return err
 		}
-	} else if err != nil {
+	}
+	signaturePath := filepath.Join(stage, packSigFilename)
+	if signature != nil {
+		if err = writePackMetadata(stage, signaturePath, signature); err != nil {
+			return err
+		}
+	} else if err = os.Remove(signaturePath); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 
@@ -185,6 +239,35 @@ func fetchPack(ctx context.Context, manifestAddress, out string) error {
 		return err
 	}
 	return syncDirectory(filepath.Dir(out))
+}
+
+// fetchPackSignature returns the pack's detached signature, or nil when the
+// server does not offer one. Trust is decided later by pack verify -pubkey.
+func fetchPackSignature(ctx context.Context, client *http.Client, address string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 500 {
+		return nil, fmt.Errorf("signature request: %s", resp.Status)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSigFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	var sig ManifestSignature
+	if len(data) > maxSigFileBytes || json.Unmarshal(data, &sig) != nil || sig.Manifest != packManifestName {
+		return nil, nil // For example, a static host's fallback page.
+	}
+	return data, nil
 }
 
 func checkPackDestination(out string) error {
@@ -271,8 +354,8 @@ func fetchPackFile(ctx context.Context, client *http.Client, address, stage stri
 	return file.Sync()
 }
 
-func writePackManifest(stage, path string, data []byte) error {
-	pending := filepath.Join(stage, ".manifest.pending")
+func writePackMetadata(stage, path string, data []byte) error {
+	pending := filepath.Join(stage, ".metadata.pending")
 	file, err := os.OpenFile(pending, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|unix.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err

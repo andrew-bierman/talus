@@ -30,10 +30,15 @@ import (
 )
 
 const (
-	userDBFilename     = "user.sqlite"
-	maxGPXTrackBytes   = 8 << 20  // 8 MiB
-	maxDocumentBytes   = 16 << 20 // 16 MiB
-	maxMultipartMemory = 4 << 20
+	userDBFilename   = "user.sqlite"
+	maxGPXTrackBytes = 8 << 20  // 8 MiB
+	maxDocumentBytes = 16 << 20 // 16 MiB
+
+	maxDocumentFilenameBytes = 120
+	maxMultipartMemory       = 4 << 20
+
+	// Huma's 5 s default rejects multi-megabyte uploads over slow rig Wi-Fi.
+	largeUploadReadTimeout = 5 * time.Minute
 )
 
 const userDataSchema = `
@@ -591,8 +596,17 @@ func sanitizeDocumentFilename(raw string) string {
 	if cleaned == "" || cleaned == "." || cleaned == ".." {
 		cleaned = "manual"
 	}
-	if len(cleaned) > 120 {
-		cleaned = cleaned[:120]
+	if len(cleaned) > maxDocumentFilenameBytes {
+		// Keep the extension, which decides the stored content type, and whole runes.
+		ext := filepath.Ext(cleaned)
+		if len(ext) > 16 {
+			ext = ""
+		}
+		stem := cleaned[:maxDocumentFilenameBytes-len(ext)]
+		for !utf8.ValidString(stem) {
+			stem = stem[:len(stem)-1]
+		}
+		cleaned = strings.TrimRight(stem, " .") + ext
 	}
 	return cleaned
 }
@@ -1098,13 +1112,14 @@ func registerUserDataRoutes(api huma.API, root string, opts serveOptions) *userS
 	})
 
 	huma.Register(api, huma.Operation{
-		OperationID:   "createUserTrack",
-		Method:        http.MethodPost,
-		Path:          "/api/user/tracks",
-		Summary:       "Validate and persist a GPX track in user.sqlite",
-		DefaultStatus: http.StatusCreated,
-		MaxBodyBytes:  maxGPXTrackBytes + (1 << 20),
-		Errors:        []int{http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable},
+		OperationID:     "createUserTrack",
+		Method:          http.MethodPost,
+		Path:            "/api/user/tracks",
+		Summary:         "Validate and persist a GPX track in user.sqlite",
+		DefaultStatus:   http.StatusCreated,
+		MaxBodyBytes:    maxGPXTrackBytes + (1 << 20),
+		BodyReadTimeout: largeUploadReadTimeout,
+		Errors:          []int{http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, in *createTrackInput) (*trackCreatedResponse, error) {
 		item, err := store.createTrack(ctx, in.Body.Name, in.Body.GPX)
 		if err != nil {
@@ -1142,13 +1157,14 @@ func registerUserDataRoutes(api huma.API, root string, opts serveOptions) *userS
 	})
 
 	huma.Register(api, huma.Operation{
-		OperationID:   "createUserDocument",
-		Method:        http.MethodPost,
-		Path:          "/api/user/documents",
-		Summary:       "Store an offline PDF, Markdown, or plain-text manual (JSON base64 or multipart/form-data)",
-		DefaultStatus: http.StatusCreated,
-		MaxBodyBytes:  24 << 20,
-		Errors:        []int{http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable},
+		OperationID:     "createUserDocument",
+		Method:          http.MethodPost,
+		Path:            "/api/user/documents",
+		Summary:         "Store an offline PDF, Markdown, or plain-text manual (JSON base64 or multipart/form-data)",
+		DefaultStatus:   http.StatusCreated,
+		MaxBodyBytes:    24 << 20,
+		BodyReadTimeout: largeUploadReadTimeout,
+		Errors:          []int{http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, in *createDocumentInput) (*documentCreatedResponse, error) {
 		payload, err := decodeJSONDocumentBytes(in.Body.Data, in.Body.DataBase64, in.Body.Text)
 		if err != nil {

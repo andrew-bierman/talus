@@ -1419,8 +1419,10 @@ func resumableCopyFile(srcPath, dstPath string, expectedBytes int64, expectedSHA
 			return 0, dst.Sync()
 		}
 		offset = 0
-	} else if offset > 0 && offset < srcInfo.Size() {
+	} else if offset > 0 && offset <= srcInfo.Size() {
 		// Verify existing prefix matches source prefix before resuming from offset.
+		// A full-length file without a known digest, such as a detached signature,
+		// must be compared too: re-signing keeps the size but changes the content.
 		srcHash := sha256.New()
 		dstHash := sha256.New()
 		_, err1 := io.CopyN(srcHash, src, offset)
@@ -1482,16 +1484,28 @@ func activateCollection(root, stateDir, selector, trigger string) (CollectionSum
 		}
 		versionDir := filepath.Join(versionsRoot, key)
 		if inStaging {
+			// The installed copy may be the live library, so set it aside until
+			// the replacement is in place instead of deleting it first.
+			replacedDir := ""
 			if _, err := os.Lstat(versionDir); err == nil {
-				if err := os.RemoveAll(versionDir); err != nil {
+				var suffix [4]byte
+				_, _ = rand.Read(suffix[:])
+				replacedDir = filepath.Join(versionsRoot, fmt.Sprintf(".replaced-%s-%x", key, suffix))
+				if err := os.Rename(versionDir, replacedDir); err != nil {
 					return 0, "", err
 				}
 			}
 			if err := os.Rename(candidateDir, versionDir); err != nil {
+				if replacedDir != "" {
+					err = errors.Join(err, os.Rename(replacedDir, versionDir))
+				}
 				return 0, "", err
 			}
 			if err := syncDirectory(versionsRoot); err != nil {
 				return 0, "", err
+			}
+			if replacedDir != "" {
+				_ = os.RemoveAll(replacedDir)
 			}
 			_ = syncDirectory(filepath.Join(cleanRoot, stagingDirName))
 		}
@@ -1862,7 +1876,25 @@ func isPartialDirLocked(partialDir string) bool {
 }
 
 func reconcileStaleCLIJobs(stateDir, target, excludeJobID string, includeSync bool, now time.Time) error {
-	if strings.TrimSpace(stateDir) == "" || strings.TrimSpace(target) == "" {
+	if strings.TrimSpace(target) == "" {
+		return nil
+	}
+	return failStaleJobs(stateDir, now, func(rec *JobRecord) bool {
+		return rec.ID != excludeJobID && rec.Status == "running" && rec.Trigger == "cli" && rec.Target == target &&
+			(rec.Action == "stage" || (includeSync && rec.Action == "sync"))
+	})
+}
+
+// failServerJobs marks every unfinished job that a server process started. The
+// caller must know that no such process is still running.
+func failServerJobs(stateDir string, now time.Time) error {
+	return failStaleJobs(stateDir, now, func(rec *JobRecord) bool {
+		return rec.Trigger != "cli" && !isTerminalJobStatus(rec.Status)
+	})
+}
+
+func failStaleJobs(stateDir string, now time.Time, isStale func(*JobRecord) bool) error {
+	if strings.TrimSpace(stateDir) == "" {
 		return nil
 	}
 	if err := os.MkdirAll(stateDir, 0700); err != nil {
@@ -1895,10 +1927,7 @@ func reconcileStaleCLIJobs(stateDir, target, excludeJobID string, includeSync bo
 	changed := false
 	for i := range records {
 		rec := &records[i]
-		if rec.ID == excludeJobID || rec.Status != "running" || rec.Trigger != "cli" || rec.Target != target {
-			continue
-		}
-		if rec.Action != "stage" && !(includeSync && rec.Action == "sync") {
+		if !isStale(rec) {
 			continue
 		}
 		started, parseErr := time.Parse(time.RFC3339Nano, rec.StartedAt)

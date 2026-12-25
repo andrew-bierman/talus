@@ -3,6 +3,10 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -159,5 +163,70 @@ func TestEd25519KeygenPackAndCollectionManifestSigning(t *testing.T) {
 	inv, err := scan(fieldRoot)
 	if err != nil || !strings.Contains(inv.Entries[0].ID+inv.Entries[1].ID, basemapV1.ID) {
 		t.Fatalf("active collection changed after rejected untrusted signature: %+v %v", inv, err)
+	}
+}
+
+func TestSignedPackKeepsItsSignatureAcrossHTTPFetch(t *testing.T) {
+	_, share, _, _ := setupRegionalLibraryWithMultiPlacePack(t)
+	key := filepath.Join(t.TempDir(), "publisher")
+	if err := run([]string{"keygen", "-out", key}); err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	saved := filepath.Join(state, packsSubdirName, "saved")
+	if err := copyTreeForTest(filepath.Dir(share.dir), filepath.Join(state, "copy")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(saved), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(state, "copy", filepath.Base(share.dir)), saved); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(share.wrap(handlerWithOptions(t.TempDir(), "", nil, serveOptions{StateDir: state}, withPackShare(share))))
+	defer server.Close()
+	get := func(path string) (int, []byte) {
+		t.Helper()
+		resp, err := http.Get(server.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, body
+	}
+
+	compact, err := json.Marshal(share.manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []struct{ route, dir string }{{"/trip-pack/", share.dir}, {"/packs/saved/", saved}} {
+		// Android versions installed packs by these bytes, so unsigned packs must not change.
+		if _, body := get(target.route + packManifestName); !bytes.Equal(bytes.TrimSpace(body), compact) {
+			t.Fatalf("%s unsigned manifest encoding changed: %s", target.route, body)
+		}
+		if code, _ := get(target.route + packSigFilename); code != http.StatusNotFound {
+			t.Fatalf("%s unsigned signature = %d", target.route, code)
+		}
+		if err := run([]string{"pack", "sign", "-key", key + ".key", target.dir}); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(t.TempDir(), "fetched")
+		// A transfer that began before signing stored the compact manifest and resumes.
+		if err := os.Mkdir(out+".partial", 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(out+".partial", packManifestName), compact, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := run([]string{"pack", "fetch", "-out", out, server.URL + target.route + packManifestName}); err != nil {
+			t.Fatal(err)
+		}
+		if err := run([]string{"pack", "verify", "-pubkey", key + ".pub", out}); err != nil {
+			t.Errorf("%s fetched pack failed signature verification: %v", target.route, err)
+		}
 	}
 }
