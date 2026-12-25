@@ -59,7 +59,15 @@ export function useGeolocation(onPosition: (position: LngLat, follow: boolean) =
         }
         live.current.onPosition(next, live.current.follow);
       },
-      error => setStatus({ text: GEO_ERRORS[error.code] ?? "Could not read the live GPS stream.", error: true }),
+      error => {
+        setStatus({ text: GEO_ERRORS[error.code] ?? "Could not read the live GPS stream.", error: true });
+        // Denial is final for this watch; leaving the toggles on would claim a
+        // track is being recorded when no fix will ever arrive.
+        if (error.code === 1) {
+          setFollow(false);
+          setRecording(false);
+        }
+      },
       { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 },
     );
     return () => {

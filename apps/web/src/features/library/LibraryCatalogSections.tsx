@@ -333,7 +333,7 @@ export function CustomRegionForm({
         <span>Build routing graph (offline Valhalla tiles when available)</span>
       </label>
 
-      {customError && <p id="custom-region-error" role="status" className="m-0 text-[12px] text-danger-fg">{customError}</p>}
+      {customError && <p id="custom-region-error" role="alert" className="m-0 text-[12px] text-danger-fg">{customError}</p>}
 
       {activeCustomJob && (
         <JobProgressBox
@@ -462,7 +462,7 @@ function RegionCardBody({
         />
       )}
 
-      {error && <p className="region-acquire-error m-0 text-[12px] leading-snug text-danger">{error}</p>}
+      {error && <p role="alert" className="region-acquire-error m-0 text-[12px] leading-snug text-danger-fg">{error}</p>}
     </div>
   );
 }
@@ -540,7 +540,7 @@ export function JobProgressBox({ label, job, logs, logsOpen, onCancel, onRetry, 
       >
         <span className={cx("block h-full rounded-full transition-[width] duration-300", barColor)} style={{ width: `${job.progress}%` }} />
       </div>
-      {job.error && <p className="job-error m-0 text-[11.5px] leading-snug text-danger-fg">{job.error}</p>}
+      {job.error && <p role="alert" className="job-error m-0 text-[11.5px] leading-snug text-danger-fg">{job.error}</p>}
       <div className="flex flex-wrap items-center gap-1.5">
         <button type="button" aria-expanded={logsOpen} className="job-logs-toggle btn btn-sm btn-ghost px-2.5" onClick={onToggleLogs}>
           {logsOpen ? "Hide Logs" : "Logs"}

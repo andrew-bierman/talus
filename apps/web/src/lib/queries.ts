@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-query";
 import {
   api,
+  isApplianceUnreachable,
   isJobActive,
   isJobCompleted,
   type Advisory,
@@ -29,6 +30,13 @@ import {
 
 export const DEFAULT_JOB_POLL_MS = 900;
 
+export const UNREACHABLE_RETRY_MS = 10_000;
+
+// Queries heal on their own once the rig is back, whether or not they hold data.
+export function unreachableRetryInterval(error: unknown): number | false {
+  return isApplianceUnreachable(error) ? UNREACHABLE_RETRY_MS : false;
+}
+
 export function createTalusQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
@@ -36,8 +44,14 @@ export function createTalusQueryClient(): QueryClient {
         retry: false,
         refetchOnWindowFocus: false,
         staleTime: 15_000,
+        // The browser's offline flag tracks internet access, not the rig on this
+        // LAN. The default "online" mode would pause every request forever.
+        networkMode: "always",
+        refetchOnReconnect: true,
+        refetchInterval: query => unreachableRetryInterval(query.state.error),
       },
       mutations: {
+        networkMode: "always",
         retry: false,
       },
     },
@@ -213,7 +227,8 @@ export function useOperatorJobsQuery(
     queryKey: queryKeys.operatorJobs(trimmed),
     queryFn: () => api.operatorJobs(trimmed),
     enabled: trimmed.length > 0,
-    refetchInterval: query => operatorJobsPollInterval(query.state.data, pollMs, forcePoll),
+    refetchInterval: query =>
+      unreachableRetryInterval(query.state.error) || operatorJobsPollInterval(query.state.data, pollMs, forcePoll),
   });
 }
 
@@ -223,7 +238,8 @@ export function useJobLogsQuery(jobId: string | null, token: string, enabled = t
     queryKey: queryKeys.jobLogs(jobId ?? "", trimmed),
     queryFn: () => api.jobLogs(jobId ?? "", trimmed),
     enabled: Boolean(jobId && trimmed.length > 0 && enabled),
-    refetchInterval: query => (isJobActive(query.state.data?.status ?? "") ? DEFAULT_JOB_POLL_MS : false),
+    refetchInterval: query =>
+      unreachableRetryInterval(query.state.error) || (isJobActive(query.state.data?.status ?? "") ? DEFAULT_JOB_POLL_MS : false),
   });
 }
 

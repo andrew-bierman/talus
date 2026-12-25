@@ -107,7 +107,7 @@ export function App() {
   const drawHandlerRef = useRef<(bounds: Bounds, complete: boolean) => void>(() => {});
   const engine = useMapEngineLifecycle({
     mapContainer, engineRef, demsRef, terrain3dRef,
-    entries: data.library?.entries, hasLibrary: Boolean(data.library), packs: data.packs, advisories: data.advisories,
+    entries: data.library?.entries, hasLibrary: Boolean(data.library), libraryUpdatedAt: data.libraryUpdatedAt, packs: data.packs, advisories: data.advisories,
     theme, units, measureActive: measureCtrl.active, onMeasurePoint: measureCtrl.addPoint,
     pickMode, setPickMode, onPickRouteCoord: routeCtrl.setPickedCoord,
     onPickWaypointCoord: lngLat => {
@@ -210,6 +210,7 @@ export function App() {
         <div
           id="map"
           ref={mapContainer}
+          inert={view === "library" || view === "reference"}
           data-picking={String(Boolean(pickMode))}
           data-measuring={String(measureCtrl.active)}
           data-drawing-bbox={String(activeDraw)}
@@ -268,6 +269,7 @@ export function App() {
         <SecondaryFullScreenView view={view}>
           {view === "library" ? (
             <LibraryView
+              connectionError={data.libraryError}
               entries={engine.lib.entries}
               unavailable={data.library?.unavailable.length ?? 0}
               collections={data.collections?.collections ?? null}
@@ -290,6 +292,7 @@ export function App() {
             />
           ) : (
             <ReferenceView
+              connectionError={data.libraryError}
               advisories={data.advisories}
               documents={data.documents}
               discovery={data.discovery}

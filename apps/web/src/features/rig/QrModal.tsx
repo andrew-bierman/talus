@@ -82,7 +82,7 @@ function QrModalBody({ target, onClose }: { target: QRTarget; onClose(): void })
               <path d={encoded.svg.path} fill="#1d1d1f" />
             </svg>
           ) : (
-            <p className="m-0 py-12 text-center text-[12.5px] text-danger">{encoded?.error || "QR unavailable"}</p>
+            <p className="m-0 py-12 text-center text-[12.5px] text-[#c41e14]">{encoded?.error || "QR unavailable"}</p>
           )}
         </div>
 

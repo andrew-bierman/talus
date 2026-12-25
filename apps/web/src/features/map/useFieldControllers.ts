@@ -28,6 +28,7 @@ import {
   formatDistance,
   parseLngLat,
   pathKm,
+  unwrapPath,
   type Units,
 } from "@/lib/geo";
 import { buildGPX, buildRouteGPX, parseGPX, type ParsedGPX } from "@/lib/gpx";
@@ -41,6 +42,7 @@ import {
   useSlicePackMutation,
   useUpdateWaypointMutation,
 } from "@/lib/queries";
+import { createSingleFlight } from "@/lib/singleFlight";
 import { normalizeWaypointCategory } from "@/lib/waypointMeta";
 
 export interface LoadedGPX extends ParsedGPX {
@@ -248,6 +250,7 @@ export function useGpxTrackController(engineRef: RefObject<MapEngine | null>) {
   const [trackSaveName, setTrackSaveName] = useState("");
   const [trackStatus, setTrackStatus] = useState<Status>(NO_STATUS);
   const gpxVersion = useRef(0);
+  const [once] = useState(createSingleFlight);
 
   const applyGPX = useCallback((xml: string, name: string) => {
     const parsed = parseGPX(xml);
@@ -282,20 +285,20 @@ export function useGpxTrackController(engineRef: RefObject<MapEngine | null>) {
 
   const saveTrack = useCallback(async (name: string, xml: string, onStatus: (status: Status) => void) => {
     try {
-      await createTrackMutation.mutateAsync({ name, gpx: xml });
+      await once(`save:${name}:${xml}`, () => createTrackMutation.mutateAsync({ name, gpx: xml }));
       onStatus({ text: `Saved “${name}” to the rig.`, error: false });
     } catch (error) {
       onStatus({ text: errorText(error, "The rig track store is unavailable."), error: true });
     }
-  }, [createTrackMutation]);
+  }, [createTrackMutation, once]);
 
   const deleteTrack = useCallback(async (track: Track) => {
     try {
-      await deleteTrackMutation.mutateAsync(track.id);
+      await once(`delete:${track.id}`, () => deleteTrackMutation.mutateAsync(track.id));
     } catch (error) {
       setTrackStatus({ text: errorText(error, "Could not delete the track."), error: true });
     }
-  }, [deleteTrackMutation]);
+  }, [deleteTrackMutation, once]);
 
   const loadSavedTrack = useCallback((track: Track) => {
     try {
@@ -346,6 +349,7 @@ export function useWaypointAndRecorderController({
   const [pickedWaypoint, setPickedWaypoint] = useState<LngLat | null>(null);
   const [recordName, setRecordName] = useState("");
   const [recordNote, setRecordNote] = useState<Status | null>(null);
+  const [once] = useState(createSingleFlight);
 
   const createWaypoint = useCallback(async (input: { name: string; coords: string; notes: string; category?: WaypointCategory | "" }) => {
     if (!input.name) {
@@ -354,13 +358,13 @@ export function useWaypointAndRecorderController({
     }
     try {
       const [lon, lat] = parseLngLat(input.coords, "Waypoint");
-      await createWaypointMutation.mutateAsync({
+      await once(`create:${input.name}:${lon},${lat}`, () => createWaypointMutation.mutateAsync({
         name: input.name,
         lat,
         lon,
         notes: input.notes,
         ...(input.category ? { category: input.category } : {}),
-      });
+      }));
       setWaypointStatus({ text: `Saved “${input.name}” to the rig.`, error: false });
       setPickedWaypoint(null);
       return true;
@@ -368,7 +372,7 @@ export function useWaypointAndRecorderController({
       setWaypointStatus({ text: errorText(error, "Could not save the waypoint."), error: true });
       return false;
     }
-  }, [createWaypointMutation]);
+  }, [createWaypointMutation, once]);
 
   const updateWaypoint = useCallback(async (waypoint: Waypoint, patch: { notes: string; category: WaypointCategory | "" }) => {
     try {
@@ -395,35 +399,37 @@ export function useWaypointAndRecorderController({
         notes: (summary || inspected.subtitle || "Map pin").slice(0, 280),
       });
       return true;
-    } catch {
+    } catch (error) {
+      setWaypointStatus({ text: errorText(error, "Could not save the waypoint."), error: true });
       setPickedWaypoint(inspected.lngLat);
       onFallbackTrips();
       return false;
     }
   }, [createWaypointMutation, onFallbackTrips]);
 
-  const pinSearchResult = useCallback(async (match: SearchMatch) => {
+  const pinSearchResult = useCallback(async (match: SearchMatch): Promise<Status> => {
     try {
       const cat = normalizeWaypointCategory(match.category);
-      await createWaypointMutation.mutateAsync({
+      await once(`create:${match.name}:${match.longitude},${match.latitude}`, () => createWaypointMutation.mutateAsync({
         name: match.name,
         lat: match.latitude,
         lon: match.longitude,
         notes: match.category || "Search pin",
         ...(cat ? { category: cat } : {}),
-      });
-    } catch {
-      // Quick pin keeps map context undisturbed; waypoint panel surfaces store status.
+      }));
+      return { text: `Saved “${match.name}” to the rig.`, error: false };
+    } catch (error) {
+      return { text: errorText(error, "Could not save the waypoint."), error: true };
     }
-  }, [createWaypointMutation]);
+  }, [createWaypointMutation, once]);
 
   const deleteWaypoint = useCallback(async (waypoint: Waypoint) => {
     try {
-      await deleteWaypointMutation.mutateAsync(waypoint.id);
+      await once(`delete:${waypoint.id}`, () => deleteWaypointMutation.mutateAsync(waypoint.id));
     } catch (error) {
       setWaypointStatus({ text: errorText(error, "Could not delete the waypoint."), error: true });
     }
-  }, [deleteWaypointMutation]);
+  }, [deleteWaypointMutation, once]);
 
   const recorded = useMemo(() => geo.breadcrumbs.map(point => [point.lon, point.lat] as LngLat), [geo.breadcrumbs]);
   const recordedKm = useMemo(() => pathKm(recorded), [recorded]);
@@ -706,7 +712,7 @@ export function useMapFieldSync({
     engineRef.current?.setField(
       "field-measure",
       featureCollection([
-        ...(measurePoints.length >= 2 ? [feature("LineString", measurePoints)] : []),
+        ...(measurePoints.length >= 2 ? [feature("LineString", unwrapPath(measurePoints))] : []),
         ...measurePoints.map(point => feature("Point", point)),
       ]),
     );
@@ -716,7 +722,7 @@ export function useMapFieldSync({
     engineRef.current?.setField(
       "field-recorded",
       featureCollection([
-        ...(recorded.length >= 2 ? [feature("LineString", recorded)] : []),
+        ...(recorded.length >= 2 ? [feature("LineString", unwrapPath(recorded))] : []),
         ...recorded.map(point => feature("Point", point)),
       ]),
     );

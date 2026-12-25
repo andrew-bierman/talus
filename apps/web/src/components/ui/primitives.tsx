@@ -1,5 +1,6 @@
 import { Check, ChevronRight, Copy, Info, X } from "lucide-react";
 import { useEffect, useId, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { handleRadioGroupKeyDown } from "@/lib/a11y";
 import { cn } from "@/lib/utils";
 import { LiquidSlider } from "@/components/liquid/LiquidSlider";
 import { LiquidSwitch } from "@/components/liquid/LiquidSwitch";
@@ -35,12 +36,14 @@ export function Segmented<T extends string>({ value, options, onChange, label, i
 }) {
   const useMobileGrid = mobileGrid ?? !compact;
   const mobileCols = useMobileGrid ? MOBILE_GRID_COLS[options.length] : undefined;
+  const tabStop = options.some(option => option.value === value) ? value : options[0]?.value;
   return (
     <div
       id={id}
       role="radiogroup"
       aria-label={label}
       aria-disabled={disabled || undefined}
+      onKeyDown={handleRadioGroupKeyDown}
       className={cx(
         "items-center rounded-full bg-panel-2 p-[2.5px]",
         mobileCols ? cx("max-sm:grid max-sm:w-full sm:inline-flex sm:w-fit", mobileCols) : "inline-flex w-fit",
@@ -55,6 +58,7 @@ export function Segmented<T extends string>({ value, options, onChange, label, i
             type="button"
             role="radio"
             aria-checked={active}
+            tabIndex={option.value === tabStop ? 0 : -1}
             disabled={disabled}
             data-value={option.value}
             title={option.label}
@@ -77,12 +81,36 @@ export function Segmented<T extends string>({ value, options, onChange, label, i
   );
 }
 
+// Browsers withhold navigator.clipboard on plain HTTP, which is how devices on
+// the rig's Wi-Fi open Talus, so fall back to copying a selection.
 export async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
+    return copySelection(text);
+  }
+}
+
+function copySelection(text: string): boolean {
+  const focused = document.activeElement;
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.readOnly = true;
+  area.style.position = "fixed";
+  area.style.top = "0";
+  area.style.opacity = "0";
+  // An open dialog traps focus, so a selection made outside it would be lost.
+  const dialogs = document.querySelectorAll('[role="dialog"]');
+  (dialogs[dialogs.length - 1] ?? document.body).appendChild(area);
+  try {
+    area.select();
+    return document.execCommand("copy");
+  } catch {
     return false;
+  } finally {
+    area.remove();
+    if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
   }
 }
 
@@ -100,28 +128,33 @@ export function CopyChip({ text, className, label, shortLabel }: {
     return () => clearTimeout(timer);
   }, [state]);
   return (
-    <button
-      type="button"
-      title={text}
-      aria-label={label ?? `Copy ${text}`}
-      onClick={async () => setState((await copyText(text)) ? "copied" : "failed")}
-      className={cx(
-        "copy-chip group flex min-w-0 items-center gap-1.5 overflow-hidden bg-panel-2 text-left transition-colors duration-180 hover:bg-panel-3",
-        shortLabel ? "inline-flex rounded-full px-2.5 py-1" : "w-full rounded-[10px] px-3 py-1.5",
-        className,
-      )}
-    >
-      {shortLabel ? (
-        <span className="text-[11.5px] font-medium text-fg-2">
-          {state === "copied" ? "Copied" : state === "failed" ? "Select" : shortLabel}
+    <>
+      <button
+        type="button"
+        title={text}
+        aria-label={label ?? `Copy ${text}`}
+        onClick={async () => setState((await copyText(text)) ? "copied" : "failed")}
+        className={cx(
+          "copy-chip group flex min-w-0 items-center gap-1.5 overflow-hidden bg-panel-2 text-left transition-colors duration-180 hover:bg-panel-3",
+          shortLabel ? "inline-flex rounded-full px-2.5 py-1" : "w-full rounded-[10px] px-3 py-1.5",
+          className,
+        )}
+      >
+        {shortLabel ? (
+          <span className="text-[11.5px] font-medium text-fg-2">
+            {state === "copied" ? "Copied" : state === "failed" ? "Select" : shortLabel}
+          </span>
+        ) : (
+          <code className="num min-w-0 flex-1 truncate text-[11.5px] text-fg-2">{text}</code>
+        )}
+        <span className="shrink-0 text-[11px] font-semibold text-accent">
+          {state === "copied" ? <Check size={12.5} className="text-ok-fg" /> : state === "failed" ? "!" : <Copy size={12.5} />}
         </span>
-      ) : (
-        <code className="num min-w-0 flex-1 truncate text-[11.5px] text-fg-2">{text}</code>
-      )}
-      <span className="shrink-0 text-[11px] font-semibold text-accent">
-        {state === "copied" ? <Check size={12.5} className="text-ok-fg" /> : state === "failed" ? "!" : <Copy size={12.5} />}
+      </button>
+      <span role="status" className="sr-only">
+        {state === "copied" ? "Copied" : state === "failed" ? "Copy failed. Select the text to copy it." : ""}
       </span>
-    </button>
+    </>
   );
 }
 
@@ -225,9 +258,17 @@ export function CloseButton({ onClick, label }: { onClick(): void; label: string
   );
 }
 
-export function Message({ id, text, error, className }: { id?: string; text: string; error?: boolean; className?: string }) {
+// Set quiet for text that updates continuously; screen readers would otherwise
+// read out every change. Errors are always announced.
+export function Message({ id, text, error, quiet, className }: {
+  id?: string;
+  text: string;
+  error?: boolean;
+  quiet?: boolean;
+  className?: string;
+}) {
   return (
-    <p id={id} role="status" hidden={!text} data-error={String(Boolean(error))} className={cx("m-0 text-[12.5px] leading-snug", error ? "text-danger-fg" : "text-fg-2", className)}>
+    <p id={id} role={error ? "alert" : "status"} aria-live={quiet && !error ? "off" : undefined} hidden={!text} data-error={String(Boolean(error))} className={cx("m-0 text-[12.5px] leading-snug", error ? "text-danger-fg" : "text-fg-2", className)}>
       {text}
     </p>
   );

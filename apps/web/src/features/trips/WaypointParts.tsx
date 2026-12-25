@@ -2,6 +2,7 @@ import { Check, Compass, Droplets, Fuel, MapPin, Mountain, Pencil, Search, Tent,
 import { useMemo, useRef, useState, type FormEvent } from "react";
 import type { Waypoint, WaypointCategory } from "@/lib/api";
 import { categoryColor, categoryLabel, normalizeWaypointCategory, WAYPOINT_CATEGORIES } from "@/lib/waypointMeta";
+import { handleRadioGroupKeyDown } from "@/lib/a11y";
 import { cx } from "@/components/ui/primitives";
 
 export function WaypointCategoryIcon({ category, size = 12.5 }: { category: WaypointCategory | ""; size?: number }) {
@@ -33,11 +34,12 @@ export function WaypointCategoryPicker({
   idPrefix?: string;
 }) {
   return (
-    <div role="radiogroup" aria-label="Waypoint category" className="flex flex-wrap items-center gap-1">
+    <div role="radiogroup" aria-label="Waypoint category" onKeyDown={handleRadioGroupKeyDown} className="flex flex-wrap items-center gap-1">
       <button
         type="button"
         role="radio"
         aria-checked={value === ""}
+        tabIndex={value === "" ? 0 : -1}
         data-waypoint-category=""
         onClick={() => onChange("")}
         className={cx(
@@ -56,6 +58,7 @@ export function WaypointCategoryPicker({
             type="button"
             role="radio"
             aria-checked={active}
+            tabIndex={active ? 0 : -1}
             data-waypoint-category={item.id}
             onClick={() => onChange(item.id)}
             className={cx(
@@ -126,6 +129,7 @@ export function WaypointForm({
           id="waypoint-pick-map"
           type="button"
           data-picking={String(picking)}
+          aria-pressed={picking}
           className={cx("btn btn-icon shrink-0", picking && "btn-primary")}
           onClick={onPick}
           aria-label="Pick waypoint on map"
@@ -203,7 +207,7 @@ export function WaypointListBody({
               type="button"
               aria-label="Clear waypoint filter"
               onClick={() => onFilterQuery("")}
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-fg-3 hover:text-fg"
+              className="absolute right-1 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-fg-3 hover:text-fg"
             >
               <X size={12.5} />
             </button>

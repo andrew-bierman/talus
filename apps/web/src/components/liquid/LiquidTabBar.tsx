@@ -2,6 +2,7 @@ import { spring } from "motion";
 import { animate } from "motion/mini";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { cx } from "@/components/ui/primitives";
+import { prefersReducedMotion } from "@/lib/a11y";
 
 export interface LiquidTabItem<T extends string> {
   value: T;
@@ -48,11 +49,7 @@ export function LiquidTabBar<T extends string>({
       prevBox.current = { x: targetX, w: targetW };
 
       pill.style.width = `${targetW}px`;
-      const prefersReducedMotion =
-        typeof window !== "undefined" &&
-        typeof window.matchMedia === "function" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      if (!animateSpring || prefersReducedMotion || !prev || (prev.x === targetX && prev.w === targetW)) {
+      if (!animateSpring || prefersReducedMotion() || !prev || (prev.x === targetX && prev.w === targetW)) {
         pill.style.transform = `translate3d(${targetX}px, 0, 0) scaleX(1)`;
         return;
       }
@@ -88,7 +85,7 @@ export function LiquidTabBar<T extends string>({
   return (
     <div
       ref={trackRef}
-      role="tablist"
+      role="group"
       aria-label={ariaLabel}
       className={cx("liquid-tab-track relative flex items-center rounded-full bg-panel-2 p-[3px]", className)}
     >

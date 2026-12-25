@@ -38,11 +38,16 @@ interface ServiceWorkerGlobalScope extends EventTarget {
 
 const sw = self as unknown as ServiceWorkerGlobalScope;
 
-const SHELL_CACHE = "talus-shell-v0.1.0";
+// Injected by build.ts (see shell.ts). A new build therefore changes this file,
+// which is what makes browsers install it and drop the previous shell.
+declare const TALUS_SHELL_BUILD: { version: string; assets: string; chunks: string[] };
+
+const SHELL_CACHE = `talus-shell-${TALUS_SHELL_BUILD.version}`;
+// Glyph ranges are fetched as the map needs them, so they outlive shell updates.
+const GLYPH_CACHE = `talus-glyphs-${TALUS_SHELL_BUILD.assets}`;
 
 const PRECACHE_ASSETS: readonly string[] = [
   "/",
-  "/index.html",
   "/app.js",
   "/style.css",
   "/manifest.webmanifest",
@@ -51,6 +56,7 @@ const PRECACHE_ASSETS: readonly string[] = [
   "/vendor/maplibre-gl-worker.mjs",
   "/vendor/maplibre-gl.css",
   "/vendor/pmtiles.js",
+  ...TALUS_SHELL_BUILD.chunks,
 ];
 
 const BYPASS_PREFIXES: readonly string[] = [
@@ -69,6 +75,12 @@ const BYPASS_EXACT: ReadonlySet<string> = new Set([
   "/sw.js",
 ]);
 
+// Out of Wi-Fi range the rig drops packets instead of refusing them, so a fetch
+// hangs far longer than anyone waits for a page whose shell is already cached.
+const NETWORK_PATIENCE_MS = 4_000;
+const UNREACHABLE_COOLDOWN_MS = 15_000;
+let skipNetworkUntil = 0;
+
 function shouldBypass(pathname: string): boolean {
   if (BYPASS_EXACT.has(pathname)) return true;
   for (const prefix of BYPASS_PREFIXES) {
@@ -77,21 +89,28 @@ function shouldBypass(pathname: string): boolean {
   return false;
 }
 
-function isImmutableRuntimeAsset(pathname: string): boolean {
-  return (
-    pathname.startsWith("/chunks/") ||
-    pathname.startsWith("/fonts/") ||
-    pathname.startsWith("/vendor/")
+// Content under these paths never changes for a given URL and cache name.
+function immutableCacheName(pathname: string): string | null {
+  if (pathname.startsWith("/chunks/")) return SHELL_CACHE;
+  if (pathname.startsWith("/vendor/glyphs/")) return GLYPH_CACHE;
+  return null;
+}
+
+async function precache(): Promise<void> {
+  const cache = await sw.caches.open(SHELL_CACHE);
+  // All or nothing: a partial install must not replace a complete older shell.
+  await Promise.all(
+    PRECACHE_ASSETS.map(async asset => {
+      const url = new URL(asset, sw.location.origin).href;
+      const response = await fetch(new Request(url, { cache: "reload" }));
+      if (!response.ok) throw new Error(`Precache of ${asset} failed with HTTP ${response.status}`);
+      await cache.put(url, response);
+    }),
   );
 }
 
 sw.addEventListener("install", (event: ExtendableEvent) => {
-  event.waitUntil(
-    sw.caches
-      .open(SHELL_CACHE)
-      .then(cache => Promise.allSettled(PRECACHE_ASSETS.map(asset => cache.add(asset))))
-      .then(() => sw.skipWaiting()),
-  );
+  event.waitUntil(precache().then(() => sw.skipWaiting()));
 });
 
 sw.addEventListener("activate", (event: ExtendableEvent) => {
@@ -101,13 +120,68 @@ sw.addEventListener("activate", (event: ExtendableEvent) => {
       .then(keys =>
         Promise.all(
           keys
-            .filter(key => key !== SHELL_CACHE)
+            .filter(key => key !== SHELL_CACHE && key !== GLYPH_CACHE)
             .map(staleKey => sw.caches.delete(staleKey)),
         ),
       )
       .then(() => sw.clients.claim()),
   );
 });
+
+// Fetches and stores a copy on the side: a full disk must not fail the response.
+function fetchAndStore(event: FetchEvent, cacheName: string): Promise<Response> {
+  const network = fetch(event.request).then(fresh => ({
+    fresh,
+    copy: fresh.status === 200 ? fresh.clone() : null,
+  }));
+  event.waitUntil(
+    network
+      .then(async ({ copy }) => {
+        if (copy) await (await sw.caches.open(cacheName)).put(event.request, copy);
+      })
+      .catch(() => {}),
+  );
+  return network.then(({ fresh }) => fresh);
+}
+
+async function cacheFirst(event: FetchEvent, cacheName: string): Promise<Response> {
+  const cache = await sw.caches.open(cacheName);
+  return (await cache.match(event.request)) ?? fetchAndStore(event, cacheName);
+}
+
+async function cachedShell(request: Request): Promise<Response | undefined> {
+  const cache = await sw.caches.open(SHELL_CACHE);
+  return (await cache.match(request)) ?? (request.mode === "navigate" ? cache.match("/") : undefined);
+}
+
+async function networkFirst(event: FetchEvent): Promise<Response> {
+  const network = fetchAndStore(event, SHELL_CACHE);
+  network.then(
+    () => {
+      skipNetworkUntil = 0;
+    },
+    () => {},
+  );
+  const cached = await cachedShell(event.request);
+  if (!cached) return network;
+  if (Date.now() < skipNetworkUntil) return cached;
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const patience = new Promise<null>(resolve => {
+    timer = setTimeout(() => {
+      skipNetworkUntil = Date.now() + UNREACHABLE_COOLDOWN_MS;
+      resolve(null);
+    }, NETWORK_PATIENCE_MS);
+  });
+  try {
+    const fresh = await Promise.race([network, patience]);
+    return fresh && fresh.status < 500 ? fresh : cached;
+  } catch {
+    return cached;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 sw.addEventListener("fetch", (event: FetchEvent) => {
   const { request } = event;
@@ -117,38 +191,6 @@ sw.addEventListener("fetch", (event: FetchEvent) => {
   if (url.origin !== sw.location.origin) return;
   if (shouldBypass(url.pathname)) return;
 
-  if (isImmutableRuntimeAsset(url.pathname)) {
-    event.respondWith(
-      sw.caches.open(SHELL_CACHE).then(async cache => {
-        const hit = await cache.match(request);
-        if (hit) return hit;
-        const fresh = await fetch(request);
-        if (fresh.status === 200) {
-          await cache.put(request, fresh.clone());
-        }
-        return fresh;
-      }),
-    );
-    return;
-  }
-
-  event.respondWith(
-    sw.caches.open(SHELL_CACHE).then(async cache => {
-      try {
-        const fresh = await fetch(request);
-        if (fresh.status === 200) {
-          await cache.put(request, fresh.clone());
-        }
-        return fresh;
-      } catch (err: unknown) {
-        const cached = await cache.match(request);
-        if (cached) return cached;
-        if (request.mode === "navigate") {
-          const fallback = (await cache.match("/")) ?? (await cache.match("/index.html"));
-          if (fallback) return fallback;
-        }
-        throw err;
-      }
-    }),
-  );
+  const immutable = immutableCacheName(url.pathname);
+  event.respondWith(immutable ? cacheFirst(event, immutable) : networkFirst(event));
 });

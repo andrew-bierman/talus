@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, ArrowUpDown, Crosshair, Plus, X } from "lucide-react";
-import { useState, type PointerEvent } from "react";
+import { useEffect, useEffectEvent, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { LngLat, RouteLeg, RouteResponse } from "@/lib/api";
 import {
   elevationAtKm,
@@ -201,7 +201,7 @@ function RouteStopRow({
           placeholder={meta.placeholder}
           autoComplete="off"
           aria-label={meta.ariaLabel}
-          className="num h-7 min-w-0 flex-1 border-0 bg-transparent px-1 text-[12.5px] text-fg outline-none placeholder:text-fg-3"
+          className="num h-7 min-w-0 flex-1 border-0 rounded-md bg-transparent px-1 text-[12.5px] text-fg -outline-offset-1 placeholder:text-fg-3"
         />
         {canMoveUp && (
           <button
@@ -229,6 +229,7 @@ function RouteStopRow({
           id={meta.pickId}
           type="button"
           data-picking={String(picking)}
+          aria-pressed={picking}
           aria-label={meta.pickLabel}
           title={meta.pickLabel}
           onClick={onPick}
@@ -358,6 +359,13 @@ function RouteCoverageNotices({ route }: { route: RouteResponse }) {
   return null;
 }
 
+// Position along the route (0 to 1) after a slider key, or null for other keys.
+export function nextScrubRatio(key: string, ratio: number): number | null {
+  const step = { ArrowRight: 0.02, ArrowUp: 0.02, ArrowLeft: -0.02, ArrowDown: -0.02, PageUp: 0.1, PageDown: -0.1 }[key];
+  if (step !== undefined) return Math.max(0, Math.min(1, ratio + step));
+  return key === "Home" ? 0 : key === "End" ? 1 : null;
+}
+
 function InteractiveElevationProfile({
   route,
   units,
@@ -371,6 +379,10 @@ function InteractiveElevationProfile({
     forRoute: null,
     ratio: null,
   });
+  // The panel can close mid-scrub, which would strand the marker on the map.
+  const releaseScrub = useEffectEvent(() => onScrubPoint?.(null));
+  useEffect(() => () => releaseScrub(), []);
+
   const profile = elevationSparkline(route.elevationProfile);
   if (!profile) return <div id="route-elevation" hidden />;
 
@@ -384,12 +396,22 @@ function InteractiveElevationProfile({
   const scrubX = activeRatio !== null ? activeRatio * 320 : null;
   const scrubY = scrubElevM !== null ? 64 - pad - ((scrubElevM - profile.minM) / rise) * (64 - pad * 2) : null;
 
+  const scrubTo = (ratio: number) => {
+    setScrubState({ forRoute: route, ratio });
+    onScrubPoint?.(pointAlongPath(route.geometry.coordinates, ratio * totalKm));
+  };
+
   const handlePointer = (event: PointerEvent<SVGSVGElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width <= 0) return;
-    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-    setScrubState({ forRoute: route, ratio });
-    onScrubPoint?.(pointAlongPath(route.geometry.coordinates, ratio * totalKm));
+    scrubTo(Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)));
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<SVGSVGElement>) => {
+    const ratio = nextScrubRatio(event.key, activeRatio ?? 0);
+    if (ratio === null) return;
+    event.preventDefault();
+    scrubTo(ratio);
   };
 
   const clearScrub = () => {
@@ -397,6 +419,9 @@ function InteractiveElevationProfile({
     onScrubPoint?.(null);
   };
 
+  const scrubText = scrubKm !== null && scrubElevM !== null
+    ? `${formatDistance(scrubKm, units)} · ${formatElevation(scrubElevM, units)}`
+    : "";
   const ft = (m: number) => Math.round(m * 3.28084).toLocaleString();
   const gainFt = Math.round(profile.gainM * 3.28084).toLocaleString();
   const gainM = Math.round(profile.gainM);
@@ -409,17 +434,22 @@ function InteractiveElevationProfile({
       <div className="mb-1 flex items-baseline justify-between gap-2">
         <span className="text-[11.5px] font-medium text-fg-2">Elevation</span>
         <span id="route-elevation-stats" className="num text-[11px] text-fg-2">
-          {scrubKm !== null && scrubElevM !== null
-            ? `${formatDistance(scrubKm, units)} · ${formatElevation(scrubElevM, units)}`
-            : defaultStats}
+          {scrubText || defaultStats}
         </span>
       </div>
       <svg
         id="route-elevation-svg"
         viewBox="0 0 320 64"
         preserveAspectRatio="none"
-        role="img"
-        aria-label="Route elevation profile (hover or drag to scrub along route)"
+        role="slider"
+        tabIndex={0}
+        aria-label="Route elevation profile (hover, drag, or use arrow keys to scrub along route)"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round((activeRatio ?? 0) * 100)}
+        aria-valuetext={scrubText || defaultStats}
+        onKeyDown={handleKeyDown}
+        onBlur={clearScrub}
         onPointerMove={handlePointer}
         onPointerDown={handlePointer}
         onPointerLeave={clearScrub}

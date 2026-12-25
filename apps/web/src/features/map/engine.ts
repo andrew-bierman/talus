@@ -6,7 +6,7 @@ import {
   PALETTES, rasterLayerID, selectDemForView, TERRAIN_3D_EXAGGERATION, TERRAIN_3D_FALLBACK_PITCH, TERRAIN_3D_PITCH,
   type BasemapLayerMeta, type BasemapStyle, type FieldSourceID, type Glyphs, type OverlaySource, type Theme,
 } from "@/lib/cartography";
-import { featureCollection, normalizeBounds, type FeatureCollection, type Units } from "@/lib/geo";
+import { canonicalBounds, featureCollection, normalizeBounds, wrapLng, type FeatureCollection, type Units } from "@/lib/geo";
 import { buildFeatureInspection, type FeatureInspection } from "@/lib/inspector";
 
 export interface LayerControl {
@@ -76,6 +76,15 @@ export class MapEngine {
 
   async mount(options: MountOptions): Promise<void> {
     const generation = ++this.generation;
+    try {
+      await this.build(options, generation);
+    } catch (error) {
+      // A slow failure of an abandoned region must not report over its successor.
+      if (generation === this.generation) throw error;
+    }
+  }
+
+  private async build(options: MountOptions, generation: number): Promise<void> {
     this.theme = options.theme;
     if (options.units) this.units = options.units;
     this.dems = options.dems ? [...options.dems] : [];
@@ -83,7 +92,7 @@ export class MapEngine {
     const pm = window.pmtiles;
     if (!pm) throw new Error("Local mapping assets are missing. Run bun run assets.");
     if (!MapEngine.protocolRegistered) {
-      maplibregl.addProtocol("pmtiles", new pm.Protocol().tile);
+      this.registerProtocol(pm);
       MapEngine.protocolRegistered = true;
     }
     this.remove();
@@ -193,12 +202,12 @@ export class MapEngine {
     map.on("mousemove", event => {
       if (map !== this.map) return;
       cancelAnimationFrame(this.cursorFrame);
-      this.cursorFrame = requestAnimationFrame(() => this.events.cursor([event.lngLat.lng, event.lngLat.lat]));
+      this.cursorFrame = requestAnimationFrame(() => this.events.cursor([wrapLng(event.lngLat.lng), event.lngLat.lat]));
     });
     map.getCanvas().addEventListener("mouseleave", () => this.events.cursor(null));
     map.on("click", event => {
       if (map !== this.map || this.drawMode || performance.now() < this.suppressClickUntil) return;
-      const lngLat: LngLat = [Number(event.lngLat.lng.toFixed(5)), Number(event.lngLat.lat.toFixed(5))];
+      const lngLat: LngLat = [Number(wrapLng(event.lngLat.lng).toFixed(5)), Number(event.lngLat.lat.toFixed(5))];
       this.events.click(lngLat, this.inspect(event.point, lngLat));
     });
     map.on("error", event => {
@@ -207,6 +216,25 @@ export class MapEngine {
       if (message.includes("/vendor/glyphs/")) return;
       this.events.error(message || "Could not render the map.");
     });
+  }
+
+  private registerProtocol(pm: NonNullable<Window["pmtiles"]>) {
+    maplibregl.addProtocol("pmtiles", new pm.Protocol().tile);
+  }
+
+  get mounted(): boolean {
+    return this.map !== null;
+  }
+
+  // PMTiles caches rejected header and directory reads, so tiles that failed
+  // while the appliance was unreachable never load again without a new reader.
+  reloadTiles() {
+    const map = this.map;
+    if (!map || !window.pmtiles) return;
+    this.registerProtocol(window.pmtiles);
+    for (const [id, source] of Object.entries(map.getStyle().sources)) {
+      if (source.type === "vector" || source.type === "raster" || source.type === "raster-dem") map.refreshTiles(id);
+    }
   }
 
   private attachDrawHandlers(map: MapLibreMap) {
@@ -255,15 +283,20 @@ export class MapEngine {
       }
     };
 
+    // The browser took the gesture over; its coordinates are not where the drag ended.
+    const onCancel = () => {
+      dragStart = null;
+    };
+
     canvas.addEventListener("pointerdown", onDown);
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("pointercancel", onCancel);
     this.detachDrawListeners = () => {
       canvas.removeEventListener("pointerdown", onDown);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("pointercancel", onCancel);
     };
   }
 
@@ -302,13 +335,13 @@ export class MapEngine {
   }
 
   private emitView() {
-    if (!this.map) return;
+    const bounds = this.currentBounds();
+    if (!this.map || !bounds) return;
     const center = this.map.getCenter();
-    const b = this.map.getBounds();
     this.events.view({
-      center: [center.lng, center.lat],
+      center: [wrapLng(center.lng), center.lat],
       zoom: this.map.getZoom(),
-      bounds: [Math.max(-180, b.getWest()), Math.max(-90, b.getSouth()), Math.min(180, b.getEast()), Math.min(90, b.getNorth())],
+      bounds,
     });
   }
 
@@ -438,7 +471,7 @@ export class MapEngine {
   private currentBounds(): Bounds | null {
     if (!this.map) return null;
     const b = this.map.getBounds();
-    return [Math.max(-180, b.getWest()), Math.max(-90, b.getSouth()), Math.min(180, b.getEast()), Math.min(90, b.getNorth())];
+    return canonicalBounds([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]);
   }
 
   private syncTerrainSource(): boolean {
@@ -449,7 +482,7 @@ export class MapEngine {
       return false;
     }
     const c = map.getCenter();
-    const dem = selectDemForView(this.dems, this.currentBounds(), [c.lng, c.lat]);
+    const dem = selectDemForView(this.dems, this.currentBounds(), [wrapLng(c.lng), c.lat]);
     if (dem) {
       const source = demSourceID(dem);
       if (!map.getSource(source)) {
@@ -510,6 +543,7 @@ export class MapEngine {
   }
 
   destroy() {
+    this.generation++; // Abandons a mount still reading its archive.
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.remove();

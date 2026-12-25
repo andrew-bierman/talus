@@ -339,6 +339,20 @@ export class APIError extends Error {
   }
 }
 
+// The appliance did not answer at all, as opposed to answering with a failure.
+export class ApplianceUnreachableError extends Error {
+  constructor(options?: ErrorOptions) {
+    super("Can’t reach the Talus appliance. Check that this device is on the rig’s network.", options);
+  }
+}
+
+// A proxy in front of a sleeping rig answers 502/504 on its behalf.
+export function isApplianceUnreachable(error: unknown): boolean {
+  return error instanceof ApplianceUnreachableError || (error instanceof APIError && (error.status === 502 || error.status === 504));
+}
+
+export const READ_TIMEOUT_MS = 30_000;
+
 // Huma reports failures as RFC 9457 problem details.
 async function problem(response: Response, fallback: string): Promise<APIError> {
   try {
@@ -350,23 +364,39 @@ async function problem(response: Response, fallback: string): Promise<APIError> 
 }
 
 async function request<T>(path: string, init: RequestInit = {}, fallback = "Request failed"): Promise<T> {
-  const response = await fetch(path, {
-    ...init,
-    headers: init.body && !(init.body instanceof FormData)
-      ? { "Content-Type": "application/json", ...init.headers }
-      : init.headers,
-  });
-  if (!response.ok) throw await problem(response, fallback);
-  if (response.status === 204) return undefined as T;
-  return (await response.json()) as T;
+  // Leaving Wi-Fi range drops packets silently, so a read would otherwise hang
+  // for the TCP timeout. Writes (pack slicing, uploads) may run far longer.
+  const signal = init.signal ?? (init.method ? undefined : AbortSignal.timeout(READ_TIMEOUT_MS));
+  try {
+    const response = await fetch(path, {
+      ...init,
+      ...(signal ? { signal } : {}),
+      headers: init.body && !(init.body instanceof FormData)
+        ? { "Content-Type": "application/json", ...init.headers }
+        : init.headers,
+    });
+    if (!response.ok) throw await problem(response, fallback);
+    if (response.status === 204) return undefined as T;
+    return (await response.json()) as T;
+  } catch (error) {
+    if (error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError")) {
+      throw new ApplianceUnreachableError({ cause: error });
+    }
+    throw error;
+  }
 }
 
-// Optional endpoints degrade to null so absent engines never break the explorer.
+// Endpoints this rig does not provide degrade to null so absent engines never
+// break the explorer. Every other failure must throw: a null here would replace
+// waypoints and packs already on screen with "not enabled on this rig".
+const ABSENT_STATUSES: ReadonlySet<number> = new Set([404, 501, 503]);
+
 async function optional<T>(path: string): Promise<T | null> {
   try {
     return await request<T>(path);
-  } catch {
-    return null;
+  } catch (error) {
+    if (error instanceof APIError && ABSENT_STATUSES.has(error.status)) return null;
+    throw error;
   }
 }
 

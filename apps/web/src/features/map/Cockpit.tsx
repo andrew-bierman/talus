@@ -4,6 +4,7 @@ import { api, type Bounds, type Capability, type Costing, type LngLat, type Pack
 import { shortRegionLabel, type QuickRegion, type Units } from "@/lib/geo";
 import { keyManeuvers, RouteStopsList, RouteSummaryBlock, type PickMode, type RouteStopDraft } from "./RouteBuilderParts";
 import { CloseButton, cx, Message, Segmented } from "@/components/ui/primitives";
+import { useReturnFocus } from "@/lib/a11y";
 
 export { type PickMode, type RouteStopDraft };
 
@@ -101,7 +102,7 @@ export function SearchOmnibox({
   getViewBounds(): Bounds | null;
   onSelect(match: SearchMatch): void;
   onRouteStop(stop: "start" | "end", match: SearchMatch): void;
-  onPin(match: SearchMatch): void;
+  onPin(match: SearchMatch): Promise<{ text: string; error: boolean }>;
   routeOpen: boolean;
   onToggleRoute(): void;
 }) {
@@ -175,19 +176,33 @@ export function SearchOmnibox({
   function clear() {
     if (inputRef.current) inputRef.current.value = "";
     resetResults();
+    // The clear button unmounts with the results it cleared.
+    inputRef.current?.focus();
+  }
+
+  async function pin(match: SearchMatch) {
+    const current = version.current;
+    const outcome = await onPin(match);
+    if (current === version.current) setState(prev => ({ ...prev, status: outcome }));
   }
 
   const expanded = hasOutput || (focused && regionalPacks.length > 0);
   const placeholder = searchPlaceholder(activePackObj, activeRegionLabel, capability);
 
   return (
-    <div className="flex flex-col gap-2">
+    <div
+      className="flex flex-col gap-2"
+      onBlur={event => {
+        // Moving into the results keeps them open, so Tab can reach the index buttons.
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+      }}
+    >
       <form
         id="search-form"
         role="search"
         onSubmit={submit}
         noValidate
-        className="glass-capsule liquid-surface flex h-10 items-center gap-1.5 pl-3.5 pr-1.5"
+        className="glass-capsule liquid-surface flex h-10 items-center gap-1.5 pl-3.5 pr-1.5 has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-accent"
       >
         <Search size={15.5} className="shrink-0 text-fg-3" aria-hidden="true" />
         <input
@@ -199,7 +214,6 @@ export function SearchOmnibox({
           placeholder={placeholder}
           aria-label="Search offline places"
           onFocus={() => setFocused(true)}
-          onBlur={() => setTimeout(() => setFocused(false), 160)}
           className="h-9 min-w-0 flex-1 border-0 bg-transparent px-1 text-[13.5px] tracking-[-0.01em] text-fg outline-none placeholder:text-fg-3 [&::-webkit-search-cancel-button]:hidden"
         />
 
@@ -272,7 +286,7 @@ export function SearchOmnibox({
           credit={credit}
           onSelect={onSelect}
           onRouteStop={onRouteStop}
-          onPin={onPin}
+          onPin={match => void pin(match)}
         />
       )}
     </div>
@@ -311,7 +325,7 @@ function SearchResultsSheet({
             onMouseDown={event => event.preventDefault()}
             onClick={() => onPackIDChange("")}
             className={cx(
-              "rounded-full px-2.5 py-0.5 text-[11.5px] font-medium transition-colors",
+              "rounded-full px-2.5 py-1 text-[11.5px] font-medium transition-colors",
               selectedPack === "" ? "bg-accent text-accent-fg" : "bg-panel-2 text-fg-2 hover:text-fg",
             )}
           >
@@ -328,7 +342,7 @@ function SearchResultsSheet({
                 onMouseDown={event => event.preventDefault()}
                 onClick={() => onPackIDChange(pack.id)}
                 className={cx(
-                  "rounded-full px-2.5 py-0.5 text-[11.5px] font-medium transition-colors",
+                  "rounded-full px-2.5 py-1 text-[11.5px] font-medium transition-colors",
                   active ? "bg-accent text-accent-fg" : "bg-panel-2 text-fg-2 hover:text-fg",
                 )}
               >
@@ -422,6 +436,8 @@ export function RoutePanel({
   disclaimer: string;
   onClose?(): void;
 }) {
+  const formRef = useRef<HTMLFormElement>(null);
+  useReturnFocus(formRef);
   const [lastExport, setLastExport] = useState<{ route: RouteResponse | null; bytes: number }>({ route: null, bytes: 0 });
   const lastExportBytes = lastExport.route === route ? lastExport.bytes : 0;
   const keyedSteps = useMemo(() => (route?.maneuvers ? keyManeuvers(route.maneuvers) : []), [route?.maneuvers]);
@@ -440,6 +456,7 @@ export function RoutePanel({
 
   return (
     <form
+      ref={formRef}
       id="route-form"
       className="float-panel liquid-surface flex max-h-[calc(100vh-124px)] flex-col gap-3 overflow-y-auto p-4"
       noValidate

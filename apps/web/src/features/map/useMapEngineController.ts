@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useAtom } from "jotai";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { View } from "@/components/chrome/Rail";
@@ -6,18 +7,25 @@ import type { PickMode } from "./Cockpit";
 import { MapEngine, type EngineEvents, type LayerControl, type ViewState } from "./engine";
 import { defaultLayerControl, useClassifiedLibrary } from "./useApplianceData";
 import { errorText, NO_STATUS, type Status } from "./useFieldControllers";
-import type { Advisory, Bounds, LibraryEntry, LngLat, Pack } from "@/lib/api";
+import { ApplianceUnreachableError, type Advisory, type Bounds, type LibraryEntry, type LngLat, type Pack } from "@/lib/api";
 import { searchPackIdAtom } from "@/lib/atoms";
 import type { Glyphs, Theme } from "@/lib/cartography";
 import type { QuickRegion, Units } from "@/lib/geo";
 import type { FeatureInspection } from "@/lib/inspector";
-import { probeGlyphs } from "@/lib/queries";
+import { probeGlyphs, queryKeys } from "@/lib/queries";
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
+
+// Tile and archive reads surface the browser's own fetch failure text.
+export function isConnectionFailure(message: string): boolean {
+  return /failed to fetch|networkerror|load failed|network connection was lost/i.test(message);
+}
+
+const TILE_RECOVERY_INTERVAL_MS = 10_000;
 
 const SHORTCUT_VIEWS: Record<string, View> = {
   "1": "map",
@@ -33,6 +41,7 @@ export function useMapEngineLifecycle({
   terrain3dRef,
   entries,
   hasLibrary,
+  libraryUpdatedAt,
   packs,
   advisories,
   theme,
@@ -53,6 +62,7 @@ export function useMapEngineLifecycle({
   terrain3dRef: RefObject<boolean>;
   entries: LibraryEntry[] | undefined;
   hasLibrary: boolean;
+  libraryUpdatedAt: number;
   packs: Pack[] | null;
   advisories: Advisory[] | null;
   theme: Theme;
@@ -75,6 +85,9 @@ export function useMapEngineLifecycle({
   const [mapMessage, setMapMessage] = useState("");
   const [viewState, setViewState] = useState<ViewState | null>(null);
   const [cursor, setCursor] = useState<LngLat | null>(null);
+  const [tilesLostAt, setTilesLostAt] = useState(0);
+  const lastRecovery = useRef(0);
+  const queryClient = useQueryClient();
   const [inspection, setInspection] = useState<FeatureInspection | null>(null);
 
   const lib = useClassifiedLibrary({
@@ -88,6 +101,15 @@ export function useMapEngineLifecycle({
     advisories,
   });
 
+  const reportMapError = useCallback((message: string) => {
+    if (!isConnectionFailure(message)) {
+      setMapMessage(message);
+      return;
+    }
+    setMapMessage(new ApplianceUnreachableError().message);
+    setTilesLostAt(lostAt => lostAt || Date.now());
+  }, []);
+
   const handlers = useRef<EngineEvents | null>(null);
   useLayoutEffect(() => {
     handlers.current = {
@@ -95,7 +117,7 @@ export function useMapEngineLifecycle({
         setMapReady(true);
         setMapMessage("");
       },
-      error: message => setMapMessage(message),
+      error: reportMapError,
       view: setViewState,
       cursor: setCursor,
       click: (lngLat, inspected) => {
@@ -132,13 +154,25 @@ export function useMapEngineLifecycle({
       drawBBox: (bounds, complete) => handlers.current?.drawBBox(bounds, complete),
     });
     engineRef.current = engine;
-    void probeGlyphs().then(setGlyphs);
     const warmTimer = setTimeout(warmLazyViews, 120);
     return () => {
       clearTimeout(warmTimer);
       engine.destroy();
     };
   }, [engineRef, mapContainer, warmLazyViews]);
+
+  // Probing before the appliance answers would settle on "no fonts" and leave
+  // the map without labels for the rest of the session.
+  useEffect(() => {
+    if (!hasLibrary) return;
+    let current = true;
+    void probeGlyphs().then(found => {
+      if (current) setGlyphs(found);
+    });
+    return () => {
+      current = false;
+    };
+  }, [hasLibrary]);
 
   const mountBasemap = useCallback(async (entry: LibraryEntry) => {
     const engine = engineRef.current;
@@ -160,9 +194,31 @@ export function useMapEngineLifecycle({
         terrain3d: terrain3dRef.current,
       });
     } catch (error) {
-      setMapMessage(errorText(error, "Could not open the map archive."));
+      reportMapError(errorText(error, "Could not open the map archive."));
     }
-  }, [demsRef, engineRef, glyphs, lib.controls, lib.overlays, lib.rasters, terrain3dRef, theme, units]);
+  }, [demsRef, engineRef, glyphs, lib.controls, lib.overlays, lib.rasters, reportMapError, terrain3dRef, theme, units]);
+
+  // Once tiles stop loading, ask for the library until the appliance answers
+  // (its query retries by itself), then reload what failed in the meantime.
+  useEffect(() => {
+    if (tilesLostAt) void queryClient.refetchQueries({ queryKey: queryKeys.library }, { cancelRefetch: false });
+  }, [queryClient, tilesLostAt]);
+
+  const recoverMap = useEffectEvent(() => {
+    lastRecovery.current = Date.now();
+    setTilesLostAt(0);
+    setMapMessage("");
+    const engine = engineRef.current;
+    if (engine?.mounted) engine.reloadTiles();
+    else if (lib.basemap) void mountBasemap(lib.basemap);
+  });
+
+  useEffect(() => {
+    if (!tilesLostAt || libraryUpdatedAt <= tilesLostAt) return;
+    const wait = Math.max(0, lastRecovery.current + TILE_RECOVERY_INTERVAL_MS - Date.now());
+    const timer = setTimeout(() => recoverMap(), wait);
+    return () => clearTimeout(timer);
+  }, [libraryUpdatedAt, tilesLostAt]);
 
   const autoMounted = useRef(false);
   const syncedBasemapPack = useRef<string | null>(null);
@@ -289,6 +345,9 @@ export function useExplorerShortcuts({
       return;
     }
     if (isEditableTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
+
+    // A modal dialog owns the keyboard; its backdrop hides what these would change.
+    if (qrTarget) return;
 
     const targetView = SHORTCUT_VIEWS[event.key];
     if (targetView) {

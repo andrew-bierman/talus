@@ -28,15 +28,19 @@ export interface CustomAcquirePayload {
   buildRouting?: boolean;
 }
 
+// The one operation waiting for the operator to enter a token.
+export type PendingOperation =
+  | { kind: "region"; regionID: string }
+  | { kind: "custom"; payload: CustomAcquirePayload }
+  | { kind: "delete"; sha256: string };
+
 export function useLibraryOperator(onAcquired: () => void) {
   const [token, setToken] = useAtom(operatorTokenAtom);
   const [tokenOpen, setTokenOpen] = useState(false);
   const [tokenDraft, setTokenDraft] = useState<string>(() => readOperatorToken() || token);
   const [tokenHint, setTokenHint] = useState<{ text: string; error: boolean }>({ text: "", error: false });
 
-  const pendingRegionRef = useRef<string | null>(null);
-  const pendingCustomRef = useRef<CustomAcquirePayload | null>(null);
-  const pendingDeleteSHARef = useRef<string | null>(null);
+  const pendingRef = useRef<PendingOperation | null>(null);
   const activeJobIDsRef = useRef<Set<string>>(new Set());
   const tokenInputRef = useRef<HTMLInputElement>(null);
 
@@ -79,8 +83,12 @@ export function useLibraryOperator(onAcquired: () => void) {
     try {
       const log = await api.jobLogs(jobID, authToken);
       setLogsByJob(current => ({ ...current, [jobID]: log }));
-    } catch {
-      // Keep previous log lines if log endpoint is transiently unavailable.
+    } catch (error) {
+      // Keep lines already shown through a transient failure.
+      const line = error instanceof Error ? error.message : "Job logs are unavailable.";
+      setLogsByJob(current =>
+        current[jobID] ? current : { ...current, [jobID]: { id: jobID, status: "", lines: [line], truncated: false } },
+      );
     }
   }, []);
 
@@ -110,17 +118,24 @@ export function useLibraryOperator(onAcquired: () => void) {
     return () => clearInterval(timer);
   }, [token, openLogIDs, fetchLogs]);
 
-  const promptForToken = useCallback((hintText: string, error = false) => {
+  const promptForToken = useCallback((pending: PendingOperation, hintText: string, error = false) => {
+    pendingRef.current = pending;
     setTokenOpen(true);
     setTokenHint({ text: hintText, error });
     setTimeout(() => tokenInputRef.current?.focus(), 20);
   }, []);
 
+  // Dismissing the prompt abandons the operation: a token saved later for some
+  // other reason must not run a download or delete the operator backed out of.
+  const changeTokenOpen = useCallback((open: boolean) => {
+    if (!open) pendingRef.current = null;
+    setTokenOpen(open);
+  }, []);
+
   const startAcquire = useCallback(async (regionID: string, authToken = readOperatorToken() || token) => {
     const trimmed = authToken.trim();
     if (!trimmed) {
-      pendingRegionRef.current = regionID;
-      promptForToken("Enter TALUS_OPERATOR_TOKEN to authorize regional downloads.");
+      promptForToken({ kind: "region", regionID }, "Enter TALUS_OPERATOR_TOKEN to authorize regional downloads.");
       return;
     }
     setBusyRegion(regionID);
@@ -133,8 +148,7 @@ export function useLibraryOperator(onAcquired: () => void) {
     } catch (error) {
       const message = error instanceof Error ? error.message : "Could not start regional download.";
       if (error instanceof APIError && (error.status === 401 || error.status === 403)) {
-        pendingRegionRef.current = regionID;
-        promptForToken(message, true);
+        promptForToken({ kind: "region", regionID }, message, true);
       } else {
         setRegionErrors(current => ({ ...current, [regionID]: message }));
       }
@@ -146,8 +160,7 @@ export function useLibraryOperator(onAcquired: () => void) {
   const startCustomAcquire = useCallback(async (payload: CustomAcquirePayload, authToken = readOperatorToken() || token) => {
     const trimmed = authToken.trim();
     if (!trimmed) {
-      pendingCustomRef.current = payload;
-      promptForToken("Enter TALUS_OPERATOR_TOKEN to authorize custom region builds.");
+      promptForToken({ kind: "custom", payload }, "Enter TALUS_OPERATOR_TOKEN to authorize custom region builds.");
       return;
     }
     setCustomBusy(true);
@@ -161,8 +174,7 @@ export function useLibraryOperator(onAcquired: () => void) {
     } catch (error) {
       const message = error instanceof Error ? error.message : "Could not start custom region build.";
       if (error instanceof APIError && (error.status === 401 || error.status === 403)) {
-        pendingCustomRef.current = payload;
-        promptForToken(message, true);
+        promptForToken({ kind: "custom", payload }, message, true);
       } else {
         setCustomError(message);
       }
@@ -174,8 +186,7 @@ export function useLibraryOperator(onAcquired: () => void) {
   const executeDeleteArchive = useCallback(async (sha256: string, authToken = readOperatorToken() || token) => {
     const trimmed = authToken.trim();
     if (!trimmed) {
-      pendingDeleteSHARef.current = sha256;
-      promptForToken("Enter TALUS_OPERATOR_TOKEN to delete archives from rig storage.");
+      promptForToken({ kind: "delete", sha256 }, "Enter TALUS_OPERATOR_TOKEN to delete archives from rig storage.");
       return;
     }
     setDeletingArchiveSHA(sha256);
@@ -188,8 +199,7 @@ export function useLibraryOperator(onAcquired: () => void) {
     } catch (error) {
       const message = error instanceof Error ? error.message : "Could not delete archive.";
       if (error instanceof APIError && (error.status === 401 || error.status === 403)) {
-        pendingDeleteSHARef.current = sha256;
-        promptForToken(message, true);
+        promptForToken({ kind: "delete", sha256 }, message, true);
       } else {
         setConfirmArchiveSHA(null);
         setStorageStatus({ text: message, error: true });
@@ -210,21 +220,12 @@ export function useLibraryOperator(onAcquired: () => void) {
         : { text: "Cleared operator token.", error: false },
     );
     setTokenOpen(false);
-    if (!formValue) return;
-
-    if (pendingRegionRef.current) {
-      const target = pendingRegionRef.current;
-      pendingRegionRef.current = null;
-      void startAcquire(target, formValue);
-    } else if (pendingCustomRef.current) {
-      const custom = pendingCustomRef.current;
-      pendingCustomRef.current = null;
-      void startCustomAcquire(custom, formValue);
-    } else if (pendingDeleteSHARef.current) {
-      const targetSHA = pendingDeleteSHARef.current;
-      pendingDeleteSHARef.current = null;
-      void executeDeleteArchive(targetSHA, formValue);
-    }
+    const pending = pendingRef.current;
+    pendingRef.current = null;
+    if (!formValue || !pending) return;
+    if (pending.kind === "region") void startAcquire(pending.regionID, formValue);
+    else if (pending.kind === "custom") void startCustomAcquire(pending.payload, formValue);
+    else void executeDeleteArchive(pending.sha256, formValue);
   }, [tokenDraft, setToken, startAcquire, startCustomAcquire, executeDeleteArchive]);
 
   const clearToken = useCallback(() => {
@@ -238,9 +239,11 @@ export function useLibraryOperator(onAcquired: () => void) {
       await cancelJobMutation.mutateAsync({ job, token });
       if (openLogs[job.id]) void fetchLogs(job.id, token);
     } catch (error) {
-      setRegionErrors(current => ({ ...current, [job.regionId]: error instanceof Error ? error.message : "Cancel failed." }));
+      const msg = error instanceof Error ? error.message : "Cancel failed.";
+      if (lastCustomJobID === job.id) setCustomError(msg);
+      else setRegionErrors(current => ({ ...current, [job.regionId]: msg }));
     }
-  }, [cancelJobMutation, token, openLogs, fetchLogs]);
+  }, [cancelJobMutation, token, openLogs, fetchLogs, lastCustomJobID]);
 
   const handleRetry = useCallback(async (job: OperatorJob) => {
     setRegionErrors(current => ({ ...current, [job.regionId]: "" }));
@@ -263,7 +266,7 @@ export function useLibraryOperator(onAcquired: () => void) {
   const toggleLogs = useCallback((job: OperatorJob) => {
     const nextOpen = !openLogs[job.id];
     setOpenLogs(current => ({ ...current, [job.id]: nextOpen }));
-    if (nextOpen && token) void fetchLogs(job.id, token);
+    if (nextOpen) void fetchLogs(job.id, token);
   }, [openLogs, token, fetchLogs]);
 
   const latestJobByRegion = useMemo(() => {
@@ -278,7 +281,8 @@ export function useLibraryOperator(onAcquired: () => void) {
   return {
     token,
     tokenOpen,
-    setTokenOpen,
+    changeTokenOpen,
+    jobsError: jobsQuery.error?.message ?? "",
     tokenDraft,
     setTokenDraft,
     tokenHint,

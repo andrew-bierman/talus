@@ -56,7 +56,7 @@ export function RigStorageAndFilterBar({
             <span className="font-semibold tracking-[-0.01em] text-fg">Rig Storage</span>
             <span className="num text-[12.5px] text-fg-3">
               <span id="status">{entries.length === 1 ? "1 archive" : `${entries.length} archives`}</span> · {formatBytes(installedBytes)}
-              {unavailable > 0 && <span className="text-danger"> · {unavailable} unavailable</span>}
+              {unavailable > 0 && <span className="text-danger-fg"> · {unavailable} unavailable</span>}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-fg-2">
@@ -392,7 +392,7 @@ export function CollectionsSection({
                 </div>
                 <p className="num m-0 mt-0.5 text-[11.5px] text-fg-3">{metaParts.join(" · ")}</p>
                 {collection.missingDependencies && collection.missingDependencies.length > 0 && (
-                  <p className="m-0 mt-0.5 text-[11.5px] text-warn">
+                  <p className="m-0 mt-0.5 text-[11.5px] text-warn-fg">
                     {collection.missingDependencies.map(dep => `${dep.name}: ${dep.reason}`).join(" · ")}
                   </p>
                 )}
