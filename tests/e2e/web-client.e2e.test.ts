@@ -283,4 +283,45 @@ describe("Web client: storage, GPS, saves and live updates", () => {
     },
     120000,
   );
+
+  test(
+    "a route that fails says the line on the map is the previous one",
+    async () => {
+      let found = true;
+      const valhalla = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req) {
+          const { pathname } = new URL(req.url);
+          if (pathname === "/status") return Response.json({ version: "3.5.1" });
+          if (pathname === "/height") return Response.json({ range_height: [] });
+          if (!found) return Response.json({ error_code: 442, error: "No path could be found for input" }, { status: 400 });
+          const summary = { length: 1.4, time: 120 };
+          // Polyline6 of 39.25,-106.29 to 39.26,-106.3.
+          return Response.json({ trip: { summary, legs: [{ summary, shape: "_yfejA~`ytiE_pR~oR", maneuvers: [{ instruction: "Drive.", ...summary }] }] } });
+        },
+      });
+      const server = await startTalusServer({ routingURL: `http://127.0.0.1:${valhalla.port}` });
+      const page = await browser.openPage();
+      try {
+        await page.goto(server.baseURL);
+        await page.waitForMapReady();
+        await page.click("#route-toggle");
+        await page.fill("#route-start", "-106.29, 39.25");
+        await page.fill("#route-end", "-106.30, 39.26");
+        await page.submit("#route-form");
+        await page.until('Boolean(document.querySelector("#route-metrics"))', "first route");
+        found = false;
+        await page.fill("#route-end", "-106.10, 39.30");
+        await page.submit("#route-form");
+        await page.until('document.querySelector("#route-status")?.dataset.error === "true"', "second route fails");
+        assert.match(await page.evaluate<string>(text("#route-status")), /previous route is still displayed/);
+      } finally {
+        await page.close();
+        await server.stop();
+        valhalla.stop(true);
+      }
+    },
+    120000,
+  );
 });

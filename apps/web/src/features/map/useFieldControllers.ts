@@ -170,11 +170,12 @@ export function useRouteController(
       engineRef.current?.fitBounds(body.bounds, 14, 56);
     } catch (error) {
       if (version !== routeVersion.current) return;
-      setRouteStatus({ text: errorText(error, "Local routing is unavailable."), error: true });
+      const suffix = route ? " The previous route is still displayed." : "";
+      setRouteStatus({ text: errorText(error, "Local routing is unavailable.") + suffix, error: true });
     } finally {
       if (version === routeVersion.current) setRouteBusy(false);
     }
-  }, [costing, engineRef, stops]);
+  }, [costing, engineRef, route, stops]);
 
   const exportRouteGPX = useCallback((): string => {
     if (!route) return "";
