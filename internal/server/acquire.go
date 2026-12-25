@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"os"
@@ -39,6 +40,9 @@ const (
 	maxCustomRegionSpanDeg = 6.0
 	minCustomRegionSpanDeg = 0.001
 	maxCustomTitleRunes    = 120
+	serverLockFilename     = "server.lock"
+	subprocessStopGrace    = 3 * time.Second
+	shutdownGrace          = 5 * time.Second
 )
 
 var (
@@ -50,6 +54,8 @@ var (
 	errJobAlreadyDone       = errors.New("job is already in a terminal state")
 	errJobStillRunning      = errors.New("job is still running; cancel it before retrying")
 	errNotAcquireJob        = errors.New("only regional acquisition jobs can be retried")
+	errJobNotCancelable     = errors.New("only regional acquisition jobs can be canceled")
+	errServerStopping       = errors.New("server is shutting down")
 	curatedRegionIDAllow    = map[string]bool{
 		"leadville-central-rockies":   true,
 		"san-juans-alpine-loop":       true,
@@ -100,6 +106,8 @@ type regionAcquirer struct {
 	workerSem chan struct{}
 	importMu  sync.Mutex
 	wg        sync.WaitGroup
+	stopping  bool
+	stateLock *os.File
 }
 
 func newRegionAcquirer(root, stateDir, configuredScript string) *regionAcquirer {
@@ -277,6 +285,80 @@ func (a *regionAcquirer) enrichJobList(jobs []JobRecord) {
 	}
 }
 
+// claimStateDir takes the lock that marks this process as the server running
+// jobs in the state directory. The kernel drops it when the process dies, so
+// holding it proves that no earlier server is still working on its jobs.
+func (a *regionAcquirer) claimStateDir() (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stateLock != nil {
+		return true, nil
+	}
+	lock, err := os.OpenFile(filepath.Join(a.stateDir, serverLockFilename), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return false, err
+	}
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		lock.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return false, nil
+		}
+		return false, err
+	}
+	a.stateLock = lock
+	return true, nil
+}
+
+// recoverInterruptedJobs closes out jobs a previous server left unfinished and
+// removes their partial downloads. It does nothing while another live server
+// uses the same state directory.
+func (a *regionAcquirer) recoverInterruptedJobs() error {
+	if strings.TrimSpace(a.stateDir) == "" {
+		return nil
+	}
+	if _, err := os.Stat(a.stateDir); os.IsNotExist(err) {
+		return nil // No job history. Do not create directories on an unmounted library.
+	}
+	claimed, err := a.claimStateDir()
+	if err != nil || !claimed {
+		return err
+	}
+	if err := failServerJobs(a.stateDir, time.Now().UTC()); err != nil {
+		return err
+	}
+	workRoot := filepath.Join(a.stateDir, acquisitionsSubdirName)
+	entries, err := os.ReadDir(workRoot)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		// Older releases let the script stage in .prep-* directories next to its output.
+		if jobIDPattern.MatchString(e.Name()) || strings.HasPrefix(e.Name(), ".prep-") {
+			err = errors.Join(err, os.RemoveAll(filepath.Join(workRoot, e.Name())))
+		}
+	}
+	return err
+}
+
+// stop refuses new jobs, records the unfinished ones as interrupted, and
+// terminates their subprocesses. Use Wait to let the workers clean up.
+func (a *regionAcquirer) stop() {
+	a.mu.Lock()
+	a.stopping = true
+	handles := make(map[string]*runningAcquireJob, len(a.running))
+	for id, handle := range a.running {
+		handles[id] = handle
+	}
+	a.mu.Unlock()
+	for id, handle := range handles {
+		a.failJob(id, handle.startedAt, staleInterruptedJobError)
+		handle.markCanceled()
+	}
+}
+
 func (a *regionAcquirer) Wait(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() {
@@ -356,18 +438,28 @@ func (a *regionAcquirer) startAcquireSpec(spec acquireJobSpec, trigger string) (
 	}
 
 	a.mu.Lock()
+	if a.stopping {
+		a.mu.Unlock()
+		cancel()
+		return JobRecord{}, errServerStopping
+	}
 	a.running[job.ID] = handle
+	a.wg.Add(1)
 	a.mu.Unlock()
 
 	if err := upsertJobRecord(a.stateDir, job); err != nil {
 		a.mu.Lock()
 		delete(a.running, job.ID)
 		a.mu.Unlock()
+		a.wg.Done()
 		cancel()
 		return JobRecord{}, err
 	}
+	// Claim here too: the state directory may not have existed at startup.
+	if _, err := a.claimStateDir(); err != nil {
+		log.Printf("warning: lock operator state: %v", err)
+	}
 
-	a.wg.Add(1)
 	go func() {
 		defer a.wg.Done()
 		defer func() {
@@ -400,6 +492,9 @@ func (a *regionAcquirer) cancelJob(jobID string) (JobRecord, error) {
 	updated, err := mutateJobRecord(a.stateDir, trimmed, func(rec *JobRecord) error {
 		if isTerminalJobStatus(rec.Status) {
 			return errJobAlreadyDone
+		}
+		if rec.Kind != "acquire" && rec.Action != "acquire" {
+			return errJobNotCancelable // Nothing would stop, and the job overwrites the record when it ends.
 		}
 		started, parseErr := time.Parse(time.RFC3339Nano, rec.StartedAt)
 		if parseErr != nil {
@@ -551,10 +646,17 @@ func (a *regionAcquirer) runAcquireWorker(ctx context.Context, handle *runningAc
 		a.failJob(jobID, startedAt, err.Error())
 		return
 	}
+	// The script stages next to --out, so a private parent lets the server remove
+	// everything a killed run leaves behind.
+	jobDir := filepath.Join(acqBaseDir, jobID)
+	if err := os.Mkdir(jobDir, 0700); err != nil {
+		_ = logWriter.WriteLine(fmt.Sprintf("[talus] ERROR: prepare job dir: %v", err))
+		a.failJob(jobID, startedAt, err.Error())
+		return
+	}
+	defer os.RemoveAll(jobDir)
 	// Do NOT pre-create outDir: scripts/prepare-region.sh enforces no-clobber and atomically renames into --out.
-	outDir := filepath.Join(acqBaseDir, jobID)
-	_ = os.RemoveAll(outDir)
-	defer os.RemoveAll(outDir)
+	outDir := filepath.Join(jobDir, "out")
 
 	curStage := "starting"
 	curProgress := 5
@@ -579,14 +681,7 @@ func (a *regionAcquirer) runAcquireWorker(ctx context.Context, handle *runningAc
 		cmd = exec.CommandContext(ctx, "bash", bashArgs...)
 	}
 	cmd.Env = buildAcquireCommandEnv(a.stateDir)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		return nil
-	}
-	cmd.WaitDelay = 500 * time.Millisecond
+	reapGroup := terminateGroupOnCancel(cmd)
 
 	pr, pw := io.Pipe()
 	cmd.Stdout = pw
@@ -639,6 +734,7 @@ func (a *regionAcquirer) runAcquireWorker(ctx context.Context, handle *runningAc
 	}()
 
 	waitErr := cmd.Wait()
+	reapGroup(ctx)
 	_ = pw.Close()
 	<-streamDone
 	_ = pr.Close()
@@ -726,6 +822,22 @@ func (a *regionAcquirer) runAcquireWorker(ctx context.Context, handle *runningAc
 		rec.Error = ""
 		return nil
 	})
+}
+
+// terminateGroupOnCancel runs cmd in its own process group. Canceling its
+// context sends SIGTERM so preparation scripts can remove their scratch files.
+// The returned function, called after Wait, kills whatever ignored that.
+func terminateGroupOnCancel(cmd *exec.Cmd) func(context.Context) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+	}
+	cmd.WaitDelay = subprocessStopGrace
+	return func(ctx context.Context) {
+		if ctx.Err() != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+	}
 }
 
 func (a *regionAcquirer) failJob(jobID string, startedAt time.Time, errMsg string) {
@@ -1234,14 +1346,7 @@ func (a *regionAcquirer) maybeBuildValhallaRoutingTiles(ctx context.Context, han
 	_ = logWriter.WriteLine(fmt.Sprintf("[talus] Building Valhalla routing tiles for %s into %s...", regionID, routingRoot))
 	cmd := exec.CommandContext(ctx, valhallaBin, "-c", stagedCfgPath, stagedPBF)
 	cmd.Env = buildAcquireCommandEnv(a.stateDir)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		return nil
-	}
-	cmd.WaitDelay = 500 * time.Millisecond
+	reapGroup := terminateGroupOnCancel(cmd)
 
 	pr, pw := io.Pipe()
 	cmd.Stdout = pw
@@ -1256,13 +1361,19 @@ func (a *regionAcquirer) maybeBuildValhallaRoutingTiles(ctx context.Context, han
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		scanner := bufio.NewScanner(pr)
-		for scanner.Scan() {
-			_ = logWriter.WriteLine("[valhalla] " + scanner.Text())
+		// Split overlong lines instead of stopping: an unread pipe blocks the builder forever.
+		reader := bufio.NewReaderSize(pr, 32<<10)
+		for {
+			line, _, readErr := reader.ReadLine()
+			if readErr != nil {
+				return
+			}
+			_ = logWriter.WriteLine("[valhalla] " + string(line))
 		}
 	}()
 
 	waitErr := cmd.Wait()
+	reapGroup(ctx)
 	_ = pw.Close()
 	<-done
 	_ = pr.Close()
@@ -1508,8 +1619,8 @@ func registerAcquireRoutes(api huma.API, opts serveOptions, acquirer *regionAcqu
 			if errors.Is(err, os.ErrNotExist) {
 				return nil, huma.Error404NotFound(fmt.Sprintf("job %q not found", strings.TrimSpace(in.ID)))
 			}
-			if errors.Is(err, errJobAlreadyDone) {
-				return nil, huma.Error409Conflict("job is already in a terminal state")
+			if errors.Is(err, errJobAlreadyDone) || errors.Is(err, errJobNotCancelable) {
+				return nil, huma.Error409Conflict(err.Error())
 			}
 			return nil, huma.Error500InternalServerError("Unable to cancel job")
 		}
