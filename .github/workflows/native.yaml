@@ -7,9 +7,15 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels its older run. Runs on main never cancel.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   ios-contracts:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.1.0
@@ -34,11 +40,16 @@ jobs:
         run: bash apps/ios/scripts/verify-offline-playback.sh --self-test
       - name: Check Android offline proof guards
         run: bash apps/android/scripts/verify-offline-playback.sh --self-test
-      - name: Check Leadville trip pack cache freshness
+      - name: Install Pillow for screenshot framing
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil
+      - name: Test Apple release, simulator and screenshot scripts
+        run: bun test ./apps/ios/scripts/
+      - name: Check Leadville trip pack cache freshness and download retries
         run: bash scripts/leadville-trip-pack.sh --self-test
 
   ios-swift:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container:
       image: swift:6.0-noble
     steps:
@@ -52,14 +63,96 @@ jobs:
         working-directory: apps/ios
         run: swift test
 
-  android-unit:
-    runs-on: ubuntu-latest
+  apple-ui:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      # The Xcode in docs/stack.md. The image default, 27.1, has no standard
+      # iPhone simulator for its own runtime.
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      # TestFlight builds link MapLibre, so CI compiles and runs that path.
+      TALUS_IOS_MAPLIBRE: '1'
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-java@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - name: Install XcodeGen
+        timeout-minutes: 7
+        run: |
+          xcodebuild -version
+          xcodegen_bin="$(bash apps/ios/scripts/install-xcodegen.sh "$RUNNER_TEMP/xcodegen")"
+          echo "$xcodegen_bin" >> "$GITHUB_PATH"
+      - name: Test Apple release scripts with the macOS system bash
+        run: bun test ./apps/ios/scripts/
+      - name: Generate the Xcode project
+        id: project
+        working-directory: apps/ios
+        run: xcodegen generate
+      - name: Choose and boot an iPhone simulator
+        timeout-minutes: 10
+        run: |
+          udid="$(bun apps/ios/scripts/select-simulator.ts)"
+          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$udid" -b
+      - name: Run iOS UI tests
+        timeout-minutes: 35
+        working-directory: apps/ios
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project TalusIOS.xcodeproj \
+            -scheme TalusIOS \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -resultBundlePath "$RUNNER_TEMP/TalusUITests.xcresult" \
+            -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES \
+            -maximum-test-execution-time-allowance 300 \
+            -jobs 3 \
+            CODE_SIGN_IDENTITY=- |
+            xcbeautify --renderer github-actions
+          # xcodebuild succeeds when a scheme runs no tests at all.
+          passed="$(xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/TalusUITests.xcresult" | jq -r '.passedTests')"
+          echo "Passed UI tests: $passed"
+          test "$passed" -gt 0
+      - name: Build the macOS app
+        if: ${{ !cancelled() && steps.project.outcome == 'success' }}
+        timeout-minutes: 20
+        working-directory: apps/ios
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project TalusIOS.xcodeproj \
+            -scheme TalusMac \
+            -destination 'platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedDataMac" \
+            -jobs 3 \
+            CODE_SIGNING_ALLOWED=NO |
+            xcbeautify --renderer github-actions
+      - name: Upload the UI test result bundle
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: apple-ui-xcresult
+          path: ${{ runner.temp }}/TalusUITests.xcresult
+          if-no-files-found: warn
+
+  android-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            apps/android/**/*.gradle.kts
+            apps/android/gradle.properties
+            apps/android/gradle/libs.versions.toml
+            apps/android/gradle/wrapper/gradle-wrapper.properties
       - name: Install Android SDK 37.1 & Build-Tools 37.0.0
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -79,6 +172,15 @@ jobs:
       - name: Run Android unit tests and assemble debug APK
         working-directory: apps/android
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug
+      - name: Upload Android unit test reports
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: android-unit-reports
+          path: |
+            apps/android/app/build/reports/tests
+            apps/android/app/build/test-results
+          if-no-files-found: warn
 
   android-emulator-offline-proof:
     runs-on: ubuntu-latest
@@ -97,10 +199,16 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.4.5'
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            apps/android/**/*.gradle.kts
+            apps/android/gradle.properties
+            apps/android/gradle/libs.versions.toml
+            apps/android/gradle/wrapper/gradle-wrapper.properties
       - name: Build talus with embedded web assets
         run: |
           bun install --frozen-lockfile --ignore-scripts
@@ -108,28 +216,42 @@ jobs:
           ./talus version
       - name: Restore Leadville source extracts
         id: pack-cache
-        uses: actions/cache@v6.1.0
+        uses: actions/cache/restore@v6.1.0
         with:
-          path: |
+          path: &leadville-sources |
             reference-data/pilot/leadville.pmtiles
             reference-data/pilot/leadville.pmtiles.stamp
             reference-data/pilot/basemap-source.txt
             reference-data/pilot/leadville-pois.geojson
             reference-data/pilot/leadville-pois.stamp
             reference-data/pilot/places-source.txt
+          # main cannot read a pull request's cache, so a merge that edits the
+          # script misses the exact key. The prefix finds main's previous
+          # extracts, and the script's stamps decide whether they still apply.
           key: leadville-sources-v1-${{ hashFiles('scripts/leadville-trip-pack.sh') }}
+          restore-keys: leadville-sources-v1-
       - name: Install pmtiles and osmium for source extraction
         if: steps.pack-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq osmium-tool
           mkdir -p "$HOME/.local/bin"
-          curl -fsSL "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_VERSION}/go-pmtiles_${PMTILES_VERSION}_Linux_x86_64.tar.gz" |
-            tar -xz -C "$HOME/.local/bin" pmtiles
+          curl -fsSL --connect-timeout 20 --max-time 120 --retry 5 --retry-all-errors --retry-max-time 300 \
+            -o "$RUNNER_TEMP/go-pmtiles.tar.gz" \
+            "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_VERSION}/go-pmtiles_${PMTILES_VERSION}_Linux_x86_64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/go-pmtiles.tar.gz" -C "$HOME/.local/bin" pmtiles
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Build Leadville trip pack with this commit's talus
         timeout-minutes: 25
         run: bash scripts/leadville-trip-pack.sh reference-data/pilot
+      # Saved here, not at the end of the job, so an emulator failure still
+      # leaves the extracts for the next run.
+      - name: Save Leadville source extracts
+        if: steps.pack-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: *leadville-sources
+          key: ${{ steps.pack-cache.outputs.cache-primary-key }}
       - name: Verify trip pack and Leadville search on the host
         run: |
           cat reference-data/pilot/basemap-source.txt

@@ -246,6 +246,7 @@ gate_bun_workspace() {
   bun run --cwd apps/web test
   bun run build
   bun test packages/web-assets/glyphs.test.ts
+  bun test ./scripts/bump-version.test.ts
   bun run test:dev
   bash scripts/prepare-region.sh --self-test
 }
@@ -296,8 +297,9 @@ gate_ios_contracts() {
   if [ "${TALUS_CHECK_SYNTHETIC:-0}" != "1" ] && pilot_pack="$(find_shared_path "reference-data/pilot/leadville-trip")" && [ -f "$pilot_pack/manifest.json" ]; then
     pack_args=(--pack "$pilot_pack")
   fi
-  bun apps/ios/scripts/verify-contracts.ts "${pack_args[@]}"
+  bun apps/ios/scripts/verify-contracts.ts ${pack_args[@]+"${pack_args[@]}"}
   bash apps/ios/scripts/verify-offline-playback.sh --self-test
+  bun test ./apps/ios/scripts/
 }
 
 gate_android_unit() {

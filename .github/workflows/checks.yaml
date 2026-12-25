@@ -7,9 +7,15 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels its older run. Runs on main never cancel.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.1.0
@@ -30,6 +36,7 @@ jobs:
       - run: go test -race ./...
       - run: go vet ./...
       - run: bun run test:dev
+      - run: bun test ./scripts/bump-version.test.ts
       - run: bun build ui/app.js --target browser --external '/vendor/*' > /dev/null
       - run: sh -n scripts/demo.sh && sh -n scripts/leadville.sh && sh -n scripts/dev.sh
       - run: docker compose -f compose.yaml -f compose.pilot.yaml config --quiet
@@ -38,6 +45,7 @@ jobs:
 
   e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.1.0
@@ -81,6 +89,7 @@ jobs:
 
   qa-walkthrough:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.1.0
