@@ -27,6 +27,7 @@ export function FieldHud({
   units,
   onUnits,
   locateStatus,
+  tracking,
   coverageNotice,
   recorder,
   accessVisible,
@@ -40,6 +41,8 @@ export function FieldHud({
   units: Units;
   onUnits(units: Units): void;
   locateStatus: { text: string; error: boolean };
+  /** A live GPS watch is updating the status on every fix. */
+  tracking?: boolean;
   coverageNotice: string;
   recorder: RecorderView;
   accessVisible: boolean;
@@ -63,7 +66,7 @@ export function FieldHud({
       {showLegendCard && <MapKeyPopover onClose={onToggleLegend} />}
 
       <div className="float-panel pointer-events-auto max-w-[min(380px,calc(100vw-32px))] px-3.5 py-2" hidden={hideNotice}>
-        <Message id="location-status" text={locateStatus.text} error={locateStatus.error} />
+        <Message id="location-status" text={locateStatus.text} error={locateStatus.error} quiet={tracking} />
         <Message id="field-coverage" text={coverageNotice} className="text-warn-fg" />
       </div>
 
@@ -105,7 +108,7 @@ function RecordingBreadcrumbBar({ recorder }: { recorder: RecorderView }) {
   return (
     <div className="float-panel pointer-events-auto flex flex-wrap items-center gap-2 px-3 py-2">
       <span className={cx("h-2.5 w-2.5 rounded-full", recorder.recording ? "animate-pulse bg-danger" : "bg-fg-3")} />
-      <Message id="record-track-status" text={recorder.status.text} error={recorder.status.error} className="num" />
+      <Message id="record-track-status" text={recorder.status.text} error={recorder.status.error} quiet={recorder.recording} className="num" />
       <input
         id="record-track-name"
         ref={nameRef}

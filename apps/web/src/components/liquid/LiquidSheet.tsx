@@ -1,6 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Drawer } from "vaul";
 import { cx } from "@/components/ui/primitives";
+import { useReturnFocus } from "@/lib/a11y";
 
 // Reactive viewport media query hook for switching floating desktop Liquid Glass sheets
 // into Vaul iOS swipeable bottom sheets on mobile/tablet (< 768px).
@@ -56,13 +57,17 @@ export function LiquidSheet({
   children,
 }: LiquidSheetProps) {
   const isMobile = useIsMobileSheet();
+  const desktopRef = useRef<HTMLDivElement>(null);
+  useReturnFocus(desktopRef, open && !isMobile);
 
   if (!isMobile) {
     if (!open && !keepMountedOnDesktop) return null;
     return (
       <div
+        ref={desktopRef}
         id={id}
         hidden={!open}
+        role="region"
         aria-label={title}
         data-liquid-sheet="desktop"
         className={cx("float-panel liquid-surface", desktopClassName)}

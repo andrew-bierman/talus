@@ -1,8 +1,8 @@
-import { mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  cleanupCachedBinary,
+  cleanupHarness,
   ensureTalusBinary,
   startHeadlessBrowser,
   startTalusServer,
@@ -96,6 +96,23 @@ export function parseVisualQaArgs(argv: readonly string[]): VisualQaArgs {
   }
 
   return { outDir, clean, help };
+}
+
+const REPORT_NAME = "visual-qa-report.json";
+
+function shotName(vp: ViewportSpec, appearance: QaAppearance, view: QaView): string {
+  return `${vp.id}-${vp.width}x${vp.height}-${appearance}-${view}.png`;
+}
+
+/** Removes earlier captures and the report. Other files in outDir stay, so --out may name any directory. */
+export function cleanVisualQaOutput(outDir: string): string[] {
+  if (!existsSync(outDir)) return [];
+  const pattern = new RegExp(
+    `^(${VIEWPORT_MATRIX.map(v => v.id).join("|")})-\\d+x\\d+-(${THEME_MATRIX.map(t => t.appearance).join("|")})-(${VIEW_MATRIX.join("|")})\\.png$`,
+  );
+  const removed = readdirSync(outDir).filter(name => name === REPORT_NAME || pattern.test(name));
+  for (const name of removed) rmSync(join(outDir, name), { force: true });
+  return removed.sort();
 }
 
 async function applyTheme(page: E2EPage, theme: QaTheme, appearance: QaAppearance): Promise<void> {
@@ -499,7 +516,7 @@ export async function runVisualQa(outDir: string, options: { clean?: boolean } =
   delete process.env.WAYLAND_DISPLAY;
 
   if (options.clean) {
-    rmSync(outDir, { recursive: true, force: true });
+    cleanVisualQaOutput(outDir);
   }
   mkdirSync(outDir, { recursive: true });
   ensureTalusBinary();
@@ -530,7 +547,7 @@ export async function runVisualQa(outDir: string, options: { clean?: boolean } =
           for (const view of VIEW_MATRIX) {
             await switchToView(page, view);
             const domChecks = await evaluateDomChecks(page, view);
-            const name = `${vp.id}-${vp.width}x${vp.height}-${appearance}-${view}.png`;
+            const name = shotName(vp, appearance, view);
             const destPath = join(outDir, name);
             const bytes = await capturePng(page, destPath);
 
@@ -561,7 +578,7 @@ export async function runVisualQa(outDir: string, options: { clean?: boolean } =
       }
     }
 
-    const reportPath = join(outDir, "visual-qa-report.json");
+    const reportPath = join(outDir, REPORT_NAME);
     writeFileSync(
       reportPath,
       `${JSON.stringify(
@@ -592,7 +609,7 @@ export async function runVisualQa(outDir: string, options: { clean?: boolean } =
   } finally {
     await browser.stop();
     await server.stop();
-    cleanupCachedBinary();
+    await cleanupHarness();
   }
 }
 

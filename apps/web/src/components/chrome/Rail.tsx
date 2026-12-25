@@ -68,7 +68,9 @@ export function Rail({ view, onView, health, expiredAdvisories }: {
           items={ITEMS.map(item => ({
             value: item.view,
             label: item.label,
-            ariaLabel: item.fullLabel,
+            ariaLabel: item.view === "reference" && expiredAdvisories > 0
+              ? `${item.fullLabel}, ${expiredAdvisories} expired ${expiredAdvisories === 1 ? "advisory" : "advisories"}`
+              : item.fullLabel,
             title: `${item.fullLabel} (${item.shortcut})`,
             dataView: item.view,
             badge: item.view === "reference" && expiredAdvisories > 0 ? (

@@ -63,7 +63,10 @@ func registerAPIWithOptions(router *chi.Mux, root string, services map[string]st
 		operation.Summary = "Check local library readiness"
 		operation.Errors = []int{http.StatusServiceUnavailable}
 	})
-	acquirer := newRegionAcquirer(root, stateDir, opts.AcquireScript)
+	acquirer := opts.Acquirer
+	if acquirer == nil {
+		acquirer = newRegionAcquirer(root, stateDir, opts.AcquireScript)
+	}
 	registerCapabilitiesAPI(api, root, services, cfg)
 	registerSearchAPI(api, cfg, stateDir)
 	registerRouteAPI(api, root, services, cfg)

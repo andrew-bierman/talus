@@ -375,3 +375,23 @@ func TestUserDataIsolatedAcrossCollectionRollbackAndBackupRestore(t *testing.T) 
 		}
 	}
 }
+
+func TestLongDocumentFilenameKeepsExtensionAndValidUTF8(t *testing.T) {
+	srv := handlerWithOptions(t.TempDir(), "", nil, serveOptions{StateDir: t.TempDir()})
+	body, err := json.Marshal(map[string]string{"filename": "x" + strings.Repeat("é", 90) + ".md", "text": "# Winch recovery"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/user/documents", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	var doc UserDocument
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil || rec.Code != http.StatusCreated {
+		t.Fatalf("upload = %d %s, %v", rec.Code, rec.Body, err)
+	}
+	if !strings.HasPrefix(doc.ContentType, "text/markdown") || !strings.HasSuffix(doc.Filename, "é.md") ||
+		strings.ContainsRune(doc.Filename, '\uFFFD') || len(doc.Filename) > maxDocumentFilenameBytes {
+		t.Fatalf("stored document = %+v", doc)
+	}
+}

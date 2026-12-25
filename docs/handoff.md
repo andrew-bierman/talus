@@ -222,6 +222,15 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - `apps/ios/scripts/app_store_screenshots.sh` is ported from Cirque and frames simulator captures with captions into `~/.cache/talus-ios-screenshots/framed/`. Framing is tested with generated images. The capture step needs a Mac and has not been run. `bun run readme:frames` writes `docs/assets/framed/`.
    - Known gaps: iOS stops recording in the background, every GPS fix rewrites the whole iOS GPX file, and Android hides GPX tracks over 16 MiB.
 
+37. **Reliability audit of the Go server, web app, scripts and CI (branch `feat/opus-talus-web-core-polish`)**:
+   - Server: `talus serve` stops acquisitions on `SIGINT`/`SIGTERM` and recovers unfinished jobs at the next start. It locks `<state>/server.lock`. Stop a server from before this change before starting the new one on the same state directory, or its running jobs are marked failed. Signed packs keep their signature through `pack fetch`. Tests are in `recovery_test.go`, `signing_test.go`, `collection_test.go` and `userdata_test.go`.
+   - Web: `apps/web/shell.ts` hashes each build into `ui/sw.js`, and the service worker caches that build as one set, chunks included. Unreachable-server errors are separate from missing data. `ui/` was rebuilt with Bun 1.4.5.
+   - Scripts: gates in `scripts/check-local.sh` ran with `set -e` disabled, so a failing early command could still pass. A gate that now fails may have been failing before.
+   - CI: `checks.yaml` typechecks `tests/`, fails when `ui/` does not match its source (chunk hashes and the shell version are masked), and runs the script tests and the hygiene and Compose gates.
+   - Verified on 2026-12-25 after merging `main` at `175c64d`: `go vet`, `go test -p 3 -parallel 4 ./...`, web typecheck and 90 web tests, `tsc -p tests`, script tests, 7 e2e tests that need no browser, and the `repo-hygiene`, `beads-hygiene` and `ios-contracts` gates.
+   - Not run locally: browser e2e and integration suites, Docker, the Android gate, and the full `bun run check`. The `In view (1)` failure in entry 35 came from a fixed count. The test now takes the expected count from `/api/library`, but it has not been run in a browser here.
+   - Known gaps: if the server itself is killed with `SIGKILL`, its acquisition script can keep running. Collection activation is not locked against a region import. Partial BLM or MVUM downloads are not detected. An unsaved recording is lost when the web page reloads.
+
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):

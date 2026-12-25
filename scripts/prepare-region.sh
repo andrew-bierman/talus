@@ -326,9 +326,17 @@ with open(meta_path, "w", encoding="utf-8") as fh:
 PY
 }
 
+require_value() {
+  if [ "$2" -lt 2 ]; then
+    echo "Error: $1 needs a value." >&2
+    exit 2
+  fi
+}
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --region)
+      require_value "$1" "$#"
       REGION_ID="${2:-}"
       shift 2
       ;;
@@ -337,6 +345,7 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --id)
+      require_value "$1" "$#"
       CUSTOM_ID_SLUG="${2:-}"
       shift 2
       ;;
@@ -345,6 +354,7 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --bbox)
+      require_value "$1" "$#"
       BBOX_OVERRIDE="${2:-}"
       shift 2
       ;;
@@ -353,6 +363,7 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --out)
+      require_value "$1" "$#"
       OUT_DIR="${2:-}"
       shift 2
       ;;
@@ -361,6 +372,7 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --title)
+      require_value "$1" "$#"
       TITLE_OVERRIDE="${2:-}"
       shift 2
       ;;
@@ -369,6 +381,7 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --osm-pbf)
+      require_value "$1" "$#"
       OSM_PBF_OVERRIDE="${2:-}"
       shift 2
       ;;
@@ -381,8 +394,13 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --contour-interval)
+      require_value "$1" "$#"
       CONTOUR_INTERVAL_M="${2:-}"
       shift 2
+      ;;
+    --contour-interval=*)
+      CONTOUR_INTERVAL_M="${1#*=}"
+      shift
       ;;
     --skip-aerial)
       SKIP_AERIAL=1
@@ -458,7 +476,9 @@ if [ "$SELF_TEST" -eq 1 ]; then
   ! bash "$SELF_SCRIPT" --region custom --bbox "-105.0,39.0,-106.0,40.0" --out "$SCRATCH/bad3" >/dev/null 2>&1 || { echo "FAIL: accepted inverted bbox" >&2; exit 1; }
   ! bash "$SELF_SCRIPT" --region custom --bbox "168.0,-86.0,169.0,-84.0" --out "$SCRATCH/bad4" >/dev/null 2>&1 || { echo "FAIL: accepted latitude below -85" >&2; exit 1; }
   ! bash "$SELF_SCRIPT" --region custom --bbox "-181.0,10.0,-179.0,12.0" --out "$SCRATCH/bad5" >/dev/null 2>&1 || { echo "FAIL: accepted longitude below -180" >&2; exit 1; }
-  [ ! -e "$SCRATCH/bad1" ] && [ ! -e "$SCRATCH/bad2" ] && [ ! -e "$SCRATCH/bad3" ] && [ ! -e "$SCRATCH/bad4" ] && [ ! -e "$SCRATCH/bad5" ]
+  for bad in bad1 bad2 bad3 bad4 bad5; do
+    [ ! -e "$SCRATCH/$bad" ] || { echo "FAIL: rejected region left $bad behind" >&2; exit 1; }
+  done
 
   TALUS_TEST_BIN="$SCRATCH/talus"
   CGO_ENABLED=0 go build -trimpath -o "$TALUS_TEST_BIN" .
@@ -578,6 +598,21 @@ if [ -z "$REGION_ID" ]; then
   echo "Error: --region <preset|custom> is required." >&2
   usage >&2
   exit 2
+fi
+
+# Reject bad inputs before any download. The interval is first used after the
+# DEM stage, and a missing extract would otherwise fall back to Overpass.
+if ! [[ "$CONTOUR_INTERVAL_M" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Error: --contour-interval must be a whole number of meters above 0, got '$CONTOUR_INTERVAL_M'." >&2
+  exit 2
+fi
+if [ -n "$OSM_PBF_OVERRIDE" ]; then
+  if [ ! -f "$OSM_PBF_OVERRIDE" ]; then
+    echo "Error: --osm-pbf file not found: $OSM_PBF_OVERRIDE (relative paths start at $REPO_ROOT)" >&2
+    exit 2
+  fi
+  # Docker bind mounts need an absolute path.
+  OSM_PBF_OVERRIDE="$(cd "$(dirname "$OSM_PBF_OVERRIDE")" && pwd)/$(basename "$OSM_PBF_OVERRIDE")"
 fi
 
 PRESET_BBOX=""
@@ -764,7 +799,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-MAIN_WT="$(git worktree list --porcelain 2>/dev/null | awk '/^worktree / && !found {out=$2; found=1} END {print out}')"
+MAIN_WT="$({ git worktree list --porcelain 2>/dev/null || true; } | awk '/^worktree / && !found {out=substr($0, 10); found=1} END {print out}')"
 find_shared_path() {
   local rel="$1"
   if [ -e "$REPO_ROOT/$rel" ]; then
@@ -1059,7 +1094,16 @@ else
   DEM_ATTRIBUTION="USGS 3DEP"
   IMAGERY_URL="https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer"
 
+  # Callers test this function with `if`, which switches off set -e inside it, so
+  # each command checks its own status. On failure the caller keeps the GeoJSON.
+  encoder_failed() {
+    printf 'WARNING: %s could not build the %s layer; importing GeoJSON instead. Last output:\n' "$1" "$2" >&2
+    tail -n 5 "$3" >&2
+    rm -f "$4" "$4-journal"
+  }
+
   encode_vector_pmtiles() {
+    local encode_log="$WORK_TMP/encode.log"
     local src_geojson="$1"
     local dst_pmtiles="$2"
     local layer_name="$3"
@@ -1081,8 +1125,11 @@ else
       else
         tip_flags+=(--drop-densest-as-needed --extend-zooms-if-still-dropping)
       fi
-      run_gis tippecanoe "${tip_flags[@]}" -o "$dst_pmtiles" "$src_geojson" >/dev/null 2>&1
-      run_gis pmtiles verify "$dst_pmtiles" >/dev/null
+      if ! run_gis tippecanoe "${tip_flags[@]}" -o "$dst_pmtiles" "$src_geojson" >"$encode_log" 2>&1 ||
+        ! run_gis pmtiles verify "$dst_pmtiles" >"$encode_log" 2>&1; then
+        encoder_failed tippecanoe "$layer_name" "$encode_log" "$dst_pmtiles"
+        return 1
+      fi
       VECTOR_ENCODER="tippecanoe"
       return 0
     fi
@@ -1090,11 +1137,14 @@ else
     if has_gis_tool ogr2ogr && has_gis_tool pmtiles; then
       local tmp_mbt="$WORK_TMP/${layer_name}.mbtiles"
       rm -f "$tmp_mbt"
-      run_gis ogr2ogr -f MBTiles "$tmp_mbt" "$src_geojson" \
+      if ! run_gis ogr2ogr -f MBTiles "$tmp_mbt" "$src_geojson" \
         -nln "$layer_name" -dsco "MINZOOM=$min_z" -dsco "MAXZOOM=$max_z" \
-        -spat "$WEST" "$SOUTH" "$EAST" "$NORTH" -clipsrc "$WEST" "$SOUTH" "$EAST" "$NORTH" >/dev/null 2>&1
-      run_gis pmtiles convert "$tmp_mbt" "$dst_pmtiles" --tmpdir="$WORK_TMP" >/dev/null
-      run_gis pmtiles verify "$dst_pmtiles" >/dev/null
+        -spat "$WEST" "$SOUTH" "$EAST" "$NORTH" -clipsrc "$WEST" "$SOUTH" "$EAST" "$NORTH" >"$encode_log" 2>&1 ||
+        ! run_gis pmtiles convert "$tmp_mbt" "$dst_pmtiles" --tmpdir="$WORK_TMP" >"$encode_log" 2>&1 ||
+        ! run_gis pmtiles verify "$dst_pmtiles" >"$encode_log" 2>&1; then
+        encoder_failed ogr2ogr "$layer_name" "$encode_log" "$dst_pmtiles"
+        return 1
+      fi
       rm -f "$tmp_mbt"
       VECTOR_ENCODER="ogr2ogr-mvt+pmtiles"
       return 0

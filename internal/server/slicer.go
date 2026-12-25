@@ -724,12 +724,13 @@ func registerPacksAPI(api huma.API, root string, opts serveOptions, cfg serverCo
 	})
 
 	huma.Register(api, huma.Operation{
-		OperationID:   "slicePack",
-		Method:        http.MethodPost,
-		Path:          "/api/packs/slice",
-		Summary:       "Slice a bounded bbox or buffered GPX corridor into a verified downloadable trip pack",
-		DefaultStatus: http.StatusCreated,
-		MaxBodyBytes:  maxGPXTrackBytes + (1 << 20),
+		OperationID:     "slicePack",
+		Method:          http.MethodPost,
+		Path:            "/api/packs/slice",
+		Summary:         "Slice a bounded bbox or buffered GPX corridor into a verified downloadable trip pack",
+		DefaultStatus:   http.StatusCreated,
+		MaxBodyBytes:    maxGPXTrackBytes + (1 << 20),
+		BodyReadTimeout: largeUploadReadTimeout,
 		Errors: []int{
 			http.StatusUnauthorized,
 			http.StatusForbidden,
@@ -825,34 +826,16 @@ func serveSlicedPackAsset(w http.ResponseWriter, r *http.Request, stateDir strin
 
 	switch fileName {
 	case packManifestName:
-		manifest, err := readPackManifest(packDir)
+		manifest, raw, err := readRawPackManifest(packDir)
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		_ = json.NewEncoder(w).Encode(manifest)
+		servePackManifest(w, packDir, manifest, raw)
 		return
 
 	case packSigFilename:
-		sigPath := filepath.Join(packDir, packSigFilename)
-		info, err := os.Stat(sigPath)
-		if err != nil || !info.Mode().IsRegular() || info.Size() > maxSigFileBytes {
-			http.NotFound(w, r)
-			return
-		}
-		f, err := os.Open(sigPath)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		defer f.Close()
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		http.ServeContent(w, r, packSigFilename, info.ModTime(), f)
+		servePackSignature(w, r, packDir)
 		return
 
 	case packMap, packSearch:

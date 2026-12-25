@@ -46,7 +46,7 @@ if [ -z "$PILOT_DIR" ]; then
   if [ -d "$ROOT_DIR/reference-data/pilot/library" ]; then
     PILOT_DIR="$ROOT_DIR/reference-data/pilot"
   else
-    MAIN_WT="$(git worktree list --porcelain 2>/dev/null | awk '/^worktree / && !found {out=$2; found=1} END {print out}')"
+    MAIN_WT="$({ git worktree list --porcelain 2>/dev/null || true; } | awk '/^worktree / && !found {out=substr($0, 10); found=1} END {print out}')"
     if [ -n "$MAIN_WT" ] && [ -d "$MAIN_WT/reference-data/pilot/library" ]; then
       PILOT_DIR="$MAIN_WT/reference-data/pilot"
     fi

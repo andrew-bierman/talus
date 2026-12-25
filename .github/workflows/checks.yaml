@@ -31,16 +31,78 @@ jobs:
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun audit --audit-level high
       - run: bun run --cwd apps/web typecheck
+      - run: bun run tsc -p tests
       - run: bun run --cwd apps/web test
       - run: bun run build
+      - name: Check that the committed ui/ matches a fresh build
+        run: |
+          python3 - <<'PY'
+          import collections, os, re, subprocess, sys
+
+          # Chunk names carry a content hash that varies with the build location, so compare
+          # names and contents with those hashes masked. The shell version in sw.js is derived
+          # from the same chunks, so mask it as well.
+          def masked(data):
+              data = re.sub(rb"-[0-9a-z]{8}\.js", b"-HASH.js", data)
+              return re.sub(rb'version:"[0-9a-f]{12}"', b'version:"HASH"', data)
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          committed = collections.Counter(
+              (masked(path), masked(git("cat-file", "blob", b"HEAD:" + path)))
+              for path in git("ls-tree", "-r", "-z", "--name-only", "HEAD", "ui").split(b"\0") if path
+          )
+          built = collections.Counter()
+          for root, dirs, files in os.walk(b"ui"):
+              if root == b"ui":
+                  dirs.remove(b"vendor")  # generated from packages, not committed
+              for name in files:
+                  path = os.path.join(root, name)
+                  with open(path, "rb") as fh:
+                      built[masked(path), masked(fh.read())] += 1
+
+          stale = sorted({path.decode() for path, _ in (committed - built) + (built - committed)})
+          if stale:
+              sys.exit("Committed ui/ is not what apps/web builds. Run `bun run build` and commit ui/:\n  " + "\n  ".join(stale))
+          print(f"{sum(built.values())} ui/ files match the committed bundle")
+          PY
       - run: go test -race ./...
       - run: go vet ./...
       - run: bun run test:dev
-      - run: bun test ./scripts/bump-version.test.ts
       - run: bun build ui/app.js --target browser --external '/vendor/*' > /dev/null
-      - run: sh -n scripts/demo.sh && sh -n scripts/leadville.sh && sh -n scripts/dev.sh
-      - run: docker compose -f compose.yaml -f compose.pilot.yaml config --quiet
-      - run: docker compose -f compose.yaml -f compose.pilot.yaml -f compose.pack.yaml config --quiet
+      - name: Syntax-check every shell script with the shell its first line names
+        run: |
+          git ls-files -z '*.sh' | while IFS= read -r -d '' script; do
+            case "$(head -n 1 "$script")" in
+              '#!/bin/sh') sh -n "$script" ;;
+              '#!/usr/bin/env bash'|'# shellcheck shell=bash') bash -n "$script" ;;
+              *) echo "$script: first line names no known shell" >&2; exit 1 ;;
+            esac
+          done
+      - name: Test workspace scripts and offline glyphs
+        run: bun test ./scripts ./packages/web-assets
+      - name: Run offline shell script tests
+        run: |
+          for script in scripts/*.test.sh; do
+            case "$script" in
+              # These two need GDAL and prepared USGS/NAIP rasters.
+              scripts/naip.test.sh|scripts/terrain.test.sh) continue ;;
+            esac
+            echo "==> $script"
+            case "$(head -n 1 "$script")" in
+              *bash) bash "$script" ;;
+              *) sh "$script" ;;
+            esac
+          done
+          bash scripts/prepare-region.sh --self-test
+      - name: Run hygiene and Compose gates from the local suite
+        run: |
+          for gate in repo-hygiene beads-hygiene docker-compose; do
+            bash scripts/check-local.sh --only "$gate" | tee "$RUNNER_TEMP/gate.log"
+            # check-local.sh exits 0 for a skipped gate; here that would hide a missing tool.
+            grep -Fq 'Totals: 1 PASS, 0 SKIP, 0 FAIL' "$RUNNER_TEMP/gate.log"
+          done
       - run: docker build -t talus-check .
 
   e2e:
@@ -82,10 +144,18 @@ jobs:
       - name: Run synthetic E2E suite (T4)
         env:
           TALUS_E2E_SYNTHETIC: '1'
+          TALUS_E2E_ARTIFACTS: ${{ runner.temp }}/talus-e2e-artifacts
           TMPDIR: ${{ runner.temp }}/talus-e2e
         run: |
           mkdir -p "$TMPDIR"
           bun run test:e2e
+      - name: Upload timeout screenshots and server logs
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: e2e-failure
+          path: ${{ runner.temp }}/talus-e2e-artifacts
+          if-no-files-found: ignore
 
   qa-walkthrough:
     runs-on: ubuntu-latest

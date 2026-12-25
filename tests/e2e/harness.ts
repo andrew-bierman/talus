@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -19,14 +29,46 @@ export function resolveSafeTmpBase(): string {
   return fallback;
 }
 
+// Everything a test starts or creates is tracked, because a timed-out Bun test never reaches its
+// finally block. cleanupHarness (afterAll) reclaims whatever is left.
+const liveDirs = new Set<string>();
+const liveProcs = new Set<Bun.Subprocess>();
+
 export function makeWorkDir(prefix = "run-"): string {
-  return mkdtempSync(join(resolveSafeTmpBase(), prefix));
+  const dir = mkdtempSync(join(resolveSafeTmpBase(), prefix));
+  liveDirs.add(dir);
+  return dir;
 }
 
 export function rmWorkDir(dir: string): void {
-  if (dir && existsSync(dir)) {
-    rmSync(dir, { recursive: true, force: true });
+  if (!dir) return;
+  // Chromium children can still be flushing the profile for a moment after the parent exits.
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  liveDirs.delete(dir);
+}
+
+async function terminate(proc: Bun.Subprocess): Promise<void> {
+  if (proc.exitCode === null && proc.signalCode === null) {
+    proc.kill();
+    const exited = await Promise.race([proc.exited.then(() => true), Bun.sleep(5000).then(() => false)]);
+    if (!exited) {
+      proc.kill("SIGKILL");
+      await proc.exited;
+    }
   }
+  liveProcs.delete(proc);
+}
+
+function logTail(path: string, maxChars = 4000): string {
+  return existsSync(path) ? readFileSync(path, "utf8").slice(-maxChars) : "";
+}
+
+// CI uploads this directory when the suite fails.
+function saveArtifact(name: string, data: string | Uint8Array): void {
+  const dir = (process.env.TALUS_E2E_ARTIFACTS ?? "").trim();
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, name), data);
 }
 
 export async function getFreePort(): Promise<number> {
@@ -106,11 +148,22 @@ export function runCommandChecked(
 }
 
 let cachedTalusBin: string | null = null;
-let cachedBinDir: string | null = null;
+
+function newestMtimeMs(path: string): number {
+  const stat = statSync(path);
+  if (!stat.isDirectory()) return stat.mtimeMs;
+  return readdirSync(path).reduce((max, name) => Math.max(max, newestMtimeMs(join(path, name))), stat.mtimeMs);
+}
+
+// The UI is embedded, so a ./talus older than ui/ or the Go sources would test code that is no longer in the tree.
+function isCurrentBinary(bin: string): boolean {
+  if (!existsSync(bin)) return false;
+  const built = statSync(bin).mtimeMs;
+  return ["main.go", "go.mod", "go.sum", "internal", "ui"].every(rel => newestMtimeMs(join(REPO_ROOT, rel)) <= built);
+}
 
 export function ensureTalusBinary(): string {
   if (cachedTalusBin && existsSync(cachedTalusBin)) return cachedTalusBin;
-  const existing = join(REPO_ROOT, "talus");
   const vendorReady =
     existsSync(join(REPO_ROOT, "ui/vendor/maplibre-gl.mjs")) &&
     existsSync(join(REPO_ROOT, "ui/vendor/glyphs/Noto Sans Regular/0-255.pbf")) &&
@@ -120,12 +173,12 @@ export function ensureTalusBinary(): string {
     runCommandChecked(["bun", "install", "--frozen-lockfile", "--ignore-scripts"]);
     runCommandChecked(["bun", "run", "build"]);
   }
-  if (existsSync(existing)) {
+  const existing = join(REPO_ROOT, "talus");
+  if (isCurrentBinary(existing)) {
     cachedTalusBin = existing;
     return existing;
   }
-  cachedBinDir = makeWorkDir("talus-bin-");
-  const outBin = join(cachedBinDir, "talus");
+  const outBin = join(makeWorkDir("talus-bin-"), "talus");
   runCommandChecked(["go", "build", "-trimpath", "-o", outBin, "."], {
     env: { CGO_ENABLED: "0" },
   });
@@ -133,12 +186,11 @@ export function ensureTalusBinary(): string {
   return outBin;
 }
 
-export function cleanupCachedBinary(): void {
-  if (cachedBinDir && existsSync(cachedBinDir)) {
-    rmSync(cachedBinDir, { recursive: true, force: true });
-    cachedBinDir = null;
-    cachedTalusBin = null;
-  }
+/** Reclaims processes and directories left behind by failed or timed-out tests. Call from afterAll. */
+export async function cleanupHarness(): Promise<void> {
+  await Promise.all([...liveProcs].map(terminate));
+  for (const dir of [...liveDirs]) rmWorkDir(dir);
+  cachedTalusBin = null;
 }
 
 function encodeVarint(value: number): Uint8Array {
@@ -548,6 +600,93 @@ echo "==> Completed $REGION"
   return { scriptPath, modeFile, readyFile };
 }
 
+export interface TalusProcess {
+  origin: string;
+  logs(): string;
+  stop(): Promise<void>;
+  /** SIGKILL, for crash-recovery tests. */
+  crash(): Promise<void>;
+}
+
+/** Starts `talus serve` on a free loopback port and resolves once this exact process answers /health. */
+export async function spawnTalusServe(opts: {
+  talusBin: string;
+  libraryDir: string;
+  stateDir: string;
+  packDir?: string;
+  env?: Record<string, string>;
+}): Promise<TalusProcess> {
+  mkdirSync(opts.stateDir, { recursive: true });
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    // Inherited TALUS_* settings (tokens, engine URLs, mDNS) would change what is under test.
+    if (v !== undefined && k !== "DISPLAY" && k !== "WAYLAND_DISPLAY" && !k.startsWith("TALUS_")) env[k] = v;
+  }
+  env.TMPDIR = resolveSafeTmpBase();
+  Object.assign(env, opts.env);
+
+  for (let attempt = 1; ; attempt++) {
+    const port = await getFreePort();
+    const origin = `http://127.0.0.1:${port}`;
+    // A file, not a pipe: nobody drains a pipe while the test runs, so a chatty server would block on it.
+    const logPath = `${opts.stateDir}.${port}.log`;
+    const proc = Bun.spawn(
+      [
+        opts.talusBin,
+        "serve",
+        "-library",
+        opts.libraryDir,
+        "-state",
+        opts.stateDir,
+        ...(opts.packDir ? ["-pack", opts.packDir] : []),
+        "-listen",
+        `127.0.0.1:${port}`,
+      ],
+      { cwd: REPO_ROOT, env, stdout: "ignore", stderr: Bun.file(logPath) },
+    );
+    liveProcs.add(proc);
+    const running = (): boolean => proc.exitCode === null && proc.signalCode === null;
+
+    const deadline = Date.now() + 15000;
+    let ready = false;
+    let health = "no response";
+    while (!ready && running() && Date.now() < deadline) {
+      ready = await fetch(`${origin}/health`, { signal: AbortSignal.timeout(2000) }).then(
+        async res => {
+          health = `${res.status} ${await res.text()}`;
+          return res.ok;
+        },
+        () => false,
+      );
+      // If another process took the port first, it answered and ours is about to exit on bind.
+      await Bun.sleep(ready ? 100 : 60);
+    }
+
+    if (ready && running()) {
+      let stopping = false;
+      const finish = async (signal?: "SIGKILL"): Promise<void> => {
+        const died = !stopping && !running();
+        stopping = true;
+        if (signal) {
+          proc.kill(signal);
+          await proc.exited;
+        }
+        await terminate(proc);
+        const log = logTail(logPath, 200_000);
+        if (log) saveArtifact(`talus-serve-${port}.log`, log);
+        if (died) console.error(`talus serve on ${origin} exited during the test (${proc.exitCode ?? proc.signalCode}):\n${log.slice(-4000)}`);
+      };
+      return { origin, logs: () => logTail(logPath), stop: () => finish(), crash: () => finish("SIGKILL") };
+    }
+
+    const outcome = running() ? `never became healthy (last /health: ${health})` : `exited early (${proc.exitCode ?? proc.signalCode})`;
+    await terminate(proc);
+    const log = logTail(logPath);
+    if (attempt < 3 && /address already in use/i.test(log)) continue;
+    throw new Error(`talus serve ${outcome} on ${origin}:\n${log}`);
+  }
+}
+
 export interface TalusServerInstance {
   baseURL: string;
   origin: string;
@@ -567,88 +706,33 @@ export async function startTalusServer(opts: {
 } = {}): Promise<TalusServerInstance> {
   const talusBin = ensureTalusBinary();
   const workDir = makeWorkDir("srv-");
-  const { libraryDir, packDir } = prepareIsolatedLeadvilleFixtures(workDir, talusBin);
-  const stateDir = join(workDir, "state");
-  mkdirSync(stateDir, { recursive: true });
-
-  const port = await getFreePort();
   const operatorToken = opts.operatorToken ?? "";
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && k !== "DISPLAY" && k !== "WAYLAND_DISPLAY") env[k] = v;
-  }
-  env.TMPDIR = resolveSafeTmpBase();
-  if (operatorToken) env.TALUS_OPERATOR_TOKEN = operatorToken;
-  else delete env.TALUS_OPERATOR_TOKEN;
-  if (opts.acquireScript) env.TALUS_ACQUIRE_SCRIPT = opts.acquireScript;
-  if (opts.routingURL) env.TALUS_ROUTING_URL = opts.routingURL;
-  else delete env.TALUS_ROUTING_URL;
-  if (opts.ollamaURL) env.TALUS_OLLAMA_URL = opts.ollamaURL;
-  else delete env.TALUS_OLLAMA_URL;
-  delete env.TALUS_OLLAMA_MODEL;
-
-  const proc = Bun.spawn(
-    [
-      talusBin,
-      "serve",
-      "-library",
+  try {
+    const { libraryDir, packDir } = prepareIsolatedLeadvilleFixtures(workDir, talusBin);
+    const stateDir = join(workDir, "state");
+    const env: Record<string, string> = {};
+    if (operatorToken) env.TALUS_OPERATOR_TOKEN = operatorToken;
+    if (opts.acquireScript) env.TALUS_ACQUIRE_SCRIPT = opts.acquireScript;
+    if (opts.routingURL) env.TALUS_ROUTING_URL = opts.routingURL;
+    if (opts.ollamaURL) env.TALUS_OLLAMA_URL = opts.ollamaURL;
+    const server = await spawnTalusServe({ talusBin, libraryDir, stateDir, packDir, env });
+    return {
+      baseURL: `${server.origin}/`,
+      origin: server.origin,
       libraryDir,
-      "-state",
-      stateDir,
-      "-pack",
       packDir,
-      "-listen",
-      `127.0.0.1:${port}`,
-    ],
-    {
-      cwd: REPO_ROOT,
-      env,
-      stdout: "ignore",
-      stderr: "pipe",
-    },
-  );
-
-  const origin = `http://127.0.0.1:${port}`;
-  const baseURL = `${origin}/`;
-  let ready = false;
-  for (let i = 0; i < 80; i++) {
-    try {
-      const res = await fetch(`${origin}/health`);
-      if (res.ok) {
-        ready = true;
-        break;
-      }
-    } catch {
-      // Waiting for listener bind.
-    }
-    await Bun.sleep(60);
+      stateDir,
+      operatorToken,
+      talusBin,
+      async stop() {
+        await server.stop();
+        rmWorkDir(workDir);
+      },
+    };
+  } catch (err) {
+    rmWorkDir(workDir);
+    throw err;
   }
-  if (!ready) {
-    proc.kill();
-    const stderr = await new Response(proc.stderr).text();
-    rmSync(workDir, { recursive: true, force: true });
-    throw new Error(`talus serve failed readiness check on ${origin}: ${stderr}`);
-  }
-
-  return {
-    baseURL,
-    origin,
-    libraryDir,
-    packDir,
-    stateDir,
-    operatorToken,
-    talusBin,
-    async stop() {
-      try {
-        proc.kill();
-        await proc.exited;
-      } catch {
-        // Already exited.
-      } finally {
-        rmSync(workDir, { recursive: true, force: true });
-      }
-    },
-  };
 }
 
 export interface HeadlessBrowserCluster {
@@ -788,6 +872,7 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
   mkdirSync(profileDir, { recursive: true });
   mkdirSync(xdgDir, { recursive: true });
 
+  const logPath = join(workDir, "chrome.log");
   const port = await getFreePort();
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
@@ -818,28 +903,27 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
       cwd: REPO_ROOT,
       env,
       stdout: "ignore",
-      stderr: "ignore",
+      stderr: Bun.file(logPath),
     },
   );
+  liveProcs.add(proc);
 
   const debuggerOrigin = `http://127.0.0.1:${port}`;
+  const deadline = Date.now() + 20000;
   let ready = false;
-  for (let i = 0; i < 250; i++) {
-    try {
-      const res = await fetch(`${debuggerOrigin}/json/version`);
-      if (res.ok) {
-        ready = true;
-        break;
-      }
-    } catch {
-      // Waiting for DevTools endpoint.
-    }
-    await Bun.sleep(80);
+  while (!ready && proc.exitCode === null && proc.signalCode === null && Date.now() < deadline) {
+    ready = await fetch(`${debuggerOrigin}/json/version`, { signal: AbortSignal.timeout(2000) }).then(
+      res => res.ok,
+      () => false,
+    );
+    if (!ready) await Bun.sleep(80);
   }
   if (!ready) {
-    proc.kill();
-    rmSync(workDir, { recursive: true, force: true });
-    throw new Error(`Headless Chromium failed readiness check on ${debuggerOrigin}`);
+    const outcome = proc.exitCode ?? proc.signalCode ?? "still running";
+    await terminate(proc);
+    const log = logTail(logPath);
+    rmWorkDir(workDir);
+    throw new Error(`${browserBin} failed readiness check on ${debuggerOrigin} (exit: ${outcome}):\n${log}`);
   }
 
   await warmUpSwiftShader(debuggerOrigin);
@@ -859,8 +943,11 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
 
       const socket = new WebSocket(tab.webSocketDebuggerUrl);
       await new Promise<void>((resolveOpen, rejectOpen) => {
-        socket.addEventListener("open", () => resolveOpen(), { once: true });
-        socket.addEventListener("error", err => rejectOpen(err), { once: true });
+        const timer = setTimeout(() => rejectOpen(new Error("CDP socket did not open within 10000ms")), 10000);
+        socket.addEventListener("open", () => (clearTimeout(timer), resolveOpen()), { once: true });
+        socket.addEventListener("error", () => (clearTimeout(timer), rejectOpen(new Error("CDP socket failed to open"))), {
+          once: true,
+        });
       });
 
       let nextID = 0;
@@ -872,7 +959,15 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
       const externalRequests: string[] = [];
       const pageErrors: string[] = [];
       const consoleErrors: string[] = [];
+      const earlierCSPViolations: string[] = [];
 
+      socket.addEventListener("close", () => {
+        for (const entry of pending.values()) {
+          clearTimeout(entry.timer);
+          entry.reject(new Error("CDP socket closed: the tab or browser went away"));
+        }
+        pending.clear();
+      });
       socket.addEventListener("message", ({ data }) => {
         const msg = JSON.parse(String(data));
         if (msg.method === "Network.requestWillBeSent") {
@@ -930,11 +1025,43 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
       ): Promise<T> {
         const deadline = Date.now() + timeoutMs;
         while (Date.now() < deadline) {
-          const val = await evaluate<T>(expression);
-          if (val) return val;
+          try {
+            const val = await evaluate<T>(expression);
+            if (val) return val;
+          } catch (err) {
+            // A navigation replaces the JavaScript context mid-poll; the next poll sees the new document.
+            if (!/context (was destroyed|with specified id)|navigated or closed/i.test(String(err))) throw err;
+          }
           await Bun.sleep(90);
         }
-        throw new Error(`Timed out waiting for: ${description}`);
+        await saveScreenshot();
+        throw new Error(
+          `Timed out after ${timeoutMs}ms waiting for: ${description}\n` +
+            `Page state: ${JSON.stringify({ pageErrors: pageErrors.slice(-5), consoleErrors: consoleErrors.slice(-5), recentRequests: requests.slice(-10) })}`,
+        );
+      }
+
+      async function saveScreenshot(): Promise<void> {
+        if (!process.env.TALUS_E2E_ARTIFACTS) return;
+        try {
+          const shot = await call("Page.captureScreenshot", { format: "png" });
+          saveArtifact(`timeout-${Date.now()}-${tab.id}.png`, Buffer.from(shot.data, "base64"));
+        } catch {
+          // The timeout error matters more than its screenshot.
+        }
+      }
+
+      // Page.reload returns before the new document exists, so without this marker a check that runs
+      // straight after a reload can pass against the old page and prove nothing about persistence.
+      async function navigate(start: () => Promise<void>): Promise<void> {
+        const violations = await evaluate<string[]>("window.__e2eCSPViolations ?? []");
+        earlierCSPViolations.push(...(violations ?? []));
+        await evaluate("window.__e2eStaleDocument = true");
+        await start();
+        await until(
+          'window.__e2eStaleDocument === undefined && document.readyState !== "loading"',
+          "navigation to a new document",
+        );
       }
 
       async function setViewport(vp: {
@@ -968,11 +1095,15 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
         until,
         setViewport,
         async goto(url: string) {
-          await call("Page.navigate", { url });
+          await navigate(async () => {
+            const res = await call("Page.navigate", { url });
+            if (res.errorText) throw new Error(`Navigation to ${url} failed: ${res.errorText}`);
+          });
         },
         async reload() {
-          await evaluate("window.testMap = undefined");
-          await call("Page.reload", { ignoreCache: true });
+          await navigate(async () => {
+            await call("Page.reload", { ignoreCache: true });
+          });
         },
         async waitForMapReady(opts = {}) {
           const coldStart = !mapWarmedUp;
@@ -1099,7 +1230,8 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
           })()`);
         },
         async assertZeroErrorsAndWANLeaks(allowedOrigin: string) {
-          const cspViolations = (await evaluate<string[]>("window.__e2eCSPViolations ?? []")) ?? [];
+          const current = (await evaluate<string[]>("window.__e2eCSPViolations ?? []")) ?? [];
+          const cspViolations = [...earlierCSPViolations, ...current];
           assert.deepEqual(cspViolations, [], `Expected zero CSP violations, got ${JSON.stringify(cspViolations)}`);
           assert.deepEqual(
             externalRequests,
@@ -1129,18 +1261,8 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
       return page;
     },
     async stop() {
-      try {
-        proc.kill();
-        await proc.exited;
-      } catch {
-        // Already exited.
-      } finally {
-        rmSync(workDir, { recursive: true, force: true });
-      }
+      await terminate(proc);
+      rmWorkDir(workDir);
     },
   };
-}
-
-export function readFileBytes(filePath: string): Uint8Array {
-  return new Uint8Array(readFileSync(filePath));
 }

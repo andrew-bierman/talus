@@ -867,3 +867,112 @@ func BenchmarkLeadvillePackSearch(b *testing.B) {
 	}
 }
 
+
+func buildTestCollection(t *testing.T, library, version string) string {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "bundle")
+	if err := run([]string{"collection", "build", "-from-library", library, "-id", "leadville", "-version", version,
+		"-title", "Leadville", "-vintage", "2026-12-24", "-source", "https://example.org/c", "-license", "ODbL-1.0",
+		"-attribution", "OSM", "-out", out}); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestPackBuildReadsArchiveFromActiveCollection(t *testing.T) {
+	source, basemap, _ := createTestFlatLibrary(t, "Active Build", -1061_000_000)
+	root := t.TempDir()
+	if err := run([]string{"collection", "stage", "-library", root, "-state", t.TempDir(), "-activate", buildTestCollection(t, source, "1.0.0")}); err != nil {
+		t.Fatal(err)
+	}
+	points := filepath.Join(t.TempDir(), "points.geojson")
+	if err := os.WriteFile(points, []byte(`{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[-106.29,39.25]},"properties":{"name":"Leadville"}}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "trip")
+	if err := run([]string{"pack", "build", "-library", root, "-archive", basemap.ID, "-places", points, "-out", out,
+		"-source", "https://example.org/p", "-license", "ODbL-1.0", "-attribution", "OSM"}); err != nil {
+		t.Fatalf("pack build from an active collection: %v", err)
+	}
+	if err := run([]string{"pack", "verify", out}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFailedReactivationKeepsLiveCollection(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	source, basemap, _ := createTestFlatLibrary(t, "Reactivate", -1061_000_000)
+	bundle := buildTestCollection(t, source, "1.0.0")
+	root, state := t.TempDir(), t.TempDir()
+	stage := func(extra ...string) {
+		t.Helper()
+		if err := run(append(append([]string{"collection", "stage", "-library", root, "-state", state}, extra...), bundle)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stage("-activate")
+	stage() // The live version is staged again, for example to repair it.
+	staging := filepath.Join(root, stagingDirName)
+	if err := os.Chmod(staging, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(staging, 0755) })
+	activate := []string{"collection", "activate", "-library", root, "-state", state, "leadville@1.0.0"}
+	if err := run(activate); err == nil {
+		t.Fatal("activation succeeded although the candidate could not be moved")
+	}
+	rec := httptest.NewRecorder()
+	handler(root, "", nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/archives/"+basemap.ID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("live archive after failed activation = %d", rec.Code)
+	}
+	if err := os.Chmod(staging, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(activate); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(filepath.Join(root, versionsDirName)); err != nil || len(entries) != 1 {
+		t.Fatalf("versions after replacement = %v, %v", entries, err)
+	}
+}
+
+func TestSyncResumeReplacesSameSizeStaleSignature(t *testing.T) {
+	source, _, _ := createTestFlatLibrary(t, "Resigned", -1061_000_000)
+	bundle := buildTestCollection(t, source, "1.0.0")
+	keys := t.TempDir()
+	sign := func(name string) []byte {
+		t.Helper()
+		prefix := filepath.Join(keys, name)
+		if err := run([]string{"keygen", "-out", prefix}); err != nil {
+			t.Fatal(err)
+		}
+		if err := run([]string{"collection", "sign", "-key", prefix + ".key", bundle}); err != nil {
+			t.Fatal(err)
+		}
+		sig, err := os.ReadFile(filepath.Join(bundle, collectionSigName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sig
+	}
+	retired := sign("retired")
+	current := sign("current")
+	if len(retired) != len(current) {
+		t.Fatalf("signature sizes differ: %d and %d", len(retired), len(current))
+	}
+	root := t.TempDir()
+	partial := filepath.Join(root, stagingDirName, "leadville@1.0.0.partial")
+	if err := os.MkdirAll(partial, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(partial, collectionSigName), retired, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"collection", "sync", "-library", root, "-state", t.TempDir(), "-method", "copy",
+		"-pubkey", filepath.Join(keys, "current.pub"), bundle}); err != nil {
+		t.Fatalf("resume after re-signing: %v", err)
+	}
+}

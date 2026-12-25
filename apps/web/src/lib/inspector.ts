@@ -32,15 +32,15 @@ export function detectAgency(raw: string): AgencyBadge | undefined {
   if (upper.includes("BLM") || upper.includes("BUREAU OF LAND")) {
     return { code: "BLM", label: "BLM Public Land", color: AGENCY_COLORS.blm };
   }
-  if (upper.includes("USFS") || upper === "FS" || upper.includes("FOREST")) {
-    return { code: "USFS", label: "U.S. Forest Service", color: AGENCY_COLORS.usfs };
-  }
+  const usfs: AgencyBadge = { code: "USFS", label: "U.S. Forest Service", color: AGENCY_COLORS.usfs };
+  if (upper.includes("USFS") || upper === "FS" || upper.includes("FOREST SERVICE") || upper.includes("NATIONAL FOREST")) return usfs;
   if (upper.includes("NPS") || upper.includes("NATIONAL PARK") || upper.includes("PARK SERVICE")) {
     return { code: "NPS", label: "National Park Service", color: AGENCY_COLORS.nps };
   }
-  if (upper === "STA" || upper === "SLB" || upper === "LOCAL" || upper.includes("STATE") || upper.includes("SITLA")) {
+  if (upper === "STA" || upper === "SLB" || upper === "LOCAL" || /(^|[^A-Z])STATE([^A-Z]|$)/.test(upper) || upper.includes("SITLA")) {
     return { code: "State", label: "State / SITLA Trust Land", color: AGENCY_COLORS.state };
   }
+  if (upper.includes("FOREST")) return usfs; // After State, which runs forests of its own.
   if (upper.includes("USFW") || upper.includes("FWS") || upper === "BOR" || upper.includes("USBR") || upper.includes("WILDLIFE")) {
     return { code: "USFW", label: "Fish & Wildlife / Reclamation", color: AGENCY_COLORS.wildlife };
   }
@@ -157,16 +157,20 @@ export function buildFeatureInspection(
   }
 
   if (kind === "land") {
-    const managerRaw = pick("adm_manage", "ADMIN_UNIT_NAME", "LAND_MNGR", "AGENCY", "adm_code", "agbur") ?? context.entry?.attribution ?? "BLM";
+    const recorded = ["adm_manage", "LAND_MNGR", "AGENCY", "adm_code", "agbur", "ADMIN_UNIT_NAME"].flatMap(key => pick(key) ?? []);
+    const managers = recorded.length ? recorded : [context.entry?.attribution ?? "BLM"];
     const unitName = pick("ADMIN_UNIT_NAME", "unit_name", "UNIT_NM", "SMA_NAME", "name");
-    const agency = detectAgency(`${managerRaw} ${unitName ?? ""}`) ?? { code: "BLM", label: managerRaw, color: AGENCY_COLORS.blm };
-    const rows: [string, string][] = [["Managing agency", agency.label]];
-    if (unitName && unitName !== agency.label) rows.push(["Unit", unitName]);
+    // Field by field, manager first: a unit's name can mention another agency.
+    // A manager nobody recognizes stays unbadged rather than passing for BLM.
+    const agency = [...managers, unitName ?? ""].map(detectAgency).find(Boolean);
+    const managerLabel = agency?.label ?? managers[0]!;
+    const rows: [string, string][] = [["Managing agency", managerLabel]];
+    if (unitName && unitName !== managerLabel) rows.push(["Unit", unitName]);
     if (context.entry?.vintage) rows.push(["Snapshot", context.entry.vintage]);
 
     return {
       kind: "land",
-      title: unitName || agency.label,
+      title: unitName || managerLabel,
       subtitle: context.entry?.title || "Public Land Surface Management",
       lngLat,
       agency,

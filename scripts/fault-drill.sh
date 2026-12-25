@@ -33,24 +33,9 @@ if [ ! -f "$REPO_ROOT/ui/vendor/maplibre-gl.mjs" ]; then
   bun run assets >/dev/null
 fi
 
-DEFAULT_TMP_BASE="${XDG_CACHE_HOME:-$HOME/.cache}"
-TMP_CANDIDATE="${TMPDIR:-$DEFAULT_TMP_BASE}"
-case "$TMP_CANDIDATE" in
-  /tmp|/tmp/*)
-    TMP_CANDIDATE="$DEFAULT_TMP_BASE"
-    ;;
-esac
-mkdir -p "$TMP_CANDIDATE"
-AVAIL_KIB="$(df -Pk "$TMP_CANDIDATE" 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)"
-if [ "${AVAIL_KIB:-0}" -lt 524288 ] || [ "${#TMP_CANDIDATE}" -ge 52 ]; then
-  TMP_CANDIDATE="$DEFAULT_TMP_BASE"
-  mkdir -p "$TMP_CANDIDATE"
-  AVAIL_KIB="$(df -Pk "$TMP_CANDIDATE" 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)"
-  if [ "${AVAIL_KIB:-0}" -lt 524288 ]; then
-    TMP_CANDIDATE="$REPO_ROOT/.local-tmp/drill-tmp"
-    mkdir -p "$TMP_CANDIDATE"
-  fi
-fi
+# shellcheck source=scripts/lib/tmpdir.sh
+. "$REPO_ROOT/scripts/lib/tmpdir.sh"
+TMP_CANDIDATE="$(talus_select_tmp_base 524288 52 "$REPO_ROOT")"
 WORK_DIR="$(mktemp -d "$TMP_CANDIDATE/td.XXXXXX")"
 export TMPDIR="$WORK_DIR/t"
 mkdir -p "$TMPDIR"
@@ -76,7 +61,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-MAIN_WT="$(git worktree list --porcelain 2>/dev/null | awk '/^worktree / && !found {out=$2; found=1} END {print out}')"
+MAIN_WT="$({ git worktree list --porcelain 2>/dev/null || true; } | awk '/^worktree / && !found {out=substr($0, 10); found=1} END {print out}')"
 PILOT_DIR="${TALUS_PILOT_DATA:-}"
 if [ -z "$PILOT_DIR" ]; then
   if [ -d "$REPO_ROOT/reference-data/pilot/library" ]; then

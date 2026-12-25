@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, test } from "bun:test";
 import {
-  cleanupCachedBinary,
+  cleanupHarness,
   ensureTalusBinary,
   makeWorkDir,
   rmWorkDir,
@@ -22,7 +22,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (browser) await browser.stop();
-  cleanupCachedBinary();
+  await cleanupHarness();
 }, 30000);
 
 function extractExternalHttpUrls(text: string): string[] {
@@ -220,6 +220,19 @@ describe("Installable offline PWA & operator storage reclamation E2E", () => {
         await page.until('Boolean(document.querySelector("#view-reference"))', "lazy-loaded ReferenceView mounted");
 
         await page.assertZeroErrorsAndWANLeaks(server.origin);
+
+        // 7. The installed app must reopen with the rig unreachable. The first load only precaches the shell, so
+        // load once more under the service worker, which is what stores the hashed /chunks/*, then stop the server.
+        await page.until(
+          "navigator.serviceWorker.ready.then(() => Boolean(navigator.serviceWorker.controller))",
+          "service worker controls the page",
+        );
+        await page.goto(server.baseURL);
+        await page.until('Boolean(document.querySelector(\'[data-view="library"]\'))', "app rendered under the service worker");
+        await server.stop();
+        await assert.rejects(fetch(`${server.origin}/health`), "Talus must be down for the offline relaunch");
+        await page.goto(server.baseURL);
+        await page.until('Boolean(document.querySelector(\'[data-view="library"]\'))', "app reopened from cache with Talus stopped");
       } finally {
         rmWorkDir(scratch);
         await page.close();

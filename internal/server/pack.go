@@ -177,7 +177,11 @@ func buildPack(ctx context.Context, root, id, source, out string, manifest *pack
 	}
 	defer os.RemoveAll(stage)
 
-	input, err := os.Open(filepath.Join(root, id, item.filename()))
+	activeRoot, err := resolveActiveLibrary(root)
+	if err != nil {
+		return err
+	}
+	input, err := os.Open(filepath.Join(activeRoot, id, item.filename()))
 	if err != nil {
 		return err
 	}
@@ -267,9 +271,14 @@ func describePackFile(root, name string) (packFile, error) {
 }
 
 func readPackManifest(root string) (packManifest, error) {
+	manifest, _, err := readRawPackManifest(root)
+	return manifest, err
+}
+
+func readRawPackManifest(root string) (packManifest, []byte, error) {
 	file, err := os.Open(filepath.Join(root, packManifestName))
 	if err != nil {
-		return packManifest{}, err
+		return packManifest{}, nil, err
 	}
 	defer file.Close()
 	return decodePackManifest(file)

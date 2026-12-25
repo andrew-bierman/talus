@@ -146,13 +146,41 @@ export function pointAlongPath(points: LngLat[], km: number): LngLat | null {
 
 const round5 = (value: number) => Number(value.toFixed(5));
 
+// MapLibre keeps counting past ±180 when the map is panned across the
+// antimeridian, but the appliance only accepts canonical WGS84 longitudes.
+export function wrapLng(lng: number): number {
+  return lng >= -180 && lng <= 180 ? lng : ((((lng + 180) % 360) + 360) % 360) - 180;
+}
+
+// Clamps a box to valid WGS84 after moving it to the world copy its center is in.
+export function canonicalBounds([w, s, e, n]: Bounds): Bounds {
+  const south = Math.max(-90, s);
+  const north = Math.min(90, n);
+  if (e - w >= 360) return [-180, south, 180, north];
+  const center = (w + e) / 2;
+  const shift = wrapLng(center) - center;
+  return [Math.max(-180, w + shift), south, Math.min(180, e + shift), north];
+}
+
+// Keeps consecutive points within half a world of each other so a line that
+// crosses the antimeridian is not drawn the long way around the globe.
+export function unwrapPath(points: LngLat[]): LngLat[] {
+  let previous: number | null = null;
+  return points.map(([lon, lat]) => {
+    const next: number = previous === null ? lon : lon - Math.round((lon - previous) / 360) * 360;
+    previous = next;
+    return [next, lat];
+  });
+}
+
 export function normalizeBounds(a: LngLat, b: LngLat): Bounds {
-  return [
-    round5(Math.max(-180, Math.min(a[0], b[0]))),
-    round5(Math.max(-90, Math.min(a[1], b[1]))),
-    round5(Math.min(180, Math.max(a[0], b[0]))),
-    round5(Math.min(90, Math.max(a[1], b[1]))),
-  ];
+  const [w, s, e, n] = canonicalBounds([
+    Math.min(a[0], b[0]),
+    Math.min(a[1], b[1]),
+    Math.max(a[0], b[0]),
+    Math.max(a[1], b[1]),
+  ]);
+  return [round5(w), round5(s), round5(e), round5(n)];
 }
 
 // Spherical WGS84 bounding-box dimensions and area in square kilometers.

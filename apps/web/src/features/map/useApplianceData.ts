@@ -1,8 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Health, View } from "@/components/chrome/Rail";
 import type { LayerControl, ViewState } from "./engine";
-import { isAdvisoryExpired, type Capabilities, type LibraryEntry } from "@/lib/api";
+import { isAdvisoryExpired, type Advisory, type Capabilities, type LibraryEntry } from "@/lib/api";
 import { contains, deriveQuickRegions } from "@/lib/geo";
 import {
   invalidateApplianceQueries,
@@ -34,6 +34,27 @@ export function computeRigHealth(caps: Capabilities | null, libraryError: string
   if (!caps) return "warn";
   const hasIssue = Object.values(caps).some(cap => cap.state === "unavailable" || cap.state === "degraded");
   return hasIssue ? "warn" : "ok";
+}
+
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+export function nextAdvisoryExpiry(advisories: readonly Advisory[] | null, now: number): number | null {
+  const upcoming = (advisories ?? []).map(advisory => Date.parse(advisory.expiresAt)).filter(expires => expires >= now);
+  return upcoming.length ? Math.min(...upcoming) : null;
+}
+
+// Current time for expiry checks, advanced when the next advisory lapses so a
+// display left running does not keep showing a lapsed closure as active.
+export function useAdvisoryClock(advisories: readonly Advisory[] | null): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const expiry = nextAdvisoryExpiry(advisories, now);
+    if (expiry === null) return;
+    const wait = Math.max(0, expiry - Date.now() + 1);
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(wait, MAX_TIMER_MS));
+    return () => clearTimeout(timer);
+  }, [advisories, now]);
+  return now;
 }
 
 export function useApplianceData(view: View) {
@@ -77,6 +98,7 @@ export function useApplianceData(view: View) {
   return {
     library: libraryQuery.data ?? null,
     libraryError,
+    libraryUpdatedAt: libraryQuery.dataUpdatedAt,
     capabilities: capabilitiesQuery.data ?? null,
     discovery: discoveryQuery.data ?? null,
     collections: collectionsQuery.data ?? null,
@@ -173,9 +195,10 @@ export function useClassifiedLibrary({
     return { text: parts.join(" · "), href: basemap.source };
   }, [mapReady, basemap, rasters, controls]);
 
+  const now = useAdvisoryClock(advisories ?? null);
   const expiredAdvisories = useMemo(
-    () => (advisories ?? []).filter(advisory => isAdvisoryExpired(advisory)).length,
-    [advisories],
+    () => (advisories ?? []).filter(advisory => isAdvisoryExpired(advisory, now)).length,
+    [advisories, now],
   );
 
   const accessVisible = useMemo(

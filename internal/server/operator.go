@@ -23,6 +23,7 @@ type serveOptions struct {
 	StateDir      string
 	OperatorToken string
 	AcquireScript string
+	Acquirer      *regionAcquirer
 	MDNSEnabled   bool
 	MDNSResponder *mdnsResponder
 	HTTPClient    *http.Client

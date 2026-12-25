@@ -70,7 +70,7 @@ export function MapTopLeftOverlay({
   getViewBounds(): Bounds | null;
   onSelectMatch(match: SearchMatch): void;
   onRouteStopMatch(stop: "start" | "end", match: SearchMatch): void;
-  onPinMatch(match: SearchMatch): void;
+  onPinMatch(match: SearchMatch): Promise<Status>;
   routeOpen: boolean;
   onToggleRoute(): void;
   costing: Costing;
@@ -521,7 +521,7 @@ export function MapChromeStage({
   searchCapability: Capability | undefined;
   packs: Pack[] | null;
   onSelectSearchMatch(match: SearchMatch): void;
-  onPinMatch(match: SearchMatch): void;
+  onPinMatch(match: SearchMatch): Promise<Status>;
   routeCtrl: ReturnType<typeof useRouteController>;
   onSliceRoute(): void;
   geo: ReturnType<typeof useGeolocation>;
@@ -658,6 +658,7 @@ export function MapChromeStage({
           units={units}
           onUnits={onUnits}
           locateStatus={geo.status}
+          tracking={geo.follow || geo.recording}
           coverageNotice={coverageNotice}
           accessVisible={lib.accessVisible}
           legendOpen={legendOpen}

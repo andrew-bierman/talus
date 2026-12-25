@@ -1,5 +1,5 @@
 import { ChevronRight, Crosshair, Layers, MapPin, Moon, Navigation, Ruler, Sun, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Bounds, LibraryEntry } from "@/lib/api";
 import type { Theme } from "@/lib/cartography";
 import { intersectsBounds, type QuickRegion } from "@/lib/geo";
@@ -8,6 +8,7 @@ import { RegionQuickJump } from "./Cockpit";
 import { LayersSheetBody, Legend, LEGEND_AGENCIES, type EffectiveLayerSet } from "./LayersSheetRows";
 import { LiquidSheet, LiquidSurface } from "@/components/liquid";
 import { CloseButton, cx, Segmented } from "@/components/ui/primitives";
+import { useReturnFocus } from "@/lib/a11y";
 
 export { Legend, LEGEND_AGENCIES };
 
@@ -124,8 +125,8 @@ export function LayersPopover({
       />
 
       <div id="theme-toggle" role="radiogroup" aria-label="Display theme" className="sr-only">
-        <button type="button" role="radio" aria-checked={theme === "day"} data-value="day" onClick={() => onTheme("day")}>Daylight</button>
-        <button type="button" role="radio" aria-checked={theme === "night"} data-value="night" onClick={() => onTheme("night")}>Night cabin</button>
+        <button type="button" role="radio" tabIndex={-1} aria-checked={theme === "day"} data-value="day" onClick={() => onTheme("day")}>Daylight</button>
+        <button type="button" role="radio" tabIndex={-1} aria-checked={theme === "night"} data-value="night" onClick={() => onTheme("night")}>Night cabin</button>
       </div>
 
       <RegionJumpPopover
@@ -347,8 +348,24 @@ function RegionJumpPopover({ open, regions, activeRegionID, onClose, onSelect }:
   onClose(): void;
   onSelect(region: QuickRegion): void;
 }) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  useReturnFocus(panelRef, open);
+
+  // Runs ahead of the workspace Escape handler, which does not know about this popover.
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      onClose();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, onClose]);
+
   return (
     <div
+      ref={panelRef}
       id="region-popover"
       hidden={!open}
       className="float-panel absolute right-[48px] top-0 z-30 flex w-[min(276px,calc(100vw-84px))] flex-col gap-2.5 p-3.5 sm:right-[48px] sm:top-[48px]"

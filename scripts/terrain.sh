@@ -1,6 +1,12 @@
 #!/bin/sh
 set -eu
 
+case "${1:-}" in
+  -h|--help)
+    echo "usage: $0 [output-directory [previous-output-directory]]"
+    exit 0
+    ;;
+esac
 if [ "$#" -gt 2 ]; then
   echo "usage: $0 [output-directory [previous-output-directory]]" >&2
   exit 2

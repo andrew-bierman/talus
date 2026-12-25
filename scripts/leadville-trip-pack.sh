@@ -29,6 +29,13 @@
 # Requires: curl, python3, and for the fetch phase pmtiles and osmium.
 set -euo pipefail
 
+case "${1:-}" in
+  -h|--help)
+    echo "usage: $0 [--self-test | out-dir]"
+    exit 0
+    ;;
+esac
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out=${1:-reference-data/pilot}
 talus=${TALUS_BIN:-./talus}
 bounds=-106.55,39.13,-106.14,39.40
@@ -66,10 +73,14 @@ extract_matches() {
 }
 
 run_trip_pack_self_test() {
-  local root="${XDG_CACHE_HOME:-$HOME/.cache}/talus-trip-pack/self-test"
-  local artifact source stamp expect other
-  rm -rf "$root"
-  mkdir -p "$root"
+  local base root artifact source stamp expect other
+  # A private directory: checkouts and worktrees can run this at the same time.
+  # shellcheck source=scripts/lib/tmpdir.sh
+  . "$script_dir/lib/tmpdir.sh"
+  base="$(talus_select_tmp_base 1024 0 "$(dirname "$script_dir")")"
+  root="$(mktemp -d "$base/talus-trip-pack-test.XXXXXX")"
+  # shellcheck disable=SC2064
+  trap "$(printf 'rm -rf -- %q' "$root")" EXIT
   artifact="$root/leadville.pmtiles"
   source="$root/basemap-source.txt"
   stamp="$root/leadville.pmtiles.stamp"
@@ -122,7 +133,6 @@ run_trip_pack_self_test() {
     exit 1
   fi
   run_fetch_self_test "$root"
-  rm -rf "$root"
   echo "leadville trip pack cache and download self-test passed"
 }
 

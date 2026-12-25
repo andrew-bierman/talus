@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterAll, beforeAll, describe, test } from "bun:test";
-import { cleanupCachedBinary, ensureTalusBinary, startTalusServer } from "./harness";
+import { cleanupHarness, ensureTalusBinary, startTalusServer } from "./harness";
 
 interface AssistantCapability {
   state: string;
@@ -21,9 +21,9 @@ beforeAll(() => {
   ensureTalusBinary();
 }, 60000);
 
-afterAll(() => {
-  cleanupCachedBinary();
-});
+afterAll(async () => {
+  await cleanupHarness();
+}, 30000);
 
 async function assistantCapability(origin: string): Promise<AssistantCapability> {
   const caps = (await (await fetch(`${origin}/api/capabilities`)).json()) as { assistant: AssistantCapability };

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterAll, beforeAll, describe, test } from "bun:test";
 import {
-  cleanupCachedBinary,
+  cleanupHarness,
   ensureTalusBinary,
   startHeadlessBrowser,
   startTalusServer,
@@ -18,7 +18,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (browser) await browser.stop();
-  cleanupCachedBinary();
+  await cleanupHarness();
 }, 30000);
 
 describe("Optional engines operator workflow E2E", () => {

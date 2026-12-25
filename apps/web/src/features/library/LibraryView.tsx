@@ -1,5 +1,5 @@
 import { ChevronRight } from "lucide-react";
-import { useMemo, useState, type FormEvent, type RefObject } from "react";
+import { useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
 import type { Bounds, CatalogRegion, CollectionSummary, LibraryEntry } from "@/lib/api";
 import { roleLabel } from "@/lib/geo";
 import { groupArchivesByRegion } from "./CoverageMiniMap";
@@ -14,6 +14,7 @@ import { useLibraryOperator } from "./useLibraryOperator";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cx, Message, StatusDot } from "@/components/ui/primitives";
+import { useReturnFocus } from "@/lib/a11y";
 
 function filterLibraryEntries(entries: LibraryEntry[], filter: CatalogFilter, normalizedQuery: string): LibraryEntry[] {
   if (filter === "available") return [];
@@ -36,6 +37,7 @@ function filterCatalogRegions(catalog: CatalogRegion[] | null, filter: CatalogFi
 
 // Inset grouped Library & Offline Region Catalog with responsive 2-column tablet/desktop grid.
 export function LibraryView({
+  connectionError = "",
   entries,
   unavailable,
   collections,
@@ -47,6 +49,7 @@ export function LibraryView({
   onAcquired,
   onClose,
 }: {
+  connectionError?: string;
   entries: LibraryEntry[];
   unavailable: number;
   collections: CollectionSummary[] | null;
@@ -59,6 +62,8 @@ export function LibraryView({
   onClose(): void;
 }) {
   const op = useLibraryOperator(onAcquired);
+  const viewRef = useRef<HTMLElement>(null);
+  useReturnFocus(viewRef);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<CatalogFilter>("all");
   const normalizedQuery = query.trim().toLowerCase();
@@ -77,12 +82,12 @@ export function LibraryView({
   const showCollections = Boolean(showInstalled && collections && collections.length > 0);
 
   return (
-    <section id="view-library" aria-label="Library and catalog" className="absolute inset-0 z-30 overflow-y-auto bg-bg">
+    <section ref={viewRef} id="view-library" aria-label="Library and catalog" className="absolute inset-0 z-30 overflow-y-auto bg-bg">
       <div className="mx-auto flex max-w-[1080px] flex-col gap-6 px-4 pb-24 pt-6 sm:px-8 lg:gap-7 lg:pb-14 lg:pt-[76px]">
         <LibraryHeader
           token={op.token}
           tokenOpen={op.tokenOpen}
-          onTokenOpenChange={op.setTokenOpen}
+          onTokenOpenChange={op.changeTokenOpen}
           tokenDraft={op.tokenDraft}
           onTokenDraftChange={op.setTokenDraft}
           tokenHint={op.tokenHint}
@@ -91,6 +96,8 @@ export function LibraryView({
           onClearToken={op.clearToken}
           onClose={onClose}
         />
+
+        <Message id="library-connection-status" text={connectionError || op.jobsError} error />
 
         <RigStorageAndFilterBar
           entries={entries}
@@ -217,7 +224,7 @@ function LibraryHeader({
                     id="operator-token-clear"
                     variant="subtle"
                     size="sm"
-                    className="mr-auto text-danger"
+                    className="mr-auto text-danger-fg"
                     onClick={onClearToken}
                   >
                     Clear

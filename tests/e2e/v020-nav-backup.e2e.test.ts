@@ -5,7 +5,7 @@ import { isAbsolute, join } from "node:path";
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, test } from "bun:test";
 import {
-  cleanupCachedBinary,
+  cleanupHarness,
   ensureTalusBinary,
   makeWorkDir,
   rmWorkDir,
@@ -25,7 +25,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (browser) await browser.stop();
-  cleanupCachedBinary();
+  await cleanupHarness();
 }, 30000);
 
 const EARTH_RADIUS_KM = 6371.0088;

@@ -14,9 +14,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -201,6 +203,10 @@ func run(args []string) error {
 		opts.ListenAddr = *addr
 		opts.StateDir = resolveStateDir(*root, *state)
 		opts.MDNSEnabled = *mdns
+		opts.Acquirer = newRegionAcquirer(*root, opts.StateDir, opts.AcquireScript)
+		if err := opts.Acquirer.recoverInterruptedJobs(); err != nil {
+			log.Printf("warning: recover interrupted jobs: %v", err)
+		}
 		if *mdns {
 			opts.MDNSResponder = startMDNSAdvertiser(context.Background(), *addr, share != nil)
 			defer opts.MDNSResponder.Close()
@@ -210,11 +216,40 @@ func run(args []string) error {
 			webHandler = share.wrap(webHandler)
 		}
 		server := &http.Server{Addr: *addr, Handler: webHandler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
-		log.Printf("Listening on %s", *addr)
-		return server.ListenAndServe()
+		return serveUntilSignal(server, opts.Acquirer)
 	default:
 		return cliUsageError{msg: fmt.Sprintf("unknown command %q\nRun 'talus --help' for usage.", args[0])}
 	}
+}
+
+// serveUntilSignal runs the server until it fails or the process is asked to
+// stop. Acquisition subprocesses have their own process group, so without this
+// they would keep downloading after Ctrl-C.
+func serveUntilSignal(server *http.Server, acquirer *regionAcquirer) error {
+	ctx, restoreSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer restoreSignals()
+	served := make(chan error, 1)
+	go func() {
+		log.Printf("Listening on %s", server.Addr)
+		served <- server.ListenAndServe()
+	}()
+	select {
+	case err := <-served:
+		return err
+	case <-ctx.Done():
+	}
+	restoreSignals() // A second signal stops the process at once.
+	log.Print("Shutting down")
+	acquirer.stop()
+	grace, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	defer cancel()
+	if err := server.Shutdown(grace); err != nil {
+		_ = server.Close() // Pack downloads can outlast the grace period and are resumable.
+	}
+	if err := acquirer.Wait(grace); err != nil {
+		log.Printf("warning: acquisition cleanup did not finish: %v", err)
+	}
+	return nil
 }
 
 func webURL(value string) bool {

@@ -2,6 +2,7 @@ import { spring } from "motion";
 import { animate } from "motion/mini";
 import { useEffect, useRef, useState } from "react";
 import { cx } from "@/components/ui/primitives";
+import { prefersReducedMotion } from "@/lib/a11y";
 
 type DataAttributes = { [key: `data-${string}`]: string | undefined };
 
@@ -21,7 +22,7 @@ export function LiquidSwitch({ checked, onChange, label, className, ...rest }: {
     const thumb = thumbRef.current;
     if (!thumb) return;
     const toX = checked ? 18 : 0;
-    if (!mounted.current) {
+    if (!mounted.current || prefersReducedMotion()) {
       mounted.current = true;
       thumb.style.transform = `translate3d(${toX}px, 0, 0) scaleX(1)`;
       return;
