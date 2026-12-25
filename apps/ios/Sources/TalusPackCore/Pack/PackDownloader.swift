@@ -332,8 +332,8 @@ public struct PackDownloader: Sendable {
     }
 
     private static func availableCapacity(at url: URL) -> Int64? {
-        #if canImport(Darwin)
-        // Counts space iOS can purge on demand, which the plain free-block count leaves out.
+        #if canImport(Darwin) && !os(watchOS)
+        // Counts space iOS can purge on demand, which the plain free-block count leaves out. Not offered on watchOS.
         if let capacity = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
             .volumeAvailableCapacityForImportantUsage, capacity > 0
         {

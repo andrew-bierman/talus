@@ -133,13 +133,14 @@ public enum GeoMath {
 
     /// Formats an elevation or ascent value in meters using `m` or `ft`.
     public static func formatElevation(meters: Double, units: DistanceUnitSystem = .metric) -> String {
-        // Imported GPX elevations can be any finite number; `Int(_:)` traps on values it cannot represent.
+        // Imported GPX elevations can be any finite number, and integer conversion traps on values out of range.
+        // Clamped feet need `Int64`: `Int` is 32 bits on some Apple Watch models.
         let clamped = meters.isFinite ? min(max(meters, -1e9), 1e9) : 0.0
         switch units {
         case .metric:
-            return "\(Int(clamped.rounded())) m"
+            return "\(Int64(clamped.rounded())) m"
         case .imperial:
-            return "\(Int((clamped * feetPerMeter).rounded())) ft"
+            return "\(Int64((clamped * feetPerMeter).rounded())) ft"
         }
     }
 
