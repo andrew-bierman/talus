@@ -1,0 +1,16 @@
+{
+  "$comment": "Store copy, URLs and App Store screenshots are not in the repository yet; see apps/ios/STORE.md.",
+  "bundle_id": "com.biermancollective.talus.app",
+  "version": "apps/ios/project.yml",
+  "primary_category": "NAVIGATION",
+  "secondary_category": "REFERENCE",
+  "screenshots_dir": "docs/app-store/screenshots",
+  "platforms": {
+    "ios": {
+      "screenshots": {
+        "iphone-6-9": "APP_IPHONE_67",
+        "ipad-13": "APP_IPAD_PRO_3GEN_129"
+      }
+    }
+  }
+}
