@@ -2,7 +2,7 @@
 
 This runbook covers the pre-publish verification gates, `v0.1.0` tag cut, and manual GitHub visibility switch for **Talus** (`andrew-bierman/talus`).
 
-> **Operator-Only Boundary:** Agents and CI scripts must **never** run `gh repo edit --visibility public` automatically. Repository visibility changes and release tags are executed manually by the maintainer after reviewing the checks below.
+> **Operator-Only Boundary:** Agents and CI scripts must **never** run `gh repo edit --visibility public` automatically. The maintainer changes visibility manually after reviewing the checks below. Merging a version bump to `main` tags and publishes that version automatically, so review the checks before merging the bump.
 
 ---
 
@@ -109,6 +109,14 @@ gh release create v0.1.0 \
 ```
 
 *(Clean up the untracked `dist/` folder afterward with `rm -rf dist`.)*
+
+### Later releases
+
+1. In a pull request, run `bun run bump X.Y.Z` and move the `[Unreleased]` entries in `CHANGELOG.md` into a new `## [X.Y.Z] - YYYY-MM-DD` section.
+2. Merge it. [`auto-release.yml`](../.github/workflows/auto-release.yml) waits for the Checks and Native Clients workflows to pass on the merged commit, creates the annotated tag `vX.Y.Z`, and starts [`release.yml`](../.github/workflows/release.yml) on it.
+3. `release.yml` builds `talus-linux-amd64`, `talus-linux-arm64`, and `SHA256SUMS`, and publishes them with the `CHANGELOG.md` section as release notes. Pushing a `vX.Y.Z` tag by hand runs the same workflow.
+
+If CI fails, fix or rerun it, then rerun the failed Auto Release job. To release the top `CHANGELOG.md` version by hand when it has no tag, run `gh workflow run auto-release.yml`.
 
 ---
 
