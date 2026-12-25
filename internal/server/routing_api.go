@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -296,8 +297,8 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 		routeBounds := coordinatesBounds(coordinates)
 		withinBounds := true
 		coverageWarning := ""
-		if mapBounds := installedCoverageBounds(root, cfg.pack); mapBounds != nil {
-			if !boundsWithin(routeBounds, *mapBounds) {
+		if coverage := installedCoverage(root, cfg.pack); len(coverage) > 0 {
+			if !routeCovered(coordinates, coverage) {
 				withinBounds = false
 				coverageWarning = "Route extends outside installed basemap coverage; local map tiles end at the coverage boundary."
 			}
@@ -424,8 +425,16 @@ func coordinatesBounds(coords [][2]float64) [4]float64 {
 	return bounds
 }
 
-func boundsWithin(inner, outer [4]float64) bool {
-	return inner[0] >= outer[0] && inner[1] >= outer[1] && inner[2] <= outer[2] && inner[3] <= outer[3]
+// routeCovered reports whether every route point lies inside one of the boxes.
+func routeCovered(coords [][2]float64, boxes [][4]float64) bool {
+	for _, pt := range coords {
+		if !slices.ContainsFunc(boxes, func(b [4]float64) bool {
+			return pt[0] >= b[0] && pt[1] >= b[1] && pt[0] <= b[2] && pt[1] <= b[3]
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 func extractInlineElevationProfile(totalKm float64, elevations []*float64) []elevationPoint {

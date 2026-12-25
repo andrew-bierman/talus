@@ -433,30 +433,29 @@ func unionEntryBounds(items []entry) [4]float64 {
 	return bounds
 }
 
-func installedCoverageBounds(root string, share *packShare) *[4]float64 {
+// installedCoverage lists the box of every installed basemap. Boxes stay
+// separate because their union also spans the unmapped land between regions.
+func installedCoverage(root string, share *packShare) [][4]float64 {
 	if inv, err := scan(root); err == nil {
-		var basemaps, pmtilesEntries []entry
+		var basemaps, archives [][4]float64
 		for _, item := range inv.Entries {
 			if item.Format == "geojson" {
 				continue
 			}
-			pmtilesEntries = append(pmtilesEntries, item)
+			archives = append(archives, item.Bounds)
 			if item.Role == "basemap" || item.Role == "" {
-				basemaps = append(basemaps, item)
+				basemaps = append(basemaps, item.Bounds)
 			}
 		}
 		if len(basemaps) > 0 {
-			b := unionEntryBounds(basemaps)
-			return &b
+			return basemaps
 		}
-		if len(pmtilesEntries) > 0 {
-			b := unionEntryBounds(pmtilesEntries)
-			return &b
+		if len(archives) > 0 {
+			return archives
 		}
 	}
 	if share != nil {
-		b := share.manifest.Map.Bounds
-		return &b
+		return [][4]float64{share.manifest.Map.Bounds}
 	}
 	return nil
 }
