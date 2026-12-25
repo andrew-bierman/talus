@@ -224,6 +224,20 @@ func resolveActiveLibrary(root string) (string, error) {
 	return "", errors.New("active collection pointer must be a symlink or directory")
 }
 
+// lockLibrary serializes changes to which collection is live, across the server
+// and CLI commands. The kernel drops the lock when its holder dies.
+func lockLibrary(root string) (unlock func(), err error) {
+	dir, err := os.OpenFile(root, os.O_RDONLY|unix.O_DIRECTORY, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX); err != nil {
+		dir.Close()
+		return nil, fmt.Errorf("lock library: %w", err)
+	}
+	return func() { dir.Close() }, nil
+}
+
 func configuredServicesFromEnv() map[string]string {
 	services := map[string]string{}
 	for name := range validServiceNames {
@@ -1530,6 +1544,11 @@ func activateCollection(root, stateDir, selector, trigger string) (CollectionSum
 
 	err := runRecordedJob(stateDir, "activate", selector, trigger, func() (int64, string, error) {
 		cleanRoot := filepath.Clean(root)
+		unlock, err := lockLibrary(cleanRoot)
+		if err != nil {
+			return 0, "", err
+		}
+		defer unlock()
 		key, candidateDir, inStaging, err := resolveActivationCandidate(cleanRoot, selector)
 		if err != nil {
 			return 0, "", err
@@ -1599,6 +1618,11 @@ func rollbackCollection(root, stateDir, trigger string) (CollectionSummary, erro
 	var summary CollectionSummary
 	err := runRecordedJob(stateDir, "rollback", "previous", trigger, func() (int64, string, error) {
 		cleanRoot := filepath.Clean(root)
+		unlock, err := lockLibrary(cleanRoot)
+		if err != nil {
+			return 0, "", err
+		}
+		defer unlock()
 		prevTarget, err := readRelativeLinkTarget(cleanRoot, previousLinkName)
 		if err != nil || prevTarget == "" {
 			return 0, "", errors.New("no previous verified collection available for rollback")

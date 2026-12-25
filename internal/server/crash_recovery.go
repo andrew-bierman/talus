@@ -32,6 +32,7 @@ func recoverInterruptedSwaps(root, stateDir string) error {
 		restoreSetAside(filepath.Join(root, versionsDirName), replacedCollectionPattern, ""),
 		restoreSetAside(packsRoot, previousPackPattern, ""),
 		restoreSetAside(routingRoot, previousRoutingPattern, "valhalla_tiles"),
+		removeStaging(root, ".acquire-archive-"),
 		removeStaging(packsRoot, ".acquire-pack-"),
 		removeStaging(routingRoot, ".valhalla-"),
 		removeStaging(filepath.Join(stateDir, "backups"), ".work-"),
@@ -39,7 +40,8 @@ func recoverInterruptedSwaps(root, stateDir string) error {
 		removeUnlockedStaging(packsRoot, ".slice-"),
 		removeUnlockedStaging(root, ".import-"),
 	)
-	// Resolve the library last: its active link may point at a restored collection.
+	// Older releases staged inside the active collection. Resolve it last: its
+	// link may point at a restored collection.
 	activeRoot, activeErr := resolveActiveLibrary(root)
 	if activeErr != nil {
 		return err // The library may simply not be mounted yet.

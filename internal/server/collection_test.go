@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1080,5 +1081,79 @@ func TestSecondRollbackFromDamagedCollectionIsRefused(t *testing.T) {
 	}
 	if target, _ := os.Readlink(filepath.Join(root, activeLinkName)); target != "versions/leadville@1.0.0" {
 		t.Errorf("active collection = %s", target)
+	}
+}
+
+func TestRegionImportFollowsACollectionSwitch(t *testing.T) {
+	source, _, _ := createTestFlatLibrary(t, "Switched", -1061_000_000)
+	first, second := buildTestCollection(t, source, "1.0.0"), buildTestCollection(t, source, "2.0.0")
+	region := buildSanJuansFixtureBundle(t)
+	// Activation can replace the live version itself, or make another one live.
+	for name, next := range map[string]string{"same version": first, "new version": second} {
+		t.Run(name, func(t *testing.T) {
+			root, state := t.TempDir(), t.TempDir()
+			activate := func(bundle string) {
+				t.Helper()
+				if err := run([]string{"collection", "stage", "-activate", "-library", root, "-state", state, bundle}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			activate(first)
+			// The import polls for cancellation before each archive it copies.
+			polls := 0
+			imported, _, _, err := importAcquiredRegionOutput(root, state, "san-juans-alpine-loop", region, func() bool {
+				if polls++; polls == 3 {
+					activate(next)
+				}
+				return false
+			})
+			if err != nil {
+				t.Fatalf("import during activation: %v", err)
+			}
+			inv, err := scan(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			visible := map[string]bool{}
+			for _, item := range inv.Entries {
+				visible[item.ID] = true
+			}
+			for _, id := range imported {
+				if !visible[id] {
+					t.Errorf("imported archive %s is missing from the live library", id)
+				}
+			}
+			for _, dir := range []string{root, filepath.Join(root, activeLinkName)} {
+				if left, _ := filepath.Glob(filepath.Join(dir, ".acquire-archive-*")); len(left) != 0 {
+					t.Errorf("import left staging behind: %v", left)
+				}
+			}
+		})
+	}
+}
+
+func TestConcurrentRollbacksEachSwapTheLinks(t *testing.T) {
+	source, _, _ := createTestFlatLibrary(t, "Contended", -1061_000_000)
+	root, state := t.TempDir(), t.TempDir()
+	for _, version := range []string{"1.0.0", "2.0.0"} {
+		if err := run([]string{"collection", "stage", "-activate", "-library", root, "-state", state, buildTestCollection(t, source, version)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for round := range 15 {
+		var wg sync.WaitGroup
+		for range 4 { // An even number of swaps ends where it started.
+			wg.Go(func() {
+				if _, err := rollbackCollection(root, state, "cli"); err != nil {
+					t.Errorf("rollback: %v", err)
+				}
+			})
+		}
+		wg.Wait()
+		active, _ := os.Readlink(filepath.Join(root, activeLinkName))
+		previous, _ := os.Readlink(filepath.Join(root, previousLinkName))
+		if active != "versions/leadville@2.0.0" || previous != "versions/leadville@1.0.0" {
+			t.Fatalf("round %d ended with active=%s previous=%s", round, active, previous)
+		}
 	}
 }

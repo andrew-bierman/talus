@@ -51,6 +51,7 @@ func TestRestartRestoresDirectoriesACrashSetAside(t *testing.T) {
 
 	abandoned := []string{
 		mustMkdir(t, filepath.Join(packs, ".acquire-pack-moab-1")),
+		mustMkdir(t, filepath.Join(library, ".acquire-archive-1")),
 		mustMkdir(t, filepath.Join(routing, ".valhalla-moab-1")),
 		mustMkdir(t, filepath.Join(state, "backups", ".work-1")),
 		mustMkdir(t, filepath.Join(state, "tmp", "tpr.abc")),

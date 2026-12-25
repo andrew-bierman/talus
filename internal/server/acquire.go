@@ -1103,29 +1103,22 @@ func importAcquiredRegionOutput(root, stateDir, regionID, outDir string, isCance
 		totalBytes += pf.Bytes
 	}
 
-	activeRoot, err := resolveActiveLibrary(root)
-	if err != nil {
-		return nil, "", 0, fmt.Errorf("resolve active library: %w", err)
-	}
-	if err := os.MkdirAll(activeRoot, 0755); err != nil {
-		return nil, "", 0, err
-	}
 	packsRoot := filepath.Join(filepath.Clean(stateDir), packsSubdirName)
 	if err := os.MkdirAll(packsRoot, 0755); err != nil {
 		return nil, "", 0, err
 	}
 
-	type stagedArchive struct {
-		id       string
-		stageDir string
+	cleanRoot := filepath.Clean(root)
+	if err := os.MkdirAll(cleanRoot, 0755); err != nil {
+		return nil, "", 0, err
 	}
-	var stagedArchives []stagedArchive
+	stagedArchives := map[string]string{} // archive ID to staging directory
 	var stagedPackDir string
 	committed := false
 	defer func() {
 		if !committed {
-			for _, sa := range stagedArchives {
-				_ = os.RemoveAll(sa.stageDir)
+			for _, stageDir := range stagedArchives {
+				_ = os.RemoveAll(stageDir)
 			}
 			if stagedPackDir != "" {
 				_ = os.RemoveAll(stagedPackDir)
@@ -1133,41 +1126,48 @@ func importAcquiredRegionOutput(root, stateDir, regionID, outDir string, isCance
 		}
 	}()
 
-	// Stage archives into activeRoot temp directories before any live rename.
-	for _, item := range verifiedEntries {
-		if isCanceled != nil && isCanceled() {
-			return nil, "", 0, context.Canceled
-		}
-		existingItem, readErr := readFlatEntry(activeRoot, item.ID)
-		if readErr == nil && verifyFlatArchive(activeRoot, existingItem) == nil {
-			continue
-		}
-		stageDir, err := os.MkdirTemp(activeRoot, ".acquire-archive-")
-		if err != nil {
-			return nil, "", 0, err
-		}
-		stagedArchives = append(stagedArchives, stagedArchive{id: item.ID, stageDir: stageDir})
+	// Stage the archives activeRoot lacks into temp directories before any live
+	// rename. They sit in the library root because an activation can replace activeRoot.
+	stageMissing := func(activeRoot string) error {
+		for _, item := range verifiedEntries {
+			if isCanceled != nil && isCanceled() {
+				return context.Canceled
+			}
+			if stagedArchives[item.ID] != "" {
+				continue
+			}
+			existingItem, readErr := readFlatEntry(activeRoot, item.ID)
+			if readErr == nil && verifyFlatArchive(activeRoot, existingItem) == nil {
+				continue
+			}
+			stageDir, err := os.MkdirTemp(cleanRoot, ".acquire-archive-")
+			if err != nil {
+				return err
+			}
+			stagedArchives[item.ID] = stageDir
 
-		srcArchive := filepath.Join(libOut, item.ID, item.filename())
-		dstArchive := filepath.Join(stageDir, item.filename())
-		copiedBytes, copiedHash, err := copyAndSyncFile(srcArchive, dstArchive)
-		if err != nil {
-			return nil, "", 0, err
+			srcArchive := filepath.Join(libOut, item.ID, item.filename())
+			dstArchive := filepath.Join(stageDir, item.filename())
+			copiedBytes, copiedHash, err := copyAndSyncFile(srcArchive, dstArchive)
+			if err != nil {
+				return err
+			}
+			if copiedBytes != item.Bytes || copiedHash != item.SHA256 {
+				return fmt.Errorf("staged archive %s checksum mismatch", item.ID)
+			}
+			srcManifest := filepath.Join(libOut, item.ID, "manifest.json")
+			dstManifest := filepath.Join(stageDir, "manifest.json")
+			if _, _, err := copyAndSyncFile(srcManifest, dstManifest); err != nil {
+				return err
+			}
+			if err := os.Chmod(stageDir, 0755); err != nil {
+				return err
+			}
+			if err := syncDirectory(stageDir); err != nil {
+				return err
+			}
 		}
-		if copiedBytes != item.Bytes || copiedHash != item.SHA256 {
-			return nil, "", 0, fmt.Errorf("staged archive %s checksum mismatch", item.ID)
-		}
-		srcManifest := filepath.Join(libOut, item.ID, "manifest.json")
-		dstManifest := filepath.Join(stageDir, "manifest.json")
-		if _, _, err := copyAndSyncFile(srcManifest, dstManifest); err != nil {
-			return nil, "", 0, err
-		}
-		if err := os.Chmod(stageDir, 0755); err != nil {
-			return nil, "", 0, err
-		}
-		if err := syncDirectory(stageDir); err != nil {
-			return nil, "", 0, err
-		}
+		return nil
 	}
 
 	// Stage trip-pack into <state>/packs/.acquire-pack-* before live swap.
@@ -1197,21 +1197,51 @@ func importAcquiredRegionOutput(root, stateDir, regionID, outDir string, isCance
 		return nil, "", 0, err
 	}
 
-	if isCanceled != nil && isCanceled() {
-		return nil, "", 0, context.Canceled
+	// Copy without the library lock, then hold it only for the renames. If another
+	// collection went live in between, stage what that one lacks and look again.
+	liveDir := func() (string, os.FileInfo, error) {
+		dir, err := resolveActiveLibrary(cleanRoot)
+		if err != nil {
+			return "", nil, fmt.Errorf("resolve active library: %w", err)
+		}
+		info, err := os.Stat(dir)
+		return dir, info, err
+	}
+	var activeRoot string
+	for {
+		dir, before, err := liveDir()
+		if err != nil {
+			return nil, "", 0, err
+		}
+		if err := stageMissing(dir); err != nil {
+			return nil, "", 0, err
+		}
+		if isCanceled != nil && isCanceled() {
+			return nil, "", 0, context.Canceled
+		}
+		unlock, err := lockLibrary(cleanRoot)
+		if err != nil {
+			return nil, "", 0, err
+		}
+		if _, after, err := liveDir(); err == nil && os.SameFile(before, after) {
+			defer unlock()
+			activeRoot = dir
+			break
+		}
+		unlock()
 	}
 
 	// Atomically promote staged archives into activeRoot.
-	for _, sa := range stagedArchives {
-		targetDir := filepath.Join(activeRoot, sa.id)
+	for id, stageDir := range stagedArchives {
+		targetDir := filepath.Join(activeRoot, id)
 		if _, statErr := os.Lstat(targetDir); statErr == nil {
-			if existing, rErr := readFlatEntry(activeRoot, sa.id); rErr == nil && verifyFlatArchive(activeRoot, existing) == nil {
-				_ = os.RemoveAll(sa.stageDir)
+			if existing, rErr := readFlatEntry(activeRoot, id); rErr == nil && verifyFlatArchive(activeRoot, existing) == nil {
+				_ = os.RemoveAll(stageDir)
 				continue
 			}
 			_ = os.RemoveAll(targetDir)
 		}
-		if err := os.Rename(sa.stageDir, targetDir); err != nil {
+		if err := os.Rename(stageDir, targetDir); err != nil {
 			return nil, "", 0, err
 		}
 	}
