@@ -841,3 +841,24 @@ func TestEnginesDisableEnvConfiguredAndRollback(t *testing.T) {
 	}
 }
 
+
+func TestEngineThatStallsMidReplyIsNotHealthy(t *testing.T) {
+	release := make(chan struct{})
+	stalled := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-release
+	}))
+	defer stalled.Close()
+	defer close(release)
+	srv := handlerWithOptions(t.TempDir(), "", nil, serveOptions{StateDir: t.TempDir(), OperatorToken: "stall"})
+	req := httptest.NewRequest(http.MethodPut, "/api/operator/engines/kiwix", strings.NewReader(`{"mode":"external","url":"`+stalled.URL+`"}`))
+	req.Header.Set("Authorization", "Bearer stall")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "did not finish") {
+		t.Fatalf("PUT stalled engine = %d %s", rec.Code, rec.Body)
+	}
+}

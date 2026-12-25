@@ -656,9 +656,13 @@ func probeSingleHTTPService(ctx context.Context, client *http.Client, name, conf
 			status.Error = err.Error()
 			return status
 		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_, bodyErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		status.HTTPStatus = resp.StatusCode
+		if bodyErr != nil {
+			status.Error = fmt.Sprintf("reply did not finish: %v", bodyErr)
+			return status
+		}
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			status.Status = "healthy"
 			status.Error = ""
