@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/xml"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -538,5 +539,37 @@ func TestGPXDeclaringAnotherEncodingIsSavedAsUTF8(t *testing.T) {
 	var track UserTrack
 	if userDataJSON(t, base, http.MethodPost, "/api/user/tracks", map[string]string{"gpx": untouched}, &track); track.GPX != untouched {
 		t.Fatalf("UTF-8 document was rewritten: %s", track.GPX)
+	}
+}
+
+func TestGPXExportKeepsTracksWithUnreadableElevation(t *testing.T) {
+	base := newUserDataServer(t, t.TempDir())
+	const gpx = `<gpx version="1.1"><trk><name>Ridge</name><trkseg>` +
+		`<trkpt lat="1" lon="2"><ele>--</ele><time>2026-01-01T00:00:00.250Z</time></trkpt>` +
+		`<trkpt lat="1" lon="3"><ele></ele><time> 2026-01-01T00:00:00.750Z </time></trkpt>` +
+		`<trkpt lat="1" lon="4"><ele>NaN</ele></trkpt>` +
+		`<trkpt lat="1" lon="5"><ele> 12.5 </ele></trkpt></trkseg></trk></gpx>`
+	if code := userDataJSON(t, base, http.MethodPost, "/api/user/tracks", map[string]string{"gpx": gpx}, nil); code != http.StatusCreated {
+		t.Fatalf("save = %d", code)
+	}
+	resp, err := http.Get(base + "/api/user/export.gpx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	exported, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc gpxOutDoc
+	if err := xml.Unmarshal(exported, &doc); err != nil || len(doc.Tracks) != 1 {
+		t.Fatalf("export lost the track (%v): %s", err, exported)
+	}
+	var got []string
+	for _, p := range doc.Tracks[0].Segments[0].Points {
+		got = append(got, p.Ele+"|"+p.Time)
+	}
+	if want := []string{"|2026-01-01T00:00:00.25Z", "|2026-01-01T00:00:00.75Z", "|", "12.5|"}; !slices.Equal(got, want) {
+		t.Fatalf("elevation|time = %q, want %q", got, want)
 	}
 }

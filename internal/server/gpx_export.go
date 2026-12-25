@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -20,11 +22,21 @@ const gpxExportNamespace = "http://www.topografix.com/GPX/1/1"
 type gpxInPoint struct {
 	Lat  float64  `xml:"lat,attr"`
 	Lon  float64  `xml:"lon,attr"`
-	Ele  *float64 `xml:"ele"`
+	Ele  string   `xml:"ele"`
 	Time string   `xml:"time"`
 	Name string   `xml:"name"`
 	Desc string   `xml:"desc"`
 	Type string   `xml:"type"`
+}
+
+// elevation returns nil when <ele> is missing or not a finite number. Some
+// devices write "--" or nothing, which must not make the track unreadable.
+func (p gpxInPoint) elevation() *float64 {
+	v, err := strconv.ParseFloat(strings.TrimSpace(p.Ele), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return nil
+	}
+	return &v
 }
 
 type gpxInDoc struct {
@@ -87,16 +99,16 @@ func gpxCoord(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 
 // gpxTime keeps only valid RFC 3339 timestamps, which is what GPX dateTime needs.
 func gpxTime(raw string) string {
-	if t, err := time.Parse(time.RFC3339, raw); err == nil {
-		return t.UTC().Format(time.RFC3339)
+	if t, err := time.Parse(time.RFC3339, strings.TrimSpace(raw)); err == nil {
+		return t.UTC().Format(time.RFC3339Nano)
 	}
 	return ""
 }
 
 func toGPXOutPoint(p gpxInPoint) gpxOutPoint {
 	out := gpxOutPoint{Lat: gpxCoord(p.Lat), Lon: gpxCoord(p.Lon), Time: gpxTime(p.Time), Name: p.Name, Desc: p.Desc, Type: p.Type}
-	if p.Ele != nil {
-		out.Ele = gpxCoord(*p.Ele)
+	if ele := p.elevation(); ele != nil {
+		out.Ele = gpxCoord(*ele)
 	}
 	return out
 }
