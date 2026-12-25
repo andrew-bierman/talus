@@ -521,3 +521,22 @@ func TestAdvisoryExpiryWithoutAUTCFormIsRejected(t *testing.T) {
 		t.Fatalf("advisories = %+v", list.Advisories)
 	}
 }
+
+func TestGPXDeclaringAnotherEncodingIsSavedAsUTF8(t *testing.T) {
+	base := newUserDataServer(t, t.TempDir())
+	const body = `<gpx version="1.1"><trk><name>Zinalé</name><trkseg><trkpt lat="46" lon="7"/></trkseg></trk></gpx>`
+	for _, declaration := range []string{`<?xml version="1.0" encoding="ISO-8859-1"?>`, "\ufeff<?xml version='1.0' encoding='UTF-16' standalone='no'?>"} {
+		var track UserTrack
+		if code := userDataJSON(t, base, http.MethodPost, "/api/user/tracks", map[string]string{"gpx": declaration + body}, &track); code != http.StatusCreated {
+			t.Fatalf("%s = %d", declaration, code)
+		}
+		if track.Name != "Zinalé" || !strings.Contains(track.GPX, "UTF-8") || !strings.HasSuffix(track.GPX, body) {
+			t.Fatalf("%s saved as %q: %s", declaration, track.Name, track.GPX)
+		}
+	}
+	const untouched = `<?xml version="1.0" encoding="utf-8"?>` + body
+	var track UserTrack
+	if userDataJSON(t, base, http.MethodPost, "/api/user/tracks", map[string]string{"gpx": untouched}, &track); track.GPX != untouched {
+		t.Fatalf("UTF-8 document was rewritten: %s", track.GPX)
+	}
+}

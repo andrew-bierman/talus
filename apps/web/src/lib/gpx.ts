@@ -10,6 +10,21 @@ const GPX_NAMESPACES = [null, "http://www.topografix.com/GPX/1/0", "http://www.t
 const PARSER_ERROR_NAMESPACES = ["http://www.mozilla.org/newlayout/xml/parsererror.xml", "http://www.w3.org/1999/xhtml"];
 const DECIMAL = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
 
+// Decodes a GPX file with the encoding it declares. File.text() assumes UTF-8 and
+// would turn the accents in a Latin-1 or UTF-16 file into replacement characters.
+export function decodeGPX(bytes: Uint8Array): string {
+  const bom = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le" : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : null;
+  const head = new TextDecoder("latin1").decode(bytes.subarray(0, 200));
+  const declared = /^(?:\xef\xbb\xbf)?\s*<\?xml[^>]*?\sencoding\s*=\s*["']([^"']+)["']/.exec(head)?.[1];
+  // A declaration readable as single bytes cannot belong to a UTF-16 file.
+  const encoding = bom ?? (declared && !/^utf-?16/i.test(declared) ? declared : "utf-8");
+  try {
+    return new TextDecoder(encoding).decode(bytes);
+  } catch {
+    return new TextDecoder().decode(bytes); // The declared name is not a known encoding.
+  }
+}
+
 // Reads tracks, routes and waypoints from GPX 1.0/1.1 in document order:
 // track segments, then routes, then waypoints.
 export function parseGPX(xml: string, parser: DOMParser = new DOMParser()): ParsedGPX {

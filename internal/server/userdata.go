@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -440,6 +441,18 @@ func (s *userStore) deleteByID(ctx context.Context, table, id string) error {
 	return nil
 }
 
+var gpxEncodingPattern = regexp.MustCompile(`^\x{FEFF}?\s*<\?xml[^>]*?\sencoding\s*=\s*["']([^"']*)["']`)
+
+// declareGPXUTF8 corrects the encoding a GPX document claims. It arrives in a
+// JSON string, so it is UTF-8 by now, whatever the original file was.
+func declareGPXUTF8(raw string) string {
+	loc := gpxEncodingPattern.FindStringSubmatchIndex(raw)
+	if loc == nil || strings.EqualFold(raw[loc[2]:loc[3]], "utf-8") {
+		return raw
+	}
+	return raw[:loc[2]] + "UTF-8" + raw[loc[3]:]
+}
+
 func parseAndValidateGPX(raw string) (derivedName string, bounds [4]float64, points int, err error) {
 	bounds = [4]float64{180, 90, -180, -90}
 	if len(raw) == 0 {
@@ -452,7 +465,7 @@ func parseAndValidateGPX(raw string) (derivedName string, bounds [4]float64, poi
 		return "", bounds, 0, errValidation{"GPX document must be valid UTF-8 XML"}
 	}
 
-	dec := xml.NewDecoder(strings.NewReader(raw))
+	dec := xml.NewDecoder(strings.NewReader(declareGPXUTF8(raw)))
 	seenRoot := false
 	depth := 0
 	var stack []string
@@ -571,7 +584,7 @@ func (s *userStore) createTrack(ctx context.Context, name, gpx string) (UserTrac
 	item := UserTrack{
 		ID:        newRecordID("trk"),
 		Name:      name,
-		GPX:       gpx,
+		GPX:       declareGPXUTF8(gpx),
 		Bounds:    bounds,
 		Points:    points,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),

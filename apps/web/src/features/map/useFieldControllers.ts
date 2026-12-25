@@ -31,7 +31,7 @@ import {
   unwrapPath,
   type Units,
 } from "@/lib/geo";
-import { buildGPX, buildRouteGPX, parseGPX, type ParsedGPX } from "@/lib/gpx";
+import { buildGPX, buildRouteGPX, decodeGPX, parseGPX, type ParsedGPX } from "@/lib/gpx";
 import type { FeatureInspection } from "@/lib/inspector";
 import {
   useCreateTrackMutation,
@@ -266,7 +266,7 @@ export function useGpxTrackController(engineRef: RefObject<MapEngine | null>) {
     setGPXStatus({ text: "Reading GPX…", error: false });
     try {
       if (file.size > 20 * 1024 * 1024) throw new Error("Choose a GPX file up to 20 MiB.");
-      const xml = await file.text();
+      const xml = decodeGPX(new Uint8Array(await file.arrayBuffer()));
       if (version !== gpxVersion.current) return;
       applyGPX(xml, file.name);
     } catch (error) {
