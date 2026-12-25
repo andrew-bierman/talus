@@ -221,6 +221,11 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - `scripts/leadville-trip-pack.sh` retries failed connections. Native Clients run 50684458571 on `main` failed on one refused Geofabrik connection.
    - `apps/ios/scripts/app_store_screenshots.sh` is ported from Cirque and frames simulator captures with captions into `~/.cache/talus-ios-screenshots/framed/`. Framing is tested with generated images. The capture step needs a Mac and has not been run. `bun run readme:frames` writes `docs/assets/framed/`.
    - Known gaps: iOS stops recording in the background, every GPS fix rewrites the whole iOS GPX file, and Android hides GPX tracks over 16 MiB.
+37. **Apple Watch app and CarPlay scene (branch `feat/opus-watch-carplay-companion`)**:
+   - `TalusWatch` (`apps/ios/Watch`, `com.biermancollective.talus.app.watchkitapp`) is embedded in `TalusIOS`, so TestFlight builds now include it and signing must cover its bundle identifier. It shows synced waypoints with distance and direction from the watch's own GPS, keeps the last snapshot for use without the phone, and starts or stops recording on the iPhone. Starting needs Talus open on the iPhone, because location access is When In Use.
+   - CarPlay (`apps/ios/CarPlay`) is off by default. `ENABLE_CARPLAY=1 xcodegen generate` compiles it and adds the scene and the driving-task entitlement (`apps/ios/carplay.yml`). Apple must grant `com.apple.developer.carplay-driving-task` before a device build can be signed. `archive-testflight.sh` refuses the flag with `--unsigned-archive`.
+   - Shared logic is in `Sources/TalusCompanionCore` and tested on Linux. `TalusAppTests` and the `TalusWatchUITests` run in the `apple-companion` job of `native.yaml`, which also builds the iPhone app with CarPlay off and on.
+   - Open: real watch pairing, GPS and compass on a watch, the CarPlay simulator and a parked vehicle (`talus-10c`), and Apple Watch screenshots for the App Store listing.
 
 ## Remaining verification & field gates
 
