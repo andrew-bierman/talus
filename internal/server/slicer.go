@@ -202,7 +202,9 @@ func intersectBounds(a, b [4]float64) ([4]float64, bool) {
 	return inter, true
 }
 
-func selectSliceBasemap(root, archiveID string) (string, entry, error) {
+// selectSliceBasemap returns the requested archive, or the installed basemap
+// that covers the most of bounds. Equal coverage goes to the deeper zoom.
+func selectSliceBasemap(root, archiveID string, bounds [4]float64) (string, entry, error) {
 	activeRoot, err := resolveActiveLibrary(root)
 	if err != nil {
 		return "", entry{}, err
@@ -222,17 +224,29 @@ func selectSliceBasemap(root, archiveID string) (string, entry, error) {
 	if err != nil {
 		return "", entry{}, err
 	}
+	var best entry
+	bestIsBasemap, bestArea := false, -1.0
 	for _, item := range inv.Entries {
-		if item.Format == "" && (item.Role == "basemap" || item.Role == "") {
-			return activeRoot, item, nil
+		if item.Format != "" {
+			continue
+		}
+		isBasemap := item.Role == "basemap" || item.Role == ""
+		area := 0.0
+		if overlap, ok := intersectBounds(bounds, item.Bounds); ok {
+			area = (overlap[2] - overlap[0]) * (overlap[3] - overlap[1])
+		}
+		better := area > bestArea || (area == bestArea && item.MaxZoom > best.MaxZoom)
+		if isBasemap != bestIsBasemap {
+			better = isBasemap // Other tiles are used only when no basemap is installed.
+		}
+		if better {
+			best, bestIsBasemap, bestArea = item, isBasemap, area
 		}
 	}
-	for _, item := range inv.Entries {
-		if item.Format == "" {
-			return activeRoot, item, nil
-		}
+	if best.ID == "" {
+		return "", entry{}, errValidation{"no PMTiles archive is installed in the library to slice"}
 	}
-	return "", entry{}, errValidation{"no PMTiles archive is installed in the library to slice"}
+	return activeRoot, best, nil
 }
 
 func buildSlicedPack(ctx context.Context, opts slicePackOptions) (packManifest, error) {
@@ -250,7 +264,7 @@ func buildSlicedPack(ctx context.Context, opts slicePackOptions) (packManifest, 
 		return manifest, err
 	}
 
-	activeRoot, sourceItem, err := selectSliceBasemap(opts.LibraryRoot, opts.ArchiveID)
+	activeRoot, sourceItem, err := selectSliceBasemap(opts.LibraryRoot, opts.ArchiveID, requestedBounds)
 	if err != nil {
 		return manifest, err
 	}
