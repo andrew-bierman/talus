@@ -9,7 +9,7 @@ let enableOpenAPIPlugin = environment["TALUS_USE_SWIFT_OPENAPI_GENERATOR"] == "1
 var packageDependencies: [Package.Dependency] = []
 var coreDependencies: [Target.Dependency] = []
 var corePlugins: [Target.PluginUsage] = []
-var appDependencies: [Target.Dependency] = ["TalusPackCore"]
+var appDependencies: [Target.Dependency] = ["TalusPackCore", "TalusCompanionCore"]
 var testDependencies: [Target.Dependency] = ["TalusPackCore"]
 
 #if os(Linux)
@@ -69,9 +69,11 @@ let package = Package(
     platforms: [
         .iOS(.v18),
         .macOS(.v15),
+        .watchOS(.v11),
     ],
     products: [
         .library(name: "TalusPackCore", targets: ["TalusPackCore"]),
+        .library(name: "TalusCompanionCore", targets: ["TalusCompanionCore"]),
         .library(name: "TalusApp", targets: ["TalusApp"]),
     ],
     dependencies: packageDependencies,
@@ -86,6 +88,13 @@ let package = Package(
             plugins: corePlugins
         ),
         .target(
+            name: "TalusCompanionCore",
+            dependencies: ["TalusPackCore"],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+        .target(
             name: "TalusApp",
             dependencies: appDependencies,
             swiftSettings: [
@@ -95,6 +104,21 @@ let package = Package(
         .testTarget(
             name: "TalusPackCoreTests",
             dependencies: testDependencies,
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+        .testTarget(
+            name: "TalusCompanionCoreTests",
+            dependencies: ["TalusCompanionCore", "TalusPackCore"],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+        // Empty on Linux, where SwiftUI does not exist.
+        .testTarget(
+            name: "TalusAppTests",
+            dependencies: ["TalusApp", "TalusCompanionCore", "TalusPackCore"],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]

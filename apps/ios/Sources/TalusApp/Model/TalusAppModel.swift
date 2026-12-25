@@ -58,6 +58,8 @@ public final class TalusAppModel {
     public var selectedPlace: Place?
 
     public private(set) var waypoints: [FieldWaypoint] = []
+    /// The saved waypoints could not be read, so an empty `waypoints` does not mean that there are none.
+    public private(set) var hasUnreadableWaypoints = false
     public var selectedWaypoint: FieldWaypoint?
     public private(set) var savedTracks: [GPXTrack] = []
     public private(set) var activeRecordingTrack: GPXTrack?
@@ -90,7 +92,7 @@ public final class TalusAppModel {
     private var transferGeneration = 0
     private var probeGeneration = 0
     private var searchGeneration = 0
-    private var didLaunch = false
+    private var launchTask: Task<Void, Never>?
     private var proofReport: OfflineProofReport?
     private let proofReportURL: URL
 
@@ -152,9 +154,14 @@ public final class TalusAppModel {
         }
     }
 
+    /// Loads saved state once per process. Every caller returns only after that first run has finished.
     public func onLaunch() async {
-        guard !didLaunch else { return }
-        didLaunch = true
+        let task = launchTask ?? Task { await performLaunch() }
+        launchTask = task
+        await task.value
+    }
+
+    private func performLaunch() async {
         rigBrowser.startMonitoring()
         await reloadInstalledPack(verifyDigests: false)
         await reloadNavigationState()
@@ -536,7 +543,9 @@ public final class TalusAppModel {
         // Load each store on its own so an unreadable waypoint file does not also hide every recorded track.
         do {
             self.waypoints = try await waypointStore.listWaypoints()
+            self.hasUnreadableWaypoints = false
         } catch {
+            self.hasUnreadableWaypoints = true
             self.errorMessage = error.localizedDescription
         }
         do {
@@ -708,6 +717,7 @@ public final class TalusAppModel {
                 elevationMeters: elevationMeters
             )
             self.waypoints = try await waypointStore.listWaypoints()
+            self.hasUnreadableWaypoints = false
             self.selectedWaypoint = created
             self.selectedPlace = nil
             await refreshCombinedGPXExport()

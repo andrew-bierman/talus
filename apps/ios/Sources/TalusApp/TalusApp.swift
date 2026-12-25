@@ -238,7 +238,7 @@ public struct TalusFieldScene: Scene {
 
     @MainActor
     public init(model: TalusAppModel? = nil) {
-        _model = State(initialValue: model ?? TalusAppModel())
+        _model = State(initialValue: model ?? .shared)
     }
 
     public var body: some Scene {

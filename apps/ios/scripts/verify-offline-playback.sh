@@ -249,6 +249,10 @@ for tool in swift xcrun "$XCODEBUILD_CMD" xcodegen curl python3; do
     exit 1
   fi
 done
+if ! xcrun --sdk watchos --show-sdk-version >/dev/null 2>&1; then
+  echo "ERROR: TalusIOS embeds the watch app. Install its platform with 'xcodebuild -downloadPlatform watchOS'." >&2
+  exit 1
+fi
 
 mkdir -p "$TMPDIR" "$OUTPUT_DIR" "$DERIVED_DATA"
 

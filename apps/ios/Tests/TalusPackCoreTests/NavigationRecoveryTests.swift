@@ -98,6 +98,8 @@ struct NavigationRecoveryTests {
             #expect(!GeoMath.formatElevation(meters: 1e300, units: units).isEmpty)
             #expect(!GeoMath.formatElevation(meters: -.greatestFiniteMagnitude, units: units).isEmpty)
         }
+        // More feet than a 32-bit `Int` holds, which is what some Apple Watch models have.
+        #expect(GeoMath.formatElevation(meters: 1e300, units: .imperial) == "3280839895 ft")
         #expect(GeoMath.formatElevation(meters: .nan, units: .imperial) == "0 ft")
         #expect(GeoMath.formatElevation(meters: 1_000, units: .imperial) == "3281 ft")
     }

@@ -34,6 +34,9 @@ Environment variables:
   DEVELOPMENT_TEAM          Required Apple Developer 10-character Team ID (never committed)
   MARKETING_VERSION         Optional version override (default: $(project_setting MARKETING_VERSION) from project.yml)
   CURRENT_PROJECT_VERSION   Optional build number override (default: $(project_setting CURRENT_PROJECT_VERSION) from project.yml)
+  ENABLE_CARPLAY            1 builds the CarPlay scene and entitlement into TalusIOS (default: 0).
+                            Apple must first grant com.apple.developer.carplay-driving-task
+                            to the App ID. Cannot be combined with --unsigned-archive.
   TALUS_IOS_MAPLIBRE        Link MapLibre Native PMTiles XCFramework (default: 1)
   OUTPUT_DIR                Archive/IPA output folder (default: \$HOME/.cache/talus-ios-release)
   ASC_KEY_PATH              Optional App Store Connect .p8 key path for headless signing/upload
@@ -108,6 +111,13 @@ if [[ "${UNSIGNED_ARCHIVE}" -eq 1 && "${TARGET_PLATFORM}" != "ios" ]]; then
   echo "ERROR: --unsigned-archive supports --platform ios only." >&2
   exit 2
 fi
+bash "${SCRIPT_DIR}/check-carplay-flag.sh"
+export ENABLE_CARPLAY="${ENABLE_CARPLAY:-0}"
+if [[ "${ENABLE_CARPLAY}" == "1" && "${UNSIGNED_ARCHIVE}" -eq 1 ]]; then
+  # Export signs with the entitlements found in the archive, and an unsigned one has none.
+  echo "ERROR: ENABLE_CARPLAY=1 needs a signed archive; --unsigned-archive would drop the CarPlay entitlement." >&2
+  exit 2
+fi
 if [[ "${UPLOAD_MODE}" -eq 1 && "${TARGET_PLATFORM}" != "ios" ]] &&
   ! grep -rqs 'com\.apple\.security\.app-sandbox' "${IOS_DIR}/project.yml" "${IOS_DIR}/AppHost"; then
   echo "ERROR: TalusMac has no com.apple.security.app-sandbox entitlement; the Mac App Store rejects uploads without it." >&2
@@ -166,6 +176,7 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   echo "  UNSIGNED_ARCHIVE=${UNSIGNED_ARCHIVE}"
   echo "  MARKETING_VERSION=${MARKETING_VERSION:-$(project_setting MARKETING_VERSION)}"
   echo "  CURRENT_PROJECT_VERSION=${CURRENT_PROJECT_VERSION:-$(project_setting CURRENT_PROJECT_VERSION)}"
+  echo "  ENABLE_CARPLAY=${ENABLE_CARPLAY}"
   echo "  TALUS_IOS_MAPLIBRE=${TALUS_IOS_MAPLIBRE:-1}"
   exit 0
 fi
@@ -195,7 +206,7 @@ plutil -lint "${EXPORT_PLIST}" >/dev/null
 cd "${IOS_DIR}"
 export TALUS_IOS_MAPLIBRE="${TALUS_IOS_MAPLIBRE:-1}"
 
-echo "==> Generating TalusIOS.xcodeproj via XcodeGen (TALUS_IOS_MAPLIBRE=${TALUS_IOS_MAPLIBRE})..."
+echo "==> Generating TalusIOS.xcodeproj via XcodeGen (TALUS_IOS_MAPLIBRE=${TALUS_IOS_MAPLIBRE}, ENABLE_CARPLAY=${ENABLE_CARPLAY})..."
 xcodegen generate
 
 run_platform_archive() {
