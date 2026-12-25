@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } 
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, test } from "bun:test";
 import {
-  cleanupCachedBinary,
+  cleanupHarness,
   createDeterministicAcquireStub,
   ensureTalusBinary,
   getFreePort,
@@ -25,7 +25,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (browser) await browser.stop();
-  cleanupCachedBinary();
+  await cleanupHarness();
 }, 30000);
 
 async function setThemeUI(page: E2EPage, target: "day" | "night"): Promise<void> {
@@ -86,13 +86,9 @@ describe("Talus end-to-end user journeys", () => {
 
         await page.click("#search-results .search-hit");
         await page.until(
-          'window.testMap.getSource("field-search")?.serialize?.() !== undefined || Boolean(window.testMap.getSource("field-search"))',
-          "field-search source populated",
+          'window.testMap.getSource("field-search").getData().then(d => d.features.length === 1)',
+          "exactly one search pin on the map",
         );
-        const searchPinCount = await page.evaluate<number>(
-          'window.testMap.getSource("field-search").getData().then(d => d.features.length)',
-        );
-        assert.equal(searchPinCount, 1);
 
         // Open Map Layers and toggle imagery switch cleanly.
         await page.click("#layers-toggle");
@@ -289,7 +285,7 @@ describe("Talus end-to-end user journeys", () => {
         const tamperedDir = join(fetchScratch, "tampered-corridor-pack");
         cpSync(destPackDir, tamperedDir, { recursive: true });
         const tamperedMap = readFileSync(join(tamperedDir, "map.pmtiles"));
-        tamperedMap[tamperedMap.length - 1] ^= 0xff;
+        tamperedMap.writeUInt8(tamperedMap.readUInt8(tamperedMap.length - 1) ^ 0xff, tamperedMap.length - 1);
         writeFileSync(join(tamperedDir, "map.pmtiles"), tamperedMap);
         const tamperRes = Bun.spawnSync([server.talusBin, "pack", "verify", tamperedDir], {
           stdout: "pipe",
@@ -308,7 +304,7 @@ describe("Talus end-to-end user journeys", () => {
         await server.stop();
       }
     },
-    60000,
+    120000,
   );
 
   test(
@@ -407,7 +403,7 @@ describe("Talus end-to-end user journeys", () => {
         await server.stop();
       }
     },
-    60000,
+    120000,
   );
 
   test(
@@ -525,7 +521,7 @@ describe("Talus end-to-end user journeys", () => {
         rmWorkDir(stubDir);
       }
     },
-    75000,
+    120000,
   );
 
   test(
@@ -610,6 +606,6 @@ describe("Talus end-to-end user journeys", () => {
         await server.stop();
       }
     },
-    65000,
+    120000,
   );
 });

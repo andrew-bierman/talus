@@ -6,6 +6,13 @@ const base = Bun.env.TALUS_BROWSER_TEST_URL;
 const fieldBase = Bun.env.TALUS_FIELD_TEST_URL;
 const debuggerURL = Bun.env.TALUS_BROWSER_DEBUG_URL;
 
+// With no variables set these tests skip on purpose. A partial setup is a mistake, and skipping would hide it.
+if (Boolean(debuggerURL) !== Boolean(base || fieldBase)) {
+  throw new Error(
+    "explorer.test.ts needs TALUS_BROWSER_DEBUG_URL together with TALUS_BROWSER_TEST_URL and/or TALUS_FIELD_TEST_URL; only part of that is set",
+  );
+}
+
 interface CDPTabInfo {
   id: string;
   webSocketDebuggerUrl: string;
@@ -1102,9 +1109,23 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise interactive BBox draw tool, cl
     await evaluate('window.dispatchEvent(new KeyboardEvent("keydown", { key: "l", bubbles: true }))');
     assert.equal(await evaluate('document.querySelector("#layers-panel").hidden'), false);
     assert.match(await evaluate<string>('document.querySelector("#layers-scope-filter").textContent'), /In view \(0\)/);
-    await evaluate('void window.testMap.jumpTo({ center: [-108.5, 38.5], zoom: 10 })');
-    await until('/In view \\(1\\)/.test(document.querySelector("#layers-scope-filter").textContent)');
-    assert.equal(await evaluate('document.querySelectorAll("#layers-panel [data-layer-row], #layers-panel .archive-select").length < 5'), true);
+    // West of Leadville the basemap still reaches into view, but how many other layers do depends on the mounted
+    // library (statewide pilot overlays or small synthetic ones), so take the expected count from the server.
+    await evaluate('void window.testMap.jumpTo({ center: [-107.0, 39.25], zoom: 10 })');
+    const layersInView = await evaluate<{ count: number; total: number }>(`fetch("/api/library").then(r => r.json()).then(({ entries }) => {
+      const view = window.testMap.getBounds();
+      const visible = entries.filter(({ bounds: [w, s, e, n] }) =>
+        w <= view.getEast() && e >= view.getWest() && s <= view.getNorth() && n >= view.getSouth());
+      return { count: visible.length, total: entries.length };
+    })`);
+    assert.ok(layersInView.count > 0, "The partial view must still include the Leadville basemap");
+    await until(`document.querySelector("#layers-scope-filter").textContent.includes("In view (${layersInView.count})")`);
+    if (layersInView.count < layersInView.total) {
+      assert.equal(
+        await evaluate(`document.querySelectorAll("#layers-panel [data-layer-row], #layers-panel .archive-select").length < ${layersInView.total}`),
+        true,
+      );
+    }
     await evaluate('document.querySelector("#region-popover-toggle").click()');
     assert.equal(await evaluate('document.querySelector("#region-popover").hidden'), false);
     await evaluate('document.querySelector("#region-switcher .region-jump-btn").click()');

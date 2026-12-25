@@ -3,14 +3,15 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } fr
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, test } from "bun:test";
 import {
-  cleanupCachedBinary,
+  cleanupHarness,
   ensureTalusBinary,
-  getFreePort,
   makeWorkDir,
   REPO_ROOT,
   resolveSafeTmpBase,
   rmWorkDir,
   runCommandChecked,
+  spawnTalusServe,
+  type TalusProcess,
   writeSyntheticPMTiles,
 } from "./harness";
 
@@ -25,8 +26,8 @@ beforeAll(() => {
   talusBin = ensureTalusBinary();
 }, 60000);
 
-afterAll(() => {
-  cleanupCachedBinary();
+afterAll(async () => {
+  await cleanupHarness();
 }, 30000);
 
 function encodeVarint(value: number): Uint8Array {
@@ -62,13 +63,10 @@ function runDemoScriptWithLocalArchive(
   workDir: string,
 ): { stdout: string; stderr: string } {
   const demoScript = join(REPO_ROOT, "scripts/demo.sh");
-  let runCwd = REPO_ROOT;
-  if (!existsSync(join(REPO_ROOT, "talus"))) {
-    const runnerDir = join(workDir, "demo-runner");
-    mkdirSync(runnerDir, { recursive: true });
-    cpSync(talusBin, join(runnerDir, "talus"));
-    runCwd = runnerDir;
-  }
+  // demo.sh runs ./talus; give it the binary under test, not whatever is in the checkout.
+  const runCwd = join(workDir, "demo-runner");
+  mkdirSync(runCwd, { recursive: true });
+  cpSync(talusBin, join(runCwd, "talus"));
   const resolvedArchivePath = resolve(localArchivePath);
   const resolvedLibraryDir = resolve(libraryDir);
   return runCommandChecked(["sh", demoScript, resolvedArchivePath], {
@@ -140,84 +138,17 @@ function prepareIsolatedSingleBasemapLibrary(workDir: string): { libraryDir: str
   return { libraryDir, sha256: imported.sha256 };
 }
 
-interface WalkthroughServer {
-  origin: string;
-  stateDir: string;
-  stop(): Promise<void>;
-}
-
 async function startWalkthroughServer(opts: {
   libraryDir: string;
   stateDir: string;
   operatorToken?: string;
-}): Promise<WalkthroughServer> {
-  mkdirSync(opts.stateDir, { recursive: true });
-  const port = await getFreePort();
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && k !== "DISPLAY" && k !== "WAYLAND_DISPLAY") env[k] = v;
-  }
-  env.TMPDIR = resolveSafeTmpBase();
-  delete env.TALUS_PACK;
-  delete env.TALUS_ROUTING_URL;
-  delete env.TALUS_SEARCH_URL;
-  if (opts.operatorToken) {
-    env.TALUS_OPERATOR_TOKEN = opts.operatorToken;
-  } else {
-    delete env.TALUS_OPERATOR_TOKEN;
-  }
-
-  const proc = Bun.spawn(
-    [
-      talusBin,
-      "serve",
-      "-library",
-      opts.libraryDir,
-      "-listen",
-      `127.0.0.1:${port}`,
-      "-state",
-      opts.stateDir,
-    ],
-    {
-      cwd: REPO_ROOT,
-      env,
-      stdout: "ignore",
-      stderr: "pipe",
-    },
-  );
-
-  const origin = `http://127.0.0.1:${port}`;
-  let ready = false;
-  for (let i = 0; i < 80; i++) {
-    try {
-      const res = await fetch(`${origin}/health`);
-      if (res.ok) {
-        ready = true;
-        break;
-      }
-    } catch {
-      // Waiting for listener bind.
-    }
-    await Bun.sleep(60);
-  }
-  if (!ready) {
-    proc.kill();
-    const stderr = await new Response(proc.stderr).text();
-    throw new Error(`talus serve failed readiness check on ${origin}: ${stderr}`);
-  }
-
-  return {
-    origin,
+}): Promise<TalusProcess> {
+  return spawnTalusServe({
+    talusBin,
+    libraryDir: opts.libraryDir,
     stateDir: opts.stateDir,
-    async stop() {
-      try {
-        proc.kill();
-        await proc.exited;
-      } catch {
-        // Already exited.
-      }
-    },
-  };
+    ...(opts.operatorToken ? { env: { TALUS_OPERATOR_TOKEN: opts.operatorToken } } : {}),
+  });
 }
 
 describe("QA walkthrough E2E contract (T1, T2, T3)", () => {
@@ -299,7 +230,7 @@ describe("QA walkthrough E2E contract (T1, T2, T3)", () => {
     "T2: serve read-only without operator token or trip pack",
     async () => {
       const workDir = makeWorkDir("qa-t2-");
-      let server: WalkthroughServer | null = null;
+      let server: TalusProcess | null = null;
       try {
         const { libraryDir, sha256 } = prepareIsolatedSingleBasemapLibrary(workDir);
         server = await startWalkthroughServer({
@@ -380,8 +311,8 @@ describe("QA walkthrough E2E contract (T1, T2, T3)", () => {
     "T3: operator gating returns 503 when unconfigured, 401 without bearer token, and 200 with bearer token",
     async () => {
       const workDir = makeWorkDir("qa-t3-");
-      let noTokenServer: WalkthroughServer | null = null;
-      let tokenServer: WalkthroughServer | null = null;
+      let noTokenServer: TalusProcess | null = null;
+      let tokenServer: TalusProcess | null = null;
       try {
         const { libraryDir, sha256 } = prepareIsolatedSingleBasemapLibrary(workDir);
         const archiveDir = join(libraryDir, sha256);

@@ -52,17 +52,23 @@ test("the Turborepo dev command serves Talus through the named Portless route", 
     });
   }
   onTestFinished(async () => {
-    if (dev.exitCode === null && dev.signalCode === null && dev.pid !== undefined) {
-      const exited = once(dev, "exit");
-      process.kill(-dev.pid, "SIGTERM");
-      await exited;
+    try {
+      if (dev.exitCode === null && dev.signalCode === null && dev.pid !== undefined) {
+        const exited = once(dev, "exit");
+        process.kill(-dev.pid, "SIGTERM");
+        if (!(await Promise.race([exited.then(() => true), delay(10_000, false)]))) {
+          process.kill(-dev.pid, "SIGKILL");
+          await exited;
+        }
+      }
+      await exec(
+        process.execPath,
+        [join(REPO_ROOT, "node_modules/.bin/portless"), "proxy", "stop"],
+        { cwd: REPO_ROOT, env, timeout: 15_000 },
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
-    await exec(
-      process.execPath,
-      [join(REPO_ROOT, "node_modules/.bin/portless"), "proxy", "stop"],
-      { cwd: REPO_ROOT, env },
-    );
-    await rm(root, { recursive: true, force: true });
   });
 
   const request = (path: string): Promise<Response> =>

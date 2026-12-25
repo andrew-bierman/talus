@@ -4,14 +4,12 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, test } from "bun:test";
 import {
-  cleanupCachedBinary,
+  cleanupHarness,
   ensureTalusBinary,
-  getFreePort,
   makeWorkDir,
-  REPO_ROOT,
-  resolveSafeTmpBase,
   rmWorkDir,
   runCommandChecked,
+  spawnTalusServe,
   startHeadlessBrowser,
   writeSyntheticPMTiles,
   type HeadlessBrowserCluster,
@@ -331,61 +329,11 @@ async function startGlobalFourHemisphereServer(): Promise<
 
   assertZeroLeadvilleFiles(workDir);
 
-  const port = await getFreePort();
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && k !== "DISPLAY" && k !== "WAYLAND_DISPLAY") env[k] = v;
-  }
-  env.TMPDIR = resolveSafeTmpBase();
-  delete env.TALUS_OPERATOR_TOKEN;
-  delete env.TALUS_ROUTING_URL;
-
-  const proc = Bun.spawn(
-    [
-      talusBin,
-      "serve",
-      "-library",
-      libraryDir,
-      "-state",
-      stateDir,
-      "-pack",
-      defaultPackDir,
-      "-listen",
-      `127.0.0.1:${port}`,
-    ],
-    {
-      cwd: REPO_ROOT,
-      env,
-      stdout: "ignore",
-      stderr: "pipe",
-    },
-  );
-
-  const origin = `http://127.0.0.1:${port}`;
-  const baseURL = `${origin}/`;
-  let ready = false;
-  for (let i = 0; i < 80; i++) {
-    try {
-      const res = await fetch(`${origin}/health`);
-      if (res.ok) {
-        ready = true;
-        break;
-      }
-    } catch {
-      // Waiting for listener bind.
-    }
-    await Bun.sleep(60);
-  }
-  if (!ready) {
-    proc.kill();
-    const stderr = await new Response(proc.stderr).text();
-    rmSync(workDir, { recursive: true, force: true });
-    throw new Error(`talus serve failed readiness check on ${origin}: ${stderr}`);
-  }
+  const server = await spawnTalusServe({ talusBin, libraryDir, stateDir, packDir: defaultPackDir });
 
   return {
-    baseURL,
-    origin,
+    baseURL: `${server.origin}/`,
+    origin: server.origin,
     libraryDir,
     packDir: defaultPackDir,
     stateDir,
@@ -393,14 +341,8 @@ async function startGlobalFourHemisphereServer(): Promise<
     talusBin,
     basemapIDBySlug,
     async stop() {
-      try {
-        proc.kill();
-        await proc.exited;
-      } catch {
-        // Already exited.
-      } finally {
-        rmSync(workDir, { recursive: true, force: true });
-      }
+      await server.stop();
+      rmWorkDir(workDir);
     },
   };
 }
@@ -414,7 +356,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (browser) await browser.stop();
-  cleanupCachedBinary();
+  await cleanupHarness();
 }, 30000);
 
 describe("Global four-hemisphere zero-Leadville end-to-end proof", () => {
