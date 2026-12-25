@@ -1304,7 +1304,7 @@ func syncCollectionWithKey(ctx context.Context, root, stateDir, sourceDir, metho
 
 		var bytesCopied int64
 		if usedMethod == "rsync" {
-			if err := rsyncCollection(ctx, sourceDir, partialDir); err != nil {
+			if err := rsyncCollection(ctx, sourceDir, partialDir, manifest); err != nil {
 				return 0, "", err
 			}
 			bytesCopied = manifest.TotalBytes
@@ -1333,7 +1333,7 @@ func syncCollectionWithKey(ctx context.Context, root, stateDir, sourceDir, metho
 		if err != nil && usedMethod == "rsync" && ctx.Err() == nil {
 			// rsync skips files whose size and time match, even if a power cut
 			// lost their contents. Compare contents once before giving up.
-			if err := rsyncCollection(ctx, sourceDir, partialDir, "--checksum"); err != nil {
+			if err := rsyncCollection(ctx, sourceDir, partialDir, manifest, "--checksum"); err != nil {
 				return 0, "", err
 			}
 			_, installedBytes, err = verifyCollectionDir(partialDir)
@@ -1368,14 +1368,35 @@ func syncCollectionWithKey(ctx context.Context, root, stateDir, sourceDir, metho
 	return summary, err
 }
 
-func rsyncCollection(ctx context.Context, sourceDir, partialDir string, extra ...string) error {
+// rsyncCollection transfers only the files the manifest declares, like the copy
+// method. Anything else in the source is outside the checksums and signature.
+func rsyncCollection(ctx context.Context, sourceDir, partialDir string, manifest CollectionManifest, extra ...string) error {
 	rsyncPath, err := exec.LookPath("rsync")
 	if err != nil {
 		return errors.New("rsync is not installed on PATH")
 	}
-	args := append([]string{"-a", "--partial", "--inplace", "--no-links", "--exclude=.manifest.lock"}, extra...)
+	declared := []string{collectionManifestName, collectionSigName}
+	for _, art := range manifest.Artifacts {
+		declared = append(declared, art.Path)
+	}
+	for _, dep := range manifest.Dependencies {
+		if dep.Kind == "artifact" {
+			declared = append(declared, dep.ArtifactPath)
+		}
+	}
+	var files strings.Builder
+	for _, name := range declared {
+		// rsync fails on a listed file that is missing. Verification reports required ones.
+		if _, err := os.Lstat(filepath.Join(sourceDir, name)); err == nil {
+			files.WriteString(name + "\x00")
+		}
+	}
+	// A read-only source must not leave directories that a later sync cannot replace.
+	args := append([]string{"-a", "--partial", "--inplace", "--no-links", "--from0", "--files-from=-", "--chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r"}, extra...)
 	args = append(args, filepath.Clean(sourceDir)+string(filepath.Separator), filepath.Clean(partialDir)+string(filepath.Separator))
-	if out, err := exec.CommandContext(ctx, rsyncPath, args...).CombinedOutput(); err != nil {
+	cmd := exec.CommandContext(ctx, rsyncPath, args...)
+	cmd.Stdin = strings.NewReader(files.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("rsync failed: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil

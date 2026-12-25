@@ -976,3 +976,66 @@ func TestSyncResumeReplacesSameSizeStaleSignature(t *testing.T) {
 		t.Fatalf("resume after re-signing: %v", err)
 	}
 }
+
+func TestSyncTransfersOnlyDeclaredFiles(t *testing.T) {
+	if _, err := exec.LookPath("rsync"); err != nil {
+		t.Skip("rsync is not installed")
+	}
+	source, _, _ := createTestFlatLibrary(t, "Declared", -1061_000_000)
+	bundle := buildTestCollection(t, source, "1.0.0")
+	prefix := filepath.Join(t.TempDir(), "publisher")
+	if err := run([]string{"keygen", "-out", prefix}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"collection", "sign", "-key", prefix + ".key", bundle}); err != nil {
+		t.Fatal(err)
+	}
+	// Valid on its own, but not covered by the publisher's signature.
+	overlay := filepath.Join(t.TempDir(), "extra.geojson")
+	mustWrite(t, overlay, `{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[-106.29,39.25]},"properties":{}}]}`)
+	extra, err := importArchive(bundle, overlay, entry{Title: "Undeclared", Source: "https://example.org", License: "x", Attribution: "x"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(bundle, "notes.txt"), "private")
+	for _, method := range []string{"copy", "rsync"} {
+		root := t.TempDir()
+		if err := run([]string{"collection", "sync", "-library", root, "-state", t.TempDir(), "-method", method,
+			"-pubkey", prefix + ".pub", "-activate", bundle}); err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		live := filepath.Join(root, activeLinkName)
+		for _, name := range []string{extra.ID, "notes.txt"} {
+			if _, err := os.Stat(filepath.Join(live, name)); !os.IsNotExist(err) {
+				t.Errorf("%s installed undeclared %s (stat error %v)", method, name, err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(live, collectionSigName)); err != nil {
+			t.Errorf("%s dropped the signature: %v", method, err)
+		}
+	}
+}
+
+func TestSyncFromReadOnlySourceCanBeRepeated(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	source, _, _ := createTestFlatLibrary(t, "Read-only", -1061_000_000)
+	bundle := buildTestCollection(t, source, "1.0.0")
+	setDirs := func(mode os.FileMode) {
+		_ = filepath.WalkDir(bundle, func(path string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				return os.Chmod(path, mode)
+			}
+			return err
+		})
+	}
+	setDirs(0555) // As on an ISO image or a read-only export.
+	t.Cleanup(func() { setDirs(0755) })
+	root, state := t.TempDir(), t.TempDir()
+	for attempt := 1; attempt <= 2; attempt++ {
+		if err := run([]string{"collection", "sync", "-library", root, "-state", state, bundle}); err != nil {
+			t.Fatalf("sync %d: %v", attempt, err)
+		}
+	}
+}
