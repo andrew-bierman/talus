@@ -1603,17 +1603,21 @@ func rollbackCollection(root, stateDir, trigger string) (CollectionSummary, erro
 		if err != nil || prevTarget == "" {
 			return 0, "", errors.New("no previous verified collection available for rollback")
 		}
+		oldActiveTarget, _ := readRelativeLinkTarget(cleanRoot, activeLinkName)
+		if oldActiveTarget == prevTarget {
+			// A rollback from a damaged collection leaves both links on the good one.
+			return 0, "", errors.New("no previous verified collection available for rollback")
+		}
 		prevAbs := filepath.Join(cleanRoot, prevTarget)
 		manifest, installedBytes, err := verifyCollectionDir(prevAbs)
 		if err != nil {
 			return 0, "", fmt.Errorf("previous collection failed verification: %w", err)
 		}
 
-		oldActiveTarget, _ := readRelativeLinkTarget(cleanRoot, activeLinkName)
 		if err := atomicSymlink(cleanRoot, activeLinkName, prevTarget); err != nil {
 			return 0, "", fmt.Errorf("restore active pointer: %w", err)
 		}
-		if oldActiveTarget != "" && oldActiveTarget != prevTarget {
+		if oldActiveTarget != "" {
 			oldAbs := filepath.Join(cleanRoot, oldActiveTarget)
 			if _, _, verifyErr := verifyCollectionDir(oldAbs); verifyErr == nil {
 				_ = atomicSymlink(cleanRoot, previousLinkName, oldActiveTarget)

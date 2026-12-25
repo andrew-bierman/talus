@@ -1061,3 +1061,24 @@ func TestActivateByIDPicksTheHighestVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestSecondRollbackFromDamagedCollectionIsRefused(t *testing.T) {
+	source, basemap, _ := createTestFlatLibrary(t, "Damaged", -1061_000_000)
+	root, state := t.TempDir(), t.TempDir()
+	for _, version := range []string{"1.0.0", "2.0.0"} {
+		if err := run([]string{"collection", "stage", "-activate", "-library", root, "-state", state, buildTestCollection(t, source, version)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(t, filepath.Join(root, versionsDirName, "leadville@2.0.0", basemap.ID, basemap.filename()), "damaged")
+	rollback := []string{"collection", "rollback", "-library", root, "-state", state}
+	if err := run(rollback); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(rollback); err == nil {
+		t.Error("a second rollback reported success without changing anything")
+	}
+	if target, _ := os.Readlink(filepath.Join(root, activeLinkName)); target != "versions/leadville@1.0.0" {
+		t.Errorf("active collection = %s", target)
+	}
+}
