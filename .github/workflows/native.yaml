@@ -13,6 +13,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # apple-ui waits for a scarce macOS runner, so a pull request skips it unless
+  # it changes something that job reads. This only decides; other jobs always run.
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      apple: ${{ steps.filter.outputs.apple }}
+    steps:
+      - uses: dorny/paths-filter@v3.0.4
+        id: filter
+        with:
+          # The iOS and macOS apps take their API contract from the openapi.json
+          # inside apps/ios, not from the Go sources. ios-contracts checks that copy.
+          # Bun reads the two root files when it runs the script tests.
+          filters: |
+            apple:
+              - 'apps/ios/**'
+              - 'bunfig.toml'
+              - 'package.json'
+              - '.github/workflows/native.yaml'
+
   ios-contracts:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -64,6 +89,10 @@ jobs:
         run: swift test
 
   apple-ui:
+    needs: changes
+    # Skip only on an explicit 'false'. Pushes skip `changes`, and a failed
+    # `changes` leaves the output empty; both still run this job.
+    if: ${{ !cancelled() && needs.changes.outputs.apple != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 60
     env:
