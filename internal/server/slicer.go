@@ -35,6 +35,7 @@ const (
 	packsSubdirName   = "packs"
 	defaultSliceBufKm = 5.0
 	maxSliceBufKm     = 200.0
+	maxPackNameBytes  = 160
 )
 
 var packIDSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,79}$`)
@@ -97,6 +98,9 @@ func runPackSlice(ctx context.Context, args []string) error {
 	}
 	if flags.NArg() != 0 || strings.TrimSpace(*out) == "" {
 		return usageError("usage: talus pack slice -library <dir> [-archive <id>] (-bbox w,s,e,n | -gpx <file> [-buffer-km 5]) -out <dir> [-places <search.sqlite|geojson>]\nRun 'talus pack slice -h' for usage.")
+	}
+	if *source != "" && !webURL(strings.TrimSpace(*source)) {
+		return usageError("-source must be an HTTP(S) URL\nRun 'talus pack slice -h' for usage.")
 	}
 	if (*bboxRaw == "" && *gpxFile == "") || (*bboxRaw != "" && *gpxFile != "") {
 		return usageError("supply exactly one of -bbox or -gpx\nRun 'talus pack slice -h' for usage.")
@@ -298,7 +302,8 @@ func buildSlicedPack(ctx context.Context, opts slicePackOptions) (packManifest, 
 	if strings.TrimSpace(opts.Name) != "" {
 		mapEntry.Title = strings.TrimSpace(opts.Name)
 	} else if derivedName != "" {
-		mapEntry.Title = derivedName
+		// The GPX file sets this name, so it can be any length.
+		mapEntry.Title = strings.ToValidUTF8(derivedName[:min(len(derivedName), maxPackNameBytes)], "")
 	}
 
 	// Build or subset search.sqlite strictly to mapEntry.Bounds.
@@ -344,7 +349,8 @@ func buildSlicedPack(ctx context.Context, opts slicePackOptions) (packManifest, 
 			return manifest, syncErr
 		}
 	}
-	if err := verifyPackFiles(stage, manifest); err != nil {
+	// Read the pack back as a client will, so an unusable one is never published.
+	if err := verifyPack(stage); err != nil {
 		return manifest, err
 	}
 	if err := os.Chmod(stage, 0755); err != nil {
@@ -762,7 +768,7 @@ func registerPacksAPI(api huma.API, root string, opts serveOptions, cfg serverCo
 		if name == "" && strings.TrimSpace(in.Body.GPX) == "" {
 			return nil, huma.Error422UnprocessableEntity("pack name is required")
 		}
-		if len(name) > 160 {
+		if len(name) > maxPackNameBytes {
 			return nil, huma.Error422UnprocessableEntity("pack name must not exceed 160 characters")
 		}
 

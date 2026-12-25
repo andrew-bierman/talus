@@ -2,8 +2,10 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -73,5 +75,39 @@ func TestSlicePicksTheBasemapThatCoversTheRequest(t *testing.T) {
 		if code, summary, body := postSlice(t, router, map[string]any{"name": "Trip", "bbox": tc.bbox}); code != http.StatusCreated || summary.Bounds != tc.bbox {
 			t.Fatalf("API slice of %v = %d %s", tc.bbox, code, body)
 		}
+	}
+}
+
+func TestSliceNeverPublishesAnUnreadablePack(t *testing.T) {
+	t.Setenv("TALUS_SLICE_NO_PMTILES_CLI", "1")
+	root := t.TempDir()
+	importTestBasemap(t, root, "Colorado", 14, [4]float64{-107, 38.8, -105.8, 39.6})
+	router := handler(root, "", nil)
+	packs := filepath.Join(resolveStateDir(root, ""), packsSubdirName)
+
+	// A GPX track names the pack when the request does not.
+	gpx := `<gpx><trk><name>` + strings.Repeat("Ü", maxPackManifest) + `</name><trkseg><trkpt lat="39.2" lon="-106.2"/></trkseg></trk></gpx>`
+	code, summary, body := postSlice(t, router, map[string]any{"name": "", "gpx": gpx})
+	if code != http.StatusCreated || summary.Name != strings.Repeat("Ü", maxPackNameBytes/2) {
+		t.Fatalf("slice with an oversized GPX name = %d %.200s", code, body)
+	}
+	if err := verifyPack(filepath.Join(packs, summary.ID)); err != nil {
+		t.Fatal(err)
+	}
+
+	out := filepath.Join(t.TempDir(), "pack")
+	slice := func(extra ...string) error {
+		return run(append([]string{"pack", "slice", "-library", root, "-bbox", "-106.5,39,-106,39.3", "-out", out}, extra...))
+	}
+	var usage cliUsageError
+	if err := slice("-source", "ftp://example.org/places"); !errors.As(err, &usage) {
+		t.Fatalf("slice with an unusable place source = %v, want a usage error", err)
+	}
+	if err := slice("-name", strings.Repeat("n", maxPackManifest)); err == nil {
+		t.Fatal("published a pack whose manifest is too large to read")
+	}
+	left, err := os.ReadDir(filepath.Dir(out))
+	if err != nil || len(left) != 0 {
+		t.Fatalf("rejected slices left %v, %v", left, err)
 	}
 }
