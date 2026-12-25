@@ -238,7 +238,8 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - Web (`1a4a021`, `4b420df`): failed layers reload when the rig returns, a view that cannot download offers a retry, writes and routes time out, and the library query runs every 30 seconds so the status dot notices a dead rig. `ui/` was rebuilt with Bun 1.4.5.
    - E2E (`16ae5b9`): `tests/e2e/resilience.e2e.test.ts` has 7 tests. The harness can crash and restart a server on the same origin, `reload({ soft: true })` keeps the service worker, and a browser error page fails navigation.
    - Verified on 2026-12-25 with Go 1.27.4 and Bun 1.4.5: `bun run check` (8 pass, `android-unit` skipped because no Android SDK is installed), 95 web tests, 25 e2e tests, and `bun run test:field-sim` (4/4 phases), all on synthetic fixtures. In a scratch copy, 10 deliberate breaks in the server, search, routing and web code each failed their tests.
-   - Not run: Android tests, any Swift build, a real Valhalla server, and real power loss. The ranking edits in `PackStore.kt` and `PlaceSearchIndex.swift` have not been compiled.
+   - Hosted CI passed on PR #57 at `8131ee5`, including the Android unit and emulator jobs, `ios-swift` and `apple-ui`.
+   - Not run: a real Valhalla server and real power loss.
    - Known gaps: the first Library or Rig check after a start still hashes everything. `serve` still refuses to start with a damaged configured pack. A save that times out and is retried can create a duplicate. The previous route stays on the map after a failed one. `/height` has a 2-second limit, so slow storage can lose the elevation profile. A `.slice-*` directory left by a crash is not removed. `global.e2e.test.ts` once timed out jumping to Queenstown under heavy load and has passed since; the cause is unknown.
 
 ## Remaining verification & field gates
