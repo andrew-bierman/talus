@@ -18,6 +18,8 @@ public struct OfflineMapView: View {
     public let displayedTrack: GPXTrack?
     public let gpsFix: FieldGPSFix?
     public let showsHardwareUserLocation: Bool
+    /// Changes when the user asks again to see the selection, so the camera returns to it after panning away.
+    public let focusRequest: Int
     /// Called after MapLibre fully renders, with feature counts per PMTiles-backed style layer.
     public let onRender: (@MainActor ([String: Int]) -> Void)?
 
@@ -29,6 +31,7 @@ public struct OfflineMapView: View {
         displayedTrack: GPXTrack? = nil,
         gpsFix: FieldGPSFix? = nil,
         showsHardwareUserLocation: Bool = false,
+        focusRequest: Int = 0,
         onRender: (@MainActor ([String: Int]) -> Void)? = nil
     ) {
         self.pack = pack
@@ -38,6 +41,7 @@ public struct OfflineMapView: View {
         self.displayedTrack = displayedTrack
         self.gpsFix = gpsFix
         self.showsHardwareUserLocation = showsHardwareUserLocation
+        self.focusRequest = focusRequest
         self.onRender = onRender
     }
 
@@ -51,6 +55,7 @@ public struct OfflineMapView: View {
             displayedTrack: displayedTrack,
             gpsFix: gpsFix,
             showsHardwareUserLocation: showsHardwareUserLocation,
+            focusRequest: focusRequest,
             onRender: onRender
         )
         .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -60,6 +65,7 @@ public struct OfflineMapView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Offline map")
+        .accessibilityIdentifier("map.offline")
         #else
         OfflineCoverageCanvasView(
             pack: pack,
@@ -76,6 +82,7 @@ public struct OfflineMapView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Offline map")
+        .accessibilityIdentifier("map.offline")
         #endif
     }
 }
@@ -89,6 +96,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
     let displayedTrack: GPXTrack?
     let gpsFix: FieldGPSFix?
     let showsHardwareUserLocation: Bool
+    let focusRequest: Int
     let onRender: (@MainActor ([String: Int]) -> Void)?
 
     func makeCoordinator() -> Coordinator {
@@ -109,7 +117,8 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
             selectedWaypoint: selectedWaypoint,
             track: displayedTrack,
             gpsFix: gpsFix,
-            showsHardwareUserLocation: showsHardwareUserLocation
+            showsHardwareUserLocation: showsHardwareUserLocation,
+            focusRequest: focusRequest
         )
         return mapView
     }
@@ -127,7 +136,8 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
             selectedWaypoint: selectedWaypoint,
             track: displayedTrack,
             gpsFix: gpsFix,
-            showsHardwareUserLocation: showsHardwareUserLocation
+            showsHardwareUserLocation: showsHardwareUserLocation,
+            focusRequest: focusRequest
         )
     }
 
@@ -150,6 +160,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
 
         private var simulatedGPSAnnotation: MLNPointAnnotation?
         private var lastGPSCoordinate: GeoCoordinate?
+        private var lastFocusRequest = 0
 
         func configure(mapView: MLNMapView, with pack: InstalledPack) {
             loadedPackVersion = pack.versionID
@@ -203,8 +214,12 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
             selectedWaypoint: FieldWaypoint?,
             track: GPXTrack?,
             gpsFix: FieldGPSFix?,
-            showsHardwareUserLocation: Bool
+            showsHardwareUserLocation: Bool,
+            focusRequest: Int
         ) {
+            let shouldRefocus = focusRequest != lastFocusRequest
+            lastFocusRequest = focusRequest
+
             if mapView.showsUserLocation != showsHardwareUserLocation {
                 mapView.showsUserLocation = showsHardwareUserLocation
             }
@@ -272,7 +287,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
             }
 
             // 4. Selected search place & camera focus
-            if place?.id != activePlaceID {
+            if place?.id != activePlaceID || (shouldRefocus && place != nil) {
                 if let existing = activePlaceAnnotation {
                     mapView.removeAnnotation(existing)
                     activePlaceAnnotation = nil
@@ -291,7 +306,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
                 }
             }
 
-            if selectedWaypoint?.id != lastFocusedWaypointID {
+            if selectedWaypoint?.id != lastFocusedWaypointID || shouldRefocus {
                 lastFocusedWaypointID = selectedWaypoint?.id
                 if let selectedWaypoint {
                     let coord = CLLocationCoordinate2D(
@@ -301,6 +316,22 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
                     pendingPackBounds = nil
                     mapView.setCenter(coord, zoomLevel: 13.5, animated: true)
                 }
+            }
+
+            // 5. "Show on Map" for a recorded track, which may lie outside the current view
+            if shouldRefocus, place == nil, selectedWaypoint == nil,
+               let track, track.points.count >= 2, let bounds = track.bounds
+            {
+                pendingPackBounds = nil
+                mapView.setVisibleCoordinateBounds(
+                    MLNCoordinateBounds(
+                        sw: CLLocationCoordinate2D(latitude: bounds.south, longitude: bounds.west),
+                        ne: CLLocationCoordinate2D(latitude: bounds.north, longitude: bounds.east)
+                    ),
+                    edgePadding: UIEdgeInsets(top: 48, left: 48, bottom: 48, right: 48),
+                    animated: true,
+                    completionHandler: nil
+                )
             }
         }
 
@@ -368,6 +399,8 @@ private struct OfflineCoverageCanvasView: View {
                 )
 
                 guard let bounds = pack.manifest.map.bounds else { return }
+                // Anything outside the pack is cut off rather than drawn at a false position on the edge.
+                context.clip(to: Path(roundedRect: insetRect, cornerRadius: 10))
 
                 // 1. GPX 1.1 Track Polyline
                 if let track = displayedTrack, track.points.count >= 2 {
@@ -455,9 +488,10 @@ private struct OfflineCoverageCanvasView: View {
                     context.fill(Path(ellipseIn: inner), with: .color(Self.gpsBlue))
                 }
             }
+            .accessibilityLabel(canvasDescription)
 
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
+                TalusBadgeRow {
                     TalusBadge("Local PMTiles", systemImage: "internaldrive.fill", isEmphasized: true)
                     TalusBadge(
                         ByteCountFormatter.string(fromByteCount: pack.manifest.mapFile.bytes, countStyle: .file),
@@ -474,7 +508,16 @@ private struct OfflineCoverageCanvasView: View {
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
+                Text("Coverage sketch: this build plots waypoints, tracks, and GPS without basemap tiles.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                if let offCoverageNote {
+                    Text(offCoverageNote)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
+            .frame(maxWidth: 340, alignment: .leading)
             .padding(10)
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
             .overlay(
@@ -485,6 +528,28 @@ private struct OfflineCoverageCanvasView: View {
         }
     }
 
+    private var canvasDescription: String {
+        "Coverage sketch of \(pack.manifest.map.title) with \(waypoints.count) waypoint\(waypoints.count == 1 ? "" : "s")"
+    }
+
+    /// Names what the sketch cannot show because it lies outside the pack.
+    private var offCoverageNote: String? {
+        guard let bounds = pack.manifest.map.bounds else { return nil }
+        let hiddenWaypoints = waypoints.filter {
+            !bounds.contains(longitude: $0.longitude, latitude: $0.latitude)
+        }.count
+        var hidden: [String] = []
+        if let fix = gpsFix,
+           !bounds.contains(longitude: fix.coordinate.longitude, latitude: fix.coordinate.latitude)
+        {
+            hidden.append("your GPS position")
+        }
+        if hiddenWaypoints > 0 {
+            hidden.append("\(hiddenWaypoints) waypoint\(hiddenWaypoints == 1 ? "" : "s")")
+        }
+        return hidden.isEmpty ? nil : "Outside this pack's coverage: \(hidden.joined(separator: ", "))."
+    }
+
     private static func project(
         latitude: Double,
         longitude: Double,
@@ -493,11 +558,9 @@ private struct OfflineCoverageCanvasView: View {
     ) -> CGPoint {
         let normalizedX = (longitude - bounds.west) / bounds.longitudeSpan
         let normalizedY = 1.0 - ((latitude - bounds.south) / bounds.latitudeSpan)
-        let clampedX = min(max(normalizedX, 0.02), 0.98)
-        let clampedY = min(max(normalizedY, 0.02), 0.98)
         return CGPoint(
-            x: rect.minX + rect.width * clampedX,
-            y: rect.minY + rect.height * clampedY
+            x: rect.minX + rect.width * normalizedX,
+            y: rect.minY + rect.height * normalizedY
         )
     }
 }

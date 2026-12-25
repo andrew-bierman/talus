@@ -20,30 +20,41 @@ public enum TalusSheetDestination: String, Identifiable, Sendable {
 @Observable
 public final class TalusAppModel {
     public var rigAddress: String {
-        didSet { UserDefaults.standard.set(rigAddress, forKey: Self.rigAddressDefaultsKey) }
+        didSet {
+            defaults.set(rigAddress, forKey: Self.rigAddressDefaultsKey)
+            if rigAddress != oldValue { discardRigReadiness() }
+        }
     }
     public var customManifestURL: String {
-        didSet { UserDefaults.standard.set(customManifestURL, forKey: Self.manifestOverrideDefaultsKey) }
+        didSet { defaults.set(customManifestURL, forKey: Self.manifestOverrideDefaultsKey) }
     }
     public var distanceUnits: DistanceUnitSystem {
-        didSet { UserDefaults.standard.set(distanceUnits.rawValue, forKey: Self.distanceUnitsDefaultsKey) }
+        didSet { defaults.set(distanceUnits.rawValue, forKey: Self.distanceUnitsDefaultsKey) }
     }
 
     public private(set) var installedPack: InstalledPack?
     public private(set) var installedPacks: [InstalledPack] = []
     public private(set) var integrityReport: PackIntegrityReport?
+    public private(set) var integrityFailure: String?
+    public private(set) var isVerifyingIntegrity = false
+    /// Version of the stored pack being activated or removed, so its card can show progress and refuse repeat taps.
+    public private(set) var busyPackVersionID: String?
     public private(set) var rigHealth: HealthStatus?
     public private(set) var rigInventory: LibraryInventory?
     public private(set) var isCheckingRig = false
 
     public private(set) var isTransferring = false
+    public private(set) var isPausingTransfer = false
     public private(set) var transferProgress: TransferProgress?
     public private(set) var hasResumableTransfer = false
+    /// The last transfer stopped because this device is short of free space.
+    public private(set) var transferNeedsSpace = false
 
     public var searchQuery = ""
     public var constrainSearchToBounds = false
     public private(set) var searchResults: [Place] = []
     public private(set) var hasExecutedSearch = false
+    public private(set) var isSearching = false
     public var selectedPlace: Place?
 
     public private(set) var waypoints: [FieldWaypoint] = []
@@ -52,8 +63,17 @@ public final class TalusAppModel {
     public private(set) var activeRecordingTrack: GPXTrack?
     public var selectedTrackID: String?
     public private(set) var combinedGPXExportURL: URL?
+    public private(set) var isChangingRecording = false
+    public private(set) var isSavingWaypoint = false
+    /// Increments whenever the user asks to see something on the map, so asking twice recenters twice.
+    public private(set) var mapFocusRequest = 0
 
-    public var activeSheet: TalusSheetDestination?
+    public var activeSheet: TalusSheetDestination? {
+        didSet {
+            // Sheets repeat the banner, so a confirmation from an earlier task would look like it belongs to this one.
+            if activeSheet != nil, activeSheet != oldValue { statusBanner = nil }
+        }
+    }
     public var statusBanner: String?
     public var errorMessage: String?
 
@@ -63,14 +83,21 @@ public final class TalusAppModel {
     private let waypointStore: FieldWaypointStore
     private let trackStore: GPXTrackStore
     private let exportsDirectoryURL: URL
+    private let packsDirectoryURL: URL
+    private let defaults: UserDefaults
     private let transport: any HTTPTransport
     private var transferTask: Task<Void, Never>?
+    private var transferGeneration = 0
+    private var probeGeneration = 0
+    private var searchGeneration = 0
+    private var didLaunch = false
     private var proofReport: OfflineProofReport?
     private let proofReportURL: URL
 
     private static let rigAddressDefaultsKey = "dev.talus.ios.rigAddress"
     private static let manifestOverrideDefaultsKey = "dev.talus.ios.manifestURLOverride"
     private static let distanceUnitsDefaultsKey = "dev.talus.ios.distanceUnits"
+    private static let interruptedTransferDefaultsKey = "dev.talus.ios.interruptedTransferManifestURL"
 
     public init(
         packsDirectoryURL: URL? = nil,
@@ -79,10 +106,15 @@ public final class TalusAppModel {
         rigBrowser: RigBrowser? = nil,
         locationManager: FieldLocationManager? = nil
     ) {
+        let testSession = UITestSession.current
+        let defaults = testSession?.defaults ?? .standard
+        let baseDirectoryURL = testSession?.storageDirectoryURL ?? Self.defaultTalusBaseDirectoryURL()
+        self.defaults = defaults
+
         let envManifest = ProcessInfo.processInfo.environment["TALUS_MANIFEST_URL"] ?? ""
-        let savedRig = UserDefaults.standard.string(forKey: Self.rigAddressDefaultsKey)
-        let savedManifest = UserDefaults.standard.string(forKey: Self.manifestOverrideDefaultsKey)
-        let savedUnits = UserDefaults.standard.string(forKey: Self.distanceUnitsDefaultsKey)
+        let savedRig = testSession?.rigAddress ?? defaults.string(forKey: Self.rigAddressDefaultsKey)
+        let savedManifest = defaults.string(forKey: Self.manifestOverrideDefaultsKey)
+        let savedUnits = defaults.string(forKey: Self.distanceUnitsDefaultsKey)
 
         self.rigAddress = savedRig ?? TalusAppBuildInfo.defaultRigAddress
         self.customManifestURL = !envManifest.isEmpty ? envManifest : (savedManifest ?? "")
@@ -93,14 +125,15 @@ public final class TalusAppModel {
         let locManager = locationManager ?? FieldLocationManager()
         self.locationManager = locManager
 
-        let resolvedPacksDir = packsDirectoryURL ?? Self.defaultTalusBaseDirectoryURL().appendingPathComponent("Packs", isDirectory: true)
-        let resolvedNavDir = navigationDirectoryURL ?? Self.defaultTalusBaseDirectoryURL().appendingPathComponent("Navigation", isDirectory: true)
+        let resolvedPacksDir = packsDirectoryURL ?? baseDirectoryURL.appendingPathComponent("Packs", isDirectory: true)
+        let resolvedNavDir = navigationDirectoryURL ?? baseDirectoryURL.appendingPathComponent("Navigation", isDirectory: true)
 
+        self.packsDirectoryURL = resolvedPacksDir
         self.packStore = PackStore(rootDirectoryURL: resolvedPacksDir, transport: transport)
         self.waypointStore = FieldWaypointStore(directoryURL: resolvedNavDir)
         self.trackStore = GPXTrackStore(directoryURL: resolvedNavDir.appendingPathComponent("Tracks", isDirectory: true))
         self.exportsDirectoryURL = resolvedNavDir.appendingPathComponent("Exports", isDirectory: true)
-        self.proofReportURL = Self.defaultTalusBaseDirectoryURL()
+        self.proofReportURL = baseDirectoryURL
             .appendingPathComponent(OfflineProofReport.fileName, isDirectory: false)
         if ProcessInfo.processInfo.environment["TALUS_PROOF_REPORT"] == "1" {
             self.proofReport = OfflineProofReport(launchID: UUID().uuidString)
@@ -112,12 +145,20 @@ public final class TalusAppModel {
                 await self?.recordGPSFixIntoActiveTrack(fix)
             }
         }
+        locManager.onAccessDenied = { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.handleLocationAccessDenied()
+            }
+        }
     }
 
     public func onLaunch() async {
+        guard !didLaunch else { return }
+        didLaunch = true
         rigBrowser.startMonitoring()
         await reloadInstalledPack(verifyDigests: false)
         await reloadNavigationState()
+        hasResumableTransfer = interruptedTransferAddress != nil && hasStagedPartialPack()
 
         recordProof { $0.activePackID = self.installedPack?.versionID }
         let env = ProcessInfo.processInfo.environment
@@ -169,28 +210,41 @@ public final class TalusAppModel {
     }
 
     public func switchActivePack(to versionID: String) async {
-        guard installedPack?.versionID != versionID else { return }
+        guard installedPack?.versionID != versionID, busyPackVersionID == nil else { return }
+        busyPackVersionID = versionID
+        defer { busyPackVersionID = nil }
         errorMessage = nil
         do {
             let activated = try await packStore.activatePack(versionID: versionID, verifyDigests: true)
-            self.installedPack = activated
+            adoptActivePack(activated)
             self.installedPacks = try await packStore.listInstalledPacks(verifyDigests: false)
-            self.integrityReport = nil
-            self.selectedPlace = nil
-            self.searchResults = []
-            self.hasExecutedSearch = false
             self.statusBanner = "Activated \(activated.manifest.map.title)."
         } catch {
             self.errorMessage = error.localizedDescription
         }
     }
 
+    /// Shows a newly activated pack and drops places and check results that belonged to the previous one.
+    private func adoptActivePack(_ pack: InstalledPack) {
+        let isDifferentPack = installedPack?.versionID != pack.versionID
+        installedPack = pack
+        integrityReport = nil
+        integrityFailure = nil
+        guard isDifferentPack else { return }
+        selectedPlace = nil
+        clearSearchResults()
+    }
+
     public func deleteInstalledPack(versionID: String) async {
+        guard busyPackVersionID == nil else { return }
+        busyPackVersionID = versionID
+        defer { busyPackVersionID = nil }
         errorMessage = nil
         do {
             let targetTitle = installedPacks.first(where: { $0.versionID == versionID })?.manifest.map.title ?? "trip pack"
             try await packStore.removePack(versionID: versionID)
             self.installedPacks = try await packStore.listInstalledPacks(verifyDigests: false)
+            self.transferNeedsSpace = false
             self.statusBanner = "Removed offline pack \(targetTitle)."
         } catch {
             self.errorMessage = error.localizedDescription
@@ -218,18 +272,32 @@ public final class TalusAppModel {
         return "\(stripped)/trip-pack/manifest.json"
     }
 
+    /// Forgets what the previous address reported, including a check still in flight.
+    private func discardRigReadiness() {
+        probeGeneration += 1
+        isCheckingRig = false
+        rigHealth = nil
+        rigInventory = nil
+    }
+
     public func probeRig() async {
         guard !isCheckingRig else { return }
+        probeGeneration += 1
+        let generation = probeGeneration
+        let probedAddress = rigAddress
         isCheckingRig = true
         errorMessage = nil
         statusBanner = nil
-        defer { isCheckingRig = false }
+        defer {
+            if generation == probeGeneration { isCheckingRig = false }
+        }
 
         do {
-            let client = try TalusAPIClient(rigAddress: rigAddress, transport: transport)
+            let client = try TalusAPIClient(rigAddress: probedAddress, transport: transport)
             async let health = client.getHealth()
             async let library = client.getLibrary()
             let (resolvedHealth, resolvedLibrary) = try await (health, library)
+            guard generation == probeGeneration else { return }
             self.rigHealth = resolvedHealth
             self.rigInventory = resolvedLibrary
             let archiveCount = resolvedLibrary.entries.count
@@ -238,16 +306,53 @@ public final class TalusAppModel {
                 ? "Connected to rig (\(archiveCount) archive\(archiveCount == 1 ? "" : "s"), trip pack ready)."
                 : "Connected to rig (\(archiveCount) archive\(archiveCount == 1 ? "" : "s"))."
         } catch {
+            guard generation == probeGeneration, !(error is CancellationError) else { return }
             self.rigHealth = nil
             self.rigInventory = nil
-            self.errorMessage = error.localizedDescription
+            self.errorMessage = Self.rigErrorMessage(error, address: probedAddress)
         }
     }
 
+    /// Explains connection failures in terms the user can act on; other errors keep their own description.
+    private static func rigErrorMessage(_ error: any Error, address: String) -> String {
+        guard let urlError = error as? URLError else { return error.localizedDescription }
+        switch urlError.code {
+        case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .timedOut,
+             .networkConnectionLost, .notConnectedToInternet:
+            let host = URLComponents(string: TalusAPIClient.normalizeRigAddress(address))?.host ?? address
+            return "Could not reach the rig at \(host). Join the rig's Wi-Fi, check that Talus is running, and allow Local Network access for Talus in Settings."
+        default:
+            return error.localizedDescription
+        }
+    }
+
+    /// Continues the interrupted transfer from the address it started with, even after a relaunch.
+    public func resumePackDownload() {
+        startPackDownload(manifestTarget: interruptedTransferAddress ?? effectiveManifestURLString)
+    }
+
     public func startOrResumePackDownload() {
+        startPackDownload(manifestTarget: effectiveManifestURLString)
+    }
+
+    private var interruptedTransferAddress: String? {
+        defaults.string(forKey: Self.interruptedTransferDefaultsKey)
+    }
+
+    private func hasStagedPartialPack() -> Bool {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: packsDirectoryURL.path)) ?? []
+        return names.contains { $0.hasSuffix(".partial") }
+    }
+
+    private func startPackDownload(manifestTarget: String) {
         guard !isTransferring else { return }
-        let manifestTarget = effectiveManifestURLString
+        transferGeneration += 1
+        let generation = transferGeneration
+        defaults.set(manifestTarget, forKey: Self.interruptedTransferDefaultsKey)
         isTransferring = true
+        isPausingTransfer = false
+        transferNeedsSpace = false
+        transferProgress = nil
         errorMessage = nil
         statusBanner = nil
 
@@ -261,13 +366,15 @@ public final class TalusAppModel {
                         if first == nil { first = progress }
                     }
                     Task { @MainActor [weak self] in
-                        self?.transferProgress = progress
+                        guard let self, self.isTransferring, self.transferGeneration == generation else { return }
+                        self.transferProgress = progress
                     }
                 }
-                guard !Task.isCancelled else { return }
-                self.installedPack = pack
+                // A pause that arrives after activation is too late: the pack is already active on disk.
+                self.adoptActivePack(pack)
+                self.defaults.removeObject(forKey: Self.interruptedTransferDefaultsKey)
+                self.transferProgress = nil
                 self.installedPacks = (try? await self.packStore.listInstalledPacks(verifyDigests: false)) ?? [pack]
-                self.integrityReport = nil
                 self.hasResumableTransfer = false
                 self.statusBanner = "Verified and activated \(pack.manifest.map.title)."
                 let start = firstProgress.withLock { $0 }
@@ -281,37 +388,51 @@ public final class TalusAppModel {
                 if self.activeSheet == .rigConnection {
                     self.activeSheet = nil
                 }
-            } catch is CancellationError {
-                self.hasResumableTransfer = true
-                self.statusBanner = "Transfer paused. Partial bytes kept for HTTP Range resume."
             } catch {
-                self.hasResumableTransfer = true
-                self.errorMessage = error.localizedDescription
-                self.recordProof { $0.transferError = error.localizedDescription }
+                // Offer Resume only when bytes are staged; an unreachable rig leaves nothing to resume.
+                self.hasResumableTransfer = self.hasStagedPartialPack()
+                if !self.hasResumableTransfer { self.transferProgress = nil }
+                if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                    self.statusBanner = self.hasResumableTransfer
+                        ? "Transfer paused. Partial bytes kept for HTTP Range resume."
+                        : "Transfer stopped before any bytes were staged."
+                } else {
+                    if case PackError.insufficientStorage = error { self.transferNeedsSpace = true }
+                    self.errorMessage = Self.rigErrorMessage(error, address: manifestTarget)
+                    self.recordProof { $0.transferError = error.localizedDescription }
+                }
             }
             self.isTransferring = false
-            self.transferProgress = nil
+            self.isPausingTransfer = false
+            self.transferTask = nil
         }
     }
 
     public func pausePackDownload() {
-        transferTask?.cancel()
-        transferTask = nil
+        guard let transferTask, !isPausingTransfer else { return }
+        isPausingTransfer = true
+        transferTask.cancel()
     }
 
     public func runDeepIntegrityVerification() async {
-        guard let pack = installedPack else { return }
+        guard let pack = installedPack, !isVerifyingIntegrity else { return }
+        isVerifyingIntegrity = true
+        defer { isVerifyingIntegrity = false }
         errorMessage = nil
+        integrityFailure = nil
         do {
             let directory = pack.directoryURL
             let report = try await Task.detached(priority: .userInitiated) {
                 try PackVerifier.verifyDeep(directoryURL: directory)
             }.value
+            guard installedPack?.versionID == pack.versionID else { return }
             self.integrityReport = report
             self.statusBanner = "SHA-256 digests, PMTiles v3 header, and SQLite quick_check verified."
             recordProof { $0.integrityVerified = true }
         } catch {
+            guard installedPack?.versionID == pack.versionID else { return }
             self.integrityReport = nil
+            self.integrityFailure = error.localizedDescription
             self.errorMessage = error.localizedDescription
             recordProof {
                 $0.integrityVerified = false
@@ -322,17 +443,31 @@ public final class TalusAppModel {
 
     // MARK: - Offline Place Search
 
+    private func clearSearchResults() {
+        searchGeneration += 1
+        isSearching = false
+        searchResults = []
+        hasExecutedSearch = false
+    }
+
+    /// Runs the current query; only the most recent request may publish results.
     public func executePlaceSearch() async {
         guard let pack = installedPack else { return }
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            searchResults = []
-            hasExecutedSearch = false
+            clearSearchResults()
             return
+        }
+        searchGeneration += 1
+        let generation = searchGeneration
+        isSearching = true
+        defer {
+            if generation == searchGeneration { isSearching = false }
         }
         let filterBounds = constrainSearchToBounds ? pack.manifest.map.bounds : nil
         do {
             let matches = try await packStore.search(in: pack, query: trimmed, bounds: filterBounds)
+            guard generation == searchGeneration else { return }
             self.searchResults = matches
             self.hasExecutedSearch = true
             self.errorMessage = nil
@@ -342,6 +477,10 @@ public final class TalusAppModel {
                 $0.searchTopResult = matches.first?.name
             }
         } catch {
+            guard generation == searchGeneration else { return }
+            // Old matches under a new query would read as answers to it.
+            self.searchResults = []
+            self.hasExecutedSearch = false
             self.errorMessage = error.localizedDescription
         }
     }
@@ -349,6 +488,7 @@ public final class TalusAppModel {
     public func selectPlace(_ place: Place) {
         selectedPlace = place
         selectedWaypoint = nil
+        mapFocusRequest += 1
         if activeSheet == .placeSearch {
             activeSheet = nil
         }
@@ -393,21 +533,28 @@ public final class TalusAppModel {
     }
 
     public func reloadNavigationState() async {
+        // Load each store on its own so an unreadable waypoint file does not also hide every recorded track.
         do {
-            async let loadedWaypoints = waypointStore.listWaypoints()
-            async let loadedTracks = trackStore.listTracks()
-            async let activeTrack = trackStore.activeRecording()
-            let (wpts, trks, active) = try await (loadedWaypoints, loadedTracks, activeTrack)
-            self.waypoints = wpts
-            self.savedTracks = trks
-            self.activeRecordingTrack = active
-            if selectedTrackID == nil, let first = trks.first {
-                selectedTrackID = first.id
-            }
-            await refreshCombinedGPXExport()
+            self.waypoints = try await waypointStore.listWaypoints()
         } catch {
             self.errorMessage = error.localizedDescription
         }
+        do {
+            self.activeRecordingTrack = await trackStore.activeRecording()
+            self.savedTracks = try await loadFinishedTracks()
+            if selectedTrackID == nil, let first = savedTracks.first {
+                selectedTrackID = first.id
+            }
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+        await refreshCombinedGPXExport()
+    }
+
+    /// The store also lists the file still being recorded, which is not finished and cannot be deleted.
+    private func loadFinishedTracks() async throws -> [GPXTrack] {
+        let activeID = activeRecordingTrack?.id
+        return try await trackStore.listTracks().filter { $0.id != activeID }
     }
 
     public func toggleLiveGPS() {
@@ -418,7 +565,12 @@ public final class TalusAppModel {
         }
     }
 
-    public func startTrackRecording(name: String? = nil) async {
+    /// Starts recording, or returns `false` with an explanation when location access rules it out.
+    @discardableResult
+    public func startTrackRecording(name: String? = nil) async -> Bool {
+        guard activeRecordingTrack == nil, !isChangingRecording else { return false }
+        isChangingRecording = true
+        defer { isChangingRecording = false }
         errorMessage = nil
         let defaultTitle: String = {
             let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -429,11 +581,16 @@ public final class TalusAppModel {
         }()
 
         do {
-            if !locationManager.isUpdatingLocation && locationManager.currentFix == nil {
+            if !locationManager.isReceivingFixes {
                 locationManager.startUpdating()
+                guard locationManager.isUpdatingLocation else {
+                    self.errorMessage = locationManager.lastLocationError
+                        ?? "Location services are unavailable, so a track cannot be recorded."
+                    return false
+                }
             }
             var track = try await trackStore.startRecording(name: defaultTitle)
-            if let fix = locationManager.currentFix {
+            if let fix = locationManager.freshFix {
                 let initialPoint = try GPXTrackPoint(
                     latitude: fix.coordinate.latitude,
                     longitude: fix.coordinate.longitude,
@@ -445,17 +602,31 @@ public final class TalusAppModel {
             self.activeRecordingTrack = track
             self.selectedTrackID = track.id
             self.statusBanner = "Recording GPX 1.1 track \(track.name)."
+            return true
         } catch {
+            // The store may already be recording when only the first point failed; show it so it can be finished.
+            self.activeRecordingTrack = await trackStore.activeRecording()
             self.errorMessage = error.localizedDescription
+            return false
         }
     }
 
     public func stopTrackRecording() async {
+        guard activeRecordingTrack != nil, !isChangingRecording else { return }
+        isChangingRecording = true
+        defer { isChangingRecording = false }
         errorMessage = nil
         do {
             let finished = try await trackStore.finishRecording()
             self.activeRecordingTrack = nil
-            self.savedTracks = try await trackStore.listTracks()
+            if finished.points.isEmpty {
+                try await trackStore.removeTrack(id: finished.id)
+                self.savedTracks = try await loadFinishedTracks()
+                self.selectedTrackID = savedTracks.first?.id
+                self.statusBanner = "No track saved: no GPS fix arrived while recording."
+                return
+            }
+            self.savedTracks = try await loadFinishedTracks()
             self.selectedTrackID = finished.id
             await refreshCombinedGPXExport()
             let formattedDist = GeoMath.formatDistance(meters: finished.distanceMeters, units: distanceUnits)
@@ -465,11 +636,32 @@ public final class TalusAppModel {
         }
     }
 
+    /// Location access was refused: a recording with no points can never gain any, so end it and say why.
+    private func handleLocationAccessDenied() async {
+        guard let track = activeRecordingTrack else { return }
+        if track.points.isEmpty {
+            await stopTrackRecording()
+            statusBanner = nil
+        }
+        errorMessage = locationManager.lastLocationError
+    }
+
+    /// Shows a finished track on the map in place of any selected place or waypoint.
+    public func focusTrack(_ track: GPXTrack) {
+        selectedTrackID = track.id
+        selectedPlace = nil
+        selectedWaypoint = nil
+        mapFocusRequest += 1
+        if activeSheet == .fieldNavigation {
+            activeSheet = nil
+        }
+    }
+
     public func deleteTrack(id: String) async {
         errorMessage = nil
         do {
             try await trackStore.removeTrack(id: id)
-            self.savedTracks = try await trackStore.listTracks()
+            self.savedTracks = try await loadFinishedTracks()
             if selectedTrackID == id {
                 selectedTrackID = savedTracks.first?.id
             }
@@ -502,6 +694,9 @@ public final class TalusAppModel {
         longitude: Double,
         elevationMeters: Double? = nil
     ) async -> Bool {
+        guard !isSavingWaypoint else { return false }
+        isSavingWaypoint = true
+        defer { isSavingWaypoint = false }
         errorMessage = nil
         do {
             let created = try await waypointStore.addWaypoint(
@@ -539,6 +734,7 @@ public final class TalusAppModel {
     public func focusWaypoint(_ waypoint: FieldWaypoint) {
         selectedWaypoint = waypoint
         selectedPlace = nil
+        mapFocusRequest += 1
         if activeSheet == .fieldNavigation {
             activeSheet = nil
         }
@@ -559,7 +755,7 @@ public final class TalusAppModel {
     }
 
     private func recordGPSFixIntoActiveTrack(_ fix: FieldGPSFix) async {
-        guard activeRecordingTrack != nil else { return }
+        guard let recordingID = activeRecordingTrack?.id, !isChangingRecording else { return }
         do {
             let point = try GPXTrackPoint(
                 latitude: fix.coordinate.latitude,
@@ -567,8 +763,12 @@ public final class TalusAppModel {
                 elevationMeters: fix.coordinate.elevationMeters,
                 timestamp: fix.timestamp
             )
-            self.activeRecordingTrack = try await trackStore.appendPoint(point)
+            let updated = try await trackStore.appendPoint(point)
+            // Finishing may have completed while this point was written; do not bring the recording back.
+            guard activeRecordingTrack?.id == recordingID else { return }
+            self.activeRecordingTrack = updated
         } catch {
+            guard activeRecordingTrack?.id == recordingID, !isChangingRecording else { return }
             self.errorMessage = error.localizedDescription
         }
     }
@@ -579,15 +779,25 @@ public final class TalusAppModel {
             combinedGPXExportURL = nil
             return
         }
-        if let exported = try? await waypointStore.exportGPXFile(
-            to: exportsDirectoryURL,
-            tracks: allTracks,
-            fileName: "talus-field-export.gpx"
-        ) {
-            combinedGPXExportURL = exported
+        do {
+            combinedGPXExportURL = try await waypointStore.exportGPXFile(
+                to: exportsDirectoryURL,
+                tracks: allTracks,
+                fileName: "talus-field-export.gpx"
+            )
+        } catch {
+            // Withdraw the previous file: sharing it would silently leave out the latest changes.
+            combinedGPXExportURL = nil
+            if case NavigationStoreError.damagedWaypointFile = error {
+                // This message already says what happened and how to recover.
+                errorMessage = error.localizedDescription
+            } else {
+                errorMessage = "Could not prepare the GPX export. \(error.localizedDescription)"
+            }
         }
     }
 
+    /// Positions follow the pack bounds and names stay generic, so the demo is plausible on any region's map.
     private func seedDemoNavigationIfEmpty() async {
         guard waypoints.isEmpty && savedTracks.isEmpty,
               let bounds = installedPack?.manifest.map.bounds
@@ -602,7 +812,7 @@ public final class TalusAppModel {
         if locationManager.currentFix == nil {
             locationManager.applySimulatedFix(
                 FieldGPSFix(
-                    coordinate: GeoCoordinate(latitude: cLat - dLat * 0.4, longitude: cLon - dLon * 0.3, elevationMeters: 1_240),
+                    coordinate: GeoCoordinate(latitude: cLat - dLat * 0.4, longitude: cLon - dLon * 0.3),
                     horizontalAccuracyMeters: 4.0,
                     courseDegrees: 42.0,
                     speedMetersPerSecond: 1.4
@@ -611,39 +821,37 @@ public final class TalusAppModel {
         }
 
         _ = try? await waypointStore.addWaypoint(
-            name: "Ben Lomond Saddle",
+            name: "Ridge Saddle",
             category: .pass,
-            notes: "Exposed ridgeline junction above bushline",
+            notes: "Trail junction on the ridge",
             latitude: cLat + dLat * 0.55,
-            longitude: cLon - dLon * 0.25,
-            elevationMeters: 1_326
+            longitude: cLon - dLon * 0.25
         )
         _ = try? await waypointStore.addWaypoint(
-            name: "Moke Creek Camp",
+            name: "Creek Camp",
             category: .camp,
-            notes: "Sheltered terrace with snowmelt water",
+            notes: "Flat ground near water",
             latitude: cLat + dLat * 0.15,
-            longitude: cLon - dLon * 0.55,
-            elevationMeters: 685
+            longitude: cLon - dLon * 0.55
         )
 
         let baseTime = Date().addingTimeInterval(-3_600)
-        let sampleCoords: [(Double, Double, Double, TimeInterval)] = [
-            (cLat - dLat * 0.65, cLon - dLon * 0.50, 820, 0),
-            (cLat - dLat * 0.35, cLon - dLon * 0.35, 960, 900),
-            (cLat - dLat * 0.05, cLon - dLon * 0.28, 1_120, 1_800),
-            (cLat + dLat * 0.25, cLon - dLon * 0.20, 1_260, 2_700),
-            (cLat + dLat * 0.55, cLon - dLon * 0.25, 1_326, 3_600),
+        let sampleCoords: [(Double, Double, TimeInterval)] = [
+            (cLat - dLat * 0.65, cLon - dLon * 0.50, 0),
+            (cLat - dLat * 0.35, cLon - dLon * 0.35, 900),
+            (cLat - dLat * 0.05, cLon - dLon * 0.28, 1_800),
+            (cLat + dLat * 0.25, cLon - dLon * 0.20, 2_700),
+            (cLat + dLat * 0.55, cLon - dLon * 0.25, 3_600),
         ]
         var pts: [GPXTrackPoint] = []
-        for (lat, lon, ele, dt) in sampleCoords {
-            if let pt = try? GPXTrackPoint(latitude: lat, longitude: lon, elevationMeters: ele, timestamp: baseTime.addingTimeInterval(dt)) {
+        for (lat, lon, dt) in sampleCoords {
+            if let pt = try? GPXTrackPoint(latitude: lat, longitude: lon, timestamp: baseTime.addingTimeInterval(dt)) {
                 pts.append(pt)
             }
         }
         if let demoTrack = try? GPXTrack(
             id: "alpine-ridge-traverse",
-            name: "Ben Lomond Approach",
+            name: "Ridge Approach",
             startedAt: baseTime,
             endedAt: baseTime.addingTimeInterval(3_600),
             points: pts
@@ -673,6 +881,39 @@ public final class TalusAppModel {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return base.appendingPathComponent("Talus", isDirectory: true)
+    }
+}
+
+/// Isolated storage for one UI test, so tests never read or delete the data of a real install.
+///
+/// Requires both a Debug build and `TALUS_UI_TEST_SESSION`; Release builds compile the lookup out.
+/// Relaunching with the same session value sees the same packs, waypoints, tracks, and settings.
+struct UITestSession {
+    let defaults: UserDefaults
+    let storageDirectoryURL: URL
+    let rigAddress: String?
+
+    static var current: UITestSession? {
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        guard let session = environment["TALUS_UI_TEST_SESSION"],
+              let uuid = UUID(uuidString: session),
+              let defaults = UserDefaults(suiteName: "dev.talus.uitest.\(uuid.uuidString)")
+        else {
+            return nil
+        }
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return UITestSession(
+            defaults: defaults,
+            storageDirectoryURL: base
+                .appendingPathComponent("TalusUITests", isDirectory: true)
+                .appendingPathComponent(uuid.uuidString, isDirectory: true),
+            rigAddress: environment["TALUS_UI_TEST_RIG_ADDRESS"]
+        )
+        #else
+        return nil
+        #endif
     }
 }
 #endif

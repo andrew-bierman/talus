@@ -37,10 +37,9 @@ public struct PlaceSearchSheet: View {
                             .foregroundStyle(.secondary)
                         TextField("Town, trailhead, camp, pass, or hut", text: $model.searchQuery)
                             .autocorrectionDisabled()
-                            .onSubmit {
-                                selectedCategoryChip = "all"
-                                Task { await model.executePlaceSearch() }
-                            }
+                            .submitLabel(.search)
+                            .onSubmit { submitSearch() }
+                            .accessibilityIdentifier("search.field")
                         if !model.searchQuery.isEmpty {
                             Button {
                                 model.searchQuery = ""
@@ -49,17 +48,20 @@ public struct PlaceSearchSheet: View {
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundStyle(.secondary)
+                                    .talusHitTarget()
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("Clear search")
                         }
-                        Button("Search") {
-                            Task { await model.executePlaceSearch() }
-                        }
+                        Button("Search") { submitSearch() }
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
-                        .disabled(model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(
+                            model.installedPack == nil
+                                || model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        )
                     }
 
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -67,11 +69,7 @@ public struct PlaceSearchSheet: View {
                             ForEach(Self.categoryChips) { chip in
                                 let isSelected = selectedCategoryChip == chip.id
                                 Button {
-                                    selectedCategoryChip = chip.id
-                                    if let token = chip.queryToken {
-                                        model.searchQuery = token
-                                        Task { await model.executePlaceSearch() }
-                                    }
+                                    selectCategory(chip)
                                 } label: {
                                     Text(chip.label)
                                         .font(.caption.weight(.medium))
@@ -91,8 +89,10 @@ public struct PlaceSearchSheet: View {
                                                     lineWidth: 1
                                                 )
                                         )
+                                        .talusHitTarget()
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityAddTraits(isSelected ? .isSelected : [])
                             }
                         }
                         .padding(.vertical, 2)
@@ -108,14 +108,28 @@ public struct PlaceSearchSheet: View {
                 } footer: {
                     if let pack = model.installedPack {
                         Text("\(pack.manifest.places.count) named point features indexed locally in search.sqlite.")
+                    } else {
+                        Text("No trip pack is active. Download or activate one to search its places.")
                     }
                 }
 
-                if model.hasExecutedSearch {
+                if model.isSearching {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Searching the installed pack…")
+                            .foregroundStyle(.secondary)
+                    }
+                } else if model.hasExecutedSearch {
                     Section {
                         if model.searchResults.isEmpty {
-                            Text("No matching places in the installed pack.")
-                                .foregroundStyle(.secondary)
+                            Text(
+                                model.constrainSearchToBounds
+                                    ? "No matching places inside the map coverage. Turn off the coverage limit to search the whole index."
+                                    : "No matching places in the installed pack."
+                            )
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("search.noMatches")
                         } else {
                             ForEach(Array(model.searchResults.enumerated()), id: \.element.id) { index, place in
                                 Button {
@@ -147,6 +161,7 @@ public struct PlaceSearchSheet: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityIdentifier("search.result.\(place.name)")
                             }
                         }
                     } header: {
@@ -171,6 +186,7 @@ public struct PlaceSearchSheet: View {
                     }
                 }
             }
+            .talusSheetNotice(model)
             .navigationTitle("Offline Place Search")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -180,16 +196,36 @@ public struct PlaceSearchSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("sheet.close")
                 }
             }
             .onAppear {
-                let normalized = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if let matched = Self.categoryChips.first(where: { $0.queryToken == normalized }) {
-                    selectedCategoryChip = matched.id
-                }
+                selectedCategoryChip = Self.chipID(matching: model.searchQuery)
             }
         }
+        .talusSheetFrame()
         .presentationDetents([.medium, .large], selection: $sheetDetent)
+    }
+
+    private static func chipID(matching query: String) -> String {
+        let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return categoryChips.first { $0.queryToken == normalized }?.id ?? "all"
+    }
+
+    private func submitSearch() {
+        selectedCategoryChip = Self.chipID(matching: model.searchQuery)
+        Task { await model.executePlaceSearch() }
+    }
+
+    private func selectCategory(_ chip: CategoryChip) {
+        if let token = chip.queryToken {
+            model.searchQuery = token
+        } else if Self.chipID(matching: model.searchQuery) != "all" {
+            // Leaving a category clears the query it filled in; text the user typed stays.
+            model.searchQuery = ""
+        }
+        submitSearch()
     }
 }
 #endif

@@ -1,6 +1,9 @@
 #if canImport(SwiftUI)
 import SwiftUI
 import TalusPackCore
+#if os(iOS)
+import UIKit
+#endif
 
 /// Offline GPS puck status, atomic GPX 1.1 track recorder/viewer with `ShareLink` export,
 /// and 6-category waypoint pinning with live distance & true bearing readouts.
@@ -19,6 +22,19 @@ public struct FieldNavigationSheet: View {
     @State private var draftLatitudeText = ""
     @State private var draftLongitudeText = ""
     @State private var didSeedInitialDraft = false
+    @State private var pendingDeletion: PendingDeletion?
+
+    private enum PendingDeletion {
+        case waypoint(FieldWaypoint)
+        case track(GPXTrack)
+
+        var name: String {
+            switch self {
+            case .waypoint(let waypoint): waypoint.name
+            case .track(let track): track.name
+            }
+        }
+    }
 
     public init(model: TalusAppModel, prefersTwoColumns: Bool? = nil) {
         self.model = model
@@ -64,6 +80,29 @@ public struct FieldNavigationSheet: View {
                 .padding(16)
             }
             .background(TalusTheme.parchment.ignoresSafeArea())
+            .talusSheetNotice(model)
+            .alert(
+                "Delete \(pendingDeletion?.name ?? "item")?",
+                isPresented: Binding(
+                    get: { pendingDeletion != nil },
+                    set: { if !$0 { pendingDeletion = nil } }
+                ),
+                presenting: pendingDeletion
+            ) { deletion in
+                Button("Delete", role: .destructive) {
+                    Task {
+                        switch deletion {
+                        case .waypoint(let waypoint):
+                            await model.deleteWaypoint(id: waypoint.id)
+                        case .track(let track):
+                            await model.deleteTrack(id: track.id)
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("This is the only copy unless you exported it as GPX. It cannot be undone.")
+            }
             .navigationTitle("Field Navigation & GPX")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -73,6 +112,8 @@ public struct FieldNavigationSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("sheet.close")
                 }
             }
             .onAppear {
@@ -82,6 +123,7 @@ public struct FieldNavigationSheet: View {
                 }
             }
         }
+        .talusSheetFrame()
     }
 
     // MARK: - GPS & Atomic GPX 1.1 Recorder Card
@@ -102,7 +144,7 @@ public struct FieldNavigationSheet: View {
             }
 
             if let fix = model.locationManager.currentFix {
-                HStack(spacing: 6) {
+                TalusBadgeRow {
                     TalusBadge(
                         String(format: "%.5f, %.5f", fix.coordinate.latitude, fix.coordinate.longitude),
                         monospaced: true
@@ -115,11 +157,17 @@ public struct FieldNavigationSheet: View {
                         )
                     }
                 }
-            } else if let locationError = model.locationManager.lastLocationError {
+            }
+
+            if let locationError = model.locationManager.lastLocationError {
                 Text(locationError)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            } else {
+                if model.locationManager.authorizationSummary == .denied, let settingsURL = Self.locationSettingsURL {
+                    Link("Open Location Settings", destination: settingsURL)
+                        .font(.caption.weight(.semibold))
+                }
+            } else if model.locationManager.currentFix == nil {
                 Text("Hardware GPS works with all radios off. Enable location to show your live puck and record GPX 1.1 tracks.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -131,7 +179,7 @@ public struct FieldNavigationSheet: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(TalusTheme.slateInk)
 
-                    HStack(spacing: 6) {
+                    TalusBadgeRow {
                         TalusBadge(
                             GeoMath.formatDistance(meters: active.distanceMeters, units: model.distanceUnits),
                             systemImage: "point.topleft.down.curvedto.point.bottomright.up",
@@ -145,6 +193,17 @@ public struct FieldNavigationSheet: View {
                         )
                     }
 
+                    if active.points.isEmpty {
+                        Text("Waiting for the first GPS fix. Move to open sky if this takes more than a minute.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    #if os(iOS)
+                    Text("Keep Talus on screen while recording. iOS stops sending GPS fixes once the app is in the background.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    #endif
+
                     Button {
                         Task { await model.stopTrackRecording() }
                     } label: {
@@ -153,36 +212,17 @@ public struct FieldNavigationSheet: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(model.isChangingRecording)
+                    .accessibilityIdentifier("navigation.finishRecording")
                 }
             } else {
                 TextField("Optional track title (e.g. Ridge Traverse)", text: $draftTrackTitle)
                     .textFieldStyle(.roundedBorder)
 
-                HStack(spacing: 8) {
-                    Button {
-                        model.toggleLiveGPS()
-                    } label: {
-                        Label(
-                            model.locationManager.isUpdatingLocation ? "Pause GPS" : "Enable GPS",
-                            systemImage: model.locationManager.isUpdatingLocation ? "location.slash" : "location"
-                        )
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .buttonStyle(.bordered)
-
-                    Button {
-                        let title = draftTrackTitle
-                        draftTrackTitle = ""
-                        Task { await model.startTrackRecording(name: title) }
-                    } label: {
-                        Label("Record GPX Track", systemImage: "record.circle")
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .buttonStyle(.borderedProminent)
+                // Large text sizes make the pair wider than the card, which would push Record off screen.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { gpsAndRecordButtons }
+                    VStack(alignment: .leading, spacing: 8) { gpsAndRecordButtons }
                 }
             }
         }
@@ -193,6 +233,45 @@ public struct FieldNavigationSheet: View {
             RoundedRectangle(cornerRadius: 14)
                 .strokeBorder(TalusTheme.glassStroke, lineWidth: 1)
         )
+    }
+
+    @ViewBuilder private var gpsAndRecordButtons: some View {
+        Button {
+            model.toggleLiveGPS()
+        } label: {
+            Label(
+                model.locationManager.isUpdatingLocation ? "Pause GPS" : "Enable GPS",
+                systemImage: model.locationManager.isUpdatingLocation ? "location.slash" : "location"
+            )
+            .font(.caption.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.bordered)
+
+        Button {
+            Task {
+                if await model.startTrackRecording(name: draftTrackTitle) {
+                    draftTrackTitle = ""
+                }
+            }
+        } label: {
+            Label("Record GPX Track", systemImage: "record.circle")
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(model.isChangingRecording)
+        .accessibilityIdentifier("navigation.record")
+    }
+
+    private static var locationSettingsURL: URL? {
+        #if os(iOS)
+        return URL(string: UIApplication.openSettingsURLString)
+        #else
+        return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices")
+        #endif
     }
 
     // MARK: - Units & Combined GPX 1.1 ShareLink Card
@@ -295,8 +374,10 @@ public struct FieldNavigationSheet: View {
                                         lineWidth: 1
                                     )
                             )
+                            .talusHitTarget()
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
                 .padding(.vertical, 2)
@@ -332,9 +413,11 @@ public struct FieldNavigationSheet: View {
 
             TextField("Waypoint title (e.g. Snowmelt Spring)", text: $draftWaypointName)
                 .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("waypoint.name")
 
             HStack(spacing: 8) {
                 TextField("Latitude", text: $draftLatitudeText)
+                    .accessibilityIdentifier("waypoint.latitude")
                     .textFieldStyle(.roundedBorder)
                     #if os(iOS)
                     .keyboardType(.numbersAndPunctuation)
@@ -346,6 +429,12 @@ public struct FieldNavigationSheet: View {
                     #endif
             }
 
+            if parsedDraftCoordinate == nil, !(draftLatitudeText + draftLongitudeText).isEmpty {
+                Text("Enter decimal degrees with a period: latitude from -90 to 90, longitude from -180 to 180.")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
             TextField("Field notes (optional)", text: $draftWaypointNotes)
                 .textFieldStyle(.roundedBorder)
 
@@ -354,7 +443,7 @@ public struct FieldNavigationSheet: View {
                 let resolvedName = draftWaypointName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? "\(draftWaypointCategory.displayTitle) Pin"
                     : draftWaypointName
-                let elevation = model.locationManager.currentFix?.coordinate.elevationMeters
+                let elevation = gpsElevation(at: coord)
                 Task {
                     let saved = await model.pinWaypoint(
                         name: resolvedName,
@@ -375,7 +464,8 @@ public struct FieldNavigationSheet: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(parsedDraftCoordinate == nil)
+            .disabled(parsedDraftCoordinate == nil || model.isSavingWaypoint)
+            .accessibilityIdentifier("waypoint.save")
         }
         .padding(14)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
@@ -394,6 +484,16 @@ public struct FieldNavigationSheet: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
+    }
+
+    /// The GPS elevation, but only for a waypoint placed where the device is; elsewhere it would be wrong.
+    private func gpsElevation(at coordinate: GeoCoordinate) -> Double? {
+        guard let fix = model.locationManager.freshFix,
+              GeoMath.distanceMeters(from: fix.coordinate, to: coordinate) <= 25
+        else {
+            return nil
+        }
+        return fix.coordinate.elevationMeters
     }
 
     private var parsedDraftCoordinate: GeoCoordinate? {
@@ -496,13 +596,13 @@ public struct FieldNavigationSheet: View {
                 Spacer()
 
                 Button(role: .destructive) {
-                    Task { await model.deleteWaypoint(id: waypoint.id) }
+                    pendingDeletion = .waypoint(waypoint)
                 } label: {
                     Image(systemName: "trash")
                         .font(.caption)
+                        .frame(minWidth: 24, minHeight: 28)
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
                 .accessibilityLabel("Delete \(waypoint.name)")
             }
         }
@@ -572,8 +672,7 @@ public struct FieldNavigationSheet: View {
 
             HStack(spacing: 8) {
                 Button {
-                    model.selectedTrackID = track.id
-                    dismiss()
+                    model.focusTrack(track)
                 } label: {
                     Label("Show on Map", systemImage: "map")
                         .font(.caption.weight(.semibold))
@@ -582,6 +681,8 @@ public struct FieldNavigationSheet: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                // The map always follows the track being recorded.
+                .disabled(model.activeRecordingTrack != nil)
 
                 ShareLink(
                     item: shareURL,
@@ -598,13 +699,13 @@ public struct FieldNavigationSheet: View {
                 Spacer()
 
                 Button(role: .destructive) {
-                    Task { await model.deleteTrack(id: track.id) }
+                    pendingDeletion = .track(track)
                 } label: {
                     Image(systemName: "trash")
                         .font(.caption)
+                        .frame(minWidth: 24, minHeight: 28)
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
                 .accessibilityLabel("Delete \(track.name)")
             }
         }
