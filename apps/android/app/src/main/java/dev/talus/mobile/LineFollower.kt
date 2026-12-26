@@ -22,13 +22,12 @@ private const val SAME_PLACE_METERS = 10.0
 
 internal enum class FollowState { ON_LINE, OFF_LINE, ARRIVED }
 
-/** Positions count meters from the first point, whichever way the line is followed. Gaps have no length. */
+/** [furthest] counts meters from the first point, whichever way the line is followed. Gaps have no length. */
 internal data class FollowReadout(
     val state: FollowState,
     val metersLeft: Double,
     val metersToLine: Double,
     val bearingToLine: Double,
-    val position: Double,
     /** The most advanced recent position. It tells the way back from the way out when both are close. */
     val furthest: Double,
 )
@@ -60,7 +59,7 @@ internal class FollowLine(val segments: List<List<TrackPoint>>) {
         }
     }
 
-    val lengthMeters: Double get() = positions.last()
+    private val lengthMeters: Double get() = positions.last()
 
     /** Whether the end of the line is nearer than its start. */
     fun startsNearerItsEnd(fix: GpsFix): Boolean = metersTo(fix, points.lastIndex) < metersTo(fix, 0)
@@ -84,7 +83,6 @@ internal class FollowLine(val segments: List<List<TrackPoint>>) {
             metersLeft = left,
             metersToLine = near.meters,
             bearingToLine = initialBearingDegrees(fix.latitude, fix.longitude, near.latitude, near.longitude),
-            position = near.position,
             furthest = if (reversed) {
                 recent.coerceIn(near.position - MAX_BACKTRACK_METERS, near.position)
             } else {
@@ -117,9 +115,10 @@ internal class FollowLine(val segments: List<List<TrackPoint>>) {
 
     /** Of the passes about as near as the nearest one, the first that a person going this way reaches. */
     private fun firstPass(fix: GpsFix, reversed: Boolean, tolerance: Double): Nearest {
-        val limit = points.indices.minOf { nearestOn(it, fix).meters } + tolerance
-        val order = if (reversed) points.indices.reversed() else points.indices
-        return settle(nearestOn(order.first { nearestOn(it, fix).meters <= limit }, fix), fix)
+        val meters = DoubleArray(points.size) { nearestOn(it, fix).meters }
+        val limit = meters.min() + tolerance
+        val edge = if (reversed) meters.indexOfLast { it <= limit } else meters.indexOfFirst { it <= limit }
+        return settle(nearestOn(edge, fix), fix)
     }
 
     /** Walks to the nearest point of this pass, which cost and tolerance may have stopped short of. */
