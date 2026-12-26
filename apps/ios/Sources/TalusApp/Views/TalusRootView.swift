@@ -37,6 +37,12 @@ public struct TalusRootView: View {
         layoutPolicy.usesTwoColumnReflow
     }
 
+    /// Modal and form sheets use `.presentationSizing(.form)` on regular width (Duo inner display, iPad, Mac)
+    /// and keep their compact iPhone sheet presentation untouched.
+    private var usesModalFormSheetSizing: Bool {
+        layoutPolicy.usesSplitNavigation
+    }
+
     private var onboardingColumns: [GridItem] {
         usesTwoColumnGrid
             ? [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
@@ -53,17 +59,19 @@ public struct TalusRootView: View {
             switch destination {
             case .rigConnection:
                 RigConnectionSheet(model: model, prefersTwoColumns: usesTwoColumnGrid)
-                    .presentationSizing(.page)
+                    .talusModalSheetSizing(isRegularWidth: usesModalFormSheetSizing)
             case .placeSearch:
                 PlaceSearchSheet(model: model)
+                    .talusModalSheetSizing(isRegularWidth: usesModalFormSheetSizing)
             case .packIntegrity:
                 PackStatusSheet(model: model, prefersTwoColumns: usesTwoColumnGrid)
-                    .presentationSizing(.page)
+                    .talusModalSheetSizing(isRegularWidth: usesModalFormSheetSizing)
             case .fieldNavigation:
                 FieldNavigationSheet(model: model, prefersTwoColumns: usesTwoColumnGrid)
-                    .presentationSizing(.page)
+                    .talusModalSheetSizing(isRegularWidth: usesModalFormSheetSizing)
             case .gpxImport:
                 GPXImportSheet(model: model)
+                    .talusModalSheetSizing(isRegularWidth: usesModalFormSheetSizing)
             }
         }
         .onOpenURL { url in
@@ -576,6 +584,18 @@ public struct TalusRootView: View {
                 .strokeBorder(TalusTheme.glassStroke, lineWidth: 1)
         )
         .contentShape(Capsule())
+    }
+}
+
+private extension View {
+    /// Applies form sizing to modal/form sheets on regular width while leaving compact iPhone presentation as-is.
+    @ViewBuilder
+    func talusModalSheetSizing(isRegularWidth: Bool) -> some View {
+        if isRegularWidth {
+            presentationSizing(.form)
+        } else {
+            self
+        }
     }
 }
 #endif

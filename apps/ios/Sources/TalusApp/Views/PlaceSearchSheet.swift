@@ -7,6 +7,9 @@ public struct PlaceSearchSheet: View {
     @Bindable private var model: TalusAppModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @State private var selectedCategoryChip = "all"
     @State private var sheetDetent: PresentationDetent = .large
 
@@ -27,6 +30,15 @@ public struct PlaceSearchSheet: View {
 
     public init(model: TalusAppModel) {
         self.model = model
+    }
+
+    /// Medium/large detents are for compact iPhone sheets; regular-width form sheets size to content instead.
+    private var usesCompactDetents: Bool {
+        #if os(iOS)
+        horizontalSizeClass != .regular
+        #else
+        false
+        #endif
     }
 
     public var body: some View {
@@ -212,7 +224,7 @@ public struct PlaceSearchSheet: View {
             }
         }
         .talusSheetFrame()
-        .presentationDetents([.medium, .large], selection: $sheetDetent)
+        .talusCompactSheetDetents(isCompact: usesCompactDetents, selection: $sheetDetent)
     }
 
     private static func chipID(matching query: String) -> String {
@@ -233,6 +245,17 @@ public struct PlaceSearchSheet: View {
             model.searchQuery = ""
         }
         submitSearch()
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func talusCompactSheetDetents(isCompact: Bool, selection: Binding<PresentationDetent>) -> some View {
+        if isCompact {
+            presentationDetents([.medium, .large], selection: selection)
+        } else {
+            self
+        }
     }
 }
 #endif

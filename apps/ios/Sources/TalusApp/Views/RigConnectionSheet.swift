@@ -44,15 +44,17 @@ public struct RigConnectionSheet: View {
         self.prefersTwoColumnsOverride = prefersTwoColumns
     }
 
-    private var layoutPolicy: TalusSheetLayoutPolicy {
+    private var layoutPolicy: TalusAdaptiveLayoutPolicy {
         #if os(iOS)
-        TalusSheetLayoutPolicy(
+        TalusAdaptiveLayoutPolicy(
             horizontalSizeClass: TalusLayoutSizeClass(horizontalSizeClass),
+            verticalSizeClass: .regular,
             dynamicTypeIsAccessibility: dynamicTypeSize.isAccessibilitySize
         )
         #else
-        TalusSheetLayoutPolicy(
+        TalusAdaptiveLayoutPolicy(
             horizontalSizeClass: .regular,
+            verticalSizeClass: .regular,
             dynamicTypeIsAccessibility: dynamicTypeSize.isAccessibilitySize
         )
         #endif
