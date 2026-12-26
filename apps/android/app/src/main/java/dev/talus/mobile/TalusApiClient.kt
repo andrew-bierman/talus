@@ -212,6 +212,9 @@ internal class TalusApiClient(
     }
 }
 
+/** Its message is worded for the person using the app. */
+internal class RigConnectionException(message: String, cause: Throwable) : IOException(message, cause)
+
 /** Replaces platform text such as `unexpected end of stream on com.android.okhttp.Address@1f2e` for the UI. */
 internal fun networkFailure(uri: URI, error: IOException): IOException {
     val rig = uri.authority
@@ -223,7 +226,7 @@ internal fun networkFailure(uri: URI, error: IOException): IOException {
         is SSLException -> "Could not make a secure connection to $rig."
         else -> "The connection to $rig was interrupted. Try again to continue."
     }
-    return IOException(message, error)
+    return RigConnectionException(message, error)
 }
 
 internal fun InputStream.readLimited(maxBytes: Int): ByteArray {
