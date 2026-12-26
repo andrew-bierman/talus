@@ -381,6 +381,48 @@ const journeys: Record<string, () => Promise<void>> = {
   },
 };
 
+journeys["panel at every size"] = async () => {
+  await installPack();
+  const point = (place: Place): string => `<trkpt lat="${place.lat}" lon="${place.lon}"/>`;
+  await openGpxFromDownloads(
+    `<gpx version="1.1"><trk><name>🏔️ مسار البحيرة الطويل جدا Ein sehr langer Name ohne Ende bis zum See</name><trkseg>${northFrom(39.25, 21, 0.001).map(point).join("")}</trkseg></trk></gpx>`,
+  );
+  await moveTo({ lat: 39.25, lon: longitude });
+  await tap("Save import");
+  await tap("Follow");
+  await see("On the line");
+  await moveTo({ lat: 39.253, lon: -106.286 });
+  await see("Off the line");
+  const sizes = { phone: ["1080x2400", 420], small: ["720x1280", 360], tablet: ["1600x2560", 320], "tablet-wide": ["2560x1600", 320] } as const;
+  const problems: string[] = [];
+  try {
+    for (const theme of ["light", "night"]) {
+      if (theme === "night") {
+        await tap("Night Cabin");
+        await see("Daylight");
+      }
+      for (const [size, [pixels, density]] of Object.entries(sizes)) {
+        for (const text of ["1.0", "2.0"]) {
+          await shell(`wm size ${pixels}; wm density ${density}; settings put system font_scale ${text}`);
+          await Bun.sleep(6_000);
+          const label = `${theme} ${size} text ${text}`;
+          for (const words of ["Off the line", "Reverse", "Stop following"]) {
+            await see(words, 30).catch(() => problems.push(`${label}: no "${words}"`));
+          }
+          await keepEvidence(`panel ${label}`);
+        }
+      }
+      await shell("wm size reset; wm density reset; settings put system font_scale 1.0");
+      await Bun.sleep(6_000);
+    }
+    await tap("Stop following");
+    await see("Follow");
+  } finally {
+    await shell("wm size reset; wm density reset; settings put system font_scale 1.0");
+  }
+  assert.deepEqual(problems, []);
+};
+
 async function keepEvidence(name: string): Promise<void> {
   const file = join(output, name.replaceAll(" ", "-"));
   const png = Bun.spawn([adbPath, "-s", serial, "exec-out", "screencap", "-p"], { stdout: Bun.file(`${file}.png`), stderr: "ignore" });
