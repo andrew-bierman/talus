@@ -190,6 +190,11 @@ extension View {
         #endif
     }
 
+    /// Caps wide-display content width so text and overlays stay legible on Duo inner displays, iPad, and macOS.
+    func talusReadableContentWidth(_ maxWidth: CGFloat? = 680) -> some View {
+        frame(maxWidth: maxWidth ?? .infinity)
+    }
+
     /// Extends a small control label to the 44-point minimum touch target on iOS.
     func talusHitTarget() -> some View {
         #if os(iOS)

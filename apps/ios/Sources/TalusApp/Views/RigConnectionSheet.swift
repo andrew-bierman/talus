@@ -7,6 +7,7 @@ public struct RigConnectionSheet: View {
     @Bindable private var model: TalusAppModel
     private let prefersTwoColumnsOverride: Bool?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -43,37 +44,39 @@ public struct RigConnectionSheet: View {
         self.prefersTwoColumnsOverride = prefersTwoColumns
     }
 
+    private var layoutPolicy: TalusSheetLayoutPolicy {
+        #if os(iOS)
+        TalusSheetLayoutPolicy(
+            horizontalSizeClass: TalusLayoutSizeClass(horizontalSizeClass),
+            dynamicTypeIsAccessibility: dynamicTypeSize.isAccessibilitySize
+        )
+        #else
+        TalusSheetLayoutPolicy(
+            horizontalSizeClass: .regular,
+            dynamicTypeIsAccessibility: dynamicTypeSize.isAccessibilitySize
+        )
+        #endif
+    }
+
     private var usesTwoColumnGrid: Bool {
         if let prefersTwoColumnsOverride {
             return prefersTwoColumnsOverride
         }
-        #if os(iOS)
-        return horizontalSizeClass == .regular
-        #else
-        return true
-        #endif
+        return layoutPolicy.usesTwoColumnReflow
     }
 
     private var archiveGridColumns: [GridItem] {
-        usesTwoColumnGrid
-            ? [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
-            : [GridItem(.flexible())]
+        [GridItem(.flexible())]
     }
 
     public var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    discoveryCard
-                    connectionFormCard
-
-                    if let inventory = model.rigInventory {
-                        rigInventorySection(inventory)
-                    }
-
-                    transferCard
+            Group {
+                if usesTwoColumnGrid {
+                    twoPaneContent
+                } else {
+                    unifiedScrollContent
                 }
-                .padding(16)
             }
             .background(TalusTheme.parchment.ignoresSafeArea())
             .talusSheetNotice(model)
@@ -98,6 +101,71 @@ public struct RigConnectionSheet: View {
             }
         }
         .talusSheetFrame()
+    }
+
+    @ViewBuilder
+    private var twoPaneContent: some View {
+        #if os(iOS) && compiler(>=6.4)
+        if #available(iOS 27.1, *) {
+            ArrangementView {
+                connectionSetupPane
+            } secondary: {
+                libraryAndTransferPane
+            }
+            .arrangementViewStyle(.split)
+        } else {
+            fallbackTwoPaneHStack
+        }
+        #else
+        fallbackTwoPaneHStack
+        #endif
+    }
+
+    private var fallbackTwoPaneHStack: some View {
+        HStack(alignment: .top, spacing: 0) {
+            connectionSetupPane
+            Divider()
+            libraryAndTransferPane
+        }
+    }
+
+    private var connectionSetupPane: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                discoveryCard
+                connectionFormCard
+            }
+            .padding(16)
+        }
+    }
+
+    private var libraryAndTransferPane: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if let inventory = model.rigInventory {
+                    rigInventorySection(inventory)
+                }
+
+                transferCard
+            }
+            .padding(16)
+        }
+    }
+
+    private var unifiedScrollContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                discoveryCard
+                connectionFormCard
+
+                if let inventory = model.rigInventory {
+                    rigInventorySection(inventory)
+                }
+
+                transferCard
+            }
+            .padding(16)
+        }
     }
 
     private var discoveryBadgeTitle: String {
