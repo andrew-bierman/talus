@@ -89,6 +89,36 @@ final class TalusUITests: XCTestCase {
         assertPackIsShown()
     }
 
+    func testAdaptiveLayoutSurvivesPortraitAndLandscapeRotation() throws {
+        try launchWithInstalledPack()
+
+        let map = element("map.offline")
+        assertAppears(map)
+        let portraitFrame = map.frame
+        XCTAssertGreaterThan(portraitFrame.width, 0, "Map must have non-zero width in portrait")
+        XCTAssertGreaterThan(portraitFrame.height, 0, "Map must have non-zero height in portrait")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        assertPackIsShown()
+        let landscapeFrame = map.frame
+        XCTAssertGreaterThan(landscapeFrame.width, 0, "Map must have non-zero width in landscape/wide layout")
+        XCTAssertGreaterThan(landscapeFrame.height, 0, "Map must have non-zero height in landscape/wide layout")
+
+        let windowFrame = app.windows.firstMatch.frame
+        XCTAssertTrue(
+            windowFrame.intersects(landscapeFrame),
+            "Map frame \(landscapeFrame) must stay within window \(windowFrame)"
+        )
+
+        openSheet("toolbar.packs", titled: "Pack & Attribution")
+        closeSheet(titled: "Pack & Attribution")
+
+        XCUIDevice.shared.orientation = .portrait
+        assertPackIsShown()
+    }
+
     func testDownloadedPackSurvivesOfflineRelaunchAndStaysSearchable() throws {
         let rig = try startServer()
         launch(["TALUS_UI_TEST_RIG_ADDRESS": rig.baseURL])

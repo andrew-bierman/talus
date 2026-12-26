@@ -7,6 +7,7 @@ public struct PackTransferBannerView: View {
     private let model: TalusAppModel
     /// Prefix for accessibility identifiers, telling the root copy from the copy in a sheet.
     private let context: String
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     public init(model: TalusAppModel, context: String = "root") {
         self.model = model
@@ -61,17 +62,16 @@ public struct PackTransferBannerView: View {
             if let progress = model.transferProgress {
                 ProgressView(value: progress.fractionCompleted)
                     .accessibilityLabel("Trip pack download")
-                HStack {
-                    Text(progress.currentFile)
-                        .font(.caption.monospaced())
-                        .lineLimit(1)
-                    Spacer()
-                    TalusBadge(
-                        "\(ByteCountFormatter.string(fromByteCount: progress.completedBytes, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: progress.totalBytes, countStyle: .file))",
-                        monospaced: true
-                    )
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("\(context).transfer.bytes")
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        progressFileLabel(progress)
+                        Spacer()
+                        progressBytesBadge(progress)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        progressFileLabel(progress)
+                        progressBytesBadge(progress)
+                    }
                 }
             } else if model.isTransferring {
                 ProgressView()
@@ -85,32 +85,59 @@ public struct PackTransferBannerView: View {
                 .strokeBorder(TalusTheme.glassStroke, lineWidth: 1)
         )
     }
+
+    private func progressFileLabel(_ progress: TransferProgress) -> some View {
+        Text(progress.currentFile)
+            .font(.caption.monospaced())
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+    }
+
+    private func progressBytesBadge(_ progress: TransferProgress) -> some View {
+        TalusBadge(
+            "\(ByteCountFormatter.string(fromByteCount: progress.completedBytes, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: progress.totalBytes, countStyle: .file))",
+            monospaced: true
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("\(context).transfer.bytes")
+    }
 }
 
-/// Multi-Pack Switcher, Trip Pack Integrity, Checksum, Coverage, and Attribution sheet with 2-column iPad/Mac grids.
+/// Multi-Pack Switcher, Trip Pack Integrity, Checksum, Coverage, and Attribution sheet with 2-column iPad/Mac/Duo grids.
 public struct PackStatusSheet: View {
     @Bindable private var model: TalusAppModel
     private let prefersTwoColumnsOverride: Bool?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
     @State private var packPendingRemoval: InstalledPack?
+    @State private var foldDivision: TalusFoldDivision?
 
     public init(model: TalusAppModel, prefersTwoColumns: Bool? = nil) {
         self.model = model
         self.prefersTwoColumnsOverride = prefersTwoColumns
     }
 
+    private var layoutPolicy: TalusSheetLayoutPolicy {
+        #if os(iOS)
+        TalusSheetLayoutPolicy(
+            horizontalSizeClass: TalusLayoutSizeClass(horizontalSizeClass),
+            dynamicTypeIsAccessibility: dynamicTypeSize.isAccessibilitySize
+        )
+        #else
+        TalusSheetLayoutPolicy(
+            horizontalSizeClass: .regular,
+            dynamicTypeIsAccessibility: dynamicTypeSize.isAccessibilitySize
+        )
+        #endif
+    }
+
     private var usesTwoColumnGrid: Bool {
         if let prefersTwoColumnsOverride {
             return prefersTwoColumnsOverride
         }
-        #if os(iOS)
-        return horizontalSizeClass == .regular
-        #else
-        return true
-        #endif
+        return layoutPolicy.usesTwoColumnReflow
     }
 
     private var cardGridColumns: [GridItem] {
@@ -119,12 +146,30 @@ public struct PackStatusSheet: View {
             : [GridItem(.flexible())]
     }
 
+    private var activeFoldGutter: CGFloat {
+        guard usesTwoColumnGrid, let foldDivision, foldDivision.isActive else { return 0 }
+        return CGFloat(foldDivision.gutterWidth(baseSpacing: 12))
+    }
+
+    @ViewBuilder
+    private func adaptiveCardGrid<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        if activeFoldGutter > 0 {
+            TalusTwoColumnReflowLayout(columns: 2, spacing: 12, foldGutterWidth: activeFoldGutter) {
+                content()
+            }
+        } else {
+            LazyVGrid(columns: cardGridColumns, spacing: 12) {
+                content()
+            }
+        }
+    }
+
     public var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if let pack = model.installedPack {
-                        LazyVGrid(columns: cardGridColumns, spacing: 12) {
+                        adaptiveCardGrid {
                             packSummaryCard(pack)
                             integrityCard
                         }
@@ -139,7 +184,7 @@ public struct PackStatusSheet: View {
                             Text("Artifacts & SHA-256 Digests")
                                 .font(.subheadline.weight(.semibold))
 
-                            LazyVGrid(columns: cardGridColumns, spacing: 12) {
+                            adaptiveCardGrid {
                                 ForEach(pack.manifest.files, id: \.name) { file in
                                     artifactCard(file)
                                 }
@@ -150,7 +195,7 @@ public struct PackStatusSheet: View {
                             Text("Data Rights & Attribution")
                                 .font(.subheadline.weight(.semibold))
 
-                            LazyVGrid(columns: cardGridColumns, spacing: 12) {
+                            adaptiveCardGrid {
                                 attributionCard(
                                     heading: "Basemap",
                                     credit: pack.manifest.map.attribution,
@@ -171,8 +216,18 @@ public struct PackStatusSheet: View {
                             .padding(8)
                     }
                 }
+                .frame(
+                    maxWidth: activeFoldGutter > 0 ? .infinity : (layoutPolicy.readableSheetMaxWidth ?? .infinity),
+                    alignment: .leading
+                )
+                .frame(maxWidth: .infinity)
                 .padding(16)
             }
+            #if os(iOS) && compiler(>=6.4)
+            .modifier(DuoFoldDivisionModifier { division in
+                foldDivision = division
+            })
+            #endif
             .background(TalusTheme.parchment.ignoresSafeArea())
             .talusSheetNotice(model)
             .alert(
@@ -216,7 +271,7 @@ public struct PackStatusSheet: View {
                 TalusBadge("\(model.installedPacks.count) on device", systemImage: "internaldrive", monospaced: true)
             }
 
-            LazyVGrid(columns: cardGridColumns, spacing: 12) {
+            adaptiveCardGrid {
                 ForEach(model.installedPacks) { candidate in
                     installedPackCard(candidate)
                 }
@@ -434,7 +489,7 @@ public struct PackStatusSheet: View {
                 .lineLimit(2)
         }
         .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
@@ -468,4 +523,31 @@ public struct PackStatusSheet: View {
         )
     }
 }
+
+#if os(iOS) && compiler(>=6.4)
+struct DuoFoldDivisionModifier: ViewModifier {
+    let onChangeDivision: @MainActor (TalusFoldDivision?) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27.1, *) {
+            content.onGeometryChange(for: TalusFoldDivision?.self) { proxy in
+                let candidates = proxy.reservedRegions(kind: .division, options: .includeInactive).map { region in
+                    TalusFoldDivision(
+                        minX: region.frame.minX,
+                        maxX: region.frame.maxX,
+                        width: region.frame.width,
+                        height: region.frame.height,
+                        isActive: region.isActive
+                    )
+                }
+                return TalusFoldDivision.verticalDivision(from: candidates)
+            } action: { newValue in
+                onChangeDivision(newValue)
+            }
+        } else {
+            content
+        }
+    }
+}
+#endif
 #endif

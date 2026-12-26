@@ -6,6 +6,7 @@ import TalusPackCore
 public struct PlaceSearchSheet: View {
     @Bindable private var model: TalusAppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var selectedCategoryChip = "all"
     @State private var sheetDetent: PresentationDetent = .large
 
@@ -143,7 +144,10 @@ public struct PlaceSearchSheet: View {
                                                 .foregroundStyle(.primary)
                                                 .lineLimit(2)
                                                 .fixedSize(horizontal: false, vertical: true)
-                                            HStack(spacing: 8) {
+                                            let metadataLayout = dynamicTypeSize.isAccessibilitySize
+                                                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                                                : AnyLayout(HStackLayout(spacing: 8))
+                                            metadataLayout {
                                                 if !place.category.isEmpty {
                                                     TalusBadge(place.category.capitalized, isEmphasized: true)
                                                 }
@@ -151,7 +155,7 @@ public struct PlaceSearchSheet: View {
                                                     .font(.caption.monospacedDigit())
                                                     .foregroundStyle(.secondary)
                                                     .lineLimit(1)
-                                                    .fixedSize(horizontal: true, vertical: false)
+                                                    .minimumScaleFactor(0.85)
                                             }
                                         }
                                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -186,6 +190,9 @@ public struct PlaceSearchSheet: View {
                     }
                 }
             }
+            #if os(iOS)
+            .listStyle(.insetGrouped)
+            #endif
             .talusSheetNotice(model)
             .navigationTitle("Offline Place Search")
             #if os(iOS)

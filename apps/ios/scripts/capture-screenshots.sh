@@ -9,15 +9,15 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IOS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${IOS_DIR}/../.." && pwd)"
-# shellcheck source=apps/ios/scripts/lib/pillow.sh
-. "${SCRIPT_DIR}/lib/pillow.sh"
+# shellcheck source=apps/ios/scripts/lib/shared-screenshots.sh
+. "${SCRIPT_DIR}/lib/shared-screenshots.sh"
 BUNDLE_ID="com.biermancollective.talus.app"
 
 SPEC_PATH="${SPEC_PATH:-${SCRIPT_DIR}/screenshots.json}"
 TARGET="iphone-6-9"
 SIMULATOR_NAME="${SIMULATOR_NAME:-}"
 SIMULATOR_UDID="${SIMULATOR_UDID:-}"
-CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/talus-ios-screenshots"
+CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/asc-screenshots/talus"
 RAW_DIR="${CACHE_ROOT}/raw"
 OUTPUT_DIR=""
 PACK_DIR="${PACK_DIR:-${REPO_ROOT}/reference-data/pilot/leadville-trip}"
@@ -121,8 +121,11 @@ PY
 DEVICE_FAMILY="${SPEC_ROWS%%$'\n'*}"
 SLIDE_ROWS="${SPEC_ROWS#*$'\n'}"
 if [[ -z "${SIMULATOR_NAME}" ]]; then
-  SIMULATOR_NAME="iPhone 17 Pro Max"
-  [[ "${DEVICE_FAMILY}" == "ipad" ]] && SIMULATOR_NAME="iPad Pro 13-inch"
+  if [[ "${DEVICE_FAMILY}" == "ipad" ]]; then
+    SIMULATOR_NAME="iPad Pro 13-inch"
+  else
+    SIMULATOR_NAME="iPhone Pro Max"
+  fi
 fi
 
 if [[ "${DRY_RUN}" -eq 1 ]]; then
@@ -156,12 +159,23 @@ if ! xcrun --sdk watchos --show-sdk-version >/dev/null 2>&1; then
 fi
 
 mkdir -p "${TMPDIR}" "${OUTPUT_DIR}" "${DERIVED_DATA}"
-PY_BIN="$(ensure_pillow_python "${CACHE_ROOT}")"
+SHARED_SCRIPTS="$(shared_screenshot_scripts)"
+export ASC_SHARED_SCRIPTS="${SHARED_SCRIPTS}"
+ASC_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/asc-screenshots"
+PY_BIN=python3
+if ! "${PY_BIN}" -c 'import PIL' 2>/dev/null; then
+  if [[ ! -x "${ASC_CACHE}/venv/bin/python" ]] || ! "${ASC_CACHE}/venv/bin/python" -c 'import PIL' 2>/dev/null; then
+    mkdir -p "${ASC_CACHE}"
+    python3 -m venv "${ASC_CACHE}/venv"
+    "${ASC_CACHE}/venv/bin/pip" install -q pillow
+  fi
+  PY_BIN="${ASC_CACHE}/venv/bin/python"
+fi
 
 if [[ -z "${SIMULATOR_UDID}" ]]; then
-  SIMULATOR_UDID="$(python3 - "${SIMULATOR_NAME}" <<'PY'
-import json, subprocess, sys
-target = sys.argv[1]
+  SIMULATOR_UDID="$(python3 - "${SIMULATOR_NAME}" "${DEVICE_FAMILY}" <<'PY'
+import json, re, subprocess, sys
+target, family = sys.argv[1], sys.argv[2]
 raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
 devices = json.loads(raw).get("devices", {})
 candidates = []
@@ -169,12 +183,19 @@ for runtime, items in devices.items():
     if "iOS" not in runtime:
         continue
     for d in items:
-        if d.get("isAvailable") and (d.get("name") == target or d.get("name", "").startswith(target + " (")):
-            candidates.append((runtime, d.get("state", ""), d["udid"]))
+        if not d.get("isAvailable"):
+            continue
+        name = d.get("name", "")
+        if target == "iPhone Pro Max":
+            match = re.match(r"^iPhone (\d+) Pro Max$", name)
+            if match:
+                candidates.append((runtime, int(match.group(1)), d.get("state", "") == "Booted", d["udid"], name))
+        elif name == target or name.startswith(target + " ("):
+            candidates.append((runtime, 0, d.get("state", "") == "Booted", d["udid"], name))
 if not candidates:
-    raise SystemExit(f"ERROR: No available iOS Simulator named '{target}'.")
-candidates.sort(key=lambda item: (item[1] == "Booted", item[0]), reverse=True)
-print(candidates[0][2])
+    raise SystemExit(f"ERROR: No available iOS Simulator matching '{target}'.")
+candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+print(candidates[0][3])
 PY
   )"
 fi
@@ -251,7 +272,7 @@ wait_for_map() {
     sleep 2
     screenshot "${out_file}"
     rc=0
-    "${PY_BIN}" "${SCRIPT_DIR}/check_screenshot_quality.py" --slide map --preset raw-ios \
+    "${PY_BIN}" "${SHARED_SCRIPTS}/check_screenshot_quality.py" --slide map --preset raw-ios \
       --stable "${previous}" "${out_file}" || rc=$?
     if [[ "${rc}" -eq 0 ]]; then
       return 0
