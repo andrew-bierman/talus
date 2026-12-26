@@ -57,6 +57,8 @@ struct GPXImportTests {
         let line = #"<trkseg><trkpt lat="1" lon="2"/></trkseg>"#
         let named = "<trk>\(line)</trk><trk>\(line)</trk><trk><name> Old \n pass </name>\(line)</trk><rte><rtept lat=\"1\" lon=\"2\"/></rte>"
         #expect(try read(gpx(named), taken: ["Old pass"]).tracks.map(\.name) == ["Trip", "Trip (2)", "Old pass (2)", "Trip (3)"])
+        let others = "<metadata><author><name>Someone</name></author></metadata><trk><extensions><name>Wrong</name></extensions>\(line)</trk>"
+        #expect(try read(gpx(others)).tracks.map(\.name) == ["Trip"])
         #expect(try read(gpx("<trk>\(line)</trk>")).summary == "1 track")
         #expect(try read(gpx("<name>Weekend</name>\(named)")).tracks.map(\.name).prefix(2) == ["Weekend", "Weekend (2)"])
     }

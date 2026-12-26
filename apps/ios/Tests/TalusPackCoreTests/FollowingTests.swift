@@ -52,6 +52,7 @@ struct FollowingTests {
         var resumed = try #require(Following(resumption, tracks: [recording]))
         #expect(resumed.track == following.track)
         #expect(resumed.track.points.count == 6)
+        #expect(resumed.title == "To the start · Ridge")
 
         _ = following.move(to: place(39.005), accuracyMeters: 5)
         _ = resumed.move(to: place(39.005), accuracyMeters: 5)
