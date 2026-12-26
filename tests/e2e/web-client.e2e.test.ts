@@ -449,8 +449,8 @@ describe("Web client: storage, GPS, saves and live updates", () => {
           for (let i = 0; i < presses; i++) await press(page, "Enter");
         };
         try {
-          for (const name of ["Alpha", "Bravo", "Charlie with a name that is much too long for one line on a phone", "Delta"]) {
-            await item.add(server, name);
+          for (const name of ["Alpha", "Bravo", "Charlie", "Delta"]) {
+            await item.add(server, `${name} with a name that is much too long for one line on a phone`);
           }
           await beforeLoad(page, WATCH_DELETES);
           await page.setViewport({ width: 390, height: 844, mobile: true });
@@ -473,6 +473,8 @@ describe("Web client: storage, GPS, saves and live updates", () => {
             }).map(button => button.textContent);
           })()`);
           assert.deepEqual(spill, [], "both buttons fit in the row on a phone");
+          const nameWidth = await page.evaluate<number>('document.querySelector("[data-confirming]").closest("li").querySelector(".truncate").getBoundingClientRect().width');
+          assert.ok(nameWidth >= 90, `the name of what is deleted stays readable, not ${nameWidth} px wide`);
           await press(page, "Enter");
           await onDelete(first, "Cancel returns to Delete");
           await press(page, "Enter");

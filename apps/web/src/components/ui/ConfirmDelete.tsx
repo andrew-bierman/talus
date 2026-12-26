@@ -91,7 +91,7 @@ export function ConfirmDelete({ kind, id, name, onDelete, className }: {
 
   if (!confirming) {
     return (
-      <div ref={rootRef} className="flex shrink-0">
+      <div key="offer" ref={rootRef} className="flex shrink-0">
         <button
           type="button"
           data-delete-control=""
@@ -108,6 +108,7 @@ export function ConfirmDelete({ kind, id, name, onDelete, className }: {
   }
   return (
     <div
+      key="ask"
       ref={rootRef}
       role="group"
       aria-label={`Delete ${name}?`}
