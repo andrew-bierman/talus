@@ -116,14 +116,7 @@ export function LibraryView({
             archiveGroups={archiveGroups}
             query={query}
             normalizedQuery={normalizedQuery}
-            confirmArchiveSHA={op.confirmArchiveSHA}
-            deletingArchiveSHA={op.deletingArchiveSHA}
-            onStartConfirmDelete={sha => {
-              op.setConfirmArchiveSHA(sha);
-              op.setStorageStatus({ text: "", error: false });
-            }}
-            onCancelConfirmDelete={() => op.setConfirmArchiveSHA(null)}
-            onExecuteDelete={sha => void op.executeDeleteArchive(sha)}
+            onDelete={sha => op.executeDeleteArchive(sha)}
             onPreview={onPreview}
           />
         )}

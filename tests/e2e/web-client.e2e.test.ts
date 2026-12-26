@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, test } from "bun:test";
 import {
@@ -13,6 +13,7 @@ import {
   startTalusServer,
   type E2EPage,
   type HeadlessBrowserCluster,
+  type TalusServerInstance,
 } from "./harness";
 
 let browser: HeadlessBrowserCluster;
@@ -48,6 +49,108 @@ async function listOf<T>(origin: string, name: "tracks" | "waypoints"): Promise<
   const body = (await (await fetch(`${origin}/api/user/${name}`)).json()) as Record<string, T[] | null>;
   return body[name] ?? [];
 }
+
+// Records every delete the page sends, holds each long enough to be pressed again, and can refuse them.
+const WATCH_DELETES = `(() => {
+  const real = window.fetch;
+  window.deletes = [];
+  window.refuseDeletes = false;
+  window.fetch = async (input, init) => {
+    if (init?.method !== "DELETE") return real(input, init);
+    window.deletes.push(String(input));
+    await new Promise(done => setTimeout(done, 300));
+    if (window.refuseDeletes) return Response.json({ detail: "The disk is read-only." }, { status: 500 });
+    return real(input, init);
+  };
+})()`;
+
+const KEYS = {
+  Enter: { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" },
+  Escape: { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 },
+  "Shift+Tab": { key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: 8 },
+};
+
+async function press(page: E2EPage, name: keyof typeof KEYS): Promise<void> {
+  await page.call("Input.dispatchKeyEvent", { type: "keyDown", ...KEYS[name] });
+  await page.call("Input.dispatchKeyEvent", { type: "keyUp", ...KEYS[name] });
+}
+
+async function postJSON(origin: string, path: string, body: unknown): Promise<void> {
+  const response = await fetch(`${origin}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  assert.equal(response.ok, true, `${path}: ${response.status}`);
+}
+
+interface DeleteCase {
+  kind: string;
+  view: string;
+  heading: string;
+  status: string;
+  /** The form that asks for the operator token, for deletes that need one. */
+  tokenInput?: string;
+  add(server: TalusServerInstance, name: string): Promise<void>;
+}
+
+const DELETE_CASES: DeleteCase[] = [
+  {
+    kind: "waypoint",
+    view: "trips",
+    heading: "Waypoints",
+    status: "#waypoint-status",
+    add: (server, name) => postJSON(server.origin, "/api/user/waypoints", { name, lat: 39.2, lon: -106.3, notes: "" }),
+  },
+  {
+    kind: "track",
+    view: "trips",
+    heading: "GPX",
+    status: "#track-store-status",
+    add: (server, name) => postJSON(server.origin, "/api/user/tracks", { name, gpx: LEADVILLE_GPX }),
+  },
+  {
+    kind: "pack",
+    view: "trips",
+    heading: "Saved Packs",
+    status: "#pack-delete-status",
+    tokenInput: "#trips-operator-token-input",
+    async add(server, name) {
+      mkdirSync(join(server.stateDir, "packs"), { recursive: true });
+      cpSync(server.packDir, join(server.stateDir, "packs", name.toLowerCase().replaceAll(" ", "-")), { recursive: true });
+    },
+  },
+  {
+    kind: "archive",
+    view: "library",
+    heading: "Installed on Rig",
+    status: "#storage-delete-status",
+    tokenInput: "#operator-token-input",
+    // The library already holds the archives of one region.
+    add: async () => {},
+  },
+  {
+    kind: "advisory",
+    view: "reference",
+    heading: "Field Advisories",
+    status: "#advisory-form-status",
+    add: (server, name) =>
+      postJSON(server.origin, "/api/user/advisories", { title: name, source: "Ranger", body: "Gate closed.", expiresAt: "2099-01-01T00:00:00Z" }),
+  },
+  {
+    kind: "document",
+    view: "reference",
+    heading: "Offline Manuals",
+    status: "#document-form-status",
+    async add(server, name) {
+      const form = new FormData();
+      form.append("file", new File([`# ${name}`], `${name}.md`, { type: "text/markdown" }));
+      form.append("title", name);
+      const response = await fetch(`${server.origin}/api/user/documents`, { method: "POST", body: form });
+      assert.equal(response.ok, true, `document: ${response.status}`);
+    },
+  },
+];
 
 describe("Web client: storage, GPS, saves and live updates", () => {
   test(
@@ -196,7 +299,8 @@ describe("Web client: storage, GPS, saves and live updates", () => {
         assert.deepEqual([edited?.notes, edited?.category], ["Spring is dry", "camp"], "the other device's note survives");
 
         await fetch(`${server.origin}/api/user/waypoints/${camp.id}`, { method: "DELETE" });
-        await page.click(".waypoint-delete");
+        await page.click("[data-delete-waypoint]");
+        await page.click("[data-confirm-delete-waypoint]");
         await page.until('!document.querySelector(".waypoint-item")', "a pin that is already gone leaves the list", 8000);
       } finally {
         await page.close();
@@ -324,4 +428,104 @@ describe("Web client: storage, GPS, saves and live updates", () => {
     },
     120000,
   );
+
+  for (const item of DELETE_CASES) {
+    test(
+      `deleting a saved ${item.kind} asks once and keeps the keyboard in place`,
+      async () => {
+        const server = await startTalusServer({ operatorToken: "web-client-token" });
+        const page = await browser.openPage();
+        const ids = () =>
+          page.evaluate<string[]>(`Array.from(document.querySelectorAll("[data-delete-${item.kind}]"), b => b.dataset.delete${item.kind[0]!.toUpperCase()}${item.kind.slice(1)})`);
+        const row = (id: string) => `[data-delete-${item.kind}="${id}"]`;
+        const onDelete = (id: string, why: string) => page.until(`Boolean(document.activeElement?.matches(${JSON.stringify(row(id))}))`, why, 8000);
+        const onCancel = (why: string) => page.until('document.activeElement?.textContent === "Cancel" && Boolean(document.activeElement.closest("[data-confirming]"))', why, 5000);
+        const sent = () => page.evaluate<number>("window.deletes.length");
+        const confirm = async (presses = 1) => {
+          await press(page, "Enter");
+          await onCancel("Cancel takes focus");
+          await press(page, "Shift+Tab");
+          assert.equal(await page.evaluate(`Boolean(document.activeElement?.matches("[data-confirm-delete-${item.kind}]"))`), true);
+          for (let i = 0; i < presses; i++) await press(page, "Enter");
+        };
+        try {
+          for (const name of ["Alpha", "Bravo", "Charlie with a name that is much too long for one line on a phone", "Delta"]) {
+            await item.add(server, name);
+          }
+          await beforeLoad(page, WATCH_DELETES);
+          await page.setViewport({ width: 390, height: 844, mobile: true });
+          await page.goto(server.baseURL);
+          await page.waitForMapReady();
+          await page.click(`[data-view="${item.view}"]`);
+          await page.until(`document.querySelectorAll("[data-delete-${item.kind}]").length >= 3`, "rows listed", 10000);
+          let [first] = await ids();
+          assert.ok(first);
+
+          await page.evaluate(`document.querySelector(${JSON.stringify(row(first))}).focus()`);
+          await press(page, "Enter");
+          await onCancel("Cancel takes focus");
+          const spill = await page.evaluate<string[]>(`(() => {
+            const group = document.querySelector("[data-confirming]");
+            const row = group.closest("li").getBoundingClientRect();
+            return Array.from(group.querySelectorAll("button")).filter(button => {
+              const box = button.getBoundingClientRect();
+              return box.width === 0 || box.left < row.left || box.right > row.right || box.right > window.innerWidth;
+            }).map(button => button.textContent);
+          })()`);
+          assert.deepEqual(spill, [], "both buttons fit in the row on a phone");
+          await press(page, "Enter");
+          await onDelete(first, "Cancel returns to Delete");
+          await press(page, "Enter");
+          await onCancel("Cancel takes focus again");
+          await press(page, "Escape");
+          await onDelete(first, "Escape returns to Delete");
+          assert.equal(await page.evaluate(`Boolean(document.querySelector(${JSON.stringify(row(first))})?.offsetParent)`), true, "Escape leaves the panel open");
+          assert.equal(await sent(), 0, "nothing is deleted before the confirmation");
+
+          if (item.tokenInput) {
+            await confirm();
+            await page.until(`Boolean(document.activeElement?.matches("${item.tokenInput}"))`, "the token field takes focus", 5000);
+            assert.equal(await sent(), 0, "no request without a token");
+            await page.fill(item.tokenInput, server.operatorToken);
+            await page.evaluate(`document.querySelector("${item.tokenInput}").focus()`);
+            const next = (await ids())[1]!;
+            await press(page, "Enter");
+            await press(page, "Enter");
+            await onDelete(next, "the next row takes focus after the token is accepted");
+            assert.equal(await sent(), 1);
+            first = next;
+          }
+
+          const before = await sent();
+          await page.evaluate("window.refuseDeletes = true");
+          await confirm();
+          await page.until(`document.querySelector("${item.status}")?.dataset.error === "true"`, "the error is shown", 8000);
+          assert.match(await page.evaluate<string>(text(item.status)), /disk is read-only/);
+          await onDelete(first, "a failed delete returns to Delete");
+          await page.evaluate("window.refuseDeletes = false");
+
+          const next = (await ids())[1]!;
+          await confirm(2);
+          await onDelete(next, "the next row takes focus");
+          await page.until(`!document.querySelector(${JSON.stringify(row(first))})`, "the row is gone", 8000);
+          assert.equal(await sent(), before + 2, "a double press sends one request");
+          assert.notEqual(await page.evaluate(`document.querySelector("${item.status}")?.dataset.error`), "true", "the old error is gone");
+
+          const last = (await ids()).at(-1)!;
+          await page.evaluate(`document.querySelector(${JSON.stringify(row(last))}).focus()`);
+          await confirm();
+          await page.until(
+            `Boolean(document.activeElement?.matches("[data-section-heading]")) && document.activeElement.textContent.includes("${item.heading}")`,
+            "the list heading takes focus after the last row",
+            8000,
+          );
+          await page.until(`!document.querySelector(${JSON.stringify(row(last))})`, "the last row is gone", 8000);
+        } finally {
+          await page.close();
+          await server.stop();
+        }
+      },
+      120000,
+    );
+  }
 });

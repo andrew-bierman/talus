@@ -326,7 +326,7 @@ describe("CoverageMiniMap across all four hemispheres", () => {
           onCreate: async () => true,
           onFly: () => {},
           onRouteTo: () => {},
-          onDelete: () => {},
+          onDelete: async () => "deleted" as const,
           status: { text: "", error: false },
         },
         tracks: {
@@ -342,7 +342,7 @@ describe("CoverageMiniMap across all four hemispheres", () => {
           saveStatus: { text: "", error: false },
           tracks: [],
           onLoad: () => {},
-          onDelete: () => {},
+          onDelete: async () => "deleted" as const,
         },
       }),
       ),

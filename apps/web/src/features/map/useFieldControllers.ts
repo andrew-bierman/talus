@@ -47,6 +47,7 @@ import {
 } from "@/lib/queries";
 import { createSingleFlight } from "@/lib/singleFlight";
 import { normalizeWaypointCategory } from "@/lib/waypointMeta";
+import type { DeleteOutcome } from "@/components/ui/ConfirmDelete";
 
 export interface LoadedGPX extends ParsedGPX {
   xml: string;
@@ -303,11 +304,14 @@ export function useGpxTrackController(engineRef: RefObject<MapEngine | null>) {
     }
   }, [createTrackMutation, once, queryClient]);
 
-  const deleteTrack = useCallback(async (track: Track) => {
+  const deleteTrack = useCallback(async (track: Track): Promise<DeleteOutcome> => {
+    setTrackStatus({ text: "", error: false });
     try {
       await once(`delete:${track.id}`, () => deleteTrackMutation.mutateAsync(track.id));
+      return "deleted";
     } catch (error) {
       setTrackStatus({ text: errorText(error, "Could not delete the track."), error: true });
+      return "failed";
     }
   }, [deleteTrackMutation, once]);
 
@@ -431,11 +435,14 @@ export function useWaypointAndRecorderController({
     }
   }, [createWaypointMutation, once]);
 
-  const deleteWaypoint = useCallback(async (waypoint: Waypoint) => {
+  const deleteWaypoint = useCallback(async (waypoint: Waypoint): Promise<DeleteOutcome> => {
+    setWaypointStatus({ text: "", error: false });
     try {
       await once(`delete:${waypoint.id}`, () => deleteWaypointMutation.mutateAsync(waypoint.id));
+      return "deleted";
     } catch (error) {
       setWaypointStatus({ text: errorText(error, "Could not delete the waypoint."), error: true });
+      return "failed";
     }
   }, [deleteWaypointMutation, once]);
 

@@ -1,7 +1,7 @@
-import { Trash } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
 import { isAdvisoryExpired, type Advisory } from "@/lib/api";
 import { useCreateAdvisoryMutation, useDeleteAdvisoryMutation } from "@/lib/queries";
+import { ConfirmDelete, type DeleteOutcome } from "@/components/ui/ConfirmDelete";
 import { cx, Message, SectionHeader, StatusDot } from "@/components/ui/primitives";
 
 function defaultExpiryDate(daysAhead = 14): string {
@@ -56,11 +56,14 @@ export function FieldAdvisoriesSection({ advisories }: { advisories: Advisory[] 
     }
   }
 
-  async function handleDeleteAdvisory(advisory: Advisory) {
+  async function handleDeleteAdvisory(advisory: Advisory): Promise<DeleteOutcome> {
+    setStatus({ text: "", error: false });
     try {
       await deleteAdvisoryMutation.mutateAsync(advisory.id);
+      return "deleted";
     } catch (error) {
       setStatus({ text: error instanceof Error ? error.message : "Could not delete advisory.", error: true });
+      return "failed";
     }
   }
 
@@ -158,7 +161,7 @@ export function FieldAdvisoriesSection({ advisories }: { advisories: Advisory[] 
   );
 }
 
-function AdvisoryRow({ advisory, onDelete }: { advisory: Advisory; onDelete(advisory: Advisory): Promise<void> }) {
+function AdvisoryRow({ advisory, onDelete }: { advisory: Advisory; onDelete(advisory: Advisory): Promise<DeleteOutcome> }) {
   const expired = isAdvisoryExpired(advisory);
   return (
     <li
@@ -182,14 +185,7 @@ function AdvisoryRow({ advisory, onDelete }: { advisory: Advisory; onDelete(advi
           >
             {expired ? "EXPIRED" : "ACTIVE"}
           </span>
-          <button
-            type="button"
-            aria-label={`Delete ${advisory.title}`}
-            onClick={() => void onDelete(advisory)}
-            className="advisory-delete btn btn-sm btn-subtle btn-icon h-6 w-6 text-fg-3 hover:text-danger"
-          >
-            <Trash size={12.5} />
-          </button>
+          <ConfirmDelete kind="advisory" id={advisory.id} name={advisory.title} onDelete={() => onDelete(advisory)} className="h-6 w-6" />
         </div>
       </div>
       <p className="m-0 mt-1.5 pl-4 text-[13px] leading-snug text-fg-2">{advisory.body}</p>

@@ -10,6 +10,7 @@ import {
   type JobLogs,
   type OperatorJob,
 } from "@/lib/api";
+import { deleteButtonOf, prepareFocusAfterDelete, type DeleteOutcome } from "@/components/ui/ConfirmDelete";
 import { operatorTokenAtom } from "@/lib/atoms";
 import { formatBytes } from "@/lib/geo";
 import {
@@ -48,8 +49,6 @@ export function useLibraryOperator(onAcquired: () => void) {
   const [customError, setCustomError] = useState("");
   const [lastCustomJobID, setLastCustomJobID] = useState<string | null>(null);
 
-  const [confirmArchiveSHA, setConfirmArchiveSHA] = useState<string | null>(null);
-  const [deletingArchiveSHA, setDeletingArchiveSHA] = useState<string | null>(null);
   const [storageStatus, setStorageStatus] = useState<{ text: string; error: boolean }>({ text: "", error: false });
 
   const [logsByJob, setLogsByJob] = useState<Record<string, JobLogs>>({});
@@ -183,29 +182,26 @@ export function useLibraryOperator(onAcquired: () => void) {
     }
   }, [token, acquireCustomMutation, onAcquired, promptForToken]);
 
-  const executeDeleteArchive = useCallback(async (sha256: string, authToken = readOperatorToken() || token) => {
+  const executeDeleteArchive = useCallback(async (sha256: string, authToken = readOperatorToken() || token): Promise<DeleteOutcome> => {
     const trimmed = authToken.trim();
     if (!trimmed) {
       promptForToken({ kind: "delete", sha256 }, "Enter TALUS_OPERATOR_TOKEN to delete archives from rig storage.");
-      return;
+      return "authorize";
     }
-    setDeletingArchiveSHA(sha256);
     setStorageStatus({ text: "", error: false });
     try {
       const res = await deleteArchiveMutation.mutateAsync({ sha256, token: trimmed });
-      setConfirmArchiveSHA(null);
       setStorageStatus({ text: `Deleted archive · freed ${formatBytes(res.freedBytes)}`, error: false });
       onAcquired();
+      return "deleted";
     } catch (error) {
       const message = error instanceof Error ? error.message : "Could not delete archive.";
       if (error instanceof APIError && (error.status === 401 || error.status === 403)) {
         promptForToken({ kind: "delete", sha256 }, message, true);
-      } else {
-        setConfirmArchiveSHA(null);
-        setStorageStatus({ text: message, error: true });
+        return "authorize";
       }
-    } finally {
-      setDeletingArchiveSHA(current => (current === sha256 ? null : current));
+      setStorageStatus({ text: message, error: true });
+      return "failed";
     }
   }, [token, deleteArchiveMutation, onAcquired, promptForToken]);
 
@@ -225,7 +221,12 @@ export function useLibraryOperator(onAcquired: () => void) {
     if (!formValue || !pending) return;
     if (pending.kind === "region") void startAcquire(pending.regionID, formValue);
     else if (pending.kind === "custom") void startCustomAcquire(pending.payload, formValue);
-    else void executeDeleteArchive(pending.sha256, formValue);
+    else {
+      const focusNext = prepareFocusAfterDelete(deleteButtonOf("archive", pending.sha256));
+      void executeDeleteArchive(pending.sha256, formValue).then(outcome => {
+        if (outcome === "deleted") focusNext();
+      });
+    }
   }, [tokenDraft, setToken, startAcquire, startCustomAcquire, executeDeleteArchive]);
 
   const clearToken = useCallback(() => {
@@ -299,11 +300,7 @@ export function useLibraryOperator(onAcquired: () => void) {
     customError,
     setCustomError,
     lastCustomJobID,
-    confirmArchiveSHA,
-    setConfirmArchiveSHA,
-    deletingArchiveSHA,
     storageStatus,
-    setStorageStatus,
     startAcquire,
     startCustomAcquire,
     executeDeleteArchive,
