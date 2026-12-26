@@ -24,6 +24,7 @@ struct LineFollowerTests {
         let at: [Double]
         let accuracy: Double?
         let turnRound: Bool?
+        let restart: Bool?
         let expect: Expect
     }
 
@@ -51,12 +52,22 @@ struct LineFollowerTests {
         #expect(!item.steps.isEmpty)
         var reversed = item.reversed
         var readout: FollowReadout?
+        var resumeAt: Double?
         for (index, step) in item.steps.enumerated() {
             let fix = Self.place(step.at, from: origin)
-            if step.turnRound == true { reversed = !(try #require(reversed)) }
+            if step.turnRound == true {
+                reversed = !(try #require(reversed))
+                readout = readout?.turnedRound()
+            }
+            if step.restart == true {
+                resumeAt = try #require(readout).furthest
+                readout = nil
+            }
             let direction = reversed ?? line.startsNearerItsEnd(from: fix)
             reversed = direction
-            let actual = line.follow(fix, accuracyMeters: step.accuracy ?? 0, reversed: direction, previous: readout)
+            let actual = line.follow(
+                fix, accuracyMeters: step.accuracy ?? 0, reversed: direction, previous: readout, resumeAt: resumeAt
+            )
             readout = actual
             let state = try #require(["on": FollowState.onLine, "off": .offLine, "arrived": .arrived][step.expect.state])
             #expect(actual.state == state, "step \(index + 1): \(actual)")

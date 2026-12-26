@@ -7,6 +7,8 @@ public struct Following: Sendable {
         let trackID: String
         let pointLimit: Int?
         let reversed: Bool?
+        /// How far along the line the person was, rounded so that it is not stored on every fix.
+        let position: Double?
     }
 
     /// What the map draws: the whole track, or the part of the recording that leads back.
@@ -17,6 +19,7 @@ public struct Following: Sendable {
     private let line: FollowLine
     /// How many points of the recording the line holds. Later ones are the way back.
     private let pointLimit: Int?
+    private var resumeAt: Double?
 
     /// Follows a saved track from the end that is nearer. `nil` when it has no points.
     public init?(_ track: GPXTrack) {
@@ -32,6 +35,7 @@ public struct Following: Sendable {
     public init?(_ resumption: Resumption, tracks: [GPXTrack]) {
         guard let track = tracks.first(where: { $0.id == resumption.trackID }) else { return nil }
         self.init(track, pointLimit: resumption.pointLimit, reversed: resumption.reversed)
+        resumeAt = resumption.position
     }
 
     private init?(_ track: GPXTrack, pointLimit: Int?, reversed: Bool?) {
@@ -44,14 +48,19 @@ public struct Following: Sendable {
     }
 
     public var resumption: Resumption {
-        Resumption(trackID: track.id, pointLimit: pointLimit, reversed: reversed)
+        Resumption(
+            trackID: track.id,
+            pointLimit: pointLimit,
+            reversed: reversed,
+            position: (readout?.furthest ?? resumeAt).map { ($0 / 50).rounded() * 50 }
+        )
     }
 
     /// Returns whether this fix shows that the person has just left the line.
     public mutating func move(to place: GeoCoordinate, accuracyMeters: Double) -> Bool {
         let way = reversed ?? line.startsNearerItsEnd(from: place)
         let before = readout?.state
-        let next = line.follow(place, accuracyMeters: accuracyMeters, reversed: way, previous: readout)
+        let next = line.follow(place, accuracyMeters: accuracyMeters, reversed: way, previous: readout, resumeAt: resumeAt)
         reversed = way
         readout = next
         return before == .onLine && next.state == .offLine
@@ -59,7 +68,9 @@ public struct Following: Sendable {
 
     /// Does nothing before the first fix has chosen a direction.
     public mutating func turnAround() {
-        reversed = reversed.map { !$0 }
+        guard let way = reversed else { return }
+        reversed = !way
+        readout = readout?.turnedRound()
     }
 
     public var title: String {

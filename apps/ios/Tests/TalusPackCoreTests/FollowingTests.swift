@@ -63,6 +63,29 @@ struct FollowingTests {
         #expect(Following(resumption, tracks: []) == nil)
     }
 
+    @Test("A relaunch on the way back of an out-and-back keeps the progress, and a loop can be turned round at its end")
+    func keepsTheProgress() throws {
+        let out = try track(21).points
+        let both = try GPXTrack(id: "both", name: "Both", startedAt: .init(timeIntervalSince1970: 0), points: out + out.reversed())
+        var following = try #require(Following(both))
+        for latitude in [39.0, 39.005, 39.01, 39.015, 39.02, 39.015, 39.01] {
+            _ = following.move(to: place(latitude), accuracyMeters: 5)
+        }
+        #expect(following.detailText(units: .metric) == "1.11 km left")
+        let saved = try JSONEncoder().encode(following.resumption)
+        let resumption = try JSONDecoder().decode(Following.Resumption.self, from: saved)
+        var resumed = try #require(Following(resumption, tracks: [both]))
+        #expect(resumed.resumption == resumption)
+        _ = resumed.move(to: place(39.006), accuracyMeters: 5)
+        #expect(resumed.detailText(units: .metric) == "667 m left")
+
+        _ = resumed.move(to: place(39.0), accuracyMeters: 5)
+        #expect(resumed.stateText == "You have arrived")
+        resumed.turnAround()
+        _ = resumed.move(to: place(39.0), accuracyMeters: 5)
+        #expect(resumed.stateText == "On the line")
+    }
+
     @Test("A track without points cannot be followed")
     func needsPoints() throws {
         #expect(try Following(track(0)) == nil)

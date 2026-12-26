@@ -12,6 +12,20 @@ public struct FollowReadout: Sendable, Equatable {
     public let bearingToLine: Double
     /// The most advanced recent position. It tells the way back from the way out when both are close.
     let furthest: Double
+    /// How far poor accuracy widened the line at the fix that showed the person off it.
+    let allowance: Double
+
+    /// Where the line begins again the other way. At the end of a loop that is the place just reached.
+    func turnedRound() -> FollowReadout {
+        FollowReadout(
+            state: state == .arrived ? .onLine : state,
+            metersLeft: metersLeft,
+            metersToLine: metersToLine,
+            bearingToLine: bearingToLine,
+            furthest: furthest,
+            allowance: allowance
+        )
+    }
 }
 
 /// A line prepared for `follow`: the lengths are measured once, not on each fix. Android has the same follower, and
@@ -30,6 +44,8 @@ public struct FollowLine: Sendable {
     private static let forwardCost = 0.1
     private static let maxBacktrackMeters = 100.0
     private static let samePlaceMeters = 10.0
+    private static let samePassMeters = 300.0
+    private static let clearlyNearerMeters = 0.01
 
     private let points: [GeoCoordinate]
     private let positions: [Double]
@@ -67,18 +83,32 @@ public struct FollowLine: Sendable {
         meters(from: place, toPoint: points.count - 1) < meters(from: place, toPoint: 0)
     }
 
-    public func follow(
+    /// `resumeAt` is the `furthest` from before a relaunch, when there is no `previous` readout.
+    func follow(
         _ place: GeoCoordinate,
         accuracyMeters: Double,
         reversed: Bool,
-        previous: FollowReadout?
+        previous: FollowReadout?,
+        resumeAt: Double? = nil
     ) -> FollowReadout {
-        let allowance = min(max(accuracyMeters, 0), Self.maxAccuracyAllowanceMeters)
-        let near = previous.flatMap { nearPrevious(place, reversed: reversed, from: $0.furthest) }
-            ?? firstPass(place, reversed: reversed, tolerance: Self.samePlaceMeters + allowance)
+        let accuracy = min(max(accuracyMeters, 0), Self.maxAccuracyAllowanceMeters)
+        let wasOff = previous?.state == .offLine ? previous : nil
+        // A poor fix can keep a person on the line, but it is no proof that they are back on it.
+        let limit = wasOff.map { Self.rejoinLineMeters + min(accuracy, $0.allowance) } ?? Self.leaveLineMeters + accuracy
+        let progress = previous?.furthest ?? resumeAt
+        let near: Nearest
+        if let close = previous.flatMap({ nearPrevious(place, reversed: reversed, from: $0.furthest) }) {
+            if close.meters <= limit {
+                near = close
+            } else {
+                let other = likelyPass(place, reversed: reversed, tolerance: Self.samePlaceMeters + accuracy, progress: progress)
+                near = other.meters <= limit ? other : close
+            }
+        } else {
+            near = likelyPass(place, reversed: reversed, tolerance: Self.samePlaceMeters + accuracy, progress: progress)
+        }
         let left = reversed ? near.position : lengthMeters - near.position
         let goal = reversed ? 0 : points.count - 1
-        let limit = allowance + (previous?.state == .offLine ? Self.rejoinLineMeters : Self.leaveLineMeters)
         let state: FollowState = if previous?.state == .arrived,
                                     meters(from: place, toPoint: goal) <= Self.stillArrivedMeters {
             .arrived
@@ -89,7 +119,7 @@ public struct FollowLine: Sendable {
         } else {
             .onLine
         }
-        let recent = previous?.furthest ?? near.position
+        let recent = progress ?? near.position
         return FollowReadout(
             state: state,
             metersLeft: left,
@@ -97,7 +127,8 @@ public struct FollowLine: Sendable {
             bearingToLine: GeoMath.initialBearingDegrees(from: place, to: near.coordinate),
             furthest: reversed
                 ? min(max(recent, near.position - Self.maxBacktrackMeters), near.position)
-                : min(max(recent, near.position), near.position + Self.maxBacktrackMeters)
+                : min(max(recent, near.position), near.position + Self.maxBacktrackMeters),
+            allowance: wasOff?.allowance ?? accuracy
         )
     }
 
@@ -139,24 +170,32 @@ public struct FollowLine: Sendable {
         return max(low - 1, 0)
     }
 
-    /// Of the passes about as near as the nearest one, the first that a person going this way reaches.
-    private func firstPass(_ place: GeoCoordinate, reversed: Bool, tolerance: Double) -> Nearest {
+    /// Of the passes about as near as the nearest one, the closest to `progress` along the line. Without any progress,
+    /// the first that a person going this way reaches.
+    private func likelyPass(_ place: GeoCoordinate, reversed: Bool, tolerance: Double, progress: Double?) -> Nearest {
         let all = points.indices.map { nearest(onEdge: $0, to: place) }
         let limit = all.reduce(.infinity) { min($0, $1.meters) } + tolerance
         let isClose: (Nearest) -> Bool = { $0.meters <= limit }
-        return settle((reversed ? all.last(where: isClose) : all.first(where: isClose)) ?? all[0], place)
+        let pass = if let progress {
+            all.lazy.filter(isClose).min { abs($0.position - progress) < abs($1.position - progress) }
+        } else {
+            reversed ? all.last(where: isClose) : all.first(where: isClose)
+        }
+        return settle(pass ?? all[0], place)
     }
 
     /// Walks to the nearest point of this pass, which cost and tolerance may have stopped short of.
     private func settle(_ start: Nearest, _ place: GeoCoordinate) -> Nearest {
         var best = start
         for step in [-1, 1] {
+            var last = start
             while true {
-                let next = best.edge + step
-                guard points.indices.contains(next), ends[min(next, best.edge)] != min(next, best.edge) else { break }
+                let next = last.edge + step
+                guard points.indices.contains(next), ends[min(next, last.edge)] != min(next, last.edge) else { break }
                 let near = nearest(onEdge: next, to: place)
-                guard near.meters <= best.meters else { break }
-                best = near
+                guard near.meters <= last.meters, abs(near.position - start.position) <= Self.samePassMeters else { break }
+                if near.meters < best.meters - Self.clearlyNearerMeters { best = near }
+                last = near
             }
         }
         return best
