@@ -664,6 +664,7 @@ class CockpitScreenTest {
         compose.onNodeWithText("Stop following", useUnmergedTree = true)
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         assertFalse("The Stop button loses a word", layouts.single().hasVisualOverflow)
+        assertTrue("The Stop button splits a word", layouts.single().lineCount <= 2)
         compose.onNodeWithText("Stop following").assertIsDisplayed().performClick()
         waitUntil { model.state.value.following == null }
     }
