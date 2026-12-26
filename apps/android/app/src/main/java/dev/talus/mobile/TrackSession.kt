@@ -59,6 +59,7 @@ internal class TrackSession(
     private val recorder: TrackRecorder,
 ) {
     private val lock = Any()
+    private val finishLock = Any()
     private val currentFix = MutableStateFlow<GpsFix?>(null)
     private val currentRecording = MutableStateFlow(RecordingSnapshot())
     private var screenVisible = false
@@ -123,10 +124,12 @@ internal class TrackSession(
     }
 
     /**
-     * Saves the active track. Returns null when it had no points and was discarded. Writing a long track takes
-     * seconds, so it does not hold the lock that the main thread needs for every fix.
+     * Saves the active track. Returns null when it had no points and was discarded, or when another call has just
+     * saved it. Writing a long track takes seconds, so it does not hold the lock that the main thread needs for
+     * every fix.
      */
-    fun finish(): SavedTrack? {
+    fun finish(): SavedTrack? = synchronized(finishLock) {
+        if (!recorder.isRecording) return null
         // A failed write throws with the recording still active, so the user can free space and retry.
         val saved = if (recorder.pointCount == 0) {
             recorder.discard()
@@ -139,7 +142,7 @@ internal class TrackSession(
             updateSubscription()
         }
         runCatching { context.stopService(serviceIntent()) }
-        return saved
+        saved
     }
 
     /** Copies every point, so call it to draw the line, not on each fix. */
@@ -153,6 +156,8 @@ internal class TrackSession(
 
     // These read whole files. Taking the lock would hold up every GPS fix, and the main thread with it.
     fun recoverInterrupted(): List<RecoveredTrack> = recorder.recoverInterrupted()
+
+    val hasUnsavedRecording: Boolean get() = recorder.hasUnsavedRecording
 
     fun listSavedTracks(): List<SavedTrack> = recorder.listSavedTracks()
 

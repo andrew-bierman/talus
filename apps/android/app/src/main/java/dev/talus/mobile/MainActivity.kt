@@ -168,6 +168,8 @@ private const val PREF_DISPLAYED_TRACK_ID = "displayed_track_id"
 private const val PREF_ACTIVE_WAYPOINT_ID = "active_waypoint_id"
 private const val PREF_RIG_ADDRESS = "rig_address"
 
+private const val TRACK_LIST_ERROR = "Couldn't list your saved tracks. Restart Talus to try again."
+
 private const val PENDING_MANIFEST_URL = "pending_manifest_url"
 private const val PENDING_AUTO_DOWNLOAD = "pending_auto_download"
 private const val PENDING_INITIAL_SEARCH = "pending_initial_search"
@@ -516,6 +518,7 @@ internal class TalusViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             trackSession.recording.collect { recording ->
                 val blocked = recording.backgroundBlocked
+                val savedElsewhere = current.value.isRecordingTrack && !recording.active && !savingTrack
                 current.update {
                     it.copy(
                         isRecordingTrack = recording.active,
@@ -528,13 +531,15 @@ internal class TalusViewModel @JvmOverloads constructor(
                     reportError("Android blocked background recording. Keep Talus on screen until you save this track.")
                 }
                 backgroundWarningShown = blocked
+                // Closing and reopening Talus during a long save leaves the save to the earlier screen.
+                if (savedElsewhere) viewModelScope.launch { attempt(TRACK_LIST_ERROR) { refreshTracks() } }
             }
         }
         startup = viewModelScope.launch {
             attempt("Couldn't open your offline maps. Restart Talus to try again.") { openStoredData() }
             current.update { it.copy(starting = false) }
             // On its own, so a long track holds up neither the map nor a download that waits for startup.
-            viewModelScope.launch { attempt("Couldn't list your saved tracks. Restart Talus to try again.") { openSavedTracks() } }
+            viewModelScope.launch { attempt(TRACK_LIST_ERROR) { openSavedTracks() } }
             attempt("Couldn't list the installed trip packs.") {
                 val installed = withContext(Dispatchers.IO) { packs.listInstalled() }
                 current.update { it.copy(installedPacks = installed) }
@@ -598,15 +603,18 @@ internal class TalusViewModel @JvmOverloads constructor(
     private suspend fun refreshTracks() = trackListing.withLock {
         val recovered = withContext(Dispatchers.IO) { trackSession.recoverInterrupted() }
         current.update { it.copy(recoveredTracks = it.recoveredTracks + recovered) }
+        if (trackSession.hasUnsavedRecording) {
+            reportError("A recording that was cut off couldn't be saved yet. Delete a track or a trip pack to free some space.")
+        }
         val tracks = withContext(Dispatchers.IO) { trackSession.listSavedTracks() }
         current.update { it.copy(savedTracks = tracks, loadingTracks = false) }
     }
 
     private suspend fun changeTracks(change: (List<SavedTrack>) -> List<SavedTrack>) {
-        val listing = current.value.loadingTracks
+        // A listing under way may have read the folder before this change.
+        val outdated = current.value.loadingTracks || trackListing.isLocked
         current.update { it.copy(savedTracks = change(it.savedTracks)) }
-        // The startup listing may have read the folder before this change.
-        if (listing) refreshTracks()
+        if (outdated || trackSession.hasUnsavedRecording) refreshTracks()
     }
 
     /** Puts a track on the map. The newest request wins, and a track that cannot be drawn is left alone. */
@@ -787,6 +795,7 @@ internal class TalusViewModel @JvmOverloads constructor(
         } else {
             current.update { it.copy(installedPacks = allPacks, error = null, errorAction = null) }
         }
+        if (trackSession.hasUnsavedRecording) refreshTracks()
     }
 
     /** One pack change at a time, so two quick taps can't leave the map and disk disagreeing. */
@@ -935,10 +944,14 @@ internal class TalusViewModel @JvmOverloads constructor(
     fun stopAndSaveTrackRecording() {
         if (savingTrack || !current.value.isRecordingTrack) return
         savingTrack = true
+        val hadPoints = current.value.activeTrackPointCount > 0
         viewModelScope.launch {
             attempt("Couldn't save the track. It is still recording, so try again.") {
                 val saved = withContext(Dispatchers.IO) { trackSession.finish() }
-                if (saved == null) {
+                savingTrack = false
+                if (saved == null && hadPoints) {
+                    refreshTracks()
+                } else if (saved == null) {
                     reportError("No GPS points arrived, so there was no track to save.")
                 } else {
                     persistDisplayedTrackId(saved.id)
@@ -976,7 +989,10 @@ internal class TalusViewModel @JvmOverloads constructor(
     fun deleteSavedTrack(trackId: String) {
         viewModelScope.launch {
             attempt("Couldn't delete that track. Try again.") {
-                withContext(Dispatchers.IO) { trackSession.deleteTrack(trackId) }
+                if (!withContext(Dispatchers.IO) { trackSession.deleteTrack(trackId) }) {
+                    refreshTracks()
+                    error("Couldn't delete that track. Try again.")
+                }
                 if (prefs.getString(PREF_DISPLAYED_TRACK_ID, null) == trackId) {
                     showJob?.cancel()
                     persistDisplayedTrackId(null)
@@ -1613,7 +1629,7 @@ internal fun TalusCockpitScreen(
 
             state.recoveredTracks.firstOrNull()?.let { recovered ->
                 MessageBanner(
-                    message = "Recording stopped at ${formatLocalTime(recovered.stoppedAt)}. " +
+                    message = "Recording was cut off after ${formatLocalTime(recovered.stoppedAt)}. " +
                         "It is saved as “${recovered.track.name}”.",
                     actionLabel = "Show".takeIf { activePack != null && recovered.track.problem == null },
                     palette = palette,

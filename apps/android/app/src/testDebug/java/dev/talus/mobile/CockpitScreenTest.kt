@@ -54,6 +54,7 @@ import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.system.measureNanoTime
 
 /** Drives the whole cockpit over real storage and a real HTTP rig; only the native map is replaced. */
@@ -349,11 +350,11 @@ class CockpitScreenTest {
         }
         showCockpit()
         val stoppedAt = formatLocalTime(Instant.ofEpochMilli(1_764_500_049_000L))
-        waitForText("Recording stopped at $stoppedAt. It is saved as “Mosquito Pass (recovered)”.")
+        waitForText("Recording was cut off after $stoppedAt. It is saved as “Mosquito Pass (recovered)”.")
         waitUntil { model.state.value.savedTracks.map { it.pointCount } == listOf(50) }
         compose.onNodeWithText("Show").performClick()
         waitUntil { model.state.value.displayedTrack?.segments?.single()?.size == 50 }
-        compose.onNodeWithText("Recording stopped", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Recording was cut off", substring = true).assertDoesNotExist()
 
         val nextLaunch = TrackRecorder(tracks)
         assertTrue(nextLaunch.recoverInterrupted().isEmpty())
@@ -375,6 +376,82 @@ class CockpitScreenTest {
         // Copying or measuring the whole track for each fix makes the late ones more than 15 times slower.
         assertTrue("early ${early / 1_000_000} ms, late ${late / 1_000_000} ms", late < early * 4 + 500_000_000)
         app.trackSession.finish()
+    }
+
+    @Test
+    fun aTrackSavedDuringTheStartupListingIsListedWithTheOthers() {
+        val tracks = File(app.filesDir, "tracks")
+        TrackRecorder(tracks).saveTrack("Long", List(200_000) { TrackPoint(10 + it / 25_000.0, 20.0) })
+        installTestPack(app.filesDir, "Leadville")
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        showCockpit()
+        assertTrue(model.state.value.loadingTracks)
+        compose.runOnUiThread { model.startTrackRecording() }
+        app.trackSession.onFix(GpsFix(39.25, -106.29))
+        compose.runOnUiThread { model.stopAndSaveTrackRecording() }
+        waitUntil { !model.state.value.isRecordingTrack && !model.state.value.loadingTracks }
+        waitUntil { model.state.value.savedTracks.map { it.pointCount }.toSet() == setOf(1, 200_000) }
+    }
+
+    @Test
+    fun aSlowSaveHoldsUpNoFix() {
+        val saving = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val recorder = TrackRecorder(File(app.filesDir, "slow"), syncJournal = {
+            saving.countDown()
+            release.await(30, TimeUnit.SECONDS)
+        })
+        val session = TrackSession(app, recorder)
+        session.start("Slow")
+        session.onFix(GpsFix(39.25, -106.29))
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val saved = executor.submit<SavedTrack?> { session.finish() }
+            assertTrue(saving.await(10, TimeUnit.SECONDS))
+            executor.submit { session.onFix(GpsFix(39.26, -106.29)) }.get(5, TimeUnit.SECONDS)
+            assertEquals(39.26, session.fix.value!!.latitude, 0.0)
+            release.countDown()
+            assertEquals("Slow", saved.get(10, TimeUnit.SECONDS)?.name)
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun aTrackSavedByAnEarlierScreenAppearsInTheList() {
+        installTestPack(app.filesDir, "Leadville")
+        app.trackSession.start("Earlier screen")
+        app.trackSession.onFix(GpsFix(39.25, -106.29))
+        showCockpit()
+        waitUntil { model.state.value.isRecordingTrack && !model.state.value.loadingTracks }
+        assertEquals("Earlier screen", app.trackSession.finish()?.name)
+        waitUntil { model.state.value.savedTracks.map { it.name } == listOf("Earlier screen") }
+        assertNull(app.trackSession.finish())
+    }
+
+    @Test
+    fun aRecordingThatCouldNotBeRecoveredSaysSoAndIsSavedOnceThereIsSpace() {
+        installTestPack(app.filesDir, "Leadville")
+        val tracks = File(app.filesDir, "tracks")
+        TrackRecorder(tracks).apply {
+            saveTrack("Old", listOf(TrackPoint(39.25, -106.29)))
+            start("Cut off")
+            recordFix(GpsFix(39.25, -106.29))
+        }
+        val journal = tracks.listFiles()!!.single { it.name.startsWith(".recording-") }
+        // Its staging name is taken by a folder, so the GPX cannot be written.
+        val slug = RecordingJournal.read(journal).startedAt.let {
+            java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(java.time.ZoneOffset.UTC).format(it)
+        }
+        val blocker = File(tracks, ".$slug-cut-off-recovered.gpx.staging/x").apply { mkdirs() }
+        showCockpit()
+        waitForText("couldn't be saved yet")
+        assertTrue(model.state.value.recoveredTracks.isEmpty())
+        assertTrue(blocker.delete() && blocker.parentFile!!.delete())
+        compose.runOnUiThread { model.deleteSavedTrack(model.state.value.savedTracks.single().id) }
+        waitForText("Recording was cut off")
+        waitUntil { model.state.value.savedTracks.map { it.name } == listOf("Cut off (recovered)") }
     }
 
     @Test
