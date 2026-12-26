@@ -19,6 +19,8 @@ private const val BACKWARD_COST = 0.3
 private const val FORWARD_COST = 0.1
 private const val MAX_BACKTRACK_METERS = 100.0
 private const val SAME_PLACE_METERS = 10.0
+private const val SAME_PASS_METERS = 300.0
+private const val CLEARLY_NEARER_METERS = 0.01
 
 internal enum class FollowState { ON_LINE, OFF_LINE, ARRIVED }
 
@@ -30,7 +32,12 @@ internal data class FollowReadout(
     val bearingToLine: Double,
     /** The most advanced recent position. It tells the way back from the way out when both are close. */
     val furthest: Double,
-)
+    /** How far poor accuracy widened the line at the fix that showed the person off it. */
+    val allowance: Double,
+) {
+    /** Where the line begins again the other way. At the end of a loop that is the place just reached. */
+    fun turnedRound(): FollowReadout = if (state == FollowState.ARRIVED) copy(state = FollowState.ON_LINE) else this
+}
 
 /** A line prepared for [follow]: the lengths are measured once, not on each fix. */
 internal class FollowLine(val segments: List<List<TrackPoint>>) {
@@ -64,20 +71,29 @@ internal class FollowLine(val segments: List<List<TrackPoint>>) {
     /** Whether the end of the line is nearer than its start. */
     fun startsNearerItsEnd(fix: GpsFix): Boolean = metersTo(fix, points.lastIndex) < metersTo(fix, 0)
 
-    fun follow(fix: GpsFix, reversed: Boolean, previous: FollowReadout?): FollowReadout {
-        val allowance = (fix.accuracyMeters?.toDouble() ?: 0.0).coerceIn(0.0, MAX_ACCURACY_ALLOWANCE_METERS)
-        val near = previous?.let { nearPrevious(fix, reversed, it.furthest) }
-            ?: firstPass(fix, reversed, SAME_PLACE_METERS + allowance)
+    /** [resumeAt] is the [FollowReadout.furthest] from before a restart, when there is no [previous] readout. */
+    fun follow(fix: GpsFix, reversed: Boolean, previous: FollowReadout?, resumeAt: Double? = null): FollowReadout {
+        val accuracy = (fix.accuracyMeters?.toDouble() ?: 0.0).coerceIn(0.0, MAX_ACCURACY_ALLOWANCE_METERS)
+        val wasOff = previous?.takeIf { it.state == FollowState.OFF_LINE }
+        // A poor fix can keep a person on the line, but it is no proof that they are back on it.
+        val limit = if (wasOff != null) REJOIN_LINE_METERS + minOf(accuracy, wasOff.allowance) else LEAVE_LINE_METERS + accuracy
+        val progress = previous?.furthest ?: resumeAt
+        val close = previous?.let { nearPrevious(fix, reversed, it.furthest) }
+        val near = if (close != null && close.meters <= limit) {
+            close
+        } else {
+            val other = likelyPass(fix, reversed, SAME_PLACE_METERS + accuracy, progress)
+            if (close != null && other.meters > limit) close else other
+        }
         val left = if (reversed) near.position else lengthMeters - near.position
         val goal = if (reversed) 0 else points.lastIndex
-        val limit = allowance + if (previous?.state == FollowState.OFF_LINE) REJOIN_LINE_METERS else LEAVE_LINE_METERS
         val state = when {
             previous?.state == FollowState.ARRIVED && metersTo(fix, goal) <= STILL_ARRIVED_METERS -> FollowState.ARRIVED
             near.meters > limit -> FollowState.OFF_LINE
             left <= ARRIVAL_METERS -> FollowState.ARRIVED
             else -> FollowState.ON_LINE
         }
-        val recent = previous?.furthest ?: near.position
+        val recent = progress ?: near.position
         return FollowReadout(
             state = state,
             metersLeft = left,
@@ -88,6 +104,7 @@ internal class FollowLine(val segments: List<List<TrackPoint>>) {
             } else {
                 recent.coerceIn(near.position, near.position + MAX_BACKTRACK_METERS)
             },
+            allowance = wasOff?.allowance ?: accuracy,
         )
     }
 
@@ -113,11 +130,18 @@ internal class FollowLine(val segments: List<List<TrackPoint>>) {
         return best?.let { settle(it, fix) }?.takeIf { it.meters <= SEARCH_WIDTH_METERS }
     }
 
-    /** Of the passes about as near as the nearest one, the first that a person going this way reaches. */
-    private fun firstPass(fix: GpsFix, reversed: Boolean, tolerance: Double): Nearest {
+    /**
+     * Of the passes about as near as the nearest one, the closest to [progress] along the line. Without any progress,
+     * the first that a person going this way reaches.
+     */
+    private fun likelyPass(fix: GpsFix, reversed: Boolean, tolerance: Double, progress: Double?): Nearest {
         val meters = DoubleArray(points.size) { nearestOn(it, fix).meters }
         val limit = meters.min() + tolerance
-        val edge = if (reversed) meters.indexOfLast { it <= limit } else meters.indexOfFirst { it <= limit }
+        val edge = when {
+            progress != null -> points.indices.filter { meters[it] <= limit }.minBy { abs(nearestOn(it, fix).position - progress) }
+            reversed -> meters.indexOfLast { it <= limit }
+            else -> meters.indexOfFirst { it <= limit }
+        }
         return settle(nearestOn(edge, fix), fix)
     }
 
@@ -125,12 +149,14 @@ internal class FollowLine(val segments: List<List<TrackPoint>>) {
     private fun settle(start: Nearest, fix: GpsFix): Nearest {
         var best = start
         for (step in intArrayOf(-1, 1)) {
+            var last = start
             while (true) {
-                val next = best.edge + step
-                if (next !in points.indices || ends[minOf(next, best.edge)] == minOf(next, best.edge)) break
+                val next = last.edge + step
+                if (next !in points.indices || ends[minOf(next, last.edge)] == minOf(next, last.edge)) break
                 val near = nearestOn(next, fix)
-                if (near.meters > best.meters) break
-                best = near
+                if (near.meters > last.meters || abs(near.position - start.position) > SAME_PASS_METERS) break
+                if (near.meters < best.meters - CLEARLY_NEARER_METERS) best = near
+                last = near
             }
         }
         return best

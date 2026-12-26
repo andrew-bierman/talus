@@ -49,11 +49,19 @@ class LineFollowerTest {
         if (steps.isEmpty()) return listOf("$name: has no steps")
         var reversed = if (case.has("reversed")) case.getBoolean("reversed") else null
         var readout: FollowReadout? = null
+        var resumeAt: Double? = null
         return steps.flatMapIndexed { index, step ->
             val fix = place(origin, step.getJSONArray("at")).copy(accuracyMeters = step.optDouble("accuracy", 0.0).toFloat())
-            if (step.optBoolean("turnRound")) reversed = !checkNotNull(reversed)
+            if (step.optBoolean("turnRound")) {
+                reversed = !checkNotNull(reversed)
+                readout = readout?.turnedRound()
+            }
+            if (step.optBoolean("restart")) {
+                resumeAt = checkNotNull(readout).furthest
+                readout = null
+            }
             val direction = reversed ?: line.startsNearerItsEnd(fix).also { reversed = it }
-            val actual = line.follow(fix, direction, readout).also { readout = it }
+            val actual = line.follow(fix, direction, readout, resumeAt).also { readout = it }
             val expect = step.optJSONObject("expect") ?: JSONObject()
             val where = "$name, step ${index + 1}"
             if (!expect.has("state")) return@flatMapIndexed listOf("$where: expects nothing")
