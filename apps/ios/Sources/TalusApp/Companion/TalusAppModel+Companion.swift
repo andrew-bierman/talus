@@ -8,8 +8,6 @@ extension TalusAppModel {
     @MainActor public static let shared = TalusAppModel()
 
     /// What the watch and CarPlay show, limited to `CompanionCodec.maximumWaypoints`.
-    ///
-    /// The distance of a recording is summed over every point, so read this at a throttled rate, not on every fix.
     public var companionSnapshot: CompanionSnapshot {
         CompanionSnapshot(
             activePackTitle: installedPack?.manifest.map.title,

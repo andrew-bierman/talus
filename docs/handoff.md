@@ -289,5 +289,9 @@ Plan: [`docs/plans/2026-12-25-1930-feat-follow-a-line-plan.md`](plans/2026-12-25
   - New proof: `web-client.e2e.test.ts` deletes one of each kind at 390 px with real key events. `planning.e2e.test.ts` covers custom regions and routes with stops. `collection_test.go` checks how many bytes a resumed copy sends.
   - Checked on 2026-12-25 with Go 1.27.4 and Bun 1.4.5, on synthetic fixtures: 41 e2e tests, 106 web unit tests and every `check-local.sh` gate. Twenty-one deliberate breaks in a scratch copy each failed a test. A double press is stopped twice, by the row and by the shared request, so removing only the first goes unnoticed.
   - Not run: a real Valhalla server and `prepare-region.sh` with live downloads. Stubs stand in for both.
-- **Remaining**: iOS (PR #63, waits for the owner because its merge starts a TestFlight build).
+- **iPhone, iPad and Mac** (PR #63, branch `feat/follow-line-4-ios`; its merge waits for the owner because it starts a TestFlight build): `RecordingJournal.swift` writes each fix once. `GPXImport.swift`, `LineFollower.swift` and `Following.swift` follow the Android rules, and `FollowPanel.swift` and `GPXImportSheet.swift` show them.
+  - Location goes on in the background only while a track records. The App Review notes are drafted in `apps/ios/STORE.md`.
+  - Checked on 2026-12-25: 84 Swift tests pass on Linux in a Swift 6.0 container. With sixteen faults put in one at a time, each makes a test fail. `NavigationModelTests` and the UI tests need the hosted Mac jobs, which passed on `62ce1b2` (run 51913930573). PR #63 names later runs and describes one earlier `apple-ui` attempt that froze.
+  - Not run: a real iPhone with the screen locked, and an App Review answer.
+- **Remaining**: the owner's yes to merge PR #63, which starts a TestFlight build, and the checks on real phones listed above.
 - No Android SDK or Mac is installed on the build machine. The hosted jobs in `native.yaml` are the proof for the Compose tests, the emulator and Apple.

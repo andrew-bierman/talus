@@ -37,7 +37,16 @@ public struct GPXTrack: Sendable, Equatable, Hashable, Codable, Identifiable {
     public var name: String
     public let startedAt: Date
     public var endedAt: Date?
-    public var points: [GPXTrackPoint]
+    public private(set) var points: [GPXTrackPoint]
+    /// Where in `points` each segment after the first begins. Nothing is drawn or measured across such a gap.
+    private var segmentStarts: [Int] = []
+    /// Total great-circle Haversine distance along every segment in meters.
+    public private(set) var distanceMeters = 0.0
+    /// Cumulative positive elevation gain in meters across consecutive points carrying elevation.
+    public private(set) var ascentMeters = 0.0
+    /// Cumulative elevation loss in meters across consecutive points carrying elevation.
+    public private(set) var descentMeters = 0.0
+    private var lastElevationMeters: Double?
 
     public init(
         id: String = UUID().uuidString.lowercased(),
@@ -54,48 +63,45 @@ public struct GPXTrack: Sendable, Equatable, Hashable, Codable, Identifiable {
         self.name = trimmed
         self.startedAt = startedAt
         self.endedAt = endedAt
-        self.points = points
+        self.points = []
+        self.points.reserveCapacity(points.count)
+        for point in points { append(point) }
     }
 
-    /// Total great-circle Haversine distance across consecutive track points in meters.
-    public var distanceMeters: Double {
-        guard points.count >= 2 else { return 0.0 }
-        var sum = 0.0
-        for index in 1..<points.count {
-            sum += GeoMath.distanceMeters(
-                from: points[index - 1].coordinate,
-                to: points[index].coordinate
-            )
+    init(id: String, name: String, startedAt: Date, endedAt: Date?, segments: [[GPXTrackPoint]]) throws {
+        try self.init(id: id, name: name, startedAt: startedAt, endedAt: endedAt)
+        for segment in segments {
+            for (offset, point) in segment.enumerated() { append(point, startsSegment: offset == 0) }
         }
-        return sum
     }
 
-    /// Cumulative positive elevation gain in meters across consecutive points carrying elevation.
-    public var ascentMeters: Double {
-        var gain = 0.0
-        var previousElevation: Double?
-        for point in points {
-            guard let elevation = point.elevationMeters else { continue }
-            if let prev = previousElevation, elevation > prev {
-                gain += (elevation - prev)
-            }
-            previousElevation = elevation
-        }
-        return gain
+    public var segments: [ArraySlice<GPXTrackPoint>] {
+        let edges = [0] + segmentStarts + [points.count]
+        return zip(edges, edges.dropFirst()).map { points[$0..<$1] }
     }
 
-    /// Cumulative elevation loss in meters across consecutive points carrying elevation.
-    public var descentMeters: Double {
-        var loss = 0.0
-        var previousElevation: Double?
-        for point in points {
-            guard let elevation = point.elevationMeters else { continue }
-            if let prev = previousElevation, prev > elevation {
-                loss += (prev - elevation)
-            }
-            previousElevation = elevation
+    /// The same track cut off after its first `count` points.
+    func prefix(_ count: Int) -> GPXTrack {
+        guard count < points.count else { return self }
+        let kept = segments.map { Array($0.prefix(max(count - $0.startIndex, 0))) }
+        return (try? GPXTrack(id: id, name: name, startedAt: startedAt, endedAt: endedAt, segments: kept)) ?? self
+    }
+
+    /// Adds a point and its share of the totals, so that a long recording costs no more per point than a short one.
+    mutating func append(_ point: GPXTrackPoint, startsSegment: Bool = false) {
+        if startsSegment, !points.isEmpty {
+            segmentStarts.append(points.count)
+            lastElevationMeters = nil
+        } else if let last = points.last {
+            distanceMeters += GeoMath.distanceMeters(from: last.coordinate, to: point.coordinate)
         }
-        return loss
+        if let elevation = point.elevationMeters {
+            let climb = elevation - (lastElevationMeters ?? elevation)
+            ascentMeters += max(climb, 0)
+            descentMeters += max(-climb, 0)
+            lastElevationMeters = elevation
+        }
+        points.append(point)
     }
 
     /// Elapsed duration in seconds between the track's start and end (or latest sample timestamp).
@@ -128,15 +134,22 @@ public struct GPXDocument: Sendable, Equatable {
 
     public var waypoints: [FieldWaypoint]
     public var tracks: [GPXTrack]
+    /// Planned lines (`<rte>`). Talus only reads them; an import saves each as a track.
+    public var routes: [GPXTrack]
 
-    public init(waypoints: [FieldWaypoint] = [], tracks: [GPXTrack] = []) {
+    public init(
+        waypoints: [FieldWaypoint] = [],
+        tracks: [GPXTrack] = [],
+        routes: [GPXTrack] = []
+    ) {
         self.waypoints = waypoints
         self.tracks = tracks
+        self.routes = routes
     }
 
     /// Serializes waypoints (`<wpt>`) and tracks (`<trk><trkseg><trkpt>`) as UTF-8 GPX 1.1 XML with zero external URLs.
     public func serializeXMLString() -> String {
-        // Formatters are costly to create, and every recorded fix rewrites the whole track.
+        // Formatters are costly to create, so one serves every point.
         let timeFormatter = Self.makeTimeFormatter()
         var lines: [String] = [
             #"<?xml version="1.0" encoding="UTF-8"?>"#,
@@ -162,20 +175,22 @@ public struct GPXDocument: Sendable, Equatable {
         for track in tracks {
             lines.append("  <trk>")
             lines.append("    <name>\(Self.escapeXML(track.name))</name>")
-            lines.append("    <trkseg>")
-            for point in track.points {
-                let lat = String(format: "%.6f", point.latitude)
-                let lon = String(format: "%.6f", point.longitude)
-                lines.append(#"      <trkpt lat="\#(lat)" lon="\#(lon)">"#)
-                if let ele = point.elevationMeters {
-                    lines.append(String(format: "        <ele>%.2f</ele>", ele))
+            for segment in track.segments {
+                lines.append("    <trkseg>")
+                for point in segment {
+                    let lat = String(format: "%.6f", point.latitude)
+                    let lon = String(format: "%.6f", point.longitude)
+                    lines.append(#"      <trkpt lat="\#(lat)" lon="\#(lon)">"#)
+                    if let ele = point.elevationMeters {
+                        lines.append(String(format: "        <ele>%.2f</ele>", ele))
+                    }
+                    if let time = point.timestamp {
+                        lines.append("        <time>\(timeFormatter.string(from: time))</time>")
+                    }
+                    lines.append("      </trkpt>")
                 }
-                if let time = point.timestamp {
-                    lines.append("        <time>\(timeFormatter.string(from: time))</time>")
-                }
-                lines.append("      </trkpt>")
+                lines.append("    </trkseg>")
             }
-            lines.append("    </trkseg>")
             lines.append("  </trk>")
         }
 
@@ -187,12 +202,28 @@ public struct GPXDocument: Sendable, Equatable {
         Data(serializeXMLString().utf8)
     }
 
-    /// Parses a GPX 1.1 XML document with external entity resolution disabled.
-    public static func parse(from data: Data, defaultTrackID: String? = nil) throws -> GPXDocument {
+    /// Parses a GPX 1.1 XML document. Refuses a DOCTYPE, whose entities can read other files or grow without limit, and
+    /// more than `limits` allows. A track or route without a name takes the file's, or `unnamed`.
+    static func parse(
+        from data: Data,
+        defaultTrackID: String? = nil,
+        unnamed: String? = nil,
+        limits: GPXLimits = GPXLimits()
+    ) throws -> GPXDocument {
         guard !data.isEmpty else {
             throw NavigationStoreError.invalidGPXDocument("empty GPX payload")
         }
-        let delegate = GPXXMLParserDelegate(defaultTrackID: defaultTrackID)
+        // `XMLParser` does not report a DOCTYPE on every platform. Where it starts depends on what it is parsed with, so
+        // the word is refused anywhere, also in text, where XML wants "<" escaped.
+        let encodings: [String.Encoding] = [
+            .utf8, .utf16LittleEndian, .utf16BigEndian, .utf32LittleEndian, .utf32BigEndian,
+        ]
+        guard encodings.allSatisfy({ encoding in
+            "<!DOCTYPE".data(using: encoding).map { data.range(of: $0) == nil } ?? true
+        }) else {
+            throw NavigationStoreError.invalidGPXDocument("it has a DOCTYPE")
+        }
+        let delegate = GPXXMLParserDelegate(defaultTrackID: defaultTrackID, unnamed: unnamed, limits: limits)
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = false
         parser.shouldReportNamespacePrefixes = false
@@ -203,11 +234,15 @@ public struct GPXDocument: Sendable, Equatable {
         if let explicitError = delegate.validationError {
             throw explicitError
         }
-        guard succeeded, delegate.didSeeGPXRoot else {
-            let reason = parser.parserError?.localizedDescription ?? "missing <gpx> root element"
+        guard succeeded, delegate.didCloseRoot else {
+            let reason = parser.parserError?.localizedDescription ?? "the file ends early"
             throw NavigationStoreError.invalidGPXDocument(reason)
         }
-        return GPXDocument(waypoints: delegate.waypoints, tracks: delegate.tracks)
+        return GPXDocument(
+            waypoints: delegate.waypoints,
+            tracks: delegate.tracks,
+            routes: delegate.routes
+        )
     }
 
     public static func escapeXML(_ raw: String) -> String {
@@ -246,10 +281,13 @@ public struct GPXDocument: Sendable, Equatable {
     }
 }
 
-/// Concurrency-safe GPX 1.1 track recorder and local `.gpx` file manager using atomic `.pending` + `fsync` + `rename`.
+/// Concurrency-safe GPX 1.1 track recorder and local `.gpx` file manager. The live recording is a `RecordingJournal`;
+/// its `.gpx` file is written once, atomically (`.pending` + `fsync` + `rename`), when the recording ends.
 public actor GPXTrackStore {
     public let directoryURL: URL
     private var currentTrack: GPXTrack?
+    private var journal: RecordingJournal?
+    private var lastRecovered: GPXTrack?
 
     /// Minimum horizontal displacement in meters between consecutive recorded fixes unless `force == true`.
     public static let minimumSampleDisplacementMeters: Double = 2.0
@@ -267,7 +305,13 @@ public actor GPXTrackStore {
         return directoryURL.appendingPathComponent("\(cleanID).gpx", isDirectory: false)
     }
 
-    /// Starts a new GPX 1.1 recording session and checkpoints an initial `.gpx` file atomically on disk.
+    /// The track that `listTracks` last saved from an interrupted recording. Each is returned once.
+    public func takeRecoveredTrack() -> GPXTrack? {
+        defer { lastRecovered = nil }
+        return lastRecovered
+    }
+
+    /// Starts a new GPX 1.1 recording session. It records in memory even when the device refuses the journal.
     @discardableResult
     public func startRecording(
         id: String = UUID().uuidString.lowercased(),
@@ -279,12 +323,30 @@ public actor GPXTrackStore {
         }
         let cleanID = Self.sanitizedIdentifier(id)
         let track = try GPXTrack(id: cleanID, name: name, startedAt: startedAt, endedAt: nil, points: [])
-        try writeTrackAtomically(track)
+        journal = RecordingJournal(directoryURL: directoryURL, track: track)
         currentTrack = track
+        scheduleSync(of: cleanID)
         return track
     }
 
-    /// Appends a GPS fix to the active track and checkpoints the complete GPX 1.1 XML atomically on disk.
+    /// Syncs a recording that gets no fixes; one that does also syncs as they arrive.
+    private func scheduleSync(of id: String) {
+        Task { [weak self] in
+            while true {
+                try? await Task.sleep(for: RecordingJournal.syncInterval)
+                guard await self?.syncJournal(of: id) == true else { return }
+            }
+        }
+    }
+
+    private func syncJournal(of id: String) -> Bool {
+        guard currentTrack?.id == id else { return false }
+        journal?.syncIfDue()
+        return true
+    }
+
+    /// Appends a GPS fix to the active track and its journal. A fix the device refuses stays in the recording and is
+    /// written with the next one.
     @discardableResult
     public func appendPoint(_ point: GPXTrackPoint, force: Bool = false) throws -> GPXTrack {
         guard var track = currentTrack else {
@@ -296,10 +358,9 @@ public actor GPXTrackStore {
                 return track
             }
         }
-        track.points.append(point)
-        // Keep the fix even if this checkpoint fails; the next one rewrites every point.
+        track.append(point)
         currentTrack = track
-        try writeTrackAtomically(track)
+        try journal?.append(point)
         return track
     }
 
@@ -311,27 +372,28 @@ public actor GPXTrackStore {
         }
         track.endedAt = endedAt
         try writeTrackAtomically(track)
+        journal?.delete()
+        journal = nil
         currentTrack = nil
         return track
     }
 
-    /// Lists all persisted `.gpx` tracks in `directoryURL`, ordered newest-first.
+    /// Lists all persisted `.gpx` tracks in `directoryURL`, ordered newest-first, and the recording in progress.
+    /// First saves what an interrupted recording left behind.
     public func listTracks() throws -> [GPXTrack] {
         guard FileManager.default.fileExists(atPath: directoryURL.path) else {
-            return []
+            return [currentTrack].compactMap { $0 }
         }
+        var loaded = try recoverRecordings() + [currentTrack].compactMap { $0 }
+        let listedIDs = Set(loaded.map(\.id))
         let urls = try FileManager.default.contentsOfDirectory(
             at: directoryURL,
             includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
         )
-        var loaded: [GPXTrack] = []
         for url in urls where url.pathExtension.lowercased() == "gpx" {
             let trackID = url.deletingPathExtension().lastPathComponent
-            if let currentTrack, currentTrack.id == trackID {
-                loaded.append(currentTrack)
-                continue
-            }
+            if listedIDs.contains(trackID) { continue }
             guard let data = try? Data(contentsOf: url),
                   let doc = try? GPXDocument.parse(from: data, defaultTrackID: trackID),
                   var firstTrack = doc.tracks.first
@@ -347,7 +409,7 @@ public actor GPXTrackStore {
                     name: firstTrack.name,
                     startedAt: modDate,
                     endedAt: modDate,
-                    points: firstTrack.points
+                    segments: firstTrack.segments.map(Array.init)
                 )) ?? firstTrack
             }
             loaded.append(firstTrack)
@@ -361,19 +423,38 @@ public actor GPXTrackStore {
         return loaded
     }
 
-    /// Parses and atomically imports external GPX 1.1 tracks (and returns any parsed waypoints as well).
-    @discardableResult
-    public func importGPX(data: Data) throws -> GPXDocument {
-        let parsed = try GPXDocument.parse(from: data)
-        var persistedTracks: [GPXTrack] = []
-        for var track in parsed.tracks {
-            if track.endedAt == nil {
-                track.endedAt = track.points.compactMap(\.timestamp).last ?? track.startedAt
+    /// Turns the journals of interrupted recordings into tracks. A journal goes only once its track is on disk.
+    private func recoverRecordings() throws -> [GPXTrack] {
+        var recovered: [GPXTrack] = []
+        for (id, url) in try RecordingJournal.files(in: directoryURL) where id != currentTrack?.id {
+            guard let recording = try? RecordingJournal.read(from: url) else { continue }
+            if !recording.points.isEmpty {
+                guard let track = try? GPXTrack(
+                    id: id,
+                    name: recording.name,
+                    startedAt: recording.startedAt,
+                    endedAt: recording.stoppedAt,
+                    points: recording.points
+                ) else { continue }
+                recovered.append(track)
+                guard (try? writeTrackAtomically(track)) != nil else { continue }
+                if track.startedAt >= lastRecovered?.startedAt ?? .distantPast { lastRecovered = track }
             }
-            try writeTrackAtomically(track)
-            persistedTracks.append(track)
+            try? FileManager.default.removeItem(at: url)
         }
-        return GPXDocument(waypoints: parsed.waypoints, tracks: persistedTracks)
+        return recovered
+    }
+
+    /// Saves finished tracks, or none of them when one cannot be written.
+    public func saveTracks(_ tracks: [GPXTrack]) throws {
+        for (index, track) in tracks.enumerated() {
+            do {
+                try writeTrackAtomically(track)
+            } catch {
+                for saved in tracks[..<index] { try? removeTrack(id: saved.id) }
+                throw error
+            }
+        }
     }
 
     /// Deletes a stored `.gpx` track file (refusing to delete a currently active recording).
@@ -382,11 +463,13 @@ public actor GPXTrackStore {
         if currentTrack?.id == cleanID {
             throw NavigationStoreError.recordingAlreadyActive
         }
-        let targetURL = trackFileURL(id: cleanID)
-        guard FileManager.default.fileExists(atPath: targetURL.path) else {
+        // A recovered track whose `.gpx` could not be written yet has only its journal.
+        let files = [trackFileURL(id: cleanID), RecordingJournal.fileURL(id: cleanID, in: directoryURL)]
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !files.isEmpty else {
             throw NavigationStoreError.trackNotFound(cleanID)
         }
-        try FileManager.default.removeItem(at: targetURL)
+        for file in files { try FileManager.default.removeItem(at: file) }
         try PackDownloader.syncDirectory(at: directoryURL)
     }
 
@@ -411,43 +494,61 @@ public actor GPXTrackStore {
     }
 }
 
+/// How much of a file is read before it is refused, so that a file made to do harm cannot fill the memory.
+struct GPXLimits: Sendable {
+    var points = Int.max
+    var paths = Int.max
+    var waypoints = Int.max
+}
+
 private final class GPXXMLParserDelegate: NSObject, XMLParserDelegate {
-    private enum ActiveContext {
-        case none
-        case waypoint
-        case track
-        case trackPoint
-    }
+    /// What is read inside each element. Anything else, such as a name inside `<extensions>`, is skipped.
+    private static let readChildren: [String: Set<String>] = [
+        "gpx": ["name", "metadata", "wpt", "trk", "rte"],
+        "metadata": ["name"],
+        "trk": ["name", "trkseg"],
+        "trkseg": ["trkpt"],
+        "rte": ["name", "rtept"],
+        "trkpt": ["ele", "time"],
+        "rtept": ["ele", "time"],
+        "wpt": ["ele", "time", "name", "desc", "cmt", "type"],
+    ]
 
     let defaultTrackID: String?
-    var didSeeGPXRoot = false
+    let unnamed: String?
+    let limits: GPXLimits
+    private var pathCount = 0
+    /// Some platforms call a file that ends early a success.
+    var didCloseRoot = false
     var validationError: NavigationStoreError?
+    private static let maxTextLength = 4_096
+    private var fileName = ""
     var waypoints: [FieldWaypoint] = []
     var tracks: [GPXTrack] = []
+    var routes: [GPXTrack] = []
 
-    private var contextStack: [ActiveContext] = []
+    private var open: [String] = []
+    private var ignoredDepth = 0
     private var currentText = ""
     private let fractionalTimeFormatter = GPXDocument.makeTimeFormatter(fractionalSeconds: true)
     private let timeFormatter = GPXDocument.makeTimeFormatter()
 
-    private var wptLat: Double?
-    private var wptLon: Double?
-    private var wptName = ""
-    private var wptDesc = ""
-    private var wptType = ""
-    private var wptEle: Double?
-    private var wptTime: Date?
+    private var pathName = ""
+    private var segments: [[GPXTrackPoint]] = []
+    private var pointCount = 0
 
-    private var trkName = ""
-    private var trkPoints: [GPXTrackPoint] = []
+    private var latitude = 0.0
+    private var longitude = 0.0
+    private var elevation: Double?
+    private var time: Date?
+    private var waypointName = ""
+    private var waypointNotes = ""
+    private var waypointType = ""
 
-    private var ptLat: Double?
-    private var ptLon: Double?
-    private var ptEle: Double?
-    private var ptTime: Date?
-
-    init(defaultTrackID: String?) {
+    init(defaultTrackID: String?, unnamed: String?, limits: GPXLimits) {
         self.defaultTrackID = defaultTrackID
+        self.unnamed = unnamed
+        self.limits = limits
     }
 
     func parser(
@@ -459,59 +560,68 @@ private final class GPXXMLParserDelegate: NSObject, XMLParserDelegate {
     ) {
         guard validationError == nil else { return }
         let tag = Self.localTagName(elementName)
+        if let parent = open.last {
+            guard ignoredDepth == 0, Self.readChildren[parent]?.contains(tag) == true else {
+                ignoredDepth += 1
+                return
+            }
+        } else {
+            guard tag == "gpx" else { return fail(.invalidGPXDocument("missing <gpx> root element"), parser) }
+        }
+        open.append(tag)
         currentText = ""
 
         switch tag {
-        case "gpx":
-            didSeeGPXRoot = true
-        case "wpt":
-            guard let latStr = attributeDict["lat"], let lat = Double(latStr),
-                  let lonStr = attributeDict["lon"], let lon = Double(lonStr)
+        case "trk", "rte":
+            pathCount += 1
+            guard pathCount <= limits.paths else { return fail(.tooMany("tracks and routes", limit: limits.paths), parser) }
+            pathName = ""
+            segments = tag == "rte" ? [[]] : []
+        case "trkseg":
+            if segments.last?.isEmpty != true { segments.append([]) }
+        case "wpt", "trkpt", "rtept":
+            guard let lat = attributeDict["lat"].flatMap(Double.init), let lon = attributeDict["lon"].flatMap(Double.init)
             else {
-                validationError = .invalidGPXDocument("<wpt> missing numeric lat/lon attributes")
-                parser.abortParsing()
-                return
+                return fail(.invalidGPXDocument("<\(tag)> missing numeric lat/lon attributes"), parser)
             }
-            wptLat = lat
-            wptLon = lon
-            wptName = ""
-            wptDesc = ""
-            wptType = ""
-            wptEle = nil
-            wptTime = nil
-            contextStack.append(.waypoint)
-        case "trk":
-            trkName = ""
-            trkPoints = []
-            contextStack.append(.track)
-        case "trkpt":
-            guard let latStr = attributeDict["lat"], let lat = Double(latStr),
-                  let lonStr = attributeDict["lon"], let lon = Double(lonStr)
-            else {
-                validationError = .invalidGPXDocument("<trkpt> missing numeric lat/lon attributes")
-                parser.abortParsing()
-                return
-            }
-            ptLat = lat
-            ptLon = lon
-            ptEle = nil
-            ptTime = nil
-            contextStack.append(.trackPoint)
+            latitude = lat
+            longitude = lon
+            elevation = nil
+            time = nil
+            waypointName = ""
+            waypointNotes = ""
+            waypointType = ""
         default:
             break
         }
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        currentText.append(string)
+        addText(string)
     }
 
     func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
-        currentText.append(String(decoding: CDATABlock, as: UTF8.self))
+        addText(String(decoding: CDATABlock, as: UTF8.self))
     }
 
-    private func parseTime(_ text: String) -> Date? {
-        fractionalTimeFormatter.date(from: text) ?? timeFormatter.date(from: text)
+    private func addText(_ text: String) {
+        let room = Self.maxTextLength - currentText.utf8.count
+        guard ignoredDepth == 0, room > 0 else { return }
+        currentText.unicodeScalars.append(contentsOf: text.unicodeScalars.prefix(room))
+    }
+
+    /// An entity in an encoding that the check for a DOCTYPE does not know.
+    func parser(_ parser: XMLParser, foundInternalEntityDeclarationWithName name: String, value: String?) {
+        fail(.invalidGPXDocument("it declares an entity"), parser)
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        foundExternalEntityDeclarationWithName name: String,
+        publicID: String?,
+        systemID: String?
+    ) {
+        fail(.invalidGPXDocument("it declares an entity"), parser)
     }
 
     func parser(
@@ -521,100 +631,83 @@ private final class GPXXMLParserDelegate: NSObject, XMLParserDelegate {
         qualifiedName qName: String?
     ) {
         guard validationError == nil else { return }
-        let tag = Self.localTagName(elementName)
-        let text = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let currentContext = contextStack.last ?? .none
-
-        switch (currentContext, tag) {
-        case (.waypoint, "name"):
-            wptName = text
-        case (.waypoint, "desc"), (.waypoint, "cmt"):
-            if wptDesc.isEmpty {
-                wptDesc = text
-            }
-        case (.waypoint, "type"):
-            wptType = text
-        case (.waypoint, "ele"):
-            if let value = Double(text), value.isFinite {
-                wptEle = value
-            }
-        case (.waypoint, "time"):
-            wptTime = parseTime(text)
-        case (.waypoint, "wpt"):
-            _ = contextStack.popLast()
-            guard let lat = wptLat, let lon = wptLon else { return }
-            let resolvedName = wptName.isEmpty ? String(format: "Waypoint %.4f, %.4f", lat, lon) : wptName
-            do {
-                let waypoint = try FieldWaypoint(
-                    name: resolvedName,
-                    category: WaypointCategory.inferred(from: wptType),
-                    notes: wptDesc,
-                    latitude: lat,
-                    longitude: lon,
-                    elevationMeters: wptEle,
-                    createdAt: wptTime ?? Date(timeIntervalSince1970: 0)
-                )
-                waypoints.append(waypoint)
-            } catch let navError as NavigationStoreError {
-                validationError = navError
-                parser.abortParsing()
-            } catch {
-                validationError = .invalidGPXDocument(error.localizedDescription)
-                parser.abortParsing()
-            }
-
-        case (.track, "name"):
-            trkName = text
-        case (.trackPoint, "ele"):
-            if let value = Double(text), value.isFinite {
-                ptEle = value
-            }
-        case (.trackPoint, "time"):
-            ptTime = parseTime(text)
-        case (.trackPoint, "trkpt"):
-            _ = contextStack.popLast()
-            guard let lat = ptLat, let lon = ptLon else { return }
-            do {
-                let point = try GPXTrackPoint(
-                    latitude: lat,
-                    longitude: lon,
-                    elevationMeters: ptEle,
-                    timestamp: ptTime
-                )
-                trkPoints.append(point)
-            } catch let navError as NavigationStoreError {
-                validationError = navError
-                parser.abortParsing()
-            } catch {
-                validationError = .invalidGPXDocument(error.localizedDescription)
-                parser.abortParsing()
-            }
-
-        case (.track, "trk"):
-            _ = contextStack.popLast()
-            let resolvedName = trkName.isEmpty ? "Field Track \(tracks.count + 1)" : trkName
-            let timestamps = trkPoints.compactMap(\.timestamp)
-            let startedAt = timestamps.first ?? Date(timeIntervalSince1970: 0)
-            let endedAt = timestamps.last
-            let resolvedID: String
-            if tracks.isEmpty, let defaultTrackID, !defaultTrackID.isEmpty {
-                resolvedID = defaultTrackID
-            } else {
-                resolvedID = UUID().uuidString.lowercased()
-            }
-            if let track = try? GPXTrack(
-                id: resolvedID,
-                name: resolvedName,
-                startedAt: startedAt,
-                endedAt: endedAt,
-                points: trkPoints
-            ) {
-                tracks.append(track)
-            }
-        default:
-            break
+        guard ignoredDepth == 0 else {
+            ignoredDepth -= 1
+            return
         }
+        guard let tag = open.popLast() else { return }
+        didCloseRoot = open.isEmpty
+        let text = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
         currentText = ""
+
+        do {
+            switch (tag, open.last) {
+            case ("name", "wpt"):
+                waypointName = text
+            case ("name", "trk"), ("name", "rte"):
+                pathName = text
+            case ("name", _):
+                fileName = text
+            case ("desc", _), ("cmt", _):
+                if waypointNotes.isEmpty { waypointNotes = text }
+            case ("type", _):
+                waypointType = text
+            case ("ele", _):
+                elevation = Double(text).flatMap { $0.isFinite ? $0 : nil }
+            case ("time", _):
+                time = fractionalTimeFormatter.date(from: text) ?? timeFormatter.date(from: text)
+            case ("trkpt", _), ("rtept", _):
+                pointCount += 1
+                guard pointCount <= limits.points else { return fail(.tooMany("points", limit: limits.points), parser) }
+                segments[segments.count - 1].append(try GPXTrackPoint(
+                    latitude: latitude, longitude: longitude, elevationMeters: elevation, timestamp: time
+                ))
+            case ("wpt", _):
+                guard waypoints.count < limits.waypoints else {
+                    return fail(.tooMany("waypoints", limit: limits.waypoints), parser)
+                }
+                waypoints.append(try finishedWaypoint())
+            case ("trk", _):
+                tracks.append(try finishedPath(
+                    fallbackName: "Field Track \(tracks.count + 1)", id: tracks.isEmpty ? defaultTrackID : nil
+                ))
+            case ("rte", _):
+                routes.append(try finishedPath(fallbackName: "Route \(routes.count + 1)", id: nil))
+            default:
+                break
+            }
+        } catch {
+            fail(error as? NavigationStoreError ?? .invalidGPXDocument(error.localizedDescription), parser)
+        }
+    }
+
+    private func fail(_ error: NavigationStoreError, _ parser: XMLParser) {
+        validationError = error
+        parser.abortParsing()
+    }
+
+    private func finishedWaypoint() throws -> FieldWaypoint {
+        try FieldWaypoint(
+            name: waypointName.isEmpty ? String(format: "Waypoint %.4f, %.4f", latitude, longitude) : waypointName,
+            category: WaypointCategory.inferred(from: waypointType),
+            notes: waypointNotes,
+            latitude: latitude,
+            longitude: longitude,
+            elevationMeters: elevation,
+            createdAt: time ?? Date()
+        )
+    }
+
+    private func finishedPath(fallbackName: String, id: String?) throws -> GPXTrack {
+        let segments = segments.filter { !$0.isEmpty }
+        let timestamps = segments.joined().lazy.compactMap(\.timestamp)
+        return try GPXTrack(
+            id: id.flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString.lowercased(),
+            name: [pathName, fileName, unnamed ?? ""].first { !$0.isEmpty } ?? fallbackName,
+            startedAt: timestamps.first ?? Date(timeIntervalSince1970: 0),
+            endedAt: segments.last?.last { $0.timestamp != nil }?.timestamp,
+            segments: segments
+        )
     }
 
     private static func localTagName(_ elementName: String) -> String {

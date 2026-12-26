@@ -10,6 +10,7 @@ public enum TalusSheetDestination: String, Identifiable, Sendable {
     case placeSearch
     case packIntegrity
     case fieldNavigation
+    case gpxImport
 
     public var id: String { rawValue }
 }
@@ -62,31 +63,50 @@ public final class TalusAppModel {
     public private(set) var hasUnreadableWaypoints = false
     public var selectedWaypoint: FieldWaypoint?
     public private(set) var savedTracks: [GPXTrack] = []
-    public private(set) var activeRecordingTrack: GPXTrack?
+    public private(set) var activeRecordingTrack: GPXTrack? {
+        didSet {
+            let isRecording = activeRecordingTrack != nil
+            if locationManager.updatesInBackground != isRecording { locationManager.updatesInBackground = isRecording }
+        }
+    }
+    public internal(set) var following: Following? {
+        didSet {
+            guard following?.resumption != oldValue?.resumption else { return }
+            let saved = following.flatMap { try? JSONEncoder().encode($0.resumption) }
+            defaults.set(saved, forKey: Self.followingDefaultsKey)
+        }
+    }
+    /// A GPX file that was opened but not saved yet.
+    public internal(set) var pendingImport: GPXImport?
+    public internal(set) var isSavingImport = false
+    var openedFiles = 0
     public var selectedTrackID: String?
     public private(set) var combinedGPXExportURL: URL?
     public private(set) var isChangingRecording = false
     public private(set) var isSavingWaypoint = false
     /// Increments whenever the user asks to see something on the map, so asking twice recenters twice.
-    public private(set) var mapFocusRequest = 0
+    public internal(set) var mapFocusRequest = 0
 
     public var activeSheet: TalusSheetDestination? {
         didSet {
             // Sheets repeat the banner, so a confirmation from an earlier task would look like it belongs to this one.
             if activeSheet != nil, activeSheet != oldValue { statusBanner = nil }
+            if activeSheet != .gpxImport { pendingImport = nil }
         }
     }
     public var statusBanner: String?
+    /// Which track holds a recording that was cut off. It stays until it is dismissed, also when a file opens the app.
+    public var recoveryNotice: String?
     public var errorMessage: String?
 
     public let rigBrowser: RigBrowser
     public let locationManager: FieldLocationManager
     private let packStore: PackStore
-    private let waypointStore: FieldWaypointStore
-    private let trackStore: GPXTrackStore
+    let waypointStore: FieldWaypointStore
+    let trackStore: GPXTrackStore
     private let exportsDirectoryURL: URL
     private let packsDirectoryURL: URL
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     private let transport: any HTTPTransport
     private var transferTask: Task<Void, Never>?
     private var transferGeneration = 0
@@ -99,6 +119,7 @@ public final class TalusAppModel {
     private static let rigAddressDefaultsKey = "dev.talus.ios.rigAddress"
     private static let manifestOverrideDefaultsKey = "dev.talus.ios.manifestURLOverride"
     private static let distanceUnitsDefaultsKey = "dev.talus.ios.distanceUnits"
+    static let followingDefaultsKey = "dev.talus.ios.following"
     private static let interruptedTransferDefaultsKey = "dev.talus.ios.interruptedTransferManifestURL"
 
     public init(
@@ -106,10 +127,11 @@ public final class TalusAppModel {
         navigationDirectoryURL: URL? = nil,
         transport: any HTTPTransport = URLSessionHTTPTransport(),
         rigBrowser: RigBrowser? = nil,
-        locationManager: FieldLocationManager? = nil
+        locationManager: FieldLocationManager? = nil,
+        userDefaults: UserDefaults = .standard
     ) {
         let testSession = UITestSession.current
-        let defaults = testSession?.defaults ?? .standard
+        let defaults = testSession?.defaults ?? userDefaults
         let baseDirectoryURL = testSession?.storageDirectoryURL ?? Self.defaultTalusBaseDirectoryURL()
         self.defaults = defaults
 
@@ -142,7 +164,10 @@ public final class TalusAppModel {
         }
 
         locManager.onFixReceived = { [weak self] fix in
-            guard let self, self.activeRecordingTrack != nil else { return }
+            guard let self else { return }
+            // iOS may deliver an old position first. It must not choose the direction of a line.
+            if self.locationManager.freshFix != nil { self.moveAlongLine(fix) }
+            guard self.activeRecordingTrack != nil else { return }
             Task { @MainActor [weak self] in
                 await self?.recordGPSFixIntoActiveTrack(fix)
             }
@@ -165,6 +190,7 @@ public final class TalusAppModel {
         rigBrowser.startMonitoring()
         await reloadInstalledPack(verifyDigests: false)
         await reloadNavigationState()
+        resumeFollowing()
         hasResumableTransfer = interruptedTransferAddress != nil && hasStagedPartialPack()
 
         recordProof { $0.activePackID = self.installedPack?.versionID }
@@ -514,6 +540,18 @@ public final class TalusAppModel {
         return savedTracks.first
     }
 
+    /// Every line on the map. The first is the one that "Show on Map" and following bring into view.
+    public var mapTracks: [GPXTrack] {
+        guard let following else { return [displayedTrack].compactMap { $0 } }
+        return [following.track] + [activeRecordingTrack].compactMap { $0 }
+    }
+
+    /// The map keeps to the line being followed or recorded.
+    func canShowOnMap(_ track: GPXTrack) -> Bool {
+        if let following { return following.track.id == track.id }
+        return activeRecordingTrack == nil
+    }
+
     /// Reference coordinate for distance and true bearing calculations (live GPS fix, or active pack center fallback).
     public var effectiveReferenceCoordinate: GeoCoordinate? {
         if let fix = locationManager.currentFix {
@@ -551,6 +589,11 @@ public final class TalusAppModel {
         do {
             self.activeRecordingTrack = await trackStore.activeRecording()
             self.savedTracks = try await loadFinishedTracks()
+            if let recovered = await trackStore.takeRecoveredTrack() {
+                selectedTrackID = recovered.id
+                let end = (recovered.endedAt ?? recovered.startedAt).formatted(date: .abbreviated, time: .shortened)
+                recoveryNotice = "Recording was cut off after \(end). It is saved as “\(recovered.name)”."
+            }
             if selectedTrackID == nil, let first = savedTracks.first {
                 selectedTrackID = first.id
             }
@@ -560,7 +603,7 @@ public final class TalusAppModel {
         await refreshCombinedGPXExport()
     }
 
-    /// The store also lists the file still being recorded, which is not finished and cannot be deleted.
+    /// The store also lists the recording in progress, which is not finished and cannot be deleted.
     private func loadFinishedTracks() async throws -> [GPXTrack] {
         let activeID = activeRecordingTrack?.id
         return try await trackStore.listTracks().filter { $0.id != activeID }
@@ -647,8 +690,8 @@ public final class TalusAppModel {
 
     /// Location access was refused: a recording with no points can never gain any, so end it and say why.
     private func handleLocationAccessDenied() async {
-        guard let track = activeRecordingTrack else { return }
-        if track.points.isEmpty {
+        guard activeRecordingTrack != nil || following != nil else { return }
+        if activeRecordingTrack?.points.isEmpty == true {
             await stopTrackRecording()
             statusBanner = nil
         }
@@ -670,6 +713,7 @@ public final class TalusAppModel {
         errorMessage = nil
         do {
             try await trackStore.removeTrack(id: id)
+            if following?.track.id == id { following = nil }
             self.savedTracks = try await loadFinishedTracks()
             if selectedTrackID == id {
                 selectedTrackID = savedTracks.first?.id
@@ -779,6 +823,8 @@ public final class TalusAppModel {
             self.activeRecordingTrack = updated
         } catch {
             guard activeRecordingTrack?.id == recordingID, !isChangingRecording else { return }
+            // The store kept the fix in memory, so the recording has grown all the same.
+            self.activeRecordingTrack = await trackStore.activeRecording() ?? activeRecordingTrack
             self.errorMessage = error.localizedDescription
         }
     }
@@ -866,8 +912,7 @@ public final class TalusAppModel {
             endedAt: baseTime.addingTimeInterval(3_600),
             points: pts
         ) {
-            let xml = GPXDocument(waypoints: [], tracks: [demoTrack]).serializeXMLData()
-            _ = try? await trackStore.importGPX(data: xml)
+            try? await trackStore.saveTracks([demoTrack])
         }
         await reloadNavigationState()
     }

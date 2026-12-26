@@ -120,6 +120,18 @@ struct TalusNoticeView: View {
             ) {
                 model.errorMessage = nil
             }
+        } else if let recoveryNotice = model.recoveryNotice {
+            notice(
+                recoveryNotice,
+                identifier: "\(context).notice.recovery",
+                systemImage: "checkmark.circle.fill",
+                tint: TalusTheme.pine,
+                fill: TalusTheme.activeChipFill,
+                stroke: TalusTheme.glassStroke,
+                dismissTitle: "OK"
+            ) {
+                model.recoveryNotice = nil
+            }
         } else if let statusBanner = model.statusBanner {
             notice(
                 statusBanner,
@@ -207,6 +219,9 @@ extension View {
     /// Speaks new notices to VoiceOver, which would otherwise not mention a banner appearing.
     func talusAnnouncesNotices(of model: TalusAppModel) -> some View {
         onChange(of: model.errorMessage) { _, message in
+            if let message { AccessibilityNotification.Announcement(message).post() }
+        }
+        .onChange(of: model.recoveryNotice) { _, message in
             if let message { AccessibilityNotification.Announcement(message).post() }
         }
         .onChange(of: model.statusBanner) { _, message in

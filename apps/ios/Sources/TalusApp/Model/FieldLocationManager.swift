@@ -86,6 +86,18 @@ public final class FieldLocationManager {
         }
     }
 
+    /// Keeps fixes arriving while the screen is locked or another app is open. Otherwise iOS stops them there.
+    public var updatesInBackground = false {
+        didSet {
+            #if canImport(CoreLocation) && os(iOS)
+            manager.allowsBackgroundLocationUpdates = updatesInBackground
+            manager.showsBackgroundLocationIndicator = updatesInBackground
+            // A pause while the person rests would end the track there.
+            manager.pausesLocationUpdatesAutomatically = !updatesInBackground
+            #endif
+        }
+    }
+
     #if canImport(CoreLocation)
     @ObservationIgnored
     private let manager: CLLocationManager
