@@ -16,7 +16,7 @@ import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-private const val EARTH_RADIUS_METERS = 6_371_008.8
+internal const val EARTH_RADIUS_METERS = 6_371_008.8
 private const val METERS_PER_MILE = 1_609.344
 
 /** Same as `minimumSampleDisplacementMeters` on iOS. */

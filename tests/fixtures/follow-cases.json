@@ -1,0 +1,175 @@
+{
+  "about": "Cases for a line follower on any platform. Lines and fixes are meters [east, north] of the origin. `left` and `off` are meters, `bearing` is degrees back to the line. `reversed` left out means the follower chooses the direction from the first fix.",
+  "origin": [39.25, -106.29],
+  "toleranceMeters": 2,
+  "cases": [
+    {
+      "name": "a straight line counts down to arrival",
+      "segments": [[[0, 0], [0, 1000], [0, 2000]]],
+      "steps": [
+        { "at": [0, 0], "expect": { "state": "on", "left": 2000 } },
+        { "at": [10, 500], "expect": { "state": "on", "left": 1500, "off": 10 } },
+        { "at": [0, 1500], "expect": { "state": "on", "left": 500 } },
+        { "at": [0, 1960], "expect": { "state": "on", "left": 40 } },
+        { "at": [0, 1980], "expect": { "state": "arrived", "left": 20 } },
+        { "at": [60, 2000], "expect": { "state": "arrived" } },
+        { "at": [150, 2000], "expect": { "state": "off", "off": 150, "bearing": 270 } }
+      ]
+    },
+    {
+      "name": "off the line gives the way back",
+      "segments": [[[0, 0], [0, 2000]]],
+      "steps": [
+        { "at": [0, 500], "expect": { "state": "on", "left": 1500 } },
+        { "at": [120, 600], "expect": { "state": "off", "left": 1400, "off": 120, "bearing": 270 } },
+        { "at": [-120, 700], "expect": { "state": "off", "left": 1300, "off": 120, "bearing": 90 } }
+      ]
+    },
+    {
+      "name": "the state does not flicker near the threshold",
+      "segments": [[[0, 0], [0, 2000]]],
+      "steps": [
+        { "at": [45, 500], "accuracy": 5, "expect": { "state": "on" } },
+        { "at": [54.9, 505], "accuracy": 5, "expect": { "state": "on" } },
+        { "at": [45, 510], "accuracy": 5, "expect": { "state": "on" } },
+        { "at": [54.9, 515], "accuracy": 5, "expect": { "state": "on" } },
+        { "at": [80, 520], "accuracy": 5, "expect": { "state": "off", "off": 80 } },
+        { "at": [54.9, 525], "accuracy": 5, "expect": { "state": "off" } },
+        { "at": [47, 530], "accuracy": 5, "expect": { "state": "off" } },
+        { "at": [44, 535], "accuracy": 5, "expect": { "state": "on" } }
+      ]
+    },
+    {
+      "name": "a poor fix widens the line by 50 meters at most",
+      "segments": [[[0, 0], [0, 2000]]],
+      "steps": [
+        { "at": [95, 500], "accuracy": 400, "expect": { "state": "on" } },
+        { "at": [105, 500], "accuracy": 400, "expect": { "state": "off" } }
+      ]
+    },
+    {
+      "name": "out and back: the way out is not mistaken for the way back beside it",
+      "segments": [[[0, 0], [0, 1000], [5, 1000], [5, 0]]],
+      "steps": [
+        { "at": [5, 0], "accuracy": 5, "expect": { "state": "on", "left": 2005 } },
+        { "at": [5, 300], "accuracy": 5, "expect": { "state": "on", "left": 1705 } },
+        { "at": [4, 600], "accuracy": 5, "expect": { "state": "on", "left": 1405 } },
+        { "at": [0, 950], "accuracy": 5, "expect": { "state": "on", "left": 1055 } },
+        { "at": [2, 990], "accuracy": 5, "expect": { "state": "on" } },
+        { "at": [2, 940], "accuracy": 5, "expect": { "state": "on", "left": 940 } },
+        { "at": [0, 700], "accuracy": 5, "expect": { "state": "on", "left": 700 } },
+        { "at": [0, 300], "accuracy": 5, "expect": { "state": "on", "left": 300 } },
+        { "at": [5, 10], "accuracy": 5, "expect": { "state": "arrived", "left": 10 } }
+      ]
+    },
+    {
+      "name": "a loop starts at its full length and arrives where it began",
+      "segments": [[[0, 0], [0, 200], [200, 200], [200, 0], [0, 0]]],
+      "steps": [
+        { "at": [0, 0], "accuracy": 5, "expect": { "state": "on", "left": 800 } },
+        { "at": [2, 1], "accuracy": 5, "expect": { "state": "on", "left": 799 } },
+        { "at": [0, 150], "expect": { "state": "on", "left": 650 } },
+        { "at": [150, 200], "expect": { "state": "on", "left": 450 } },
+        { "at": [200, 50], "expect": { "state": "on", "left": 250 } },
+        { "at": [100, 0], "expect": { "state": "on", "left": 100 } },
+        { "at": [10, 0], "expect": { "state": "arrived", "left": 10 } }
+      ]
+    },
+    {
+      "name": "a figure eight goes straight on at the crossing",
+      "segments": [[[0, 0], [600, 600], [600, 0], [0, 600]]],
+      "steps": [
+        { "at": [0, 0], "expect": { "state": "on", "left": 2297 } },
+        { "at": [200, 200], "expect": { "state": "on", "left": 2014 } },
+        { "at": [300, 300], "expect": { "state": "on", "left": 1873 } },
+        { "at": [400, 400], "expect": { "state": "on", "left": 1731 } },
+        { "at": [600, 300], "expect": { "state": "on", "left": 1149 } },
+        { "at": [400, 200], "expect": { "state": "on", "left": 566 } },
+        { "at": [300, 300], "expect": { "state": "on", "left": 424 } },
+        { "at": [200, 400], "expect": { "state": "on", "left": 283 } }
+      ]
+    },
+    {
+      "name": "a gap between segments has no length and is off the line",
+      "segments": [[[0, 0], [0, 500]], [[0, 1500], [0, 2000]]],
+      "steps": [
+        { "at": [0, 400], "expect": { "state": "on", "left": 600 } },
+        { "at": [0, 650], "expect": { "state": "off", "left": 500, "off": 150, "bearing": 180 } },
+        { "at": [0, 1350], "expect": { "state": "off", "left": 500, "off": 150, "bearing": 0 } },
+        { "at": [0, 1600], "expect": { "state": "on", "left": 400 } }
+      ]
+    },
+    {
+      "name": "turning round counts back to the start",
+      "segments": [[[0, 0], [0, 2000]]],
+      "steps": [
+        { "at": [0, 500], "expect": { "state": "on", "left": 1500 } },
+        { "at": [0, 600], "turnRound": true, "expect": { "state": "on", "left": 600 } },
+        { "at": [0, 300], "expect": { "state": "on", "left": 300 } },
+        { "at": [0, 20], "expect": { "state": "arrived", "left": 20 } }
+      ]
+    },
+    {
+      "name": "the direction starts at the nearer end",
+      "segments": [[[0, 0], [0, 2000]]],
+      "steps": [
+        { "at": [0, 1900], "expect": { "state": "on", "left": 1900 } }
+      ]
+    },
+    {
+      "name": "walking back along the line is followed past the search window",
+      "segments": [[[0, 0], [0, 3000]]],
+      "reversed": false,
+      "steps": [
+        { "at": [0, 1500], "expect": { "state": "on", "left": 1500 } },
+        { "at": [0, 1350], "expect": { "state": "on", "left": 1650 } },
+        { "at": [0, 1200], "expect": { "state": "on", "left": 1800 } },
+        { "at": [0, 1050], "expect": { "state": "on", "left": 1950 } },
+        { "at": [0, 900], "expect": { "state": "on", "left": 2100 } }
+      ]
+    },
+    {
+      "name": "joining halfway",
+      "segments": [[[0, 0], [0, 1000], [0, 2000], [0, 3000]]],
+      "reversed": false,
+      "steps": [
+        { "at": [20, 1600], "expect": { "state": "on", "left": 1400, "off": 20 } }
+      ]
+    },
+    {
+      "name": "a line of one point",
+      "segments": [[[0, 0]]],
+      "steps": [
+        { "at": [300, 0], "expect": { "state": "off", "left": 0, "off": 300, "bearing": 270 } },
+        { "at": [10, 0], "expect": { "state": "arrived", "left": 0 } }
+      ]
+    },
+    {
+      "name": "repeated points",
+      "segments": [[[0, 0], [0, 0], [0, 500], [0, 500], [0, 500], [0, 1000], [0, 1000]]],
+      "steps": [
+        { "at": [0, 0], "expect": { "state": "on", "left": 1000 } },
+        { "at": [0, 500], "expect": { "state": "on", "left": 500 } },
+        { "at": [0, 700], "expect": { "state": "on", "left": 300 } }
+      ]
+    },
+    {
+      "name": "across the antimeridian",
+      "origin": [-17.0, 179.999],
+      "segments": [[[-1000, 0], [0, 0], [1000, 0]]],
+      "steps": [
+        { "at": [-900, 0], "expect": { "state": "on", "left": 1900 } },
+        { "at": [100, 0], "expect": { "state": "on", "left": 900 } },
+        { "at": [500, 100], "expect": { "state": "off", "left": 500, "off": 100, "bearing": 180 } }
+      ]
+    },
+    {
+      "name": "a 5 km jump finds the line again",
+      "segments": [[[0, 0], [0, 8000]]],
+      "steps": [
+        { "at": [0, 100], "expect": { "state": "on", "left": 7900 } },
+        { "at": [0, 5100], "expect": { "state": "on", "left": 2900 } }
+      ]
+    }
+  ]
+}
