@@ -5,6 +5,7 @@
     "bundle_id": "com.biermancollective.talus.app",
     "scheme": "TalusIOS"
   },
+  "output_dir": "../../../docs/app-store/screenshots",
   "background": {
     "gradient": ["#0B1712", "#172C23", "#315644"]
   },
@@ -39,6 +40,7 @@
     {
       "id": "map",
       "filename": "01-map.png",
+      "quality": "map",
       "title": "Maps That Work Off Grid",
       "subtitle": "Pan and zoom your whole region with no signal and no account.",
       "accent": "#8CB4C0"

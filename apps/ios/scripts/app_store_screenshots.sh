@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Talus App Store Connect screenshot pipeline, ported from Cirque's
-# apps/apple/scripts/app_store_screenshots.sh. Captures each simulator target
-# with capture-screenshots.sh, refuses blank maps, then adds device frames and
-# captions from screenshots.json. Everything stays under ~/.cache (never /tmp).
+# Talus App Store Connect screenshot pipeline. Captures each simulator target
+# with capture-screenshots.sh, then frames the captures with the shared framer
+# in andrew-bierman/.github (captions, backdrop and sizes from screenshots.json)
+# and checks them with its check_screenshot_quality.py --asc. Framed PNGs go to
+# docs/app-store/screenshots/<target>, the folders asc-submit uploads. Raw
+# captures and scratch files stay under ~/.cache (never /tmp).
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=apps/ios/scripts/lib/pillow.sh
-. "$SCRIPT_DIR/lib/pillow.sh"
+# shellcheck source=apps/ios/scripts/lib/shared-screenshots.sh
+. "$SCRIPT_DIR/lib/shared-screenshots.sh"
 
 SPEC_PATH="${SPEC_PATH:-$SCRIPT_DIR/screenshots.json}"
-CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/talus-ios-screenshots"
+CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/asc-screenshots/talus"
 RAW_DIR="${RAW_DIR:-$CACHE_ROOT/raw}"
-FRAMED_DIR="${FRAMED_DIR:-$CACHE_ROOT/framed}"
+# Empty means the spec's output_dir (docs/app-store/screenshots).
+FRAMED_DIR="${FRAMED_DIR:-}"
 TARGETS="${TARGETS:-iphone-6-9,ipad-13}"
 SKIP_CAPTURE=0
 README_DIR=""
@@ -24,7 +27,7 @@ usage() {
 Usage: $0 [options]
 
 Captures Talus on the newest simulator for each target and frames the results
-as App Store Connect screenshots with captions.
+as App Store Connect screenshots with captions, into docs/app-store/screenshots.
 
 Options:
   --targets <list>   Targets from screenshots.json (default: iphone-6-9,ipad-13)
@@ -38,7 +41,8 @@ Mac windows are not captured automatically. Save them as
 $RAW_DIR/macos/<filename from screenshots.json>, then run
 with --skip-capture --targets macos.
 
-Environment: SPEC_PATH, RAW_DIR, FRAMED_DIR, TARGETS
+Environment: SPEC_PATH, RAW_DIR, FRAMED_DIR, TARGETS,
+  ASC_SHARED_REF (shared framer branch, default main), ASC_SHARED_SCRIPTS
 EOF
 }
 
@@ -54,8 +58,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-mkdir -p "$CACHE_ROOT/tmp" "$RAW_DIR" "$FRAMED_DIR"
+mkdir -p "$CACHE_ROOT/tmp" "$RAW_DIR"
 export TMPDIR="$CACHE_ROOT/tmp"
+SHARED_SCRIPTS="$(shared_screenshot_scripts)"
+export ASC_SHARED_SCRIPTS="$SHARED_SCRIPTS"
 
 if [[ "$SKIP_CAPTURE" -eq 0 ]]; then
   IFS=',' read -r -a TARGET_KEYS <<< "$TARGETS"
@@ -65,10 +71,13 @@ if [[ "$SKIP_CAPTURE" -eq 0 ]]; then
   done
 fi
 
-PY_BIN="$(ensure_pillow_python "$CACHE_ROOT")"
-FRAME_ARGS=(--spec "$SPEC_PATH" --input-dir "$RAW_DIR" --output-dir "$FRAMED_DIR" --targets "$TARGETS")
+FRAME_ARGS=(--input-dir "$RAW_DIR" --targets "$TARGETS")
+if [[ -n "$FRAMED_DIR" ]]; then
+  FRAME_ARGS+=(--output-dir "$FRAMED_DIR")
+fi
 if [[ -n "$README_DIR" ]]; then
   FRAME_ARGS+=(--readme-dir "$README_DIR")
 fi
-"$PY_BIN" "$SCRIPT_DIR/frame_asc_screenshots.py" "${FRAME_ARGS[@]}"
-echo "Framed App Store Connect screenshots are in: $FRAMED_DIR"
+# Frames, then runs check_screenshot_quality.py --asc on the output directory.
+"$SHARED_SCRIPTS/frame_screenshots.sh" "$SPEC_PATH" "${FRAME_ARGS[@]}"
+echo "Framed App Store Connect screenshots are in: ${FRAMED_DIR:-the spec output_dir (docs/app-store/screenshots)}"

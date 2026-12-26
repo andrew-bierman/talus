@@ -98,7 +98,7 @@ describe.skipIf(!hasPillow)("App Store framing", () => {
     const root = rawSet("blank", "iphone-6-9", "blank");
     const result = await frame(root, "iphone-6-9");
     expect(result.code).toBe(1);
-    expect(result.stderr).toContain("blank map");
+    expect(result.stderr).toMatch(/blank (map|screen)/);
     expect(existsSync(join(root, "framed/iphone-6-9/01-map.png"))).toBe(false);
   }, 60_000);
 
