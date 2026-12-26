@@ -56,9 +56,9 @@ internal data class GpxSummary(
     val problem: String?,
 )
 
-/** Reads a whole GPX file. Refuses a damaged one, and one with more than [maxPoints] points. */
-internal fun readGpx(input: InputStream, maxPoints: Int = MAX_DRAWN_POINTS): GpxDocument {
-    val events = DocumentEvents(maxPoints)
+/** Reads a whole GPX file. Refuses a damaged one, and one with more than [maxPoints] points or [maxWaypoints] waypoints. */
+internal fun readGpx(input: InputStream, maxPoints: Int = MAX_DRAWN_POINTS, maxWaypoints: Int = Int.MAX_VALUE): GpxDocument {
+    val events = DocumentEvents(maxPoints, maxWaypoints)
     parseGpx(input, events)
     return events.document()
 }
@@ -95,10 +95,12 @@ private abstract class GpxEvents {
     abstract fun waypoint(waypoint: GpxWaypoint)
 }
 
-private class DocumentEvents(private val maxPoints: Int) : GpxEvents() {
+/** Keeps nothing that is empty, so that a file of empty tracks cannot fill the memory. */
+private class DocumentEvents(private val maxPoints: Int, private val maxWaypoints: Int) : GpxEvents() {
     private class Path(val isRoute: Boolean) {
         var name = ""
         val segments = mutableListOf<MutableList<TrackPoint>>()
+        val isEmpty get() = segments.all { it.isEmpty() }
     }
 
     private val paths = mutableListOf<Path>()
@@ -106,6 +108,7 @@ private class DocumentEvents(private val maxPoints: Int) : GpxEvents() {
     private var points = 0
 
     override fun startPath(isRoute: Boolean) {
+        if (paths.lastOrNull()?.isEmpty == true) paths.removeAt(paths.lastIndex)
         paths += Path(isRoute)
     }
 
@@ -114,7 +117,8 @@ private class DocumentEvents(private val maxPoints: Int) : GpxEvents() {
     }
 
     override fun startSegment() {
-        paths.last().segments += mutableListOf<TrackPoint>()
+        val segments = paths.last().segments
+        if (segments.lastOrNull()?.isEmpty() != true) segments += mutableListOf<TrackPoint>()
     }
 
     override fun point(point: TrackPoint) {
@@ -123,6 +127,7 @@ private class DocumentEvents(private val maxPoints: Int) : GpxEvents() {
     }
 
     override fun waypoint(waypoint: GpxWaypoint) {
+        require(waypoints.size < maxWaypoints) { "This GPX file has more than %,d waypoints.".format(Locale.US, maxWaypoints) }
         waypoints += waypoint
     }
 

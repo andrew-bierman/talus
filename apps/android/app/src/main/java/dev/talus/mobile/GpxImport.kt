@@ -6,6 +6,7 @@ import java.io.InputStream
 import java.util.Locale
 
 internal const val MAX_IMPORT_BYTES = 64L * 1024 * 1024
+internal const val MAX_IMPORT_LINES = 500
 
 /** A track or route that will be saved as its own track. */
 internal data class ImportedLine(val name: String, val segments: List<List<TrackPoint>>) {
@@ -37,12 +38,15 @@ internal fun readImport(
         val source = runCatching(open).getOrNull() ?: throw IOException("The file could not be opened.")
         source.use { copyLimited(it, copy) }
         require(copy.length() > 0) { "That file is empty." }
-        copy.inputStream().use { readGpx(it) }
+        copy.inputStream().use { readGpx(it, maxWaypoints = MAX_WAYPOINTS) }
     } finally {
         copy.delete()
     }
     val paths = document.tracks + document.routes
     require(paths.isNotEmpty() || document.waypoints.isNotEmpty()) { "This GPX file has no tracks, routes or waypoints." }
+    require(paths.size <= MAX_IMPORT_LINES) {
+        "This GPX file has %,d tracks and routes. Talus imports %,d at most.".format(Locale.US, paths.size, MAX_IMPORT_LINES)
+    }
     require(document.waypoints.size <= waypointRoom) {
         "This GPX file has %,d waypoints, and Talus has room for %,d more."
             .format(Locale.US, document.waypoints.size, waypointRoom)

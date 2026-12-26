@@ -365,8 +365,10 @@ internal fun gpsLocationGeoJson(fix: GpsFix?): String {
         .toString()
 }
 
-/** One line per segment plus the start and end of the whole track. Written directly, because a long track is large. */
-internal fun trackGeoJson(segments: List<List<TrackPoint>>): String = buildString {
+internal fun trackGeoJson(segments: List<List<TrackPoint>>): String = tracksGeoJson(listOf(segments))
+
+/** For each track, one line per segment plus its start and end. Written directly, because a long track is large. */
+internal fun tracksGeoJson(tracks: List<List<List<TrackPoint>>>): String = buildString {
     fun coordinates(point: TrackPoint) {
         append('[').append(point.longitude).append(',').append(point.latitude).append(']')
     }
@@ -377,21 +379,23 @@ internal fun trackGeoJson(segments: List<List<TrackPoint>>): String = buildStrin
         append("}}")
     }
     append("""{"type":"FeatureCollection","features":[""")
-    for (segment in segments) {
-        if (segment.size < 2) continue
-        feature("LineString", """{"kind":"line"}""") {
-            append('[')
-            segment.forEachIndexed { index, point ->
-                if (index > 0) append(',')
-                coordinates(point)
+    for (segments in tracks) {
+        for (segment in segments) {
+            if (segment.size < 2) continue
+            feature("LineString", """{"kind":"line"}""") {
+                append('[')
+                segment.forEachIndexed { index, point ->
+                    if (index > 0) append(',')
+                    coordinates(point)
+                }
+                append(']')
             }
-            append(']')
         }
-    }
-    val drawn = segments.filter { it.isNotEmpty() }
-    if (drawn.isNotEmpty()) {
-        feature("Point", """{"kind":"point","role":"start"}""") { coordinates(drawn.first().first()) }
-        feature("Point", """{"kind":"point","role":"end"}""") { coordinates(drawn.last().last()) }
+        val drawn = segments.filter { it.isNotEmpty() }
+        if (drawn.isNotEmpty()) {
+            feature("Point", """{"kind":"point","role":"start"}""") { coordinates(drawn.first().first()) }
+            feature("Point", """{"kind":"point","role":"end"}""") { coordinates(drawn.last().last()) }
+        }
     }
     append("]}")
 }
