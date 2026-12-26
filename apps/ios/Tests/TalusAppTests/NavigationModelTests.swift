@@ -28,6 +28,15 @@ struct NavigationModelTests {
         ))
     }
 
+    /// A position as the device's GPS delivers it.
+    private func receive(_ model: TalusAppModel, at latitude: Double, secondsAgo: TimeInterval = 0) {
+        model.locationManager.receive(FieldGPSFix(
+            coordinate: GeoCoordinate(latitude: latitude, longitude: 10),
+            horizontalAccuracyMeters: 4,
+            timestamp: Date(timeIntervalSinceNow: -secondsAgo)
+        ))
+    }
+
     private func gpxFile(_ text: String, _ name: String = "Pass") throws -> URL {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent("\(name).gpx")
@@ -122,14 +131,23 @@ struct NavigationModelTests {
         await model.openGPXFile(try gpxFile(route))
         await model.saveImport()
         model.follow(try #require(model.savedTracks.first))
-        model.locationManager.onFixReceived?(FieldGPSFix(
-            coordinate: GeoCoordinate(latitude: 10.009, longitude: 10),
-            horizontalAccuracyMeters: 4,
-            timestamp: Date(timeIntervalSinceNow: -600)
-        ))
+        receive(model, at: 10.009, secondsAgo: 600)
         #expect(model.following?.reversed == nil)
-        move(model, to: 10)
+        receive(model, at: 10)
         #expect(model.following?.title == "To the end · Pass")
+    }
+
+    @Test("A recording leaves out a position cached before it, and keeps a fix that arrives late")
+    func recordsLateButNotCachedFixes() async throws {
+        let model = await launch()
+        // Started a while ago, so that a fix can be both old and from the recording.
+        _ = try await model.trackStore.startRecording(name: "Out", startedAt: Date(timeIntervalSinceNow: -900))
+        await model.reloadNavigationState()
+        receive(model, at: 10.001, secondsAgo: 1_200)
+        receive(model, at: 10.002, secondsAgo: 600)
+        receive(model, at: 10.003)
+        try await waitUntil { model.activeRecordingTrack?.points.last?.latitude == 10.003 }
+        #expect(model.activeRecordingTrack?.points.map(\.latitude) == [10.002, 10.003])
     }
 
     @Test("A file opened while another is being saved is shown after it")

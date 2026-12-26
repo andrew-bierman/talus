@@ -176,6 +176,14 @@ public final class FieldLocationManager {
         onFixReceived?(fix)
     }
 
+    /// Takes a position from the device's GPS.
+    func receive(_ fix: FieldGPSFix) {
+        isUsingSimulatedFix = false
+        currentFix = fix
+        lastLocationError = nil
+        onFixReceived?(fix)
+    }
+
     /// Parses a comma-separated `"lat,lon[,ele[,course]]"` launch fixture string into a `FieldGPSFix`.
     public static func parseSimulatedFix(_ raw: String) -> FieldGPSFix? {
         let parts = raw
@@ -229,10 +237,7 @@ public final class FieldLocationManager {
                 }
             }
         case .fix(let fix):
-            isUsingSimulatedFix = false
-            currentFix = fix
-            lastLocationError = nil
-            onFixReceived?(fix)
+            receive(fix)
         case .heading(let trueHeading):
             guard let existing = currentFix, trueHeading >= 0, trueHeading.isFinite else { return }
             currentFix = FieldGPSFix(
