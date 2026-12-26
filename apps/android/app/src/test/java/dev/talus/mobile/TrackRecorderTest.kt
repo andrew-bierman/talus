@@ -132,19 +132,23 @@ class TrackRecorderTest {
     @Test
     fun aRecoveryThatCannotBeSavedSucceedsOnTheNextLaunch() {
         val tracks = temporary.newFolder("full")
-        TrackRecorder(tracks).apply {
-            start("Weston Pass")
-            recordFix(first)
-        }
-        assertTrue(tracks.setWritable(false))
-        try {
-            assumeFalse("root ignores permissions", tracks.canWrite())
-            assertTrue(TrackRecorder(tracks).recoverInterrupted().isEmpty())
-            assertEquals(1, journals(tracks).size)
-        } finally {
-            tracks.setWritable(true)
-        }
-        assertEquals("Weston Pass (recovered)", TrackRecorder(tracks).recoverInterrupted().single().track.name)
+        // Written at noon UTC, so the name of the file it will be saved through is known.
+        File(tracks, ".recording-1.jsonl").writeText(
+            """
+            {"name":"Weston Pass","startedAt":"2026-12-20T12:00:00Z"}
+            {"lat":39.2508,"lon":-106.2925,"time":"2026-12-20T12:00:05Z"}
+            """.trimIndent(),
+        )
+        val blocker = File(tracks, ".20261220-120000-weston-pass-recovered.gpx.staging/x").apply { mkdirs() }
+        val blocked = TrackRecorder(tracks)
+        assertTrue(blocked.recoverInterrupted().isEmpty())
+        assertTrue(blocked.hasUnsavedRecording)
+        assertEquals(1, journals(tracks).size)
+
+        assertTrue(blocker.delete() && blocker.parentFile!!.delete())
+        val next = TrackRecorder(tracks)
+        assertEquals("Weston Pass (recovered)", next.recoverInterrupted().single().track.name)
+        assertFalse(next.hasUnsavedRecording)
         assertTrue(journals(tracks).isEmpty())
     }
 
