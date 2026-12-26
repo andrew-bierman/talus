@@ -63,6 +63,15 @@ struct GPXImportTests {
         #expect(try read(gpx("<name>Weekend</name>\(named)")).tracks.map(\.name).prefix(2) == ["Weekend", "Weekend (2)"])
     }
 
+    @Test("A name of any length is cut, so that hundreds of lines can share it")
+    func cutsLongNames() throws {
+        let long = String(repeating: "Ridge ", count: 100_000)
+        let line = #"<trk><trkseg><trkpt lat="1" lon="2"/></trkseg></trk>"#
+        let names = try read(gpx("<name>\(long)</name>\(line)\(line)")).tracks.map(\.name)
+        #expect(names.map { $0.utf8.count <= 4_100 } == [true, true])
+        #expect(names.allSatisfy { $0.hasPrefix("Ridge Ridge") })
+    }
+
     @Test("Every refusal says why")
     func refusals() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -94,8 +103,15 @@ struct GPXImportTests {
         let external = #"<!DOCTYPE gpx [<!ENTITY a SYSTEM "file:///etc/hostname">]>"#
         #expect(refusal(external + gpx("<trk><name>&a;</name><trkseg><trkpt lat=\"1\" lon=\"2\"/></trkseg></trk>")) == damaged)
 
+        let line = #"<rte><rtept lat="1" lon="2"/></rte>"#
+        #expect(refusal("<!-- <gpx -->" + entity + gpx(line)) == damaged)
         #expect(throws: GPXImportError.unreadable) { try GPXImport(contentsOf: directory.appendingPathComponent("none.gpx")) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let wide = directory.appendingPathComponent("wide.gpx")
+        try #require((entity + gpx(line)).data(using: .utf16)).write(to: wide)
+        #expect(throws: GPXImportError.damaged) { try GPXImport(contentsOf: wide) }
+        try #require(gpx(line).data(using: .utf16)).write(to: wide)
+        #expect(try GPXImport(contentsOf: wide).summary == "1 track")
         let large = directory.appendingPathComponent("large.gpx")
         #expect(FileManager.default.createFile(atPath: large.path, contents: nil))
         let handle = try FileHandle(forWritingTo: large)

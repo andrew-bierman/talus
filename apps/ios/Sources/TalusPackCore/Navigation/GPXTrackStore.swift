@@ -149,7 +149,7 @@ public struct GPXDocument: Sendable, Equatable {
 
     /// Serializes waypoints (`<wpt>`) and tracks (`<trk><trkseg><trkpt>`) as UTF-8 GPX 1.1 XML with zero external URLs.
     public func serializeXMLString() -> String {
-        // Formatters are costly to create, and every recorded fix rewrites the whole track.
+        // Formatters are costly to create, so one serves every point.
         let timeFormatter = Self.makeTimeFormatter()
         var lines: [String] = [
             #"<?xml version="1.0" encoding="UTF-8"?>"#,
@@ -213,9 +213,14 @@ public struct GPXDocument: Sendable, Equatable {
         guard !data.isEmpty else {
             throw NavigationStoreError.invalidGPXDocument("empty GPX payload")
         }
-        // `XMLParser` does not report a DOCTYPE on every platform. Inside the root it can only be text.
-        let root = data.range(of: Data("<gpx".utf8))?.lowerBound ?? data.endIndex
-        guard data[..<root].range(of: Data("<!DOCTYPE".utf8)) == nil else {
+        // `XMLParser` does not report a DOCTYPE on every platform. Where it starts depends on what it is parsed with, so
+        // the word is refused anywhere, also in text, where XML wants "<" escaped.
+        let encodings: [String.Encoding] = [
+            .utf8, .utf16LittleEndian, .utf16BigEndian, .utf32LittleEndian, .utf32BigEndian,
+        ]
+        guard encodings.allSatisfy({ encoding in
+            "<!DOCTYPE".data(using: encoding).map { data.range(of: $0) == nil } ?? true
+        }) else {
             throw NavigationStoreError.invalidGPXDocument("it has a DOCTYPE")
         }
         let delegate = GPXXMLParserDelegate(defaultTrackID: defaultTrackID, unnamed: unnamed, limits: limits)
@@ -516,6 +521,7 @@ private final class GPXXMLParserDelegate: NSObject, XMLParserDelegate {
     /// Some platforms call a file that ends early a success.
     var didCloseRoot = false
     var validationError: NavigationStoreError?
+    private static let maxTextLength = 4_096
     private var fileName = ""
     var waypoints: [FieldWaypoint] = []
     var tracks: [GPXTrack] = []
@@ -591,11 +597,31 @@ private final class GPXXMLParserDelegate: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        if ignoredDepth == 0 { currentText.append(string) }
+        addText(string)
     }
 
     func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
-        if ignoredDepth == 0 { currentText.append(String(decoding: CDATABlock, as: UTF8.self)) }
+        addText(String(decoding: CDATABlock, as: UTF8.self))
+    }
+
+    private func addText(_ text: String) {
+        let room = Self.maxTextLength - currentText.utf8.count
+        guard ignoredDepth == 0, room > 0 else { return }
+        currentText.unicodeScalars.append(contentsOf: text.unicodeScalars.prefix(room))
+    }
+
+    /// An entity in an encoding that the check for a DOCTYPE does not know.
+    func parser(_ parser: XMLParser, foundInternalEntityDeclarationWithName name: String, value: String?) {
+        fail(.invalidGPXDocument("it declares an entity"), parser)
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        foundExternalEntityDeclarationWithName name: String,
+        publicID: String?,
+        systemID: String?
+    ) {
+        fail(.invalidGPXDocument("it declares an entity"), parser)
     }
 
     func parser(
