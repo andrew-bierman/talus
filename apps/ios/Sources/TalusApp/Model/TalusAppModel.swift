@@ -128,10 +128,11 @@ public final class TalusAppModel {
         navigationDirectoryURL: URL? = nil,
         transport: any HTTPTransport = URLSessionHTTPTransport(),
         rigBrowser: RigBrowser? = nil,
-        locationManager: FieldLocationManager? = nil
+        locationManager: FieldLocationManager? = nil,
+        userDefaults: UserDefaults = .standard
     ) {
         let testSession = UITestSession.current
-        let defaults = testSession?.defaults ?? .standard
+        let defaults = testSession?.defaults ?? userDefaults
         let baseDirectoryURL = testSession?.storageDirectoryURL ?? Self.defaultTalusBaseDirectoryURL()
         self.defaults = defaults
 
@@ -545,6 +546,12 @@ public final class TalusAppModel {
         return [following.track] + [activeRecordingTrack].compactMap { $0 }
     }
 
+    /// The map keeps to the line being followed or recorded.
+    func canShowOnMap(_ track: GPXTrack) -> Bool {
+        if let following { return following.track.id == track.id }
+        return activeRecordingTrack == nil
+    }
+
     /// Reference coordinate for distance and true bearing calculations (live GPS fix, or active pack center fallback).
     public var effectiveReferenceCoordinate: GeoCoordinate? {
         if let fix = locationManager.currentFix {
@@ -596,7 +603,7 @@ public final class TalusAppModel {
         await refreshCombinedGPXExport()
     }
 
-    /// The store also lists the file still being recorded, which is not finished and cannot be deleted.
+    /// The store also lists the recording in progress, which is not finished and cannot be deleted.
     private func loadFinishedTracks() async throws -> [GPXTrack] {
         let activeID = activeRecordingTrack?.id
         return try await trackStore.listTracks().filter { $0.id != activeID }
@@ -810,9 +817,8 @@ public final class TalusAppModel {
     nonisolated private static func readGPXFile(at url: URL, takenNames: Set<String>) throws -> GPXImport {
         let hasAccess = url.startAccessingSecurityScopedResource()
         defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
-        var coordinationError: NSError?
         var result: Result<GPXImport, any Error> = .failure(GPXImportError.unreadable)
-        NSFileCoordinator().coordinate(readingItemAt: url, error: &coordinationError) { readable in
+        NSFileCoordinator().coordinate(readingItemAt: url, error: nil) { readable in
             result = Result { try GPXImport(contentsOf: readable, takenNames: takenNames) }
         }
         return try result.get()
@@ -832,7 +838,7 @@ public final class TalusAppModel {
         await reloadNavigationState()
         activeSheet = nil
         if let track = opened.tracks.first {
-            focusTrack(track)
+            if canShowOnMap(track) { focusTrack(track) }
         } else if let waypoint = opened.waypoints.first {
             focusWaypoint(waypoint)
         }

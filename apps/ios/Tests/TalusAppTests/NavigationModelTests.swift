@@ -10,11 +10,13 @@ import TalusPackCore
 struct NavigationModelTests {
     private let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent("talus-navigation-\(UUID().uuidString)", isDirectory: true)
+    private let userDefaults = UserDefaults(suiteName: "talus-navigation-\(UUID().uuidString)")!
 
     private func launch() async -> TalusAppModel {
         let model = TalusAppModel(
             packsDirectoryURL: directory.appendingPathComponent("Packs", isDirectory: true),
-            navigationDirectoryURL: directory.appendingPathComponent("Navigation", isDirectory: true)
+            navigationDirectoryURL: directory.appendingPathComponent("Navigation", isDirectory: true),
+            userDefaults: userDefaults
         )
         await model.onLaunch()
         return model
@@ -75,6 +77,32 @@ struct NavigationModelTests {
         await relaunched.deleteTrack(id: track.id)
         #expect(relaunched.following == nil)
         #expect(await launch().following == nil)
+    }
+
+    @Test("The map keeps to the followed line when another file is imported or a recording ends")
+    func mapKeepsToTheLine() async throws {
+        let model = await launch()
+        await model.openGPXFile(try gpxFile(route))
+        await model.saveImport()
+        let line = try #require(model.savedTracks.first)
+        model.follow(line)
+        let focus = model.mapFocusRequest
+
+        await model.openGPXFile(try gpxFile(route))
+        await model.saveImport()
+        let other = try #require(model.savedTracks.first { $0.id != line.id })
+        #expect(model.mapFocusRequest == focus)
+        #expect(model.canShowOnMap(line))
+        #expect(!model.canShowOnMap(other))
+
+        move(model, to: 10)
+        #expect(await model.startTrackRecording(name: "Out"))
+        #expect(model.mapTracks.map(\.name) == ["Pass", "Out"])
+        await model.stopTrackRecording()
+        #expect(model.mapTracks.map(\.id) == [line.id])
+
+        model.stopFollowing()
+        #expect(model.canShowOnMap(other))
     }
 
     @Test("A refused file is explained and saves nothing")

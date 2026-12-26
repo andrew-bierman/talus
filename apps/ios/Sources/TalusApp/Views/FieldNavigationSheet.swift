@@ -669,7 +669,7 @@ public struct FieldNavigationSheet: View {
     }
 
     private func trackCard(_ track: GPXTrack) -> some View {
-        let isDisplayed = model.displayedTrack?.id == track.id
+        let isDisplayed = model.mapTracks.contains { $0.id == track.id }
         let isFollowed = model.following?.track.id == track.id
         let shareURL = model.synchronousTrackFileURL(for: track)
 
@@ -724,8 +724,7 @@ public struct FieldNavigationSheet: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                // The map keeps to the line being followed or recorded.
-                .disabled(model.following.map { $0.track.id != track.id } ?? (model.activeRecordingTrack != nil))
+                .disabled(!model.canShowOnMap(track))
 
                 ShareLink(
                     item: shareURL,
