@@ -486,8 +486,8 @@ class PackStoreTest {
             recorder.recordFix(fix)
         }
 
-        assertEquals(4, recorder.currentPoints.size)
-        val distance = recorder.currentDistanceMeters
+        assertEquals(4, recorder.pointCount)
+        val distance = recorder.distanceMeters
         // 39.2508,-106.2925 -> 39.2610,-106.3140 is ~2.18 km
         assertTrue("Expected ~2.18 km trail distance, got $distance m", distance in 2_100.0..2_260.0)
         assertTrue(formatDistance(distance).contains("km"))

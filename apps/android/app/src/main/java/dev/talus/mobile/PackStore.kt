@@ -19,6 +19,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URI
@@ -752,15 +753,16 @@ private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 private fun File.holds(bytes: ByteArray): Boolean =
     isFile && length() == bytes.size.toLong() && readBytes().contentEquals(bytes)
 
-internal fun File.writeSynced(bytes: ByteArray) = FileOutputStream(this).use {
-    it.write(bytes)
-    it.fd.sync()
-}
+internal fun File.writeAtomically(bytes: ByteArray, staging: File = File(parentFile, ".$name.staging")) =
+    writeAtomically(staging) { it.write(bytes) }
 
 /** Replaces this file through a synced [staging] sibling, which is removed again if anything fails. */
-internal fun File.writeAtomically(bytes: ByteArray, staging: File = File(parentFile, ".$name.staging")) {
+internal fun File.writeAtomically(staging: File = File(parentFile, ".$name.staging"), write: (OutputStream) -> Unit) {
     try {
-        staging.writeSynced(bytes)
+        FileOutputStream(staging).use {
+            write(it)
+            it.fd.sync()
+        }
         Files.move(staging.toPath(), toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
     } catch (error: IOException) {
         staging.delete()

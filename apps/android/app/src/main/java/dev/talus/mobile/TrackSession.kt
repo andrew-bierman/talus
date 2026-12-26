@@ -22,8 +22,10 @@ private const val COARSE_ACCURACY_METERS = 50f
 
 internal data class RecordingSnapshot(
     val active: Boolean = false,
-    val points: List<TrackPoint> = emptyList(),
+    val pointCount: Int = 0,
     val distanceMeters: Double = 0.0,
+    /** Grows with every change to the points. Read them with [TrackSession.recordingPoints] when it does. */
+    val revision: Int = 0,
     /** Android refused the foreground service, so points stop when Talus leaves the screen. */
     val backgroundBlocked: Boolean = false,
 )
@@ -101,7 +103,7 @@ internal class TrackSession(
     fun onFix(fix: GpsFix) = synchronized(lock) {
         if (!isUsableFix(currentFix.value, fix)) return@synchronized
         currentFix.value = fix
-        if (recorder.isRecording) publish(recorder.recordFix(fix))
+        if (recorder.recordFix(fix)) publish()
     }
 
     /** Does nothing when a track is already recording, so a double tap cannot erase its points. */
@@ -110,8 +112,8 @@ internal class TrackSession(
             if (recorder.isRecording) return
             recorder.start(name)
             val recent = currentFix.value?.takeIf { nowEpochMs - it.timeEpochMs <= START_FIX_MAX_AGE_MS }
-            currentRecording.value = RecordingSnapshot()
-            publish(if (recent != null) recorder.recordFix(recent) else emptyList())
+            if (recent != null) recorder.recordFix(recent)
+            publish()
             updateSubscription()
         }
         // startService, not startForegroundService: Talus is on screen here, and a quick Stop must
@@ -120,23 +122,28 @@ internal class TrackSession(
             .onFailure { onBackgroundBlocked() }
     }
 
-    /** Saves the active track. Returns null when it had no points and was discarded. */
+    /**
+     * Saves the active track. Returns null when it had no points and was discarded. Writing a long track takes
+     * seconds, so it does not hold the lock that the main thread needs for every fix.
+     */
     fun finish(): SavedTrack? {
-        val saved = synchronized(lock) {
-            // A failed write throws with the recording still active, so the user can free space and retry.
-            val track = if (recorder.currentPoints.isEmpty()) {
-                recorder.discard()
-                null
-            } else {
-                recorder.stopAndSave()
-            }
-            currentRecording.value = RecordingSnapshot()
+        // A failed write throws with the recording still active, so the user can free space and retry.
+        val saved = if (recorder.pointCount == 0) {
+            recorder.discard()
+            null
+        } else {
+            recorder.stopAndSave()
+        }
+        synchronized(lock) {
+            currentRecording.value = RecordingSnapshot(revision = currentRecording.value.revision + 1)
             updateSubscription()
-            track
         }
         runCatching { context.stopService(serviceIntent()) }
         return saved
     }
+
+    /** Copies every point, so call it to draw the line, not on each fix. */
+    fun recordingPoints(): List<TrackPoint> = recorder.points()
 
     fun onBackgroundBlocked() = synchronized(lock) {
         if (currentRecording.value.active) {
@@ -145,17 +152,20 @@ internal class TrackSession(
     }
 
     // These read whole files. Taking the lock would hold up every GPS fix, and the main thread with it.
+    fun recoverInterrupted(): List<RecoveredTrack> = recorder.recoverInterrupted()
+
     fun listSavedTracks(): List<SavedTrack> = recorder.listSavedTracks()
 
     fun loadTrack(track: SavedTrack): LoadedTrack = recorder.loadTrack(track)
 
     fun deleteTrack(trackId: String): Boolean = recorder.deleteTrack(trackId)
 
-    private fun publish(points: List<TrackPoint>) {
+    private fun publish() {
         currentRecording.value = currentRecording.value.copy(
             active = true,
-            points = points,
-            distanceMeters = recorder.currentDistanceMeters,
+            pointCount = recorder.pointCount,
+            distanceMeters = recorder.distanceMeters,
+            revision = currentRecording.value.revision + 1,
         )
     }
 

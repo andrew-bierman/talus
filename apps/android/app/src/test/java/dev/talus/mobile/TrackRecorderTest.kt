@@ -5,12 +5,18 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.time.Instant
+import java.time.ZoneId
 import java.util.Locale
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.system.measureNanoTime
 
 class TrackRecorderTest {
     @get:Rule
@@ -31,10 +37,12 @@ class TrackRecorderTest {
         journals(tracks).single().appendText("""{"lat":39.26,"lo""") // the write the kill tore
 
         val relaunched = TrackRecorder(tracks)
+        assertEquals(Instant.ofEpochMilli(second.timeEpochMs), relaunched.recoverInterrupted().single().stoppedAt)
         val recovered = relaunched.listSavedTracks().single()
         assertEquals("Mosquito Pass (recovered)", recovered.name)
         assertEquals(listOf(listOf(first.toTrackPoint(), second.toTrackPoint())), relaunched.loadTrack(recovered).segments)
         assertTrue(journals(tracks).isEmpty())
+        assertTrue(TrackRecorder(tracks).recoverInterrupted().isEmpty())
         assertEquals(1, relaunched.listSavedTracks().size)
     }
 
@@ -44,6 +52,7 @@ class TrackRecorderTest {
         val recorder = TrackRecorder(tracks)
         recorder.start("Live")
         recorder.recordFix(first)
+        assertTrue(recorder.recoverInterrupted().isEmpty())
         assertTrue(recorder.listSavedTracks().isEmpty())
         recorder.recordFix(second)
         recorder.stopAndSave()
@@ -85,7 +94,7 @@ class TrackRecorderTest {
         try {
             for (tag in listOf("de-DE", "ar-EG-u-nu-arab", "fa-IR-u-nu-arabext")) {
                 Locale.setDefault(Locale.forLanguageTag(tag))
-                val track = toGpx11Xml("t", listOf(first.toTrackPoint()), Instant.EPOCH.toString())
+                val track = buildString { appendGpx11("t", listOf(first.toTrackPoint()), Instant.EPOCH.toString()) }
                 assertTrue(tag, """<trkpt lat="39.250800" lon="-106.292500">""" in track && "<ele>3094.0</ele>" in track)
                 val pin = Waypoint("id", "Pin", 39.2508, -106.2925, elevationMeters = 3094.0)
                 assertTrue(tag, """<wpt lat="39.250800" lon="-106.292500">""" in waypointsToGpx11Xml(listOf(pin)))
@@ -94,6 +103,116 @@ class TrackRecorderTest {
         } finally {
             Locale.setDefault(original)
         }
+    }
+
+    @Test
+    fun aJournalFromAnEarlierVersionIsRecovered() {
+        val tracks = temporary.newFolder("upgrade")
+        // Written by 0.2.0, then cut off by the kill.
+        File(tracks, ".recording-2f1c.jsonl").writeText(
+            """
+            {"name":"Hagerman Pass","startedAt":"2026-12-20T17:00:00.123Z"}
+            {"lat":39.2508,"lon":-106.2925,"ele":3094,"time":"2026-12-20T17:00:05Z"}
+            {"lat":39.254,"lon":-106.299,"time":"2026-12-20T17:04:05Z"}
+            {"lat":39.26,"lo
+            """.trimIndent(),
+        )
+        val recorder = TrackRecorder(tracks)
+        val recovered = recorder.recoverInterrupted().single()
+        assertEquals("Hagerman Pass (recovered)", recovered.track.name)
+        assertEquals(Instant.parse("2026-12-20T17:04:05Z"), recovered.stoppedAt)
+        assertEquals("2026-12-20T17:00:00.123Z", recovered.track.createdAtIso)
+        val points = recorder.loadTrack(recorder.listSavedTracks().single()).segments.single()
+        assertEquals(TrackPoint(39.2508, -106.2925, 3094.0, "2026-12-20T17:00:05Z"), points.first())
+        assertEquals(2, points.size)
+    }
+
+    @Test
+    fun aRecoveryThatCannotBeSavedSucceedsOnTheNextLaunch() {
+        val tracks = temporary.newFolder("full")
+        TrackRecorder(tracks).apply {
+            start("Weston Pass")
+            recordFix(first)
+        }
+        assertTrue(tracks.setWritable(false))
+        try {
+            assumeFalse("root ignores permissions", tracks.canWrite())
+            assertTrue(TrackRecorder(tracks).recoverInterrupted().isEmpty())
+            assertEquals(1, journals(tracks).size)
+        } finally {
+            tracks.setWritable(true)
+        }
+        assertEquals("Weston Pass (recovered)", TrackRecorder(tracks).recoverInterrupted().single().track.name)
+        assertTrue(journals(tracks).isEmpty())
+    }
+
+    @Test
+    fun aParkedPhoneAddsNoPoints() {
+        val recorder = TrackRecorder(temporary.newFolder("parked"))
+        recorder.start("Parked")
+        assertTrue(recorder.recordFix(first))
+        for (step in 1..10) assertFalse(recorder.recordFix(first.copy(latitude = first.latitude + (step % 2) * 0.000_015)))
+        assertEquals(1, recorder.pointCount)
+        assertEquals(0.0, recorder.distanceMeters, 0.0)
+        assertTrue(recorder.recordFix(first.copy(latitude = first.latitude + 0.000_020)))
+        assertEquals(2.2, recorder.distanceMeters, 0.1)
+    }
+
+    @Test
+    fun theDiskIsSyncedOncePer30SecondsAndAgainAtTheEnd() {
+        val now = AtomicLong()
+        val syncs = Semaphore(0)
+        val recorder = TrackRecorder(temporary.newFolder("sync"), now::get) { syncs.release() }
+        var latitude = 39.0
+        fun recordPoints(count: Int) = repeat(count) {
+            latitude += 0.001
+            recorder.recordFix(first.copy(latitude = latitude))
+        }
+        recorder.start("Sync")
+        recordPoints(200)
+        now.set(29_999)
+        recordPoints(200)
+        assertFalse(syncs.tryAcquire(200, TimeUnit.MILLISECONDS))
+        now.set(30_000)
+        recordPoints(1)
+        assertTrue(syncs.tryAcquire(5, TimeUnit.SECONDS))
+        now.set(59_000)
+        recordPoints(200)
+        assertFalse(syncs.tryAcquire(200, TimeUnit.MILLISECONDS))
+        recorder.stopAndSave()
+        assertTrue(syncs.tryAcquire())
+        assertEquals(0, syncs.availablePermits())
+    }
+
+    @Test
+    fun aHundredThousandPointsAppendInLinearTime() {
+        val recorder = TrackRecorder(temporary.newFolder("steady"))
+        recorder.start("All day")
+        fun appendUpTo(count: Int): Long {
+            val before = recorder.pointCount
+            val nanos = measureNanoTime {
+                for (i in before until count) recorder.recordFix(first.copy(latitude = 10 + i / 10_000.0))
+            }
+            return nanos / (count - before)
+        }
+        appendUpTo(500)
+        val early = appendUpTo(1_500)
+        appendUpTo(99_000)
+        val late = appendUpTo(100_000)
+        println("Per-fix time: ${early / 1_000} µs at 1,000 points, ${late / 1_000} µs at 100,000 points")
+        assertEquals(100_000, recorder.pointCount)
+        assertTrue("early $early ns, late $late ns", late < early * 4 + 100_000)
+        assertEquals(haversineMeters(10.0, 0.0, 19.9999, 0.0), recorder.distanceMeters, 1.0)
+        recorder.discard()
+    }
+
+    @Test
+    fun defaultNamesUseThePhonesOwnTime() {
+        val now = Instant.parse("2026-12-25T23:30:00Z")
+        assertEquals("Trail Dec 26 00:30", TrackRecorder.defaultTrackName(now = now, zone = ZoneId.of("Europe/Paris")))
+        assertEquals("Moab Trail Dec 25 16:30", TrackRecorder.defaultTrackName("Moab Trail", now, ZoneId.of("America/Denver")))
+        val saved = TrackRecorder(temporary.newFolder("utc")).saveTrack("Trail", listOf(first.toTrackPoint()), now)
+        assertEquals("2026-12-25T23:30:00Z", saved.createdAtIso)
     }
 
     @Test

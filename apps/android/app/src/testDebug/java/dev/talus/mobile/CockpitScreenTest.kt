@@ -50,9 +50,11 @@ import org.robolectric.Shadows.shadowOf
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import kotlin.system.measureNanoTime
 
 /** Drives the whole cockpit over real storage and a real HTTP rig; only the native map is replaced. */
 @RunWith(RobolectricTestRunner::class)
@@ -307,7 +309,7 @@ class CockpitScreenTest {
         val now = System.currentTimeMillis()
         app.trackSession.onFix(GpsFix(39.25, -106.29, timeEpochMs = now))
         app.trackSession.onFix(GpsFix(39.26, -106.30, timeEpochMs = now + 1_000))
-        assertEquals(2, TalusViewModel(app).state.value.activeTrackPoints.size)
+        assertEquals(2, TalusViewModel(app).state.value.activeTrackPointCount)
 
         waitForText("REC · 2 pts")
         compose.onNodeWithContentDescription("Stop & save GPX").performClick()
@@ -334,6 +336,62 @@ class CockpitScreenTest {
         compose.onNodeWithContentDescription("Stop & save GPX").performClick()
         waitUntil { model.state.value.savedTracks.size == 1 }
         assertFalse(model.state.value.isRecordingTrack)
+    }
+
+    @Test
+    fun aRecordingKilledMidTrackIsSavedAndNamedOnceOnTheNextLaunch() {
+        installTestPack(app.filesDir, "Leadville")
+        val tracks = File(app.filesDir, "tracks")
+        TrackRecorder(tracks).apply {
+            start("Mosquito Pass")
+            repeat(50) { recordFix(GpsFix(39.25 + it / 1_000.0, -106.29, timeEpochMs = 1_764_500_000_000L + it * 1_000L)) }
+            // The process dies here: neither stopAndSave nor discard runs.
+        }
+        showCockpit()
+        val stoppedAt = formatLocalTime(Instant.ofEpochMilli(1_764_500_049_000L))
+        waitForText("Recording stopped at $stoppedAt. It is saved as “Mosquito Pass (recovered)”.")
+        waitUntil { model.state.value.savedTracks.map { it.pointCount } == listOf(50) }
+        compose.onNodeWithText("Show").performClick()
+        waitUntil { model.state.value.displayedTrack?.segments?.single()?.size == 50 }
+        compose.onNodeWithText("Recording stopped", substring = true).assertDoesNotExist()
+
+        val nextLaunch = TrackRecorder(tracks)
+        assertTrue(nextLaunch.recoverInterrupted().isEmpty())
+        assertEquals(1, nextLaunch.listSavedTracks().size)
+    }
+
+    @Test
+    fun aLongRecordingTakesEachFixAsFastAsAShortOne() {
+        app.trackSession.start("All day")
+        val start = System.currentTimeMillis()
+        fun fixes(range: IntRange) = measureNanoTime {
+            for (i in range) app.trackSession.onFix(GpsFix(10 + i / 10_000.0, 20.0, timeEpochMs = start + i * 1_000L))
+        }
+        fixes(0 until 5_000) // warm up
+        val early = fixes(5_000 until 15_000)
+        fixes(15_000 until 90_000)
+        val late = fixes(90_000 until 100_000)
+        assertEquals(100_000, app.trackSession.recording.value.pointCount)
+        // Copying or measuring the whole track for each fix makes the late ones more than 15 times slower.
+        assertTrue("early ${early / 1_000_000} ms, late ${late / 1_000_000} ms", late < early * 4 + 500_000_000)
+        app.trackSession.finish()
+    }
+
+    @Test
+    fun twoTracksOnTheSameMapGetDifferentNames() {
+        installTestPack(app.filesDir, "Leadville, Colorado")
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        showCockpit()
+        waitUntil { !model.state.value.loadingTracks }
+        for (count in 1..2) {
+            compose.runOnUiThread { model.startTrackRecording() }
+            app.trackSession.onFix(GpsFix(39.25, -106.29))
+            compose.runOnUiThread { model.stopAndSaveTrackRecording() }
+            waitUntil { model.state.value.savedTracks.size == count && !model.state.value.isRecordingTrack }
+        }
+        val names = model.state.value.savedTracks.map { it.name }
+        assertEquals(2, names.toSet().size)
+        assertTrue(names.toString(), names.all { it.startsWith("Leadville Trail ") })
     }
 
     @Test

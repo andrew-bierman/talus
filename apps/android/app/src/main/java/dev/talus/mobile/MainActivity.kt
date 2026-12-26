@@ -458,11 +458,14 @@ internal data class ScreenState(
     val gpsFix: GpsFix? = null,
     val followGps: Boolean = false,
     val isRecordingTrack: Boolean = false,
-    val activeTrackPoints: List<TrackPoint> = emptyList(),
+    val activeTrackPointCount: Int = 0,
+    val activeTrackRevision: Int = 0,
     val activeTrackDistanceMeters: Double = 0.0,
     val savedTracks: List<SavedTrack> = emptyList(),
     val loadingTracks: Boolean = true,
     val displayedTrack: LoadedTrack? = null,
+    /** Recordings an earlier run did not finish, until the person has seen the notice. */
+    val recoveredTracks: List<RecoveredTrack> = emptyList(),
     val waypoints: List<Waypoint> = emptyList(),
     val activeWaypoint: Waypoint? = null,
     val savingWaypoint: Boolean = false,
@@ -516,7 +519,8 @@ internal class TalusViewModel @JvmOverloads constructor(
                 current.update {
                     it.copy(
                         isRecordingTrack = recording.active,
-                        activeTrackPoints = recording.points,
+                        activeTrackPointCount = recording.pointCount,
+                        activeTrackRevision = recording.revision,
                         activeTrackDistanceMeters = recording.distanceMeters,
                     )
                 }
@@ -592,6 +596,8 @@ internal class TalusViewModel @JvmOverloads constructor(
 
     /** One listing at a time, so the last one published is the newest. */
     private suspend fun refreshTracks() = trackListing.withLock {
+        val recovered = withContext(Dispatchers.IO) { trackSession.recoverInterrupted() }
+        current.update { it.copy(recoveredTracks = it.recoveredTracks + recovered) }
         val tracks = withContext(Dispatchers.IO) { trackSession.listSavedTracks() }
         current.update { it.copy(savedTracks = tracks, loadingTracks = false) }
     }
@@ -911,14 +917,12 @@ internal class TalusViewModel @JvmOverloads constructor(
         }
     }
 
-    fun startTrackRecording(customName: String? = null) {
+    fun startTrackRecording() {
         if (current.value.isRecordingTrack || savingTrack) return
         dismissError()
-        trackSession.start(
-            customName?.takeIf { it.isNotBlank() }
-                ?: current.value.pack?.manifest?.title?.substringBefore(",")?.trim()?.let { "$it Trail" }
-                ?: TrackRecorder.defaultTrackName(),
-        )
+        val mapTitle = current.value.pack?.manifest?.title?.substringBefore(",")?.trim()
+        val name = TrackRecorder.defaultTrackName(listOfNotNull(mapTitle, "Trail").joinToString(" "))
+        trackSession.start(unusedName(name, current.value.savedTracks.mapTo(HashSet()) { it.name }))
         if (!hasFineLocationPermission(getApplication())) {
             reportError(
                 "Only approximate location is allowed, so this track will be rough. Turn on precise location for Talus.",
@@ -947,6 +951,16 @@ internal class TalusViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Copies every point of the live recording; the map calls it when it redraws. */
+    fun activeTrackPoints(): List<TrackPoint> = trackSession.recordingPoints()
+
+    fun dismissRecoveredTrack(recovered: RecoveredTrack) = current.update { it.copy(recoveredTracks = it.recoveredTracks - recovered) }
+
+    fun showRecoveredTrack(recovered: RecoveredTrack) {
+        dismissRecoveredTrack(recovered)
+        if (current.value.displayedTrack?.track?.id != recovered.track.id) toggleSavedTrackDisplay(recovered.track)
+    }
+
     fun toggleSavedTrackDisplay(track: SavedTrack) {
         val hide = current.value.displayedTrack?.track?.id == track.id
         persistDisplayedTrackId(if (hide) null else track.id)
@@ -968,7 +982,11 @@ internal class TalusViewModel @JvmOverloads constructor(
                     persistDisplayedTrackId(null)
                 }
                 current.update {
-                    it.copy(displayedTrack = it.displayedTrack?.takeIf { shown -> shown.track.id != trackId }, error = null)
+                    it.copy(
+                        displayedTrack = it.displayedTrack?.takeIf { shown -> shown.track.id != trackId },
+                        recoveredTracks = it.recoveredTracks.filterNot { recovered -> recovered.track.id == trackId },
+                        error = null,
+                    )
                 }
                 changeTracks { tracks -> tracks.filterNot { it.id == trackId } }
             }
@@ -1234,7 +1252,7 @@ internal fun TalusCockpitScreen(
     initialSearchOverride: String = "",
     onConsumeInitialSearch: () -> Unit = {},
     model: TalusViewModel = viewModel(),
-    map: CockpitMap = { pack, state, attempt, events -> FullBleedOfflineMap(pack, state, attempt, events) },
+    map: CockpitMap = { pack, state, attempt, events -> FullBleedOfflineMap(pack, state, attempt, events, model::activeTrackPoints) },
 ) {
     val context = LocalContext.current
     val state by model.state.collectAsStateWithLifecycle()
@@ -1445,7 +1463,7 @@ internal fun TalusCockpitScreen(
                 loadingTracks = state.loadingTracks,
                 displayedTrackId = state.displayedTrack?.track?.id,
                 isRecording = state.isRecordingTrack,
-                activePointCount = state.activeTrackPoints.size,
+                activePointCount = state.activeTrackPointCount,
                 activeDistanceMeters = state.activeTrackDistanceMeters,
                 onStartRecording = { requestLocation(LocationAction.RECORD) },
                 onStopRecording = model::stopAndSaveTrackRecording,
@@ -1577,10 +1595,10 @@ internal fun TalusCockpitScreen(
                                 .background(Color.White, RoundedCornerShape(1.5.dp)),
                         )
                         Text(
-                            text = if (state.activeTrackPoints.isEmpty()) {
+                            text = if (state.activeTrackPointCount == 0) {
                                 "REC · Waiting for GPS"
                             } else {
-                                "REC · ${state.activeTrackPoints.size} pts · ${formatCompactDistance(state.activeTrackDistanceMeters)}"
+                                "REC · ${state.activeTrackPointCount} pts · ${formatCompactDistance(state.activeTrackDistanceMeters)}"
                             },
                             style = TextStyle(
                                 color = Color.White,
@@ -1591,6 +1609,18 @@ internal fun TalusCockpitScreen(
                         )
                     }
                 }
+            }
+
+            state.recoveredTracks.firstOrNull()?.let { recovered ->
+                MessageBanner(
+                    message = "Recording stopped at ${formatLocalTime(recovered.stoppedAt)}. " +
+                        "It is saved as “${recovered.track.name}”.",
+                    actionLabel = "Show".takeIf { activePack != null && recovered.track.problem == null },
+                    palette = palette,
+                    isError = false,
+                    onAction = { model.showRecoveredTrack(recovered) },
+                    onDismiss = { model.dismissRecoveredTrack(recovered) },
+                )
             }
 
             if (activePack != null && mapFailed) {
@@ -1796,13 +1826,14 @@ internal fun MessageBanner(
     palette: ApplePalette,
     modifier: Modifier = Modifier,
     actionLabel: String? = null,
+    isError: Boolean = true,
     onAction: () -> Unit = {},
     onDismiss: (() -> Unit)? = null,
 ) {
     Surface(
         color = palette.glassSurface,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(0.5.dp, palette.red.copy(alpha = 0.45f)),
+        border = BorderStroke(0.5.dp, if (isError) palette.red.copy(alpha = 0.45f) else palette.glassBorder),
         shadowElevation = 6.dp,
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -1813,7 +1844,7 @@ internal fun MessageBanner(
         ) {
             Text(
                 text = message,
-                color = palette.red,
+                color = if (isError) palette.red else palette.label,
                 fontSize = 13.sp,
                 modifier = Modifier
                     .weight(1f)
@@ -4009,12 +4040,17 @@ private fun MapLibreMap.moveTo(latitude: Double, longitude: Double, zoom: Double
 }
 
 @Composable
-private fun FullBleedOfflineMap(pack: InstalledPack, state: ScreenState, attempt: Int, events: MapEvents) {
+private fun FullBleedOfflineMap(
+    pack: InstalledPack,
+    state: ScreenState,
+    attempt: Int,
+    events: MapEvents,
+    activeTrackPoints: () -> List<TrackPoint>,
+) {
     val layerSettings = state.layerSettings
     val selected = state.selected
     val gpsFix = state.gpsFix
     val followGps = state.followGps
-    val activeTrackPoints = state.activeTrackPoints
     val displayedTrack = state.displayedTrack
     val waypoints = state.waypoints
     val activeWaypoint = state.activeWaypoint
@@ -4140,8 +4176,8 @@ private fun FullBleedOfflineMap(pack: InstalledPack, state: ScreenState, attempt
         view,
         ACTIVE_TRACK_SOURCE,
         styleRevision,
-        if (showLive) activeTrackPoints else emptyList(),
-    ) { trackGeoJson(listOf(it)) }
+        state.activeTrackRevision.takeIf { showLive },
+    ) { revision -> trackGeoJson(if (revision == null) emptyList() else listOf(activeTrackPoints())) }
     GeoJsonSourceUpdates(
         view,
         SAVED_TRACK_SOURCE,
@@ -4299,6 +4335,10 @@ private fun RigSyncIcon(color: Color) {
         drawLine(color, Offset(w * 0.20f, h * 0.86f), Offset(w * 0.80f, h * 0.86f), stroke, StrokeCap.Round)
     }
 }
+
+/** [name], or the first of `name (2)`, `name (3)`… that is not in [taken]. */
+private fun unusedName(name: String, taken: Set<String>): String =
+    if (name !in taken) name else generateSequence(2) { it + 1 }.map { "$name ($it)" }.first { it !in taken }
 
 private fun formatCompactDistance(meters: Double): String =
     if (meters >= 1_000.0) {

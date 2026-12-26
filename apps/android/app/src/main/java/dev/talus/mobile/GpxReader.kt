@@ -78,11 +78,13 @@ internal fun summarizeGpx(input: InputStream): GpxSummary {
         problem = when {
             failure != null -> "Can't be shown: the file is damaged."
             line.points == 0 -> "Can't be shown: the file has no track or route."
-            line.points > MAX_DRAWN_POINTS -> "Can't be shown: more than %,d points.".format(Locale.US, MAX_DRAWN_POINTS)
-            else -> null
+            else -> drawingProblem(line.points)
         },
     )
 }
+
+internal fun drawingProblem(pointCount: Int): String? =
+    "Can't be shown: more than %,d points.".format(Locale.US, MAX_DRAWN_POINTS).takeIf { pointCount > MAX_DRAWN_POINTS }
 
 private abstract class GpxEvents {
     var fileName = ""
