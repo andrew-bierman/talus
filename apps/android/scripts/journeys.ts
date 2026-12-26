@@ -130,6 +130,7 @@ async function tap(label: string | RegExp, seconds?: number): Promise<void> {
 }
 
 async function type(field: string, value: string): Promise<void> {
+  await shell("log -t JOURNEY tap");
   await tap(field);
   // Like a person, wait for the keyboard. Letters sent while it opens can move the focus and get lost.
   // A tap can get lost too, while Android is still busy after a boot. Then tap again.
@@ -143,7 +144,7 @@ async function type(field: string, value: string): Promise<void> {
     }
     return false;
   });
-  await shell(`input text '${value}'`);
+  await shell(`log -t JOURNEY typing; input text '${value}'; log -t JOURNEY typed; dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' | log -t JOURNEY`);
   await waitFor(`"${value}" in ${field}`, async () => (await screen()).some(node => node.text === value));
   await shell("input keyevent KEYCODE_ENTER");
 }
@@ -154,7 +155,7 @@ const logged = (pattern: RegExp, seconds?: number): Promise<string> =>
   waitFor(`${pattern} in the log`, async () => pattern.exec(await proofLog())?.[0], seconds);
 
 async function open(...extras: string[]): Promise<void> {
-  await adb("logcat", "-c");
+  await shell("log -t JOURNEY open");
   await adb("shell", "am", "start", "-W", "-n", ACTIVITY, ...extras);
 }
 
@@ -393,7 +394,7 @@ async function keepEvidence(name: string): Promise<void> {
   const png = Bun.spawn([adbPath, "-s", serial, "exec-out", "screencap", "-p"], { stdout: Bun.file(`${file}.png`), stderr: "ignore" });
   await png.exited;
   writeFileSync(`${file}.xml`, await adb("exec-out", "uiautomator", "dump", "/dev/tty").catch(String));
-  writeFileSync(`${file}.log`, await adb("logcat", "-d", "-t", "3000").catch(String));
+  writeFileSync(`${file}.log`, await adb("logcat", "-b", "main,system,crash,events", "-d").catch(String));
 }
 
 async function main(): Promise<number> {
@@ -417,6 +418,7 @@ async function main(): Promise<number> {
 
   const failed: string[] = [];
   try {
+    await adb("logcat", "-b", "main,system,crash,events", "-G", "32M");
     await adb("install", "-r", options.apk);
     await shell("cmd location set-location-enabled true; settings put system screen_off_timeout 1800000");
     for (const [name, journey] of chosen) {

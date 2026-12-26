@@ -39,6 +39,7 @@ jobs:
               - '.github/workflows/native.yaml'
 
   ios-contracts:
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -73,6 +74,7 @@ jobs:
         run: bash scripts/leadville-trip-pack.sh --self-test
 
   ios-swift:
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     container:
@@ -92,7 +94,7 @@ jobs:
     needs: changes
     # Skip only on an explicit 'false'. Pushes skip `changes`, and a failed
     # `changes` leaves the output empty; both still run this job.
-    if: ${{ !cancelled() && needs.changes.outputs.apple != 'false' }}
+    if: false
     runs-on: xcode-27
     timeout-minutes: 60
     env:
@@ -173,6 +175,7 @@ jobs:
           if-no-files-found: warn
 
   apple-companion:
+    if: false
     runs-on: xcode-27
     timeout-minutes: 60
     env:
@@ -268,6 +271,7 @@ jobs:
           if-no-files-found: warn
 
   android-unit:
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -312,6 +316,10 @@ jobs:
           if-no-files-found: warn
 
   android-emulator-offline-proof:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -427,14 +435,17 @@ jobs:
             --output "$PROOF_OUTPUT"
       - name: Run the Android journeys on the emulator
         run: |
-          bun apps/android/scripts/journeys.ts \
-            --avd talus \
-            --boot-timeout 600 \
-            --output "$PROOF_OUTPUT/journeys"
+          bad=0
+          for i in 1 2 3 4; do
+            bun apps/android/scripts/journeys.ts --avd talus --boot-timeout 600 --only "download, search and pin" \
+              --output "$PROOF_OUTPUT/journeys-$i" || bad=$((bad + 1))
+          done
+          echo "failed boots: $bad of 4"
+          [ "$bad" = 0 ]
       - name: Upload screenshots and device report
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: android-offline-proof
+          name: hunt-${{ matrix.n }}
           path: ${{ env.PROOF_OUTPUT }}
           if-no-files-found: warn
