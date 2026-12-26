@@ -216,12 +216,12 @@ public struct GPXDocument: Sendable, Equatable {
     }
 
     /// Parses a GPX 1.1 XML document. Refuses a DOCTYPE, whose entities can read other files or grow without limit, and
-    /// more than `maxPoints` track and route points. A track or route without a name takes the file's, or `unnamed`.
-    public static func parse(
+    /// more than `limits` allows. A track or route without a name takes the file's, or `unnamed`.
+    static func parse(
         from data: Data,
         defaultTrackID: String? = nil,
         unnamed: String? = nil,
-        maxPoints: Int = .max
+        limits: GPXLimits = GPXLimits()
     ) throws -> GPXDocument {
         guard !data.isEmpty else {
             throw NavigationStoreError.invalidGPXDocument("empty GPX payload")
@@ -231,7 +231,7 @@ public struct GPXDocument: Sendable, Equatable {
         guard data[..<root].range(of: Data("<!DOCTYPE".utf8)) == nil else {
             throw NavigationStoreError.invalidGPXDocument("it has a DOCTYPE")
         }
-        let delegate = GPXXMLParserDelegate(defaultTrackID: defaultTrackID, unnamed: unnamed, maxPoints: maxPoints)
+        let delegate = GPXXMLParserDelegate(defaultTrackID: defaultTrackID, unnamed: unnamed, limits: limits)
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = false
         parser.shouldReportNamespacePrefixes = false
@@ -503,6 +503,13 @@ public actor GPXTrackStore {
     }
 }
 
+/// How much of a file is read before it is refused, so that a file made to do harm cannot fill the memory.
+struct GPXLimits: Sendable {
+    var points = Int.max
+    var paths = Int.max
+    var waypoints = Int.max
+}
+
 private final class GPXXMLParserDelegate: NSObject, XMLParserDelegate {
     /// What is read inside each element. Anything else, such as a name inside `<extensions>`, is skipped.
     private static let readChildren: [String: Set<String>] = [
@@ -518,7 +525,8 @@ private final class GPXXMLParserDelegate: NSObject, XMLParserDelegate {
 
     let defaultTrackID: String?
     let unnamed: String?
-    let maxPoints: Int
+    let limits: GPXLimits
+    private var pathCount = 0
     /// Some platforms call a file that ends early a success.
     var didCloseRoot = false
     var validationError: NavigationStoreError?
@@ -545,10 +553,10 @@ private final class GPXXMLParserDelegate: NSObject, XMLParserDelegate {
     private var waypointNotes = ""
     private var waypointType = ""
 
-    init(defaultTrackID: String?, unnamed: String?, maxPoints: Int) {
+    init(defaultTrackID: String?, unnamed: String?, limits: GPXLimits) {
         self.defaultTrackID = defaultTrackID
         self.unnamed = unnamed
-        self.maxPoints = maxPoints
+        self.limits = limits
     }
 
     func parser(
@@ -573,10 +581,12 @@ private final class GPXXMLParserDelegate: NSObject, XMLParserDelegate {
 
         switch tag {
         case "trk", "rte":
+            pathCount += 1
+            guard pathCount <= limits.paths else { return fail(.tooMany("tracks and routes", limit: limits.paths), parser) }
             pathName = ""
             segments = tag == "rte" ? [[]] : []
         case "trkseg":
-            segments.append([])
+            if segments.last?.isEmpty != true { segments.append([]) }
         case "wpt", "trkpt", "rtept":
             guard let lat = attributeDict["lat"].flatMap(Double.init), let lon = attributeDict["lon"].flatMap(Double.init)
             else {
@@ -636,11 +646,14 @@ private final class GPXXMLParserDelegate: NSObject, XMLParserDelegate {
                 time = fractionalTimeFormatter.date(from: text) ?? timeFormatter.date(from: text)
             case ("trkpt", _), ("rtept", _):
                 pointCount += 1
-                guard pointCount <= maxPoints else { return fail(.tooManyPoints(limit: maxPoints), parser) }
+                guard pointCount <= limits.points else { return fail(.tooMany("points", limit: limits.points), parser) }
                 segments[segments.count - 1].append(try GPXTrackPoint(
                     latitude: latitude, longitude: longitude, elevationMeters: elevation, timestamp: time
                 ))
             case ("wpt", _):
+                guard waypoints.count < limits.waypoints else {
+                    return fail(.tooMany("waypoints", limit: limits.waypoints), parser)
+                }
                 waypoints.append(try finishedWaypoint())
             case ("trk", _):
                 tracks.append(try finishedPath(

@@ -84,7 +84,9 @@ struct GPXImportTests {
         #expect(refusal(gpx(#"<trk><trkseg><trkpt lat="1"/></trkseg></trk>"#)) == damaged)
         #expect(refusal(gpx("<trk><name>Empty</name><trkseg/></trk>")) == "This GPX file has no tracks, routes or waypoints.")
         #expect(refusal(gpx(String(repeating: #"<wpt lat="1" lon="2"/>"#, count: 5_001)))
-            == "This GPX file has 5001 waypoints. Talus imports at most 5000 at once.")
+            == "This GPX file has more than 5,000 waypoints.")
+        #expect(refusal(gpx(String(repeating: #"<trk><trkseg><trkpt lat="1" lon="2"/></trkseg></trk>"#, count: 501)))
+            == "This GPX file has more than 500 tracks and routes.")
         #expect(refusal(gpx("<rte>" + String(repeating: #"<rtept lat="1" lon="2"/>"#, count: 250_001) + "</rte>"))
             == "This GPX file has more than 250,000 points.")
         let entity = #"<!DOCTYPE gpx [<!ENTITY a "aaaa">]>"#

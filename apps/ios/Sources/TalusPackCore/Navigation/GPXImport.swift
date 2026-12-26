@@ -7,6 +7,7 @@ public struct GPXImport: Sendable, Equatable, Identifiable {
     public static let maxPoints = 250_000
     /// More pins than this make the map stall.
     public static let maxWaypoints = 5_000
+    public static let maxTracks = 500
 
     public let id = UUID()
     /// Every track and route, each of which becomes a track of its own.
@@ -32,16 +33,17 @@ public struct GPXImport: Sendable, Equatable, Identifiable {
         let stem = fileName.lowercased().hasSuffix(".gpx") ? String(fileName.dropLast(4)) : fileName
         let document: GPXDocument
         do {
-            document = try GPXDocument.parse(from: data, unnamed: stem, maxPoints: Self.maxPoints)
+            document = try GPXDocument.parse(
+                from: data,
+                unnamed: stem,
+                limits: GPXLimits(points: Self.maxPoints, paths: Self.maxTracks, waypoints: Self.maxWaypoints)
+            )
         } catch let error as NavigationStoreError {
-            if case .tooManyPoints = error { throw error }
+            if case .tooMany = error { throw error }
             throw GPXImportError.damaged
         }
         let lines = (document.tracks + document.routes).filter { !$0.points.isEmpty }
         guard !lines.isEmpty || !document.waypoints.isEmpty else { throw GPXImportError.nothingInside }
-        guard document.waypoints.count <= Self.maxWaypoints else {
-            throw GPXImportError.tooManyWaypoints(document.waypoints.count)
-        }
         var taken = takenNames
         tracks = lines.map { line in
             var track = line
@@ -91,7 +93,6 @@ public enum GPXImportError: Error, LocalizedError, Equatable {
     case tooLarge
     case damaged
     case nothingInside
-    case tooManyWaypoints(Int)
 
     public var errorDescription: String? {
         switch self {
@@ -100,8 +101,6 @@ public enum GPXImportError: Error, LocalizedError, Equatable {
         case .tooLarge: "This file is larger than \(GPXImport.maxBytes / 1_024 / 1_024) MB."
         case .damaged: "This file is damaged or is not a GPX file."
         case .nothingInside: "This GPX file has no tracks, routes or waypoints."
-        case .tooManyWaypoints(let count):
-            "This GPX file has \(count) waypoints. Talus imports at most \(GPXImport.maxWaypoints) at once."
         }
     }
 }

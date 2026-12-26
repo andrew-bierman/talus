@@ -9,7 +9,7 @@ public enum NavigationStoreError: Error, LocalizedError, Sendable, Equatable {
     case recordingAlreadyActive
     case noActiveRecording
     case invalidGPXDocument(String)
-    case tooManyPoints(limit: Int)
+    case tooMany(String, limit: Int)
     case storageFailure(String)
     case damagedWaypointFile
 
@@ -29,8 +29,8 @@ public enum NavigationStoreError: Error, LocalizedError, Sendable, Equatable {
             return "No active GPX track recording to finish."
         case .invalidGPXDocument(let detail):
             return "Invalid GPX 1.1 file: \(detail)."
-        case .tooManyPoints(let limit):
-            return "This GPX file has more than \(limit.formatted(.number.locale(Locale(identifier: "en_US")))) points."
+        case .tooMany(let what, let limit):
+            return "This GPX file has more than \(limit.formatted(.number.locale(Locale(identifier: "en_US")))) \(what)."
         case .storageFailure(let detail):
             return "Could not save offline navigation data: \(detail)."
         case .damagedWaypointFile:
