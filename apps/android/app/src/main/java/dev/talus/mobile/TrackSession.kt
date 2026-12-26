@@ -133,7 +133,8 @@ internal class TrackSession(
 
     fun reverseFollowing() = synchronized(lock) {
         val now = currentFollowing.value ?: return@synchronized
-        currentFollowing.value = now.copy(reversed = !(now.reversed ?: return@synchronized))
+        val reversed = now.reversed ?: return@synchronized
+        currentFollowing.value = now.copy(reversed = !reversed)
         currentFix.value?.let(::moveAlongLine)
     }
 
