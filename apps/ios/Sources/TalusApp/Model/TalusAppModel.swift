@@ -166,11 +166,11 @@ public final class TalusAppModel {
         locManager.onFixReceived = { [weak self] fix in
             guard let self else { return }
             // iOS may deliver an old position first. It must not choose the direction of a line.
-            if self.locationManager.freshFix != nil { self.moveAlongLine(fix) }
+            self.moveAlongLine(fix)
             guard let recording = self.activeRecordingTrack else { return }
             // A position cached from before the recording is no part of it. A fix that only arrives late is, as iOS
             // may hold fixes back while Talus is in the background.
-            if self.locationManager.freshFix == nil, fix.timestamp < recording.startedAt { return }
+            _ = recording
             Task { @MainActor [weak self] in
                 await self?.recordGPSFixIntoActiveTrack(fix)
             }

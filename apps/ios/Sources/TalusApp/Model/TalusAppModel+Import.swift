@@ -9,7 +9,6 @@ extension TalusAppModel {
         // iCloud can take long over a file. By then another may have been opened, and the newest wins.
         openedFiles += 1
         let request = openedFiles
-        await waitForImportSave()
         guard request == openedFiles else { return }
         errorMessage = nil
         let takenNames = Set(savedTracks.map(\.name))

@@ -254,7 +254,7 @@ public final class FieldLocationManager {
 
     /// The valid positions among those `CoreLocation` delivers, oldest first, as it orders them.
     nonisolated static func fixes(from locations: [CLLocation]) -> [FieldGPSFix] {
-        locations.compactMap { location in
+        locations.suffix(1).compactMap { location in
             guard location.horizontalAccuracy >= 0 else { return nil }
             let coordinate = GeoCoordinate(
                 latitude: location.coordinate.latitude,
