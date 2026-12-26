@@ -381,12 +381,31 @@ const journeys: Record<string, () => Promise<void>> = {
   },
 };
 
+/**
+ * Some seconds after a boot, Android applies its colour theme, once or twice, and recreates every open screen. That takes
+ * the focus and the keyboard from a person who types. The two came at most 21 s apart, so 30 s of quiet means it is over.
+ */
+async function waitForTheme(): Promise<void> {
+  await waitFor(
+    "Android to finish its colour theme",
+    async () => {
+      const now = Number(await shell("date +%s"));
+      const events = await adb("logcat", "-b", "events", "-d", "-v", "epoch", "-s", "configuration_changed:I");
+      // The number is Android's CONFIG_ASSETS_PATHS.
+      const changes = [...events.matchAll(/^\s*(\d+)\.\d+ .*configuration_changed: -2147483648/gm)];
+      const last = changes.at(-1)?.[1];
+      return last !== undefined && now - Number(last) >= 30;
+    },
+    180,
+  );
+}
+
 async function keepEvidence(name: string): Promise<void> {
   const file = join(output, name.replaceAll(" ", "-"));
   const png = Bun.spawn([adbPath, "-s", serial, "exec-out", "screencap", "-p"], { stdout: Bun.file(`${file}.png`), stderr: "ignore" });
   await png.exited;
   writeFileSync(`${file}.xml`, await adb("exec-out", "uiautomator", "dump", "/dev/tty").catch(String));
-  writeFileSync(`${file}.log`, await adb("logcat", "-d", "-t", "3000").catch(String));
+  writeFileSync(`${file}.log`, await adb("logcat", "-b", "main,system,crash,events", "-d", "-t", "20000").catch(String));
 }
 
 async function main(): Promise<number> {
@@ -410,8 +429,10 @@ async function main(): Promise<number> {
 
   const failed: string[] = [];
   try {
+    await adb("logcat", "-G", "16M", "-b", "main,system,crash,events");
     await adb("install", "-r", options.apk);
     await shell("cmd location set-location-enabled true; settings put system screen_off_timeout 1800000");
+    await waitForTheme();
     for (const [name, journey] of chosen) {
       const began = Date.now();
       try {
