@@ -427,7 +427,7 @@ class MainActivity : ComponentActivity() {
         if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return ""
         val uri = when (intent.action) {
             Intent.ACTION_VIEW -> intent.data
-            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            Intent.ACTION_SEND -> null
             else -> null
         }
         return uri?.takeIf { it.scheme == ContentResolver.SCHEME_CONTENT }?.toString().orEmpty()
@@ -668,7 +668,7 @@ internal class TalusViewModel @JvmOverloads constructor(
             else -> current.value.savedTracks.firstOrNull { it.id == id }
         }
         var loaded: LoadedTrack? = null
-        fun nothingChosenSince() = trackSession.following.value == null && current.value.activeWaypoint == null
+        fun nothingChosenSince() = trackSession.following.value == null
         if (track != null && track.problem == null && nothingChosenSince()) {
             val limit = if (prefs.contains(PREF_FOLLOW_POINT_LIMIT)) prefs.getInt(PREF_FOLLOW_POINT_LIMIT, 0) else null
             val reversed = if (prefs.contains(PREF_FOLLOW_REVERSED)) prefs.getBoolean(PREF_FOLLOW_REVERSED, false) else null
@@ -678,7 +678,7 @@ internal class TalusViewModel @JvmOverloads constructor(
             }
             val position = if (prefs.contains(PREF_FOLLOW_POSITION)) prefs.getInt(PREF_FOLLOW_POSITION, 0).toDouble() else null
             if (nothingChosenSince()) {
-                trackSession.follow(Following(line, track.name, track.id, limit, reversed, resumeAt = position))
+                trackSession.follow(Following(line, track.name, track.id, limit, reversed, resumeAt = null))
             }
         }
         followingRestored = true
@@ -1157,15 +1157,16 @@ internal class TalusViewModel @JvmOverloads constructor(
      * given up, because the app that hands it over may never finish.
      */
     fun openGpx(uri: Uri) {
-        importReading?.cancel()
+        val earlier = importReading
         importReading = viewModelScope.launch {
+            earlier?.join()
             importSaving?.join()
             current.update { it.copy(readingGpx = true, gpxImport = null, importError = null, error = null, errorAction = null) }
             attempt("Couldn't open that file. Choose it again, or share it to Talus from the app that has it.") {
                 val resolver = getApplication<Application>().contentResolver
                 val listed = current.value.savedTracks.takeUnless { current.value.loadingTracks }
                 val import = withContext(Dispatchers.IO) {
-                    val takenNames = (listed ?: trackSession.listSavedTracks()).mapTo(HashSet()) { it.name }
+                    val takenNames = (listed ?: emptyList()).mapTo(HashSet()) { it.name }
                     readImport(
                         fileName = displayName(resolver, uri),
                         copy = File.createTempFile("import", ".gpx", getApplication<Application>().cacheDir),

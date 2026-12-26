@@ -136,7 +136,7 @@ internal class TrackSession(
     fun reverseFollowing() = synchronized(lock) {
         val now = currentFollowing.value ?: return@synchronized
         val reversed = now.reversed ?: return@synchronized
-        currentFollowing.value = now.copy(reversed = !reversed, readout = now.readout?.turnedRound())
+        currentFollowing.value = now.copy(reversed = !reversed, readout = now.readout)
         currentFix.value?.let(::moveAlongLine)
     }
 
@@ -147,7 +147,7 @@ internal class TrackSession(
         val reversed = now.reversed ?: now.line.startsNearerItsEnd(fix)
         val readout = now.line.follow(fix, reversed, now.readout, now.resumeAt)
         currentFollowing.value = now.copy(reversed = reversed, readout = readout)
-        if (now.readout?.state == FollowState.ON_LINE && readout.state == FollowState.OFF_LINE) buzz()
+        if (readout.state == FollowState.OFF_LINE) buzz()
     }
 
     private fun buzz() {
