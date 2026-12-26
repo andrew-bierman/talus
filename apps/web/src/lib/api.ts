@@ -140,6 +140,13 @@ export interface RouteResponse {
 
 export type WaypointCategory = "camp" | "trailhead" | "water" | "hazard" | "fuel" | "pass";
 
+/** Send only what changed: the rig keeps the other fields, and another device may have edited them. */
+export interface WaypointPatch {
+  name?: string;
+  notes?: string;
+  category?: WaypointCategory | "";
+}
+
 export interface Waypoint {
   id: string;
   name: string;
@@ -463,7 +470,7 @@ export const api = {
     request<Pack>("/api/packs/slice", json(body), "Pack slicer is unavailable on this rig."),
   createWaypoint: (body: { name: string; lat: number; lon: number; notes: string; category?: WaypointCategory | "" }) =>
     request<Waypoint>("/api/user/waypoints", within(SAVE_TIMEOUT_MS, json(body)), "Could not save waypoint."),
-  updateWaypoint: (id: string, body: { name?: string; notes?: string; category?: WaypointCategory | "" }) =>
+  updateWaypoint: (id: string, body: WaypointPatch) =>
     request<Waypoint>(
       `/api/user/waypoints/${encodeURIComponent(id)}`,
       within(SAVE_TIMEOUT_MS, { method: "PATCH", body: JSON.stringify(body) }),

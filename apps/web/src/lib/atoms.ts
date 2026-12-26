@@ -10,7 +10,7 @@ export const UNITS_STORAGE_KEYS = ["talus-units", "talus.units"] as const;
 export const TERRAIN_3D_STORAGE_KEYS = ["talus-terrain-3d", "talus.terrain3d"] as const;
 
 function readLocalStorageKeys(keys: readonly string[]): string | null {
-  if (typeof localStorage === "undefined") return null;
+  // Reading the global throws too, when the browser blocks site data.
   try {
     for (const key of keys) {
       const value = localStorage.getItem(key);
@@ -23,7 +23,6 @@ function readLocalStorageKeys(keys: readonly string[]): string | null {
 }
 
 function writeLocalStorageKeys(keys: readonly string[], value: string): void {
-  if (typeof localStorage === "undefined") return;
   try {
     for (const key of keys) {
       localStorage.setItem(key, value);

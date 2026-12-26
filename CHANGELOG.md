@@ -16,6 +16,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Web**: deleting a pin, track, advisory or manual now asks first, in the same way as packs and archives. Escape or Cancel keeps it, and the keyboard focus stays in the list.
 - `talus serve` handles `SIGINT` and `SIGTERM`: it stops acquisition scripts, records their jobs as interrupted, and exits 0. After a crash, the next start marks unfinished server jobs as failed and removes their partial downloads.
 - `talus serve` holds a lock on `<state>/server.lock`. Stop an older server before starting this version on the same state directory: older versions do not take the lock, so their running jobs would be marked failed.
 - Signed trip-pack manifests are served byte for byte. Android derives its installed pack version from those bytes, so a signed pack appears as a new version once.
@@ -25,6 +26,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `POST /api/route` answers `503` when Valhalla times out or is rate limited, and `422` with the reason when a route is too long for the profile or no route exists.
 - The Library and Rig pages no longer read every archive on each check. Archives are hashed again after a restart or when a file changes. Installing and `verify` still hash every byte.
 - Saved waypoints, tracks and advisories are flushed to disk on every save, so a power cut cannot lose one that was confirmed.
+- `talus import`, `verify`, `serve` and `pack build` use `TALUS_DATA` as the default library, as `talus collection` already did.
+- `talus import` adds to the active collection when there is one, as region downloads do. Activating another collection hides the archive.
+- `GET /archives/{id}` answers `503` instead of `404` while the library or the archive cannot be read.
+- `talus serve` removes temporary files that killed imports and slices left behind. Let imports and slices started by an older version finish before starting this one, because it treats their files as abandoned.
 
 ### Fixed
 
@@ -42,6 +47,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - After a crash during an install or activation, the next start puts back the version that was set aside. A damaged `jobs.json` is kept as `jobs.json.corrupt-<time>` instead of blocking every operation, and archives and packs can be deleted when the disk is full.
 - The search check in Rig health queries the search index, so a missing or damaged index is reported.
 - **Web**: map layers that failed while the rig was unreachable load when it returns. The status dot turns red when the rig goes away while the page is idle. A view that fails to download offers a retry and keeps the map open. Saves and route requests time out instead of waiting forever. Switching the search pack no longer leaves "Searching…" on screen.
+- **Signature checks**: an empty `-pubkey` or `-sha256` value is a usage error instead of turning the check off, and `talus collection sync` transfers only the files the collection manifest declares.
+- **Saved data**: two devices that edit different fields of one waypoint both keep their change. Length limits count characters, file names keep accents, and GPX files that are not UTF-8 are read correctly. The GPX export keeps tracks with unreadable elevations and times without an offset.
+- **Import and packs**: `talus import` works while a collection is active and repairs a damaged archive. Slicing without an archive ID picks the basemap that covers the request. An interrupted import or slice removes its temporary files, and `talus pack fetch` resumes through proxies that ignore `Range`.
+- **Collections**: activation, rollback, region downloads, imports and archive deletion no longer interfere with each other. Activating by ID picks version 1.10 over 1.9, and a rollback that would change nothing is refused.
+- **Region downloads**: a script that dies, or whose server was killed, no longer leaves processes running (the second case on Linux only). Progress meters no longer fill the job log, and unfinished jobs stay listed.
+- **`talus.local`**: works without a default route, on every network link, and after an address change. A second server on a busy port no longer withdraws the first one's records.
+- **Deleting**: the trip pack being shared cannot be deleted, nor can an archive while the active collection's manifest is unreadable.
+- **Routing**: heights sit at their real distance along winding routes, and a route through the gap between two installed regions shows the coverage warning.
+- **Web**: a GPS recording survives a reload and no longer starts at an old position. Editing a waypoint sends only what changed. New downloads stay in the job list, layers installed while the map is open are drawn, tracks across the antimeridian are drawn the short way, and the app opens when the browser blocks site data.
 
 ## [0.2.0] - 2026-12-15
 

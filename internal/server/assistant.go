@@ -509,9 +509,9 @@ func (g *grounding) summarizeTrack(track UserTrack) trackSummary {
 				distance += haversineKm(points[i-1], p)
 				measured = true
 			}
-			if p.Ele != nil && !math.IsNaN(*p.Ele) && !math.IsInf(*p.Ele, 0) {
-				profile = append(profile, elevationPoint{DistanceKm: distance, ElevationM: *p.Ele})
-				low, high = min(low, *p.Ele), max(high, *p.Ele)
+			if ele := p.elevation(); ele != nil {
+				profile = append(profile, elevationPoint{DistanceKm: distance, ElevationM: *ele})
+				low, high = min(low, *ele), max(high, *ele)
 			}
 		}
 		gain, loss := elevationGainLoss(profile)

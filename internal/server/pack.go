@@ -58,7 +58,7 @@ func runPack(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("pack "+args[0], flag.ContinueOnError)
 	switch args[0] {
 	case "build":
-		root := flags.String("library", "./library", "source library")
+		root := flags.String("library", defaultLibraryRoot(), "source library")
 		id := flags.String("archive", "", "regional PMTiles archive ID")
 		pois := flags.String("places", "", "GeoJSON points")
 		out := flags.String("out", "", "new pack directory")
@@ -102,7 +102,7 @@ func runPack(ctx context.Context, args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(sig)
 	case "verify":
-		pubkey := flags.String("pubkey", "", "optional trusted Ed25519 public key file (.pub)")
+		pubkey := checkFlag(flags, "pubkey", "optional trusted Ed25519 public key `file` (.pub)")
 		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
@@ -193,7 +193,7 @@ func buildPack(ctx context.Context, root, id, source, out string, manifest *pack
 	}
 	defer mapFile.Close()
 	hash := sha256.New()
-	size, err := io.Copy(io.MultiWriter(mapFile, hash), input)
+	size, err := copyContext(ctx, io.MultiWriter(mapFile, hash), input)
 	if err != nil {
 		return err
 	}

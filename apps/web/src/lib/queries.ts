@@ -28,6 +28,7 @@ import {
   type UserDocument,
   type Waypoint,
   type WaypointCategory,
+  type WaypointPatch,
 } from "./api";
 
 export const DEFAULT_JOB_POLL_MS = 900;
@@ -111,6 +112,14 @@ function upsertJobList(existing: readonly OperatorJob[] | undefined, incoming: O
     list.push(incoming);
   }
   return list;
+}
+
+// Polling follows the listed jobs, so a list requested before this job existed
+// must not land on top of it. Asking again drops the request still under way.
+function recordJob(queryClient: QueryClient, token: string, job: OperatorJob): void {
+  const queryKey = queryKeys.operatorJobs(token);
+  queryClient.setQueryData<OperatorJob[]>(queryKey, prev => upsertJobList(prev, job));
+  void queryClient.invalidateQueries({ queryKey });
 }
 
 export async function invalidateApplianceQueries(queryClient: QueryClient): Promise<void> {
@@ -255,15 +264,21 @@ export function useJobLogsQuery(jobId: string | null, token: string, enabled = t
   });
 }
 
+// Writes to user data refresh their list on failure too: the rig may have applied
+// a write whose answer was lost, and a stale list invites a second attempt. The
+// failure itself is reported at once, because that refetch can hang as well.
+const refreshAfterWrite = (queryClient: QueryClient, queryKey: readonly string[]) =>
+  async (_data: unknown, error: unknown) => {
+    const refreshed = queryClient.invalidateQueries({ queryKey });
+    if (!error) await refreshed;
+  };
+
 export function useCreateWaypointMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (body: { name: string; lat: number; lon: number; notes: string; category?: WaypointCategory | "" }) =>
       api.createWaypoint(body),
-    // Also after a failure: a save whose answer was lost may be on the rig.
-    onSettled: async () => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.waypoints });
-    },
+    onSettled: refreshAfterWrite(queryClient, queryKeys.waypoints),
   });
 }
 
@@ -275,11 +290,9 @@ export function useUpdateWaypointMutation() {
       body,
     }: {
       id: string;
-      body: { name?: string; notes?: string; category?: WaypointCategory | "" };
+      body: WaypointPatch;
     }) => api.updateWaypoint(id, body),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.waypoints });
-    },
+    onSettled: refreshAfterWrite(queryClient, queryKeys.waypoints),
   });
 }
 
@@ -368,9 +381,7 @@ export function useDeleteWaypointMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.deleteWaypoint(id),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.waypoints });
-    },
+    onSettled: refreshAfterWrite(queryClient, queryKeys.waypoints),
   });
 }
 
@@ -378,9 +389,7 @@ export function useCreateTrackMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (body: { name: string; gpx: string }) => api.createTrack(body),
-    onSettled: async () => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.tracks });
-    },
+    onSettled: refreshAfterWrite(queryClient, queryKeys.tracks),
   });
 }
 
@@ -388,9 +397,7 @@ export function useDeleteTrackMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.deleteTrack(id),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.tracks });
-    },
+    onSettled: refreshAfterWrite(queryClient, queryKeys.tracks),
   });
 }
 
@@ -398,12 +405,12 @@ export function useCreateAdvisoryMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (body: { title: string; source: string; body: string; expiresAt: string }) => api.createAdvisory(body),
-    onSuccess: async created => {
+    onSuccess: created => {
       queryClient.setQueryData<Advisory[] | null>(queryKeys.advisories, prev =>
         prev ? [created, ...prev.filter(item => item.id !== created.id)] : [created],
       );
-      await queryClient.invalidateQueries({ queryKey: queryKeys.advisories });
     },
+    onSettled: refreshAfterWrite(queryClient, queryKeys.advisories),
   });
 }
 
@@ -411,12 +418,12 @@ export function useDeleteAdvisoryMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.deleteAdvisory(id),
-    onSuccess: async (_res, id) => {
+    onSuccess: (_res, id) => {
       queryClient.setQueryData<Advisory[] | null>(queryKeys.advisories, prev =>
         prev ? prev.filter(item => item.id !== id) : prev,
       );
-      await queryClient.invalidateQueries({ queryKey: queryKeys.advisories });
     },
+    onSettled: refreshAfterWrite(queryClient, queryKeys.advisories),
   });
 }
 
@@ -424,12 +431,12 @@ export function useUploadDocumentMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (formData: FormData) => api.uploadDocument(formData),
-    onSuccess: async created => {
+    onSuccess: created => {
       queryClient.setQueryData<UserDocument[] | null>(queryKeys.documents, prev =>
         prev ? [created, ...prev.filter(item => item.id !== created.id)] : [created],
       );
-      await queryClient.invalidateQueries({ queryKey: queryKeys.documents });
     },
+    onSettled: refreshAfterWrite(queryClient, queryKeys.documents),
   });
 }
 
@@ -437,12 +444,12 @@ export function useDeleteDocumentMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.deleteDocument(id),
-    onSuccess: async (_res, id) => {
+    onSuccess: (_res, id) => {
       queryClient.setQueryData<UserDocument[] | null>(queryKeys.documents, prev =>
         prev ? prev.filter(item => item.id !== id) : prev,
       );
-      await queryClient.invalidateQueries({ queryKey: queryKeys.documents });
     },
+    onSettled: refreshAfterWrite(queryClient, queryKeys.documents),
   });
 }
 
@@ -515,7 +522,7 @@ export function useAcquireRegionMutation() {
     }) => api.acquireRegion(regionId, token, options),
     onSuccess: async (job, { regionId, token }) => {
       const tagged = job.regionId ? job : { ...job, regionId };
-      queryClient.setQueryData<OperatorJob[]>(queryKeys.operatorJobs(token), prev => upsertJobList(prev, tagged));
+      recordJob(queryClient, token, tagged);
       if (isJobCompleted(tagged.status)) {
         await invalidateApplianceQueries(queryClient);
       }
@@ -535,7 +542,7 @@ export function useAcquireCustomRegionMutation() {
     }) => api.acquireCustomRegion(input, token),
     onSuccess: async (job, { input, token }) => {
       const tagged = job.regionId ? job : { ...job, regionId: input.id || "custom" };
-      queryClient.setQueryData<OperatorJob[]>(queryKeys.operatorJobs(token), prev => upsertJobList(prev, tagged));
+      recordJob(queryClient, token, tagged);
       if (isJobCompleted(tagged.status)) {
         await invalidateApplianceQueries(queryClient);
       }
@@ -549,7 +556,7 @@ export function useCancelJobMutation() {
     mutationFn: ({ job, token }: { job: OperatorJob; token: string }) => api.cancelJob(job.id, token),
     onSuccess: async (updated, { job, token }) => {
       const tagged = { ...job, ...updated, regionId: updated.regionId || job.regionId };
-      queryClient.setQueryData<OperatorJob[]>(queryKeys.operatorJobs(token), prev => upsertJobList(prev, tagged));
+      recordJob(queryClient, token, tagged);
       await queryClient.invalidateQueries({ queryKey: queryKeys.jobLogs(job.id, token) });
     },
   });
@@ -561,7 +568,7 @@ export function useRetryJobMutation() {
     mutationFn: ({ job, token }: { job: OperatorJob; token: string }) => api.retryJob(job.id, token),
     onSuccess: (nextJob, { job, token }) => {
       const tagged = nextJob.regionId ? nextJob : { ...nextJob, regionId: job.regionId };
-      queryClient.setQueryData<OperatorJob[]>(queryKeys.operatorJobs(token), prev => upsertJobList(prev, tagged));
+      recordJob(queryClient, token, tagged);
     },
   });
 }

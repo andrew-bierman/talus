@@ -36,11 +36,13 @@ const (
 	defaultAcquireScript   = "scripts/prepare-region.sh"
 	maxJobLogBytes         = 256 << 10
 	maxReturnedLogLines    = 400
+	maxOutputLineBytes     = 16 << 10
 	logTruncatedMarker     = "[talus] Log output capped at 256 KiB."
 	maxCustomRegionSpanDeg = 6.0
 	minCustomRegionSpanDeg = 0.001
 	maxCustomTitleRunes    = 120
 	serverLockFilename     = "server.lock"
+	jobProcessFilename     = "process"
 	subprocessStopGrace    = 3 * time.Second
 	shutdownGrace          = 5 * time.Second
 )
@@ -332,8 +334,10 @@ func (a *regionAcquirer) recoverInterruptedJobs() error {
 	err = errors.Join(err, readErr)
 	for _, e := range entries {
 		// Older releases let the script stage in .prep-* directories next to its output.
+		jobDir := filepath.Join(workRoot, e.Name())
+		stopOrphan(jobDir)
 		if jobIDPattern.MatchString(e.Name()) || strings.HasPrefix(e.Name(), ".prep-") {
-			err = errors.Join(err, os.RemoveAll(filepath.Join(workRoot, e.Name())))
+			err = errors.Join(err, os.RemoveAll(jobDir))
 		}
 	}
 	return err
@@ -692,45 +696,38 @@ func (a *regionAcquirer) runAcquireWorker(ctx context.Context, handle *runningAc
 		return
 	}
 
+	recordProcess(jobDir, cmd.Process.Pid)
 	streamDone := make(chan struct{})
 	var lastNonEmptyLine string
 	go func() {
 		defer close(streamDone)
-		reader := bufio.NewReaderSize(pr, 32<<10)
-		for {
-			chunk, readErr := reader.ReadString('\n')
-			if len(chunk) > 0 {
-				line := strings.TrimRight(chunk, "\r\n")
-				_ = logWriter.WriteLine(line)
-				if trimmed := strings.TrimSpace(line); trimmed != "" {
-					lastNonEmptyLine = trimmed
-				}
-				nextStage, nextProg, changed := parseAcquireProgressLine(line, curStage, curProgress)
-				if changed && !handle.isCanceled() {
-					curStage = nextStage
-					curProgress = nextProg
-					stageCopy := curStage
-					progCopy := curProgress
-					_, _ = mutateJobRecord(a.stateDir, jobID, func(rec *JobRecord) error {
-						if isTerminalJobStatus(rec.Status) {
-							return nil
-						}
-						rec.Status = "running"
-						rec.Stage = stageCopy
-						rec.Progress = progCopy
-						rec.Cancelable = true
+		forEachOutputLine(pr, func(line string) {
+			_ = logWriter.WriteLine(line)
+			if trimmed := strings.TrimSpace(line); trimmed != "" {
+				lastNonEmptyLine = trimmed
+			}
+			nextStage, nextProg, changed := parseAcquireProgressLine(line, curStage, curProgress)
+			if changed && !handle.isCanceled() {
+				curStage = nextStage
+				curProgress = nextProg
+				stageCopy := curStage
+				progCopy := curProgress
+				_, _ = mutateJobRecord(a.stateDir, jobID, func(rec *JobRecord) error {
+					if isTerminalJobStatus(rec.Status) {
 						return nil
-					})
-				}
+					}
+					rec.Status = "running"
+					rec.Stage = stageCopy
+					rec.Progress = progCopy
+					rec.Cancelable = true
+					return nil
+				})
 			}
-			if readErr != nil {
-				return
-			}
-		}
+		})
 	}()
 
 	waitErr := cmd.Wait()
-	reapGroup(ctx)
+	reapGroup()
 	_ = pw.Close()
 	<-streamDone
 	_ = pr.Close()
@@ -820,20 +817,76 @@ func (a *regionAcquirer) runAcquireWorker(ctx context.Context, handle *runningAc
 	})
 }
 
+// forEachOutputLine reads a subprocess's output to the end. Progress meters
+// redraw one line with carriage returns, so only the last state of each line
+// counts. Overlong lines arrive in pieces: an unread pipe blocks the writer.
+func forEachOutputLine(output io.Reader, handle func(line string)) {
+	reader := bufio.NewReaderSize(output, maxOutputLineBytes)
+	for {
+		raw, _, err := reader.ReadLine()
+		if err != nil {
+			return
+		}
+		line := strings.TrimRight(string(raw), "\r")
+		handle(strings.ToValidUTF8(line[strings.LastIndexByte(line, '\r')+1:], ""))
+	}
+}
+
 // terminateGroupOnCancel runs cmd in its own process group. Canceling its
 // context sends SIGTERM so preparation scripts can remove their scratch files.
-// The returned function, called after Wait, kills whatever ignored that.
-func terminateGroupOnCancel(cmd *exec.Cmd) func(context.Context) {
+// The returned function, called after Wait, kills whatever is left: processes
+// that ignored the signal, or children of a script that died on its own.
+func terminateGroupOnCancel(cmd *exec.Cmd) func() {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 	}
 	cmd.WaitDelay = subprocessStopGrace
-	return func(ctx context.Context) {
-		if ctx.Err() != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	return func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+}
+
+// processStart identifies a running process beyond its reusable ID. It is empty
+// when the process is gone or the system has no /proc.
+func processStart(pid int) string {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return ""
+	}
+	// The command name may contain spaces. The start time is field 22.
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	if len(fields) < 20 {
+		return ""
+	}
+	return fields[19]
+}
+
+// recordProcess notes a job's process group so that the next server can stop it
+// if this one is killed.
+func recordProcess(jobDir string, pid int) {
+	if start := processStart(pid); start != "" {
+		_ = os.WriteFile(filepath.Join(jobDir, jobProcessFilename), fmt.Appendf(nil, "%d %s", pid, start), 0600)
+	}
+}
+
+// stopOrphan ends the process group a killed server left working in jobDir.
+func stopOrphan(jobDir string) {
+	data, err := os.ReadFile(filepath.Join(jobDir, jobProcessFilename))
+	if err != nil {
+		return
+	}
+	pidText, start, _ := strings.Cut(string(data), " ")
+	pid, err := strconv.Atoi(pidText)
+	if err != nil || pid <= 1 || start == "" || processStart(pid) != start {
+		return
+	}
+	log.Printf("stopping acquisition process group %d left by a killed server", pid)
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	for deadline := time.Now().Add(subprocessStopGrace); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if syscall.Kill(-pid, 0) == syscall.ESRCH {
+			return
 		}
 	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
 }
 
 func (a *regionAcquirer) failJob(jobID string, startedAt time.Time, errMsg string) {
@@ -1103,29 +1156,22 @@ func importAcquiredRegionOutput(root, stateDir, regionID, outDir string, isCance
 		totalBytes += pf.Bytes
 	}
 
-	activeRoot, err := resolveActiveLibrary(root)
-	if err != nil {
-		return nil, "", 0, fmt.Errorf("resolve active library: %w", err)
-	}
-	if err := os.MkdirAll(activeRoot, 0755); err != nil {
-		return nil, "", 0, err
-	}
 	packsRoot := filepath.Join(filepath.Clean(stateDir), packsSubdirName)
 	if err := os.MkdirAll(packsRoot, 0755); err != nil {
 		return nil, "", 0, err
 	}
 
-	type stagedArchive struct {
-		id       string
-		stageDir string
+	cleanRoot := filepath.Clean(root)
+	if err := os.MkdirAll(cleanRoot, 0755); err != nil {
+		return nil, "", 0, err
 	}
-	var stagedArchives []stagedArchive
+	stagedArchives := map[string]string{} // archive ID to staging directory
 	var stagedPackDir string
 	committed := false
 	defer func() {
 		if !committed {
-			for _, sa := range stagedArchives {
-				_ = os.RemoveAll(sa.stageDir)
+			for _, stageDir := range stagedArchives {
+				_ = os.RemoveAll(stageDir)
 			}
 			if stagedPackDir != "" {
 				_ = os.RemoveAll(stagedPackDir)
@@ -1133,41 +1179,48 @@ func importAcquiredRegionOutput(root, stateDir, regionID, outDir string, isCance
 		}
 	}()
 
-	// Stage archives into activeRoot temp directories before any live rename.
-	for _, item := range verifiedEntries {
-		if isCanceled != nil && isCanceled() {
-			return nil, "", 0, context.Canceled
-		}
-		existingItem, readErr := readFlatEntry(activeRoot, item.ID)
-		if readErr == nil && verifyFlatArchive(activeRoot, existingItem) == nil {
-			continue
-		}
-		stageDir, err := os.MkdirTemp(activeRoot, ".acquire-archive-")
-		if err != nil {
-			return nil, "", 0, err
-		}
-		stagedArchives = append(stagedArchives, stagedArchive{id: item.ID, stageDir: stageDir})
+	// Stage the archives activeRoot lacks into temp directories before any live
+	// rename. They sit in the library root because an activation can replace activeRoot.
+	stageMissing := func(activeRoot string) error {
+		for _, item := range verifiedEntries {
+			if isCanceled != nil && isCanceled() {
+				return context.Canceled
+			}
+			if stagedArchives[item.ID] != "" {
+				continue
+			}
+			existingItem, readErr := readFlatEntry(activeRoot, item.ID)
+			if readErr == nil && verifyFlatArchive(activeRoot, existingItem) == nil {
+				continue
+			}
+			stageDir, err := os.MkdirTemp(cleanRoot, ".acquire-archive-")
+			if err != nil {
+				return err
+			}
+			stagedArchives[item.ID] = stageDir
 
-		srcArchive := filepath.Join(libOut, item.ID, item.filename())
-		dstArchive := filepath.Join(stageDir, item.filename())
-		copiedBytes, copiedHash, err := copyAndSyncFile(srcArchive, dstArchive)
-		if err != nil {
-			return nil, "", 0, err
+			srcArchive := filepath.Join(libOut, item.ID, item.filename())
+			dstArchive := filepath.Join(stageDir, item.filename())
+			copiedBytes, copiedHash, err := copyAndSyncFile(srcArchive, dstArchive)
+			if err != nil {
+				return err
+			}
+			if copiedBytes != item.Bytes || copiedHash != item.SHA256 {
+				return fmt.Errorf("staged archive %s checksum mismatch", item.ID)
+			}
+			srcManifest := filepath.Join(libOut, item.ID, "manifest.json")
+			dstManifest := filepath.Join(stageDir, "manifest.json")
+			if _, _, err := copyAndSyncFile(srcManifest, dstManifest); err != nil {
+				return err
+			}
+			if err := os.Chmod(stageDir, 0755); err != nil {
+				return err
+			}
+			if err := syncDirectory(stageDir); err != nil {
+				return err
+			}
 		}
-		if copiedBytes != item.Bytes || copiedHash != item.SHA256 {
-			return nil, "", 0, fmt.Errorf("staged archive %s checksum mismatch", item.ID)
-		}
-		srcManifest := filepath.Join(libOut, item.ID, "manifest.json")
-		dstManifest := filepath.Join(stageDir, "manifest.json")
-		if _, _, err := copyAndSyncFile(srcManifest, dstManifest); err != nil {
-			return nil, "", 0, err
-		}
-		if err := os.Chmod(stageDir, 0755); err != nil {
-			return nil, "", 0, err
-		}
-		if err := syncDirectory(stageDir); err != nil {
-			return nil, "", 0, err
-		}
+		return nil
 	}
 
 	// Stage trip-pack into <state>/packs/.acquire-pack-* before live swap.
@@ -1197,21 +1250,51 @@ func importAcquiredRegionOutput(root, stateDir, regionID, outDir string, isCance
 		return nil, "", 0, err
 	}
 
-	if isCanceled != nil && isCanceled() {
-		return nil, "", 0, context.Canceled
+	// Copy without the library lock, then hold it only for the renames. If another
+	// collection went live in between, stage what that one lacks and look again.
+	liveDir := func() (string, os.FileInfo, error) {
+		dir, err := resolveActiveLibrary(cleanRoot)
+		if err != nil {
+			return "", nil, fmt.Errorf("resolve active library: %w", err)
+		}
+		info, err := os.Stat(dir)
+		return dir, info, err
+	}
+	var activeRoot string
+	for {
+		dir, before, err := liveDir()
+		if err != nil {
+			return nil, "", 0, err
+		}
+		if err := stageMissing(dir); err != nil {
+			return nil, "", 0, err
+		}
+		if isCanceled != nil && isCanceled() {
+			return nil, "", 0, context.Canceled
+		}
+		unlock, err := lockLibrary(cleanRoot)
+		if err != nil {
+			return nil, "", 0, err
+		}
+		if _, after, err := liveDir(); err == nil && os.SameFile(before, after) {
+			defer unlock()
+			activeRoot = dir
+			break
+		}
+		unlock()
 	}
 
 	// Atomically promote staged archives into activeRoot.
-	for _, sa := range stagedArchives {
-		targetDir := filepath.Join(activeRoot, sa.id)
+	for id, stageDir := range stagedArchives {
+		targetDir := filepath.Join(activeRoot, id)
 		if _, statErr := os.Lstat(targetDir); statErr == nil {
-			if existing, rErr := readFlatEntry(activeRoot, sa.id); rErr == nil && verifyFlatArchive(activeRoot, existing) == nil {
-				_ = os.RemoveAll(sa.stageDir)
+			if existing, rErr := readFlatEntry(activeRoot, id); rErr == nil && verifyFlatArchive(activeRoot, existing) == nil {
+				_ = os.RemoveAll(stageDir)
 				continue
 			}
 			_ = os.RemoveAll(targetDir)
 		}
-		if err := os.Rename(sa.stageDir, targetDir); err != nil {
+		if err := os.Rename(stageDir, targetDir); err != nil {
 			return nil, "", 0, err
 		}
 	}
@@ -1354,22 +1437,15 @@ func (a *regionAcquirer) maybeBuildValhallaRoutingTiles(ctx context.Context, han
 		return
 	}
 
+	recordProcess(filepath.Join(a.stateDir, acquisitionsSubdirName, jobID), cmd.Process.Pid)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		// Split overlong lines instead of stopping: an unread pipe blocks the builder forever.
-		reader := bufio.NewReaderSize(pr, 32<<10)
-		for {
-			line, _, readErr := reader.ReadLine()
-			if readErr != nil {
-				return
-			}
-			_ = logWriter.WriteLine("[valhalla] " + string(line))
-		}
+		forEachOutputLine(pr, func(line string) { _ = logWriter.WriteLine("[valhalla] " + line) })
 	}()
 
 	waitErr := cmd.Wait()
-	reapGroup(ctx)
+	reapGroup()
 	_ = pw.Close()
 	<-done
 	_ = pr.Close()

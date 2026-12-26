@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,6 +25,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"golang.org/x/sys/unix"
 )
 
 type entry struct {
@@ -105,35 +108,39 @@ func run(args []string) error {
 		return runVersion(args[1:])
 	case "import":
 		flags := flag.NewFlagSet("import", flag.ContinueOnError)
-		root := flags.String("library", "./library", "library directory")
+		root := flags.String("library", defaultLibraryRoot(), "library directory")
 		title := flags.String("title", "", "display title")
 		source := flags.String("source", "", "origin URL")
 		attribution := flags.String("attribution", "", "data credit")
 		license := flags.String("license", "", "data license")
 		vintage := flags.String("vintage", "", "optional source date or vintage")
 		role := flags.String("role", "", "optional layer role (basemap, terrain, elevation-dem, contours, imagery, land-management, mvum, overlay)")
-		expected := flags.String("sha256", "", "optional expected SHA-256")
+		expected := checkFlag(flags, "sha256", "optional expected SHA-256 `digest`")
 		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 1 {
 			return usageError("supply one local PMTiles archive or .geojson overlay\nRun 'talus import -h' for usage.")
 		}
-		item, err := importArchive(*root, flags.Arg(0), entry{
-			Title:       *title,
-			Source:      *source,
-			Attribution: *attribution,
-			License:     *license,
-			Vintage:     strings.TrimSpace(*vintage),
-			Role:        strings.TrimSpace(*role),
-		}, *expected)
+		var item entry
+		err := runInterruptible(func(ctx context.Context) (err error) {
+			item, err = importArchiveContext(ctx, *root, flags.Arg(0), entry{
+				Title:       *title,
+				Source:      *source,
+				Attribution: *attribution,
+				License:     *license,
+				Vintage:     strings.TrimSpace(*vintage),
+				Role:        strings.TrimSpace(*role),
+			}, *expected)
+			return err
+		})
 		if err == nil {
 			fmt.Printf("%s  %s (%d bytes)\n", item.ID, item.Title, item.Bytes)
 		}
 		return err
 	case "verify":
 		flags := flag.NewFlagSet("verify", flag.ContinueOnError)
-		root := flags.String("library", "./library", "library directory")
+		root := flags.String("library", defaultLibraryRoot(), "library directory")
 		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
@@ -142,7 +149,7 @@ func run(args []string) error {
 		}
 		return verify(*root)
 	case "pack":
-		return runPack(context.Background(), args[1:])
+		return runInterruptible(func(ctx context.Context) error { return runPack(ctx, args[1:]) })
 	case "collection":
 		return runCollection(context.Background(), "./library", args[1:])
 	case "keygen":
@@ -162,7 +169,7 @@ func run(args []string) error {
 		return printOpenAPI()
 	case "serve":
 		flags := flag.NewFlagSet("serve", flag.ContinueOnError)
-		root := flags.String("library", "./library", "library directory")
+		root := flags.String("library", defaultLibraryRoot(), "library directory")
 		addr := flags.String("listen", "127.0.0.1:8090", "listen address")
 		web := flags.String("web", "", "override the bundled UI with a local directory")
 		pack := flags.String("pack", os.Getenv("TALUS_PACK"), "verified trip pack directory to share")
@@ -207,16 +214,23 @@ func run(args []string) error {
 		if err := opts.Acquirer.recoverInterruptedJobs(); err != nil {
 			log.Printf("warning: recover interrupted jobs: %v", err)
 		}
+		// Take the port before advertising it. A second copy that cannot have it
+		// would otherwise announce, then withdraw, the running server's records.
+		listener, err := net.Listen("tcp", cmp.Or(*addr, ":http"))
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
 		if *mdns {
-			opts.MDNSResponder = startMDNSAdvertiser(context.Background(), *addr, share != nil)
-			defer opts.MDNSResponder.Close()
+			opts.MDNSAdvertiser = startMDNSAdvertiser(context.Background(), *addr, share != nil)
+			defer opts.MDNSAdvertiser.Close()
 		}
 		webHandler := handlerWithOptions(*root, *web, services, opts, withPackShare(share), withAssistant(localAssistant))
 		if share != nil {
 			webHandler = share.wrap(webHandler)
 		}
 		server := &http.Server{Addr: *addr, Handler: webHandler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
-		return serveUntilSignal(server, opts.Acquirer)
+		return serveUntilSignal(server, listener, opts.Acquirer)
 	default:
 		return cliUsageError{msg: fmt.Sprintf("unknown command %q\nRun 'talus --help' for usage.", args[0])}
 	}
@@ -225,13 +239,13 @@ func run(args []string) error {
 // serveUntilSignal runs the server until it fails or the process is asked to
 // stop. Acquisition subprocesses have their own process group, so without this
 // they would keep downloading after Ctrl-C.
-func serveUntilSignal(server *http.Server, acquirer *regionAcquirer) error {
+func serveUntilSignal(server *http.Server, listener net.Listener, acquirer *regionAcquirer) error {
 	ctx, restoreSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer restoreSignals()
 	served := make(chan error, 1)
 	go func() {
-		log.Printf("Listening on %s", server.Addr)
-		served <- server.ListenAndServe()
+		log.Printf("Listening on %s", listener.Addr())
+		served <- server.Serve(listener)
 	}()
 	select {
 	case err := <-served:
@@ -243,10 +257,12 @@ func serveUntilSignal(server *http.Server, acquirer *regionAcquirer) error {
 	acquirer.stop()
 	grace, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
+	cleaned := make(chan error, 1)
+	go func() { cleaned <- acquirer.Wait(grace) }() // A hung client can use up the whole grace period.
 	if err := server.Shutdown(grace); err != nil {
 		_ = server.Close() // Pack downloads can outlast the grace period and are resumable.
 	}
-	if err := acquirer.Wait(grace); err != nil {
+	if err := <-cleaned; err != nil {
 		log.Printf("warning: acquisition cleanup did not finish: %v", err)
 	}
 	return nil
@@ -257,7 +273,7 @@ func webURL(value string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil
 }
 
-func importArchive(root, source string, item entry, expected string) (entry, error) {
+func importArchiveContext(ctx context.Context, root, source string, item entry, expected string) (entry, error) {
 	if strings.TrimSpace(item.Title) == "" || !webURL(item.Source) || strings.TrimSpace(item.Attribution) == "" || strings.TrimSpace(item.License) == "" {
 		return item, errors.New("title, HTTP(S) source, attribution and license are required")
 	}
@@ -288,11 +304,11 @@ func importArchive(root, source string, item entry, expected string) (entry, err
 	if err = os.MkdirAll(root, 0755); err != nil {
 		return item, err
 	}
-	staging, err := os.MkdirTemp(root, ".import-")
+	staging, discardStaging, err := makeLockedStaging(root, ".import-")
 	if err != nil {
 		return item, err
 	}
-	defer os.RemoveAll(staging)
+	defer discardStaging()
 	output, err := os.OpenFile(filepath.Join(staging, item.filename()), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0644)
 	if err != nil {
 		return item, err
@@ -303,7 +319,7 @@ func importArchive(root, source string, item entry, expected string) (entry, err
 	if item.Format == "geojson" {
 		payload = io.LimitReader(input, overlayLimit+1)
 	}
-	item.Bytes, err = io.Copy(io.MultiWriter(output, hash), payload)
+	item.Bytes, err = copyContext(ctx, io.MultiWriter(output, hash), payload)
 	if err != nil {
 		return item, err
 	}
@@ -346,16 +362,36 @@ func importArchive(root, source string, item entry, expected string) (entry, err
 	if err = syncDirectory(staging); err != nil {
 		return item, err
 	}
+	// Publish where region installs do: the flat root is not served while a
+	// collection is active, and an activation must not switch it in between.
+	unlock, err := lockLibrary(root)
+	if err != nil {
+		return item, err
+	}
+	defer unlock()
+	root, err = resolveActiveLibrary(root)
+	if err != nil {
+		return item, err
+	}
 	target := filepath.Join(root, item.ID)
 	if err = os.Rename(staging, target); err != nil {
 		existing, readErr := readEntry(root, item.ID)
-		if readErr != nil {
+		if readErr == nil && existing.Bytes == item.Bytes && existing.Bounds == item.Bounds {
+			if verifyArchive(root, existing) == nil {
+				return existing, syncDirectory(root)
+			}
+			// Only the archive is damaged. Keep its manifest: an active collection
+			// records that file's digest too.
+			if os.Rename(output.Name(), filepath.Join(target, existing.filename())) == nil {
+				return existing, syncDirectory(target)
+			}
+		}
+		if err = os.RemoveAll(target); err != nil {
 			return item, err
 		}
-		if err = verifyArchive(root, existing); err != nil {
+		if err = os.Rename(staging, target); err != nil {
 			return item, err
 		}
-		return existing, syncDirectory(root)
 	}
 	return item, syncDirectory(root)
 }
@@ -442,7 +478,7 @@ func scan(root string) (inventory, error) {
 		if err == nil {
 			archivePath := filepath.Join(activeRoot, item.ID, item.filename())
 			info, statErr := os.Stat(archivePath)
-			if statErr == nil && info.Mode().IsRegular() && info.Size() == item.Bytes {
+			if statErr == nil && info.Mode().IsRegular() && info.Size() == item.Bytes && unix.Access(archivePath, unix.R_OK) == nil {
 				enrichEntryFile(archivePath, &item)
 				result.Entries = append(result.Entries, item)
 				continue
@@ -517,19 +553,27 @@ func handlerWithOptions(root, web string, services map[string]string, opts serve
 		assets, _ = fs.Sub(bundledUIRoot(), "ui")
 	}
 	mux.HandleFunc("GET /archives/{id}", func(w http.ResponseWriter, r *http.Request) {
-		activeRoot, err := resolveActiveLibrary(root)
-		if err != nil {
+		id := r.PathValue("id")
+		if !digest.MatchString(id) {
 			http.NotFound(w, r)
 			return
 		}
-		item, err := readEntry(activeRoot, r.PathValue("id"))
+		activeRoot, err := resolveActiveLibrary(root)
+		if err == nil {
+			_, err = os.Stat(activeRoot)
+		}
 		if err != nil {
-			http.NotFound(w, r)
+			http.Error(w, "Library unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		item, err := readEntry(activeRoot, id)
+		if err != nil {
+			archiveOpenError(w, r, err)
 			return
 		}
 		file, err := os.Open(filepath.Join(activeRoot, item.ID, item.filename()))
 		if err != nil {
-			http.NotFound(w, r)
+			archiveOpenError(w, r, err)
 			return
 		}
 		defer file.Close()
@@ -609,6 +653,16 @@ func handlerWithOptions(root, web string, services map[string]string, opts serve
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
 		router.ServeHTTP(w, r)
 	})
+}
+
+// archiveOpenError answers 404 only for an archive that is not there. A client
+// may drop what it is told is gone, so a failing disk must not look like that.
+func archiveOpenError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, fs.ErrNotExist) {
+		http.NotFound(w, r)
+		return
+	}
+	http.Error(w, "Archive unavailable", http.StatusServiceUnavailable)
 }
 
 func serveVendorGlyph(w http.ResponseWriter, r *http.Request, assets fs.FS) {

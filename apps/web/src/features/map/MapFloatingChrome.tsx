@@ -245,6 +245,7 @@ export function ConnectedTripsWorkspace({
       }}
       tracks={{
         gpxName: gpxCtrl.gpx?.name ?? null,
+        gpxSaved: Boolean(tracks?.some(track => track.gpx === gpxCtrl.gpx?.xml)),
         gpxStatus: gpxCtrl.gpxStatus,
         onFile: file => void gpxCtrl.openGPXFile(file),
         onFocus: () => gpxCtrl.gpx && engineRef.current?.fitBounds(gpxCtrl.gpx.bounds, 15, 36),

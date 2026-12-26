@@ -16,7 +16,7 @@ const (
 )
 
 var (
-	isoDatePattern     = regexp.MustCompile(`\b(20\d{2}-[01]\d-[0-3]\d)\b`)
+	isoDatePattern     = regexp.MustCompile(`\b(20\d{2}-[01]\d-[0-3]\d)(?:T|\b)`)
 	compactDatePattern = regexp.MustCompile(`\b(20\d{2})([01]\d)([0-3]\d)\b`)
 )
 

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -56,6 +58,7 @@ type servedProcess struct {
 	cmd  *exec.Cmd
 	base string
 	done chan error
+	log  bytes.Buffer // Read it only after done.
 }
 
 func startServeProcess(t *testing.T, bin, library, state string, env ...string) *servedProcess {
@@ -68,6 +71,7 @@ func startServeProcess(t *testing.T, bin, library, state string, env ...string) 
 	listener.Close()
 	p := &servedProcess{cmd: exec.Command(bin, "serve", "-library", library, "-state", state, "-listen", addr), base: "http://" + addr, done: make(chan error, 1)}
 	p.cmd.Env = append(os.Environ(), append([]string{"TALUS_OPERATOR_TOKEN=recovery-token"}, env...)...)
+	p.cmd.Stderr = &p.log
 	if err := p.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +209,7 @@ func TestServeSignalStopsAcquisitionAndCrashIsRecovered(t *testing.T) {
 	}
 	crashed := startServeProcess(t, bin, library, state, env...)
 	lost := crashed.acquire(t)
-	child, _ = readMarker(t, marker)
+	child, scriptTmp = readMarker(t, marker)
 	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
 
 	// A second server on the same state must not disturb the live one's job.
@@ -228,12 +232,49 @@ func TestServeSignalStopsAcquisitionAndCrashIsRecovered(t *testing.T) {
 	if !emptyOrMissing(work) {
 		t.Error("restart kept the dead job's partial download")
 	}
+	if _, err := os.Stat(scriptTmp); !processGone(child) || !os.IsNotExist(err) {
+		t.Errorf("the dead server's script is still running (gone %v, scratch %v)", processGone(child), err)
+	}
 	if code := restarted.operator(t, http.MethodPost, "/api/operator/jobs/"+lost+"/retry", nil); code != http.StatusAccepted {
 		t.Errorf("retry after crash = %d, want 202", code)
 	}
 	// Stop cleanly so the retried job's subprocess does not outlive the test.
 	_ = restarted.cmd.Process.Signal(syscall.SIGTERM)
 	<-restarted.done
+}
+
+func TestShutdownWithHungClientDoesNotBlameAcquisitions(t *testing.T) {
+	server := startServeProcess(t, buildTestBinary(t, ""), t.TempDir(), t.TempDir())
+	conn, err := net.Dial("tcp", strings.TrimPrefix(server.base, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "POST /api/packs/slice HTTP/1.1\r\nHost: rig\r\nContent-Type: application/json\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	// The server asks for the body once the handler waits for it.
+	if line, err := bufio.NewReader(conn).ReadString('\n'); err != nil || !strings.Contains(line, "100") {
+		t.Fatalf("hung request got %q, %v, want 100 Continue", line, err)
+	}
+	started := time.Now()
+	if err := server.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-server.done:
+		if err != nil {
+			t.Errorf("serve after SIGTERM = %v, want a clean exit", err)
+		}
+	case <-time.After(4 * shutdownGrace):
+		t.Fatal("a hung client blocked shutdown")
+	}
+	if time.Since(started) < shutdownGrace/2 {
+		t.Fatal("test did not hold the connection open during shutdown")
+	}
+	if log := server.log.String(); strings.Contains(log, "acquisition cleanup") {
+		t.Errorf("shutdown without acquisitions logged:\n%s", log)
+	}
 }
 
 func TestCanceledAcquisitionRemovesScriptStaging(t *testing.T) {
@@ -338,5 +379,105 @@ func TestSlowDocumentUploadIsAccepted(t *testing.T) {
 	if resp.StatusCode != http.StatusCreated {
 		detail, _ := io.ReadAll(resp.Body)
 		t.Fatalf("slow upload = %d %s", resp.StatusCode, detail)
+	}
+}
+
+func TestFailedScriptLeavesNoProcessBehind(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "started")
+	script := writeTestScript(t, "sleep 300 &\necho \"$! x\" > \"$MARKER\"\nkill -KILL $$\n") // As the OOM killer would.
+	state := t.TempDir()
+	server := startServeProcess(t, buildTestBinary(t, ""), t.TempDir(), state, "TALUS_ACQUIRE_SCRIPT="+script, "MARKER="+marker, "TMPDIR="+t.TempDir())
+	id := server.acquire(t)
+	child, _ := readMarker(t, marker)
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	eventually(t, "the job to fail", func() bool { return ledgerJob(t, state, id).Status == "failed" })
+	if !processGone(child) {
+		t.Error("a child of the dead script is still running")
+	}
+}
+
+func TestProgressMeterKeepsTheJobLogReadable(t *testing.T) {
+	// Tools such as pmtiles redraw one line with carriage returns for the whole download.
+	script := writeTestScript(t, `echo '==> [Stage 1] Extracting'
+awk 'BEGIN { for (i = 1; i <= 6000; i++) printf "\rfetching chunks %d/6000 [==========>          ] (12/40 MB, 1.2 MB/s)", i; print "" }' >&2
+echo '==> [Stage 4] Indexing'
+echo 'disk quota exceeded' >&2
+exit 3
+`)
+	state := t.TempDir()
+	server := startServeProcess(t, buildTestBinary(t, ""), t.TempDir(), state, "TALUS_ACQUIRE_SCRIPT="+script, "TMPDIR="+t.TempDir())
+	id := server.acquire(t)
+	eventually(t, "the job to fail", func() bool { return ledgerJob(t, state, id).Status == "failed" })
+	var logs struct {
+		Lines     []string `json:"lines"`
+		Truncated bool     `json:"truncated"`
+	}
+	server.operator(t, http.MethodGet, "/api/operator/jobs/"+id+"/logs", &logs)
+	all := strings.Join(logs.Lines, "\n")
+	for _, want := range []string{"fetching chunks 6000/6000", "[Stage 4] Indexing", "disk quota exceeded"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("log lost %q", want)
+		}
+	}
+	if logs.Truncated || strings.Contains(all, "\r") {
+		t.Errorf("progress meter filled the log: %d lines, %d bytes, truncated %v", len(logs.Lines), len(all), logs.Truncated)
+	}
+
+	// A meter that never ends its line must not end up in the ledger whole.
+	endless := writeTestScript(t, "head -c 1000000 /dev/zero | tr '\\0' '.'\nexit 3\n")
+	state2 := t.TempDir()
+	server = startServeProcess(t, buildTestBinary(t, ""), t.TempDir(), state2, "TALUS_ACQUIRE_SCRIPT="+endless, "TMPDIR="+t.TempDir())
+	id = server.acquire(t)
+	eventually(t, "the job to fail", func() bool { return ledgerJob(t, state2, id).Status == "failed" })
+	if n := len(ledgerJob(t, state2, id).Error); n > 20<<10 {
+		t.Errorf("job error is %d bytes", n)
+	}
+}
+
+func TestFullLedgerKeepsUnfinishedJobsAndDropsOldLogs(t *testing.T) {
+	state, marker := t.TempDir(), filepath.Join(t.TempDir(), "started")
+	server := startServeProcess(t, buildTestBinary(t, ""), t.TempDir(), state,
+		"TALUS_ACQUIRE_SCRIPT="+writeTestScript(t, stagingScript), "MARKER="+marker, "TMPDIR="+t.TempDir())
+	finished := func() JobRecord {
+		now := time.Now().UTC()
+		return JobRecord{ID: newJobID(now), Action: "acquire", RegionID: "moab-se-utah", Status: "failed", StartedAt: now.Format(time.RFC3339Nano)}
+	}
+	oldest := finished()
+	if err := upsertJobRecord(state, oldest); err != nil {
+		t.Fatal(err)
+	}
+	oldLog, err := jobLogFilePath(state, oldest.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, oldLog, "old")
+	running := server.acquire(t)
+	child, _ := readMarker(t, marker)
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+
+	records, err := readJobRecords(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(records) // The file is oldest first.
+	for len(records) < maxJobRecords {
+		records = append(records, finished())
+	}
+	if err := writeLockedJobRecords(state, filepath.Join(state, "jobs.json"), records); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // The first pushes out the oldest job. The running one is next.
+		if err := upsertJobRecord(state, finished()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code := server.operator(t, http.MethodPost, "/api/operator/jobs/"+running+"/cancel", nil); code != http.StatusOK {
+		t.Errorf("cancel a running job after 500 later ones = %d", code)
+	}
+	if records, _ = readJobRecords(state); len(records) != maxJobRecords {
+		t.Errorf("ledger holds %d jobs", len(records))
+	}
+	if _, err := os.Stat(oldLog); !os.IsNotExist(err) {
+		t.Errorf("the log of a forgotten job remains: %v", err)
 	}
 }

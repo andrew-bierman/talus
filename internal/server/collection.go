@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -16,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -222,6 +224,23 @@ func resolveActiveLibrary(root string) (string, error) {
 	return "", errors.New("active collection pointer must be a symlink or directory")
 }
 
+// lockLibrary serializes changes to which collection is live, across the server
+// and CLI commands. The kernel drops the lock when its holder dies.
+func lockLibrary(root string) (unlock func(), err error) {
+	dir, err := os.OpenFile(root, os.O_RDONLY|unix.O_DIRECTORY, 0)
+	if err != nil {
+		return nil, err
+	}
+	// NFS refuses to lock a directory, and some mounts have no locks at all. The
+	// library must stay usable there, so go on without one.
+	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX); err != nil &&
+		!errors.Is(err, unix.EBADF) && !errors.Is(err, unix.ENOTSUP) && !errors.Is(err, unix.ENOLCK) {
+		dir.Close()
+		return nil, fmt.Errorf("lock library: %w", err)
+	}
+	return func() { dir.Close() }, nil
+}
+
 func configuredServicesFromEnv() map[string]string {
 	services := map[string]string{}
 	for name := range validServiceNames {
@@ -250,27 +269,16 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 	preRoot := defaultRoot
 	preState := ""
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
-		if args[0] == "-library" && len(args) >= 2 {
-			preRoot = args[1]
-			args = args[2:]
-			continue
+		name, value, inline := strings.Cut(strings.TrimPrefix(args[0][1:], "-"), "=")
+		target := map[string]*string{"library": &preRoot, "state": &preState}[name]
+		if target == nil || (!inline && len(args) < 2) {
+			break
 		}
-		if v, ok := strings.CutPrefix(args[0], "-library="); ok {
-			preRoot = v
-			args = args[1:]
-			continue
+		rest := args[1:]
+		if !inline {
+			value, rest = args[1], args[2:]
 		}
-		if args[0] == "-state" && len(args) >= 2 {
-			preState = args[1]
-			args = args[2:]
-			continue
-		}
-		if v, ok := strings.CutPrefix(args[0], "-state="); ok {
-			preState = v
-			args = args[1:]
-			continue
-		}
-		break
+		*target, args = value, rest
 	}
 	if handled, err := handleGroupHelp("collection", collectionUsageText(), args, isValidCollectionSubcommand, func(sub string) error {
 		return runCollection(ctx, preRoot, []string{sub, "-h"})
@@ -300,7 +308,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 		return enc.Encode(items)
 
 	case "inspect":
-		pubkey := flags.String("pubkey", "", "optional trusted Ed25519 public key (.pub)")
+		pubkey := checkFlag(flags, "pubkey", "optional trusted Ed25519 public key `file` (.pub)")
 		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
 		}
@@ -391,7 +399,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 
 	case "stage":
 		src := flags.String("src", "", "source collection directory")
-		pubkey := flags.String("pubkey", "", "optional trusted Ed25519 public key (.pub)")
+		pubkey := checkFlag(flags, "pubkey", "optional trusted Ed25519 public key `file` (.pub)")
 		activate := flags.Bool("activate", false, "immediately activate after staging passes verification")
 		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
@@ -422,7 +430,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 
 	case "sync":
 		method := flags.String("method", "auto", "transfer method: auto, rsync, or copy")
-		pubkey := flags.String("pubkey", "", "optional trusted Ed25519 public key (.pub)")
+		pubkey := checkFlag(flags, "pubkey", "optional trusted Ed25519 public key `file` (.pub)")
 		activate := flags.Bool("activate", false, "immediately activate after sync passes verification")
 		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
@@ -1315,7 +1323,7 @@ func syncCollectionWithKey(ctx context.Context, root, stateDir, sourceDir, metho
 
 		var bytesCopied int64
 		if usedMethod == "rsync" {
-			if err := rsyncCollection(ctx, sourceDir, partialDir); err != nil {
+			if err := rsyncCollection(ctx, sourceDir, partialDir, manifest); err != nil {
 				return 0, "", err
 			}
 			bytesCopied = manifest.TotalBytes
@@ -1344,7 +1352,7 @@ func syncCollectionWithKey(ctx context.Context, root, stateDir, sourceDir, metho
 		if err != nil && usedMethod == "rsync" && ctx.Err() == nil {
 			// rsync skips files whose size and time match, even if a power cut
 			// lost their contents. Compare contents once before giving up.
-			if err := rsyncCollection(ctx, sourceDir, partialDir, "--checksum"); err != nil {
+			if err := rsyncCollection(ctx, sourceDir, partialDir, manifest, "--checksum"); err != nil {
 				return 0, "", err
 			}
 			_, installedBytes, err = verifyCollectionDir(partialDir)
@@ -1379,14 +1387,35 @@ func syncCollectionWithKey(ctx context.Context, root, stateDir, sourceDir, metho
 	return summary, err
 }
 
-func rsyncCollection(ctx context.Context, sourceDir, partialDir string, extra ...string) error {
+// rsyncCollection transfers only the files the manifest declares, like the copy
+// method. Anything else in the source is outside the checksums and signature.
+func rsyncCollection(ctx context.Context, sourceDir, partialDir string, manifest CollectionManifest, extra ...string) error {
 	rsyncPath, err := exec.LookPath("rsync")
 	if err != nil {
 		return errors.New("rsync is not installed on PATH")
 	}
-	args := append([]string{"-a", "--partial", "--inplace", "--no-links", "--exclude=.manifest.lock"}, extra...)
+	declared := []string{collectionManifestName, collectionSigName}
+	for _, art := range manifest.Artifacts {
+		declared = append(declared, art.Path)
+	}
+	for _, dep := range manifest.Dependencies {
+		if dep.Kind == "artifact" {
+			declared = append(declared, dep.ArtifactPath)
+		}
+	}
+	var files strings.Builder
+	for _, name := range declared {
+		// rsync fails on a listed file that is missing. Verification reports required ones.
+		if _, err := os.Lstat(filepath.Join(sourceDir, name)); err == nil {
+			files.WriteString(name + "\x00")
+		}
+	}
+	// A read-only source must not leave directories that a later sync cannot replace.
+	args := append([]string{"-a", "--partial", "--inplace", "--no-links", "--from0", "--files-from=-", "--chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r"}, extra...)
 	args = append(args, filepath.Clean(sourceDir)+string(filepath.Separator), filepath.Clean(partialDir)+string(filepath.Separator))
-	if out, err := exec.CommandContext(ctx, rsyncPath, args...).CombinedOutput(); err != nil {
+	cmd := exec.CommandContext(ctx, rsyncPath, args...)
+	cmd.Stdin = strings.NewReader(files.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("rsync failed: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -1518,6 +1547,11 @@ func activateCollection(root, stateDir, selector, trigger string) (CollectionSum
 
 	err := runRecordedJob(stateDir, "activate", selector, trigger, func() (int64, string, error) {
 		cleanRoot := filepath.Clean(root)
+		unlock, err := lockLibrary(cleanRoot)
+		if err != nil {
+			return 0, "", err
+		}
+		defer unlock()
 		key, candidateDir, inStaging, err := resolveActivationCandidate(cleanRoot, selector)
 		if err != nil {
 			return 0, "", err
@@ -1587,8 +1621,18 @@ func rollbackCollection(root, stateDir, trigger string) (CollectionSummary, erro
 	var summary CollectionSummary
 	err := runRecordedJob(stateDir, "rollback", "previous", trigger, func() (int64, string, error) {
 		cleanRoot := filepath.Clean(root)
+		unlock, err := lockLibrary(cleanRoot)
+		if err != nil {
+			return 0, "", err
+		}
+		defer unlock()
 		prevTarget, err := readRelativeLinkTarget(cleanRoot, previousLinkName)
 		if err != nil || prevTarget == "" {
+			return 0, "", errors.New("no previous verified collection available for rollback")
+		}
+		oldActiveTarget, _ := readRelativeLinkTarget(cleanRoot, activeLinkName)
+		if oldActiveTarget == prevTarget {
+			// A rollback from a damaged collection leaves both links on the good one.
 			return 0, "", errors.New("no previous verified collection available for rollback")
 		}
 		prevAbs := filepath.Join(cleanRoot, prevTarget)
@@ -1597,11 +1641,10 @@ func rollbackCollection(root, stateDir, trigger string) (CollectionSummary, erro
 			return 0, "", fmt.Errorf("previous collection failed verification: %w", err)
 		}
 
-		oldActiveTarget, _ := readRelativeLinkTarget(cleanRoot, activeLinkName)
 		if err := atomicSymlink(cleanRoot, activeLinkName, prevTarget); err != nil {
 			return 0, "", fmt.Errorf("restore active pointer: %w", err)
 		}
-		if oldActiveTarget != "" && oldActiveTarget != prevTarget {
+		if oldActiveTarget != "" {
 			oldAbs := filepath.Join(cleanRoot, oldActiveTarget)
 			if _, _, verifyErr := verifyCollectionDir(oldAbs); verifyErr == nil {
 				_ = atomicSymlink(cleanRoot, previousLinkName, oldActiveTarget)
@@ -1664,8 +1707,35 @@ func matchCollectionDirs(parent, prefix string) []string {
 			out = append(out, name)
 		}
 	}
-	sort.Strings(out)
+	slices.SortFunc(out, compareVersions)
 	return out
+}
+
+// compareVersions orders digit runs by value, so 1.10 is newer than 1.9.
+func compareVersions(a, b string) int {
+	digits := func(s string) int {
+		n := 0
+		for n < len(s) && s[n] >= '0' && s[n] <= '9' {
+			n++
+		}
+		return n
+	}
+	x, y := a, b
+	for x != "" && y != "" {
+		if i, j := digits(x), digits(y); i > 0 && j > 0 {
+			m, n := strings.TrimLeft(x[:i], "0"), strings.TrimLeft(y[:j], "0")
+			if c := cmp.Or(cmp.Compare(len(m), len(n)), strings.Compare(m, n)); c != 0 {
+				return c
+			}
+			x, y = x[i:], y[j:]
+			continue
+		}
+		if x[0] != y[0] {
+			return cmp.Compare(x[0], y[0])
+		}
+		x, y = x[1:], y[1:]
+	}
+	return cmp.Or(cmp.Compare(len(x), len(y)), strings.Compare(a, b))
 }
 
 func readRelativeLinkTarget(cleanRoot, linkName string) (string, error) {
@@ -2080,8 +2150,19 @@ func loadLockedJobRecords(jobsPath string) ([]JobRecord, error) {
 }
 
 func writeLockedJobRecords(stateDir, jobsPath string, records []JobRecord) error {
-	if len(records) > maxJobRecords {
-		records = records[len(records)-maxJobRecords:]
+	// Forget the oldest finished jobs and their logs. An unfinished job must stay,
+	// or nobody could see, cancel or finish it.
+	forgotten := map[string]bool{}
+	for _, rec := range records {
+		if len(records)-len(forgotten) <= maxJobRecords {
+			break
+		}
+		if isTerminalJobStatus(rec.Status) {
+			forgotten[rec.ID] = true
+		}
+	}
+	if len(forgotten) > 0 {
+		records = slices.DeleteFunc(slices.Clone(records), func(rec JobRecord) bool { return forgotten[rec.ID] })
 	}
 	payload, err := json.MarshalIndent(records, "", "  ")
 	if err != nil {
@@ -2109,6 +2190,11 @@ func writeLockedJobRecords(stateDir, jobsPath string, records []JobRecord) error
 	}
 	if err := os.Rename(pending, jobsPath); err != nil {
 		return err
+	}
+	for id := range forgotten {
+		if path, err := jobLogFilePath(stateDir, id); err == nil {
+			_ = os.Remove(path)
+		}
 	}
 	return syncDirectory(stateDir)
 }

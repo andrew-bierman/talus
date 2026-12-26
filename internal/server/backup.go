@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -53,7 +54,7 @@ type backupManifest struct {
 // consistent VACUUM INTO snapshot of user.sqlite, the job ledger, and a
 // manifest with per-file digests. The archive appears atomically under its
 // final name and an existing backup is never overwritten.
-func createRigBackup(ctx context.Context, store *userStore, stateDir string, now time.Time) (BackupResult, error) {
+func createRigBackup(ctx context.Context, store *userStore, stateDir, jobID string, now time.Time) (BackupResult, error) {
 	var result BackupResult
 	absState, err := filepath.Abs(stateDir)
 	if err != nil {
@@ -79,6 +80,7 @@ func createRigBackup(ctx context.Context, store *userStore, stateDir string, now
 	} else if err != nil {
 		return result, fmt.Errorf("read job ledger: %w", err)
 	}
+	ledger = withoutJobRecord(ledger, jobID)
 	ledgerPath := filepath.Join(work, "jobs.json")
 	if err := os.WriteFile(ledgerPath, ledger, 0600); err != nil {
 		return result, err
@@ -129,6 +131,21 @@ func createRigBackup(ctx context.Context, store *userStore, stateDir string, now
 		}
 	}
 	return result, errors.New("unable to choose a unique backup file name")
+}
+
+// withoutJobRecord drops the backup's own unfinished entry, which a restored rig
+// would report as a failed job. A ledger it cannot parse is kept as it is.
+func withoutJobRecord(ledger []byte, jobID string) []byte {
+	var records []JobRecord
+	if json.Unmarshal(ledger, &records) != nil {
+		return ledger
+	}
+	records = slices.DeleteFunc(records, func(rec JobRecord) bool { return rec.ID == jobID })
+	trimmed, err := json.MarshalIndent(records, "", "  ")
+	if err != nil {
+		return ledger
+	}
+	return append(trimmed, '\n')
 }
 
 func describeBackupFile(path, name string) (backupManifestFile, error) {
@@ -219,8 +236,8 @@ func registerBackupRoutes(api huma.API, root string, opts serveOptions, store *u
 		defer backupMu.Unlock()
 
 		var result BackupResult
-		err := runRecordedJob(stateDir, "backup", "user-state", "operator-api", func() (int64, string, error) {
-			created, err := createRigBackup(ctx, store, stateDir, nowFn())
+		err := runRecordedJobWithID(stateDir, "backup", "user-state", "operator-api", func(jobID string) (int64, string, error) {
+			created, err := createRigBackup(ctx, store, stateDir, jobID, nowFn())
 			if err != nil {
 				return 0, "", err
 			}
