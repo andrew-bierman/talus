@@ -130,21 +130,13 @@ async function tap(label: string | RegExp, seconds?: number): Promise<void> {
 }
 
 async function type(field: string, value: string): Promise<void> {
-  await shell("log -t JOURNEY tap");
   await tap(field);
   // Like a person, wait for the keyboard. Letters sent while it opens can move the focus and get lost.
-  // A tap can get lost too, while Android is still busy after a boot. Then tap again.
   await waitFor(`the keyboard for ${field}`, async () => {
-    const nodes = await screen();
-    if (nodes.some(node => node.isFocusedField)) return (await shell("dumpsys input_method")).includes("mInputShown=true");
-    const missed = nodes.find(says(field));
-    if (missed) {
-      console.log(`${field} is not focused, so tapping it again`);
-      await shell(`input tap ${missed.x} ${missed.y}`);
-    }
-    return false;
+    const isOpen = (await shell("dumpsys input_method")).includes("mInputShown=true");
+    return isOpen && (await screen()).some(node => node.isFocusedField);
   });
-  await shell(`log -t JOURNEY typing; input text '${value}'; log -t JOURNEY typed; dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' | log -t JOURNEY`);
+  await shell(`input text '${value}'`);
   await waitFor(`"${value}" in ${field}`, async () => (await screen()).some(node => node.text === value));
   await shell("input keyevent KEYCODE_ENTER");
 }
@@ -155,7 +147,7 @@ const logged = (pattern: RegExp, seconds?: number): Promise<string> =>
   waitFor(`${pattern} in the log`, async () => pattern.exec(await proofLog())?.[0], seconds);
 
 async function open(...extras: string[]): Promise<void> {
-  await shell("log -t JOURNEY open");
+  await adb("logcat", "-c");
   await adb("shell", "am", "start", "-W", "-n", ACTIVITY, ...extras);
 }
 
@@ -389,12 +381,31 @@ const journeys: Record<string, () => Promise<void>> = {
   },
 };
 
+/**
+ * Some seconds after a boot, Android applies its colour theme, once or twice, and recreates every open screen. That takes
+ * the focus and the keyboard from a person who types. The two came at most 21 s apart, so 30 s of quiet means it is over.
+ */
+async function waitForTheme(): Promise<void> {
+  await waitFor(
+    "Android to finish its colour theme",
+    async () => {
+      const now = Number(await shell("date +%s"));
+      const events = await adb("logcat", "-b", "events", "-d", "-v", "epoch", "-s", "configuration_changed:I");
+      // The number is Android's CONFIG_ASSETS_PATHS.
+      const changes = [...events.matchAll(/^\s*(\d+)\.\d+ .*configuration_changed: -2147483648/gm)];
+      const last = changes.at(-1)?.[1];
+      return last !== undefined && now - Number(last) >= 30;
+    },
+    180,
+  );
+}
+
 async function keepEvidence(name: string): Promise<void> {
   const file = join(output, name.replaceAll(" ", "-"));
   const png = Bun.spawn([adbPath, "-s", serial, "exec-out", "screencap", "-p"], { stdout: Bun.file(`${file}.png`), stderr: "ignore" });
   await png.exited;
   writeFileSync(`${file}.xml`, await adb("exec-out", "uiautomator", "dump", "/dev/tty").catch(String));
-  writeFileSync(`${file}.log`, await adb("logcat", "-b", "main,system,crash,events", "-d").catch(String));
+  writeFileSync(`${file}.log`, await adb("logcat", "-b", "main,system,crash,events", "-d", "-t", "20000").catch(String));
 }
 
 async function main(): Promise<number> {
@@ -418,9 +429,10 @@ async function main(): Promise<number> {
 
   const failed: string[] = [];
   try {
-    await adb("logcat", "-b", "main,system,crash,events", "-G", "32M");
+    await adb("logcat", "-G", "16M", "-b", "main,system,crash,events");
     await adb("install", "-r", options.apk);
     await shell("cmd location set-location-enabled true; settings put system screen_off_timeout 1800000");
+    await waitForTheme();
     for (const [name, journey] of chosen) {
       const began = Date.now();
       try {
