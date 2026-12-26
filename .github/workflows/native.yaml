@@ -57,3 +57,130 @@ jobs:
             apps/android/app/build/test-results
           if-no-files-found: warn
 
+  android-emulator-offline-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      AVD_API: '35'
+      AVD_IMAGE: 'system-images;android-35;google_apis;x86_64'
+      PMTILES_VERSION: '1.31.2'
+      PROOF_OUTPUT: ${{ github.workspace }}/android-offline-proof
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            apps/android/**/*.gradle.kts
+            apps/android/gradle.properties
+            apps/android/gradle/libs.versions.toml
+            apps/android/gradle/wrapper/gradle-wrapper.properties
+      - name: Build talus with embedded web assets
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          bun run build
+          ./talus version
+      - name: Restore Leadville source extracts
+        id: pack-cache
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: &leadville-sources |
+            reference-data/pilot/leadville.pmtiles
+            reference-data/pilot/leadville.pmtiles.stamp
+            reference-data/pilot/basemap-source.txt
+            reference-data/pilot/leadville-pois.geojson
+            reference-data/pilot/leadville-pois.stamp
+            reference-data/pilot/places-source.txt
+          # main cannot read a pull request's cache, so a merge that edits the
+          # script misses the exact key. The prefix finds main's previous
+          # extracts, and the script's stamps decide whether they still apply.
+          key: leadville-sources-v1-${{ hashFiles('scripts/leadville-trip-pack.sh') }}
+          restore-keys: leadville-sources-v1-
+      - name: Install pmtiles and osmium for source extraction
+        if: steps.pack-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq osmium-tool
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL --connect-timeout 20 --max-time 120 --retry 5 --retry-all-errors --retry-max-time 300 \
+            -o "$RUNNER_TEMP/go-pmtiles.tar.gz" \
+            "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_VERSION}/go-pmtiles_${PMTILES_VERSION}_Linux_x86_64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/go-pmtiles.tar.gz" -C "$HOME/.local/bin" pmtiles
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Build Leadville trip pack with this commit's talus
+        timeout-minutes: 25
+        run: bash scripts/leadville-trip-pack.sh reference-data/pilot
+      # Saved here, not at the end of the job, so an emulator failure still
+      # leaves the extracts for the next run.
+      - name: Save Leadville source extracts
+        if: steps.pack-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: *leadville-sources
+          key: ${{ steps.pack-cache.outputs.cache-primary-key }}
+      - name: Verify trip pack and Leadville search on the host
+        run: |
+          cat reference-data/pilot/basemap-source.txt
+          ./talus pack verify reference-data/pilot/leadville-trip
+          ./talus pack find reference-data/pilot/leadville-trip 'Leadville'
+          ls -l reference-data/pilot/leadville-trip
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: Install Android SDK, emulator and API ${{ env.AVD_API }} system image
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null
+          { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
+            "platform-tools" \
+            "build-tools;37.0.0" \
+            "platforms;android-37.1" \
+            "emulator" \
+            "$AVD_IMAGE" >/dev/null
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "$SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd \
+            --force --name talus --package "$AVD_IMAGE" --device pixel_6
+          ls -la "$ANDROID_AVD_HOME"
+          "$SDK_ROOT/emulator/emulator" -list-avds | tee "$RUNNER_TEMP/avds.txt"
+          grep -qx talus "$RUNNER_TEMP/avds.txt"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list_installed
+      - name: Run Android offline playback proof on the emulator
+        run: |
+          bash apps/android/scripts/verify-offline-playback.sh \
+            --avd talus \
+            --boot-timeout 600 \
+            --wait-seconds 240 \
+            --output "$PROOF_OUTPUT"
+      - name: Run the Android journeys on the emulator
+        run: |
+          bun apps/android/scripts/journeys.ts --only "panel at every size" \
+            --avd talus \
+            --boot-timeout 600 \
+            --output "$PROOF_OUTPUT/journeys"
+      - name: Upload screenshots and device report
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: android-offline-proof
+          path: ${{ env.PROOF_OUTPUT }}
+          if-no-files-found: warn
