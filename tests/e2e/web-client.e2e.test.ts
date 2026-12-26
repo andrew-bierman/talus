@@ -486,16 +486,61 @@ describe("Web client: storage, GPS, saves and live updates", () => {
           assert.equal(await sent(), 0, "nothing is deleted before the confirmation");
 
           if (item.tokenInput) {
+            const askedForToken = (why: string) => page.until(`Boolean(document.activeElement?.matches("${item.tokenInput}"))`, why, 5000);
+            const submit = async (token: string, presses = 1) => {
+              await page.fill(item.tokenInput!, token);
+              await page.evaluate(`document.querySelector("${item.tokenInput}").focus()`);
+              for (let i = 0; i < presses; i++) await press(page, "Enter");
+            };
+            const askAgain = async () => {
+              await page.evaluate(`document.querySelector(${JSON.stringify(row(first!))}).focus()`);
+              await confirm();
+            };
+
             await confirm();
-            await page.until(`Boolean(document.activeElement?.matches("${item.tokenInput}"))`, "the token field takes focus", 5000);
+            await askedForToken("the token field takes focus");
+            await askAgain();
+            await askedForToken("the token field takes focus again");
             assert.equal(await sent(), 0, "no request without a token");
-            await page.fill(item.tokenInput, server.operatorToken);
-            await page.evaluate(`document.querySelector("${item.tokenInput}").focus()`);
+
+            await page.evaluate("window.refuseDeletes = true");
+            await page.evaluate("void (window.holdDeletes = new Promise(done => { window.releaseDeletes = done; }))");
+            await submit("wrong-token");
+            await page.until("window.deletes.length === 1", "the token form sends the delete", 5000);
+            if (item.kind === "pack") {
+              await page.evaluate('Array.from(document.querySelectorAll("#trips-operator-token-form button")).find(button => button.textContent === "Cancel").click()');
+              await Bun.sleep(100);
+              assert.equal(await page.evaluate(`Boolean(document.querySelector("${item.tokenInput}"))`), true, "a delete that is already running cannot be called off");
+            } else {
+              await page.until('document.activeElement?.id === "operator-token-toggle"', "the library closes its form at once and hands the focus back", 5000);
+            }
+            await askAgain();
+            await page.evaluate("window.releaseDeletes()");
+            await onDelete(first, "a failed delete returns to Delete");
+            assert.equal(await sent(), 1, "the row joins the delete that the form started");
+            await page.until(`!document.querySelector("${item.tokenInput}")`, "no form is left that would delete this later", 5000);
+
+            await page.evaluate("window.refuseDeletes = false");
+            await confirm();
+            await askedForToken("a refused token is asked for again");
+            await page.evaluate("window.refuseDeletes = true");
+            await submit("wrong-token");
+            await onDelete(first, "a delete that fails after its token form returns to Delete");
+            await page.evaluate("window.refuseDeletes = false");
+
+            await confirm();
+            await askedForToken("the token form opens again");
+            await submit("wrong-token");
+            await page.until("window.deletes.length === 5", "the wrong token is tried", 5000);
+            await page.until('/invalid operator token/i.test(document.body.textContent)', "the refusal is explained", 5000);
+            await askedForToken("the token field keeps focus after a refusal");
+            assert.ok((await ids()).includes(first), "a refused token deletes nothing");
+
             const next = (await ids())[1]!;
-            await press(page, "Enter");
-            await press(page, "Enter");
+            // The library's form has closed by a second press, which would open it again.
+            await submit(server.operatorToken, item.kind === "pack" ? 2 : 1);
             await onDelete(next, "the next row takes focus after the token is accepted");
-            assert.equal(await sent(), 1);
+            assert.equal(await sent(), 6);
             first = next;
           }
 

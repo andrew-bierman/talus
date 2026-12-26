@@ -1,6 +1,7 @@
 import { Trash } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { createSingleFlight } from "@/lib/singleFlight";
 import { cx } from "./primitives";
 
 export type DeleteKind = "archive" | "pack" | "waypoint" | "track" | "advisory" | "document";
@@ -10,6 +11,9 @@ export type DeleteOutcome = "deleted" | "failed" | "authorize";
 
 /** Put this on whatever else a row offers, so that the question fits on a phone. */
 export const HIDE_WHILE_CONFIRMING = "group-has-[[data-confirming]]/row:hidden";
+
+// A row and a token form can both ask for the same delete. The second joins the request of the first.
+const inFlight = createSingleFlight();
 
 /**
  * Picks where focus goes once the row around `control` is deleted: the next row that can be deleted, else the
@@ -63,7 +67,10 @@ export async function deleteFromForm(
 ): Promise<void> {
   const focusStayed = watchFocus(places);
   const focusNext = prepareFocusAfterDelete(deleteButtonOf(kind, id));
-  if ((await onDelete()) === "deleted" && focusStayed()) focusNext();
+  const outcome = await inFlight(`${kind}:${id}`, onDelete);
+  if (outcome === "authorize" || !focusStayed()) return;
+  if (outcome === "deleted") focusNext();
+  else deleteButtonOf(kind, id)?.focus();
 }
 
 /** The trash button of a list row. It asks once, in place, before `onDelete` runs. */
@@ -91,7 +98,7 @@ export function ConfirmDelete({ kind, id, name, onDelete, className }: {
     setDeleting(true);
     const focusStayed = watchFocus([rootRef.current?.closest("li")]);
     const focusNext = prepareFocusAfterDelete(rootRef.current);
-    const outcome = await onDelete();
+    const outcome = await inFlight(`${kind}:${id}`, onDelete);
     deletingRef.current = false;
     const ours = focusStayed();
     flushSync(() => {

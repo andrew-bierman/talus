@@ -227,11 +227,14 @@ function SavedPacks(props: SlicerProps) {
     if (pendingTokenPack) tokenInputRef.current?.focus();
   }, [pendingTokenPack]);
 
+  // A copy, so that asking again for the same pack also moves the focus.
+  const askForToken = (pack: Pack) => setPendingTokenPack({ ...pack });
+
   async function runDelete(pack: Pack, authToken = readOperatorToken() || operatorToken): Promise<DeleteOutcome> {
     if (!props.onDeletePack) return "failed";
     const trimmed = authToken.trim();
     if (!trimmed) {
-      setPendingTokenPack(pack);
+      askForToken(pack);
       setDeleteStatus({ text: "Enter TALUS_OPERATOR_TOKEN to delete saved packs.", error: false });
       return "authorize";
     }
@@ -245,9 +248,10 @@ function SavedPacks(props: SlicerProps) {
       const message = error instanceof Error ? error.message : "Could not delete pack.";
       setDeleteStatus({ text: message, error: true });
       if (error instanceof APIError && (error.status === 401 || error.status === 403)) {
-        setPendingTokenPack(pack);
+        askForToken(pack);
         return "authorize";
       }
+      setPendingTokenPack(null);
       return "failed";
     }
   }
@@ -276,7 +280,9 @@ function SavedPacks(props: SlicerProps) {
       <div hidden={!open}>
         {pendingTokenPack && (
           <form id="trips-operator-token-form" onSubmit={event => void submitTokenAndDelete(event)} noValidate className="inset-group mb-2 flex flex-col gap-2 p-3">
-            <span className="text-[12.5px] font-semibold text-fg">Operator Token Required</span>
+            <span className="text-[12.5px] font-semibold text-fg [overflow-wrap:anywhere]">
+              Operator token required to delete “{pendingTokenPack.name || pendingTokenPack.id}”
+            </span>
             <div className="flex gap-1.5">
               <input
                 id="trips-operator-token-input"
@@ -294,8 +300,10 @@ function SavedPacks(props: SlicerProps) {
               </button>
               <button
                 type="button"
+                aria-disabled={authorizing}
                 className="btn btn-sm btn-subtle shrink-0"
                 onClick={() => {
+                  if (authorizingRef.current) return;
                   deleteButtonOf("pack", pendingTokenPack.id)?.focus();
                   setPendingTokenPack(null);
                   setDeleteStatus({ text: "", error: false });
