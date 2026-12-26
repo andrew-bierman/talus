@@ -18,7 +18,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -507,7 +510,9 @@ class CockpitScreenTest {
         assertEquals(Intent.ACTION_CHOOSER, shadowOf(compose.activity).nextStartedActivity.action)
 
         compose.onNodeWithContentDescription("Delete track Half a pass").performClick()
-        compose.onNodeWithText("Delete").performClick()
+        // The dialog's button. The row's own has a description.
+        compose.onNode(hasText("Delete") and SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription))
+            .performClick()
         waitUntil { !file.exists() && model.state.value.savedTracks.isEmpty() }
     }
 
