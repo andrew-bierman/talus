@@ -155,8 +155,8 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
         private var lastWaypointsFingerprint: String = ""
         private var lastFocusedWaypointID: String?
 
-        private var trackPolylines: [MLNPolyline] = []
-        private var lastTrackFingerprint: [String] = []
+        /// By track id and point count.
+        private var trackPolylines: [String: [MLNPolyline]] = [:]
 
         private var simulatedGPSAnnotation: MLNPointAnnotation?
         private var lastGPSCoordinate: GeoCoordinate?
@@ -268,21 +268,23 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
             }
 
             // 3. GPX 1.1 track polylines, one for each segment so that no line crosses a gap
-            let trkFingerprint = tracks.map { "\($0.id):\($0.points.count)" }
-            if trkFingerprint != lastTrackFingerprint {
-                mapView.removeAnnotations(trackPolylines)
-                trackPolylines = tracks.flatMap { track in
-                    track.segments.filter { $0.count >= 2 }.map { segment in
-                        var coords = segment.map {
-                            CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude)
-                        }
-                        let polyline = MLNPolyline(coordinates: &coords, count: UInt(coords.count))
-                        polyline.title = track.name
-                        return polyline
+            let trackKey: (GPXTrack) -> String = { "\($0.id):\($0.points.count)" }
+            let shownKeys = Set(tracks.map(trackKey))
+            for (key, lines) in trackPolylines where !shownKeys.contains(key) {
+                mapView.removeAnnotations(lines)
+                trackPolylines[key] = nil
+            }
+            for track in tracks where trackPolylines[trackKey(track)] == nil {
+                let lines = track.segments.filter { $0.count >= 2 }.map { segment in
+                    var coords = segment.map {
+                        CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude)
                     }
+                    let polyline = MLNPolyline(coordinates: &coords, count: UInt(coords.count))
+                    polyline.title = track.name
+                    return polyline
                 }
-                mapView.addAnnotations(trackPolylines)
-                lastTrackFingerprint = trkFingerprint
+                mapView.addAnnotations(lines)
+                trackPolylines[trackKey(track)] = lines
             }
 
             // 4. Selected search place & camera focus
