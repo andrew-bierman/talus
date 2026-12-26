@@ -37,7 +37,14 @@ public struct GPXTrack: Sendable, Equatable, Hashable, Codable, Identifiable {
     public var name: String
     public let startedAt: Date
     public var endedAt: Date?
-    public var points: [GPXTrackPoint]
+    public private(set) var points: [GPXTrackPoint]
+    /// Total great-circle Haversine distance across consecutive track points in meters.
+    public private(set) var distanceMeters = 0.0
+    /// Cumulative positive elevation gain in meters across consecutive points carrying elevation.
+    public private(set) var ascentMeters = 0.0
+    /// Cumulative elevation loss in meters across consecutive points carrying elevation.
+    public private(set) var descentMeters = 0.0
+    private var lastElevationMeters: Double?
 
     public init(
         id: String = UUID().uuidString.lowercased(),
@@ -54,48 +61,23 @@ public struct GPXTrack: Sendable, Equatable, Hashable, Codable, Identifiable {
         self.name = trimmed
         self.startedAt = startedAt
         self.endedAt = endedAt
-        self.points = points
+        self.points = []
+        self.points.reserveCapacity(points.count)
+        for point in points { append(point) }
     }
 
-    /// Total great-circle Haversine distance across consecutive track points in meters.
-    public var distanceMeters: Double {
-        guard points.count >= 2 else { return 0.0 }
-        var sum = 0.0
-        for index in 1..<points.count {
-            sum += GeoMath.distanceMeters(
-                from: points[index - 1].coordinate,
-                to: points[index].coordinate
-            )
+    /// Adds a point and its share of the totals, so that a long recording costs no more per point than a short one.
+    mutating func append(_ point: GPXTrackPoint) {
+        if let last = points.last {
+            distanceMeters += GeoMath.distanceMeters(from: last.coordinate, to: point.coordinate)
         }
-        return sum
-    }
-
-    /// Cumulative positive elevation gain in meters across consecutive points carrying elevation.
-    public var ascentMeters: Double {
-        var gain = 0.0
-        var previousElevation: Double?
-        for point in points {
-            guard let elevation = point.elevationMeters else { continue }
-            if let prev = previousElevation, elevation > prev {
-                gain += (elevation - prev)
-            }
-            previousElevation = elevation
+        if let elevation = point.elevationMeters {
+            let climb = elevation - (lastElevationMeters ?? elevation)
+            ascentMeters += max(climb, 0)
+            descentMeters += max(-climb, 0)
+            lastElevationMeters = elevation
         }
-        return gain
-    }
-
-    /// Cumulative elevation loss in meters across consecutive points carrying elevation.
-    public var descentMeters: Double {
-        var loss = 0.0
-        var previousElevation: Double?
-        for point in points {
-            guard let elevation = point.elevationMeters else { continue }
-            if let prev = previousElevation, prev > elevation {
-                loss += (prev - elevation)
-            }
-            previousElevation = elevation
-        }
-        return loss
+        points.append(point)
     }
 
     /// Elapsed duration in seconds between the track's start and end (or latest sample timestamp).
@@ -246,10 +228,13 @@ public struct GPXDocument: Sendable, Equatable {
     }
 }
 
-/// Concurrency-safe GPX 1.1 track recorder and local `.gpx` file manager using atomic `.pending` + `fsync` + `rename`.
+/// Concurrency-safe GPX 1.1 track recorder and local `.gpx` file manager. The live recording is a `RecordingJournal`;
+/// its `.gpx` file is written once, atomically (`.pending` + `fsync` + `rename`), when the recording ends.
 public actor GPXTrackStore {
     public let directoryURL: URL
     private var currentTrack: GPXTrack?
+    private var journal: RecordingJournal?
+    private var lastRecovered: GPXTrack?
 
     /// Minimum horizontal displacement in meters between consecutive recorded fixes unless `force == true`.
     public static let minimumSampleDisplacementMeters: Double = 2.0
@@ -267,7 +252,13 @@ public actor GPXTrackStore {
         return directoryURL.appendingPathComponent("\(cleanID).gpx", isDirectory: false)
     }
 
-    /// Starts a new GPX 1.1 recording session and checkpoints an initial `.gpx` file atomically on disk.
+    /// The track that `listTracks` last saved from an interrupted recording. Each is returned once.
+    public func takeRecoveredTrack() -> GPXTrack? {
+        defer { lastRecovered = nil }
+        return lastRecovered
+    }
+
+    /// Starts a new GPX 1.1 recording session. It records in memory even when the device refuses the journal.
     @discardableResult
     public func startRecording(
         id: String = UUID().uuidString.lowercased(),
@@ -279,12 +270,30 @@ public actor GPXTrackStore {
         }
         let cleanID = Self.sanitizedIdentifier(id)
         let track = try GPXTrack(id: cleanID, name: name, startedAt: startedAt, endedAt: nil, points: [])
-        try writeTrackAtomically(track)
+        journal = RecordingJournal(directoryURL: directoryURL, track: track)
         currentTrack = track
+        scheduleSync(of: cleanID)
         return track
     }
 
-    /// Appends a GPS fix to the active track and checkpoints the complete GPX 1.1 XML atomically on disk.
+    /// Syncs a recording that gets no fixes; one that does also syncs as they arrive.
+    private func scheduleSync(of id: String) {
+        Task { [weak self] in
+            while true {
+                try? await Task.sleep(for: RecordingJournal.syncInterval)
+                guard await self?.syncJournal(of: id) == true else { return }
+            }
+        }
+    }
+
+    private func syncJournal(of id: String) -> Bool {
+        guard currentTrack?.id == id else { return false }
+        journal?.syncIfDue()
+        return true
+    }
+
+    /// Appends a GPS fix to the active track and its journal. A fix the device refuses stays in the recording and is
+    /// written with the next one.
     @discardableResult
     public func appendPoint(_ point: GPXTrackPoint, force: Bool = false) throws -> GPXTrack {
         guard var track = currentTrack else {
@@ -296,10 +305,9 @@ public actor GPXTrackStore {
                 return track
             }
         }
-        track.points.append(point)
-        // Keep the fix even if this checkpoint fails; the next one rewrites every point.
+        track.append(point)
         currentTrack = track
-        try writeTrackAtomically(track)
+        try journal?.append(point)
         return track
     }
 
@@ -311,27 +319,28 @@ public actor GPXTrackStore {
         }
         track.endedAt = endedAt
         try writeTrackAtomically(track)
+        journal?.delete()
+        journal = nil
         currentTrack = nil
         return track
     }
 
-    /// Lists all persisted `.gpx` tracks in `directoryURL`, ordered newest-first.
+    /// Lists all persisted `.gpx` tracks in `directoryURL`, ordered newest-first, and the recording in progress.
+    /// First saves what an interrupted recording left behind.
     public func listTracks() throws -> [GPXTrack] {
         guard FileManager.default.fileExists(atPath: directoryURL.path) else {
-            return []
+            return [currentTrack].compactMap { $0 }
         }
+        var loaded = try recoverRecordings() + [currentTrack].compactMap { $0 }
+        let listedIDs = Set(loaded.map(\.id))
         let urls = try FileManager.default.contentsOfDirectory(
             at: directoryURL,
             includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
         )
-        var loaded: [GPXTrack] = []
         for url in urls where url.pathExtension.lowercased() == "gpx" {
             let trackID = url.deletingPathExtension().lastPathComponent
-            if let currentTrack, currentTrack.id == trackID {
-                loaded.append(currentTrack)
-                continue
-            }
+            if listedIDs.contains(trackID) { continue }
             guard let data = try? Data(contentsOf: url),
                   let doc = try? GPXDocument.parse(from: data, defaultTrackID: trackID),
                   var firstTrack = doc.tracks.first
@@ -361,6 +370,28 @@ public actor GPXTrackStore {
         return loaded
     }
 
+    /// Turns the journals of interrupted recordings into tracks. A journal goes only once its track is on disk.
+    private func recoverRecordings() throws -> [GPXTrack] {
+        var recovered: [GPXTrack] = []
+        for (id, url) in try RecordingJournal.files(in: directoryURL) where id != currentTrack?.id {
+            guard let recording = try? RecordingJournal.read(from: url) else { continue }
+            if !recording.points.isEmpty {
+                guard let track = try? GPXTrack(
+                    id: id,
+                    name: recording.name,
+                    startedAt: recording.startedAt,
+                    endedAt: recording.stoppedAt,
+                    points: recording.points
+                ) else { continue }
+                recovered.append(track)
+                guard (try? writeTrackAtomically(track)) != nil else { continue }
+                if track.startedAt >= lastRecovered?.startedAt ?? .distantPast { lastRecovered = track }
+            }
+            try? FileManager.default.removeItem(at: url)
+        }
+        return recovered
+    }
+
     /// Parses and atomically imports external GPX 1.1 tracks (and returns any parsed waypoints as well).
     @discardableResult
     public func importGPX(data: Data) throws -> GPXDocument {
@@ -382,11 +413,13 @@ public actor GPXTrackStore {
         if currentTrack?.id == cleanID {
             throw NavigationStoreError.recordingAlreadyActive
         }
-        let targetURL = trackFileURL(id: cleanID)
-        guard FileManager.default.fileExists(atPath: targetURL.path) else {
+        // A recovered track whose `.gpx` could not be written yet has only its journal.
+        let files = [trackFileURL(id: cleanID), RecordingJournal.fileURL(id: cleanID, in: directoryURL)]
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !files.isEmpty else {
             throw NavigationStoreError.trackNotFound(cleanID)
         }
-        try FileManager.default.removeItem(at: targetURL)
+        for file in files { try FileManager.default.removeItem(at: file) }
         try PackDownloader.syncDirectory(at: directoryURL)
     }
 

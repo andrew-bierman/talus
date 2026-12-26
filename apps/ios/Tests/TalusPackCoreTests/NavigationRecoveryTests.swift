@@ -57,25 +57,147 @@ struct NavigationRecoveryTests {
         #expect(document.tracks.first?.points.first?.elevationMeters == nil)
     }
 
-    @Test("A fix whose checkpoint fails is kept in memory and written by the next checkpoint")
-    func failedCheckpointKeepsFix() async throws {
+    @Test("A fix the device refuses is kept in memory and written with the next one")
+    func refusedFixIsKept() async throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let directory = root.appendingPathComponent("Tracks", isDirectory: true)
+        // A plain file where the directory should be makes every write fail, even for root.
+        try Data().write(to: directory)
         let store = GPXTrackStore(directoryURL: directory)
         _ = try await store.startRecording(id: "loop", name: "Loop")
-
-        // A plain file where the directory should be makes every write fail, even for root.
-        try FileManager.default.removeItem(at: directory)
-        try Data().write(to: directory)
         await #expect(throws: (any Error).self) {
             _ = try await store.appendPoint(GPXTrackPoint(latitude: 39.1, longitude: -106.3))
         }
-        try FileManager.default.removeItem(at: directory)
+        #expect(await store.activeRecording()?.points.count == 1)
+        await #expect(throws: (any Error).self) { _ = try await store.finishRecording() }
 
+        try FileManager.default.removeItem(at: directory)
         _ = try await store.appendPoint(GPXTrackPoint(latitude: 39.2, longitude: -106.3))
+        let killed = try await GPXTrackStore(directoryURL: directory).listTracks()
+        #expect(killed.map(\.name) == ["Loop"])
+        #expect(killed.first?.points.map(\.latitude) == [39.1, 39.2])
         _ = try await store.finishRecording()
         #expect(try await store.listTracks().first?.points.map(\.latitude) == [39.1, 39.2])
+    }
+
+    @Test("A killed recording comes back once, with every point, its name and its times")
+    func killedRecordingIsRecoveredOnce() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let start = Date(timeIntervalSince1970: 1_765_810_000)
+        let killed = GPXTrackStore(directoryURL: directory)
+        _ = try await killed.startRecording(id: "ridge", name: "Ridge \"loop\"\n🏔", startedAt: start)
+        for index in 0..<50 {
+            _ = try await killed.appendPoint(GPXTrackPoint(
+                latitude: 39 + Double(index) / 1_000,
+                longitude: -106.3,
+                elevationMeters: index.isMultiple(of: 2) ? 3_000 : nil,
+                timestamp: start.addingTimeInterval(Double(index) * 60)
+            ))
+        }
+
+        let store = GPXTrackStore(directoryURL: directory)
+        let listed = try await store.listTracks()
+        let recovered = await store.takeRecoveredTrack()
+        #expect(listed == [recovered])
+        #expect(listed.first?.id == "ridge")
+        #expect(listed.first?.name == "Ridge \"loop\"\n🏔")
+        #expect(listed.first?.startedAt == start)
+        #expect(listed.first?.endedAt == start.addingTimeInterval(49 * 60))
+        let recorded = await killed.activeRecording()
+        #expect(listed.first?.points == recorded?.points)
+        #expect(try files(in: directory) == ["ridge.gpx"])
+
+        let next = GPXTrackStore(directoryURL: directory)
+        #expect(try await next.listTracks().map(\.points.count) == [50])
+        #expect(await next.takeRecoveredTrack() == nil)
+    }
+
+    @Test("A torn last line costs only that point, and an empty recording leaves nothing")
+    func tornAndEmptyJournals() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // As Android writes them, with whole seconds; the repeated line was written just before a full disk refused it.
+        let journal = """
+        {"name":"Creek","startedAt":"2026-12-25T18:00:00Z"}
+        {"lat":39.1,"lon":-106.3,"ele":2900,"time":"2026-12-25T18:01:00Z"}
+        {"lat":39.2,"lon":-106.3,"time":"2026-12-25T18:02:00Z"}
+        {"lat":39.2,"lon":-106.3,"time":"2026-12-25T18:02:00Z"}
+        {"lat":999,"lon":-106.3}
+        {"lat":39.3,"lon":-1
+        """
+        try Data(journal.utf8).write(to: directory.appendingPathComponent(".recording-creek.jsonl"))
+        try Data(#"{"name":"No signal","startedAt":"2026-12-25T18:00:00Z"}"#.utf8)
+            .write(to: directory.appendingPathComponent(".recording-none.jsonl"))
+        try Data().write(to: directory.appendingPathComponent(".recording-blank.jsonl"))
+
+        let store = GPXTrackStore(directoryURL: directory)
+        let listed = try await store.listTracks()
+        #expect(listed.map(\.name) == ["Creek"])
+        #expect(listed.first?.points.map(\.latitude) == [39.1, 39.2])
+        #expect(listed.first?.endedAt == ISO8601DateFormatter().date(from: "2026-12-25T18:02:00Z"))
+        #expect(try files(in: directory) == ["creek.gpx"])
+    }
+
+    @Test("A track whose GPX cannot be written yet is still listed, and its journal stays")
+    func recoveryWithoutRoom() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data(#"{"lat":39.1,"lon":-106.3}"#.utf8).write(to: directory.appendingPathComponent(".recording-creek.jsonl"))
+        // A folder with something in it cannot be replaced by a file.
+        let blocker = directory.appendingPathComponent("creek.gpx/inside", isDirectory: true)
+        try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: true)
+
+        let store = GPXTrackStore(directoryURL: directory)
+        #expect(try await store.listTracks().map(\.id) == ["creek"])
+        #expect(await store.takeRecoveredTrack() == nil)
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("creek.gpx"))
+        #expect(try await store.listTracks().map(\.id) == ["creek"])
+        #expect(await store.takeRecoveredTrack()?.id == "creek")
+    }
+
+    @Test("Each fix writes the same few bytes however long the recording is")
+    func journalGrowsByOneLinePerFix() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = GPXTrackStore(directoryURL: directory)
+        _ = try await store.startRecording(id: "long", name: "Long")
+        let journal = directory.appendingPathComponent(".recording-long.jsonl")
+        let time = Date(timeIntervalSince1970: 1_765_810_000)
+        var sizes: [Int] = []
+        for index in 0..<3_000 {
+            _ = try await store.appendPoint(GPXTrackPoint(
+                latitude: index.isMultiple(of: 2) ? 39.1 : 39.2, longitude: -106.3, timestamp: time
+            ))
+            sizes.append(try Data(contentsOf: journal).count)
+        }
+        let steps = zip(sizes.dropFirst(), sizes).map { $0 - $1 }
+        #expect(Set(steps).count == 1)
+        #expect(steps[0] < 100)
+        // Nothing else is written while recording: a second file would be rewritten in full.
+        #expect(try files(in: directory) == [".recording-long.jsonl"])
+    }
+
+    @Test("Totals added up point by point match the whole track")
+    func runningTotals() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = GPXTrackStore(directoryURL: directory)
+        _ = try await store.startRecording(name: "Hills")
+        for (index, elevation) in [2_900.0, nil, 3_150, 3_080, nil, 3_100].enumerated() {
+            _ = try await store.appendPoint(GPXTrackPoint(
+                latitude: 39 + Double(index) / 100, longitude: -106.3, elevationMeters: elevation
+            ))
+        }
+        let track = try #require(await store.activeRecording())
+        #expect(track.ascentMeters == 270)
+        #expect(track.descentMeters == 70)
+        #expect(abs(track.distanceMeters - 5_559.75) < 0.1)
+    }
+
+    private func files(in directory: URL) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
     }
 
     @Test("A recording that never got a fix is dated by its file, not 1970")
