@@ -297,8 +297,15 @@ final class TalusUITests: XCTestCase {
         assertLabel(of: element("follow.title"), contains: "To the end · Ridge")
         moveDevice(latitude: 39.2610)
         assertLabel(of: element("follow.state"), contains: "On the line")
+
+        relaunch(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        assertPackIsShown()
         moveDevice(latitude: 39.2700)
         assertLabel(of: element("follow.state"), contains: "You have arrived")
+        for control in [element("follow.state"), app.buttons["follow.reverse"], app.buttons["follow.stop"]] {
+            XCTAssertTrue(control.isHittable, "\(control) is out of reach with the largest text")
+            XCTAssertTrue(app.frame.contains(control.frame), "\(control) is cut off with the largest text")
+        }
         app.buttons["follow.stop"].tap()
         XCTAssertTrue(element("follow.state").waitForNonExistence(timeout: 5))
     }
@@ -311,14 +318,15 @@ final class TalusUITests: XCTestCase {
         return started
     }
 
-    private func launch(_ environment: [String: String] = [:]) {
+    private func launch(_ environment: [String: String] = [:], textSize: String? = nil) {
+        app.launchArguments = textSize.map { ["-UIPreferredContentSizeCategoryName", $0] } ?? []
         app.launchEnvironment = environment.merging(["TALUS_UI_TEST_SESSION": session]) { _, new in new }
         app.launch()
     }
 
-    private func relaunch(_ environment: [String: String] = [:]) {
+    private func relaunch(_ environment: [String: String] = [:], textSize: String? = nil) {
         app.terminate()
-        launch(environment)
+        launch(environment, textSize: textSize)
     }
 
     private func launchWithInstalledPack() throws {
