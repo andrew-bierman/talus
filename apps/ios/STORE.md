@@ -8,7 +8,7 @@ This guide covers building, archiving, signing, and submitting **Talus Field Map
 | --- | --- | --- |
 | Bundle Identifier | `com.biermancollective.talus.app` | `apps/ios/project.yml` |
 | App Store Name | `Talus Field Maps` (`CFBundleDisplayName = Talus`) | App Store Connect / `project.yml` |
-| Marketing Version | `0.2.0` | `MARKETING_VERSION` |
+| Marketing Version | `0.0.0` on `main`; the real number is in each version tag | `MARKETING_VERSION` |
 | Build Number | `CURRENT_PROJECT_VERSION` in `project.yml`; CI appends `.<run>.<attempt>` | `apps/ios/project.yml` |
 | Minimum OS | `iOS 18.0` (iPhone & iPad universal) + `macOS 15.0` (`TalusMac`) | `deploymentTarget` |
 | Export Compliance | `ITSAppUsesNonExemptEncryption = false` | Standard Apple OS TLS/HTTPS only |
@@ -81,6 +81,8 @@ TMPDIR="$HOME/.cache/talus-ios/tmp" nice -n 10 xcodebuild \
 
 ## Archiving & Uploading to TestFlight
 
+Check out a version tag first (`git checkout vX.Y.Z`): `main` holds the version `0.0.0`.
+
 Export a signed `.xcarchive` and `.ipa` (linking MapLibre Native PMTiles by default on iOS via `TALUS_IOS_MAPLIBRE=1`; pass `--platform macos` or `--platform both` to include macOS):
 
 ```sh
@@ -106,7 +108,7 @@ CI uploads iOS only. `TalusMac` has the App Sandbox entitlement (network client 
 
 ## Automatic TestFlight Uploads
 
-`.github/workflows/testflight.yaml` archives and uploads the iOS app when a push to `main` changes `apps/ios/` (Markdown excluded). It can also be started by hand on `main`. Until every secret below exists, the run skips the upload and names what is missing.
+`.github/workflows/testflight.yaml` archives and uploads the iOS app from a version tag. A merge to `main` makes the tag and starts it when `apps/ios/` changed (Markdown excluded). By hand: `gh workflow run testflight.yaml --ref vX.Y.Z`. Until every secret below exists, the run skips the upload and names what is missing.
 
 Create these under **GitHub -> Settings -> Secrets and variables -> Actions**:
 
@@ -125,7 +127,7 @@ The build number is `<project.yml build>.<workflow run number>.<run attempt>`. W
 
 ## Updating the App Store Listing
 
-`.github/workflows/asc-submit.yml` is started by hand. It updates the App Store version from `.github/asc-submit.json` through the shared workflow in `andrew-bierman/.github`, and can attach the TestFlight build, replace screenshots and submit for review. Start with **status_only**, which changes nothing.
+`.github/workflows/asc-submit.yml` is started by hand on a version tag. It updates the App Store version from `.github/asc-submit.json` through the shared workflow in `andrew-bierman/.github`, and can attach the TestFlight build, replace screenshots and submit for review. Start with **status_only**, which changes nothing.
 
 It needs its own repository secrets, which are named and encoded differently from the TestFlight ones:
 

@@ -2,7 +2,7 @@
 
 This runbook covers the pre-publish verification gates, `v0.1.0` tag cut, and manual GitHub visibility switch for **Talus** (`andrew-bierman/talus`).
 
-> **Operator-Only Boundary:** Agents and CI scripts must **never** run `gh repo edit --visibility public` automatically. The maintainer changes visibility manually after reviewing the checks below. Merging a version bump to `main` tags and publishes that version automatically, so review the checks before merging the bump.
+> **Operator-Only Boundary:** Agents and CI scripts must **never** run `gh repo edit --visibility public` automatically. The maintainer changes visibility manually after reviewing the checks below. Merging to `main` tags a version but publishes nothing; review the checks before starting `release.yml` on a tag.
 
 ---
 
@@ -112,11 +112,11 @@ gh release create v0.1.0 \
 
 ### Later releases
 
-1. In a pull request, run `bun run bump X.Y.Z` and move the `[Unreleased]` entries in `CHANGELOG.md` into a new `## [X.Y.Z] - YYYY-MM-DD` section.
-2. Merge it. [`auto-release.yml`](../.github/workflows/auto-release.yml) waits for the Checks and Native Clients workflows to pass on the merged commit, creates the annotated tag `vX.Y.Z`, and starts [`release.yml`](../.github/workflows/release.yml) on it.
-3. `release.yml` builds `talus-linux-amd64`, `talus-linux-arm64`, and `SHA256SUMS`, and publishes them with the `CHANGELOG.md` section as release notes. Pushing a `vX.Y.Z` tag by hand runs the same workflow.
+Every merge to `main` that changes Talus gets the next `vX.Y.Z` tag from [`version.yml`](../.github/workflows/version.yml). A tag publishes nothing. To publish one as a GitHub release:
 
-If CI fails, fix or rerun it, then rerun the failed Auto Release job. To release the top `CHANGELOG.md` version by hand when it has no tag, run `gh workflow run auto-release.yml`.
+1. In a pull request, move the `[Unreleased]` entries in `CHANGELOG.md` into a new `## [X.Y.Z] - YYYY-MM-DD` section, and set `start` in `.github/version.json` to the same `X.Y.Z`. It must be above the latest tag. Never edit the version anywhere else.
+2. Merge it. The merge tags `vX.Y.Z`.
+3. When Checks and Native Clients have passed on the merged commit, run `gh workflow run release.yml --ref vX.Y.Z`. It builds `talus-linux-amd64`, `talus-linux-arm64`, and `SHA256SUMS`, and publishes them with the `CHANGELOG.md` section as release notes.
 
 ---
 
