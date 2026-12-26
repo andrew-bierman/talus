@@ -83,17 +83,8 @@ public struct GPXTrack: Sendable, Equatable, Hashable, Codable, Identifiable {
     /// The same track cut off after its first `count` points.
     func prefix(_ count: Int) -> GPXTrack {
         guard count < points.count else { return self }
-        var cut = self
-        cut.points = []
-        cut.segmentStarts = []
-        cut.distanceMeters = 0
-        cut.ascentMeters = 0
-        cut.descentMeters = 0
-        cut.lastElevationMeters = nil
-        for (index, point) in points.prefix(count).enumerated() {
-            cut.append(point, startsSegment: segmentStarts.contains(index))
-        }
-        return cut
+        let kept = segments.map { Array($0.prefix(max(count - $0.startIndex, 0))) }
+        return (try? GPXTrack(id: id, name: name, startedAt: startedAt, endedAt: endedAt, segments: kept)) ?? self
     }
 
     /// Adds a point and its share of the totals, so that a long recording costs no more per point than a short one.
@@ -141,20 +132,16 @@ public struct GPXDocument: Sendable, Equatable {
     public static let gpxNamespace = "http://www.topografix.com/GPX/1/1"
     public static let creatorName = "Talus Field Maps"
 
-    /// The name of the file as a whole, or an empty string.
-    public var name: String
     public var waypoints: [FieldWaypoint]
     public var tracks: [GPXTrack]
     /// Planned lines (`<rte>`). Talus only reads them; an import saves each as a track.
     public var routes: [GPXTrack]
 
     public init(
-        name: String = "",
         waypoints: [FieldWaypoint] = [],
         tracks: [GPXTrack] = [],
         routes: [GPXTrack] = []
     ) {
-        self.name = name
         self.waypoints = waypoints
         self.tracks = tracks
         self.routes = routes
@@ -247,7 +234,6 @@ public struct GPXDocument: Sendable, Equatable {
             throw NavigationStoreError.invalidGPXDocument(reason)
         }
         return GPXDocument(
-            name: delegate.fileName,
             waypoints: delegate.waypoints,
             tracks: delegate.tracks,
             routes: delegate.routes
@@ -530,7 +516,7 @@ private final class GPXXMLParserDelegate: NSObject, XMLParserDelegate {
     /// Some platforms call a file that ends early a success.
     var didCloseRoot = false
     var validationError: NavigationStoreError?
-    var fileName = ""
+    private var fileName = ""
     var waypoints: [FieldWaypoint] = []
     var tracks: [GPXTrack] = []
     var routes: [GPXTrack] = []

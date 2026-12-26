@@ -1,7 +1,7 @@
 import Foundation
 
 /// What a GPX file holds, for the person to check. Nothing is saved until `save`.
-public struct GPXImport: Sendable, Equatable, Identifiable {
+public struct GPXImport: Sendable {
     public static let maxBytes = 64 * 1_024 * 1_024
     /// More points than this make the map stall.
     public static let maxPoints = 250_000
@@ -9,7 +9,6 @@ public struct GPXImport: Sendable, Equatable, Identifiable {
     public static let maxWaypoints = 5_000
     public static let maxTracks = 500
 
-    public let id = UUID()
     /// Every track and route, each of which becomes a track of its own.
     public let tracks: [GPXTrack]
     public let waypoints: [FieldWaypoint]

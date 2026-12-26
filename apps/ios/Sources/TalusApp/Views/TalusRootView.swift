@@ -63,8 +63,8 @@ public struct TalusRootView: View {
                                     following: following,
                                     units: model.distanceUnits,
                                     isRecording: model.activeRecordingTrack != nil,
-                                    onReverse: model.reverseFollowing,
-                                    onStop: model.stopFollowing
+                                    onReverse: { model.reverseFollowing() },
+                                    onStop: { model.stopFollowing() }
                                 )
                             }
                             if let waypoint = model.selectedWaypoint {
