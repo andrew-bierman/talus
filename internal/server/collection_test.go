@@ -3,7 +3,9 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -868,7 +870,6 @@ func BenchmarkLeadvillePackSearch(b *testing.B) {
 	}
 }
 
-
 func buildTestCollection(t *testing.T, library, version string) string {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "bundle")
@@ -1155,5 +1156,44 @@ func TestConcurrentRollbacksEachSwapTheLinks(t *testing.T) {
 		if active != "versions/leadville@2.0.0" || previous != "versions/leadville@1.0.0" {
 			t.Fatalf("round %d ended with active=%s previous=%s", round, active, previous)
 		}
+	}
+}
+
+func TestResumableCopyOnlySendsWhatIsMissing(t *testing.T) {
+	source := bytes.Repeat([]byte("talus trip pack "), 64)
+	src := filepath.Join(t.TempDir(), "source")
+	if err := os.WriteFile(src, source, 0600); err != nil {
+		t.Fatal(err)
+	}
+	size := int64(len(source))
+	sum := sha256.Sum256(source)
+
+	for name, tc := range map[string]struct {
+		partial []byte
+		want    int64
+	}{
+		"nothing yet":          {nil, size},
+		"valid 100 bytes":      {source[:100], size - 100},
+		"wrong 100 bytes":      {bytes.Repeat([]byte{0xaa}, 100), size},
+		"complete":             {source, 0},
+		"longer than source":   {append(bytes.Clone(source), 'x'), size},
+		"same size, all wrong": {bytes.Repeat([]byte{0xaa}, len(source)), size},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dst := filepath.Join(t.TempDir(), "partial")
+			if err := os.WriteFile(dst, tc.partial, 0600); err != nil {
+				t.Fatal(err)
+			}
+			copied, err := resumableCopyFile(src, dst, size, hex.EncodeToString(sum[:]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if copied != tc.want {
+				t.Errorf("copied %d bytes, want %d", copied, tc.want)
+			}
+			if got, err := os.ReadFile(dst); err != nil || !bytes.Equal(got, source) {
+				t.Errorf("the copy differs from its source (%v)", err)
+			}
+		})
 	}
 }

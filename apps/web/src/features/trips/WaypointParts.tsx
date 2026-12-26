@@ -1,8 +1,9 @@
-import { Check, Compass, Droplets, Fuel, MapPin, Mountain, Pencil, Search, Tent, Trash, TriangleAlert, X } from "lucide-react";
+import { Check, Compass, Droplets, Fuel, MapPin, Mountain, Pencil, Search, Tent, TriangleAlert, X } from "lucide-react";
 import { useMemo, useRef, useState, type FormEvent } from "react";
 import type { Waypoint, WaypointCategory, WaypointPatch } from "@/lib/api";
 import { categoryColor, categoryLabel, normalizeWaypointCategory, WAYPOINT_CATEGORIES } from "@/lib/waypointMeta";
 import { handleRadioGroupKeyDown } from "@/lib/a11y";
+import { ConfirmDelete, HIDE_WHILE_CONFIRMING, type DeleteOutcome } from "@/components/ui/ConfirmDelete";
 import { cx } from "@/components/ui/primitives";
 
 export function WaypointCategoryIcon({ category, size = 12.5 }: { category: WaypointCategory | ""; size?: number }) {
@@ -170,7 +171,7 @@ export function WaypointListBody({
   onFly(waypoint: Waypoint): void;
   onRouteTo(waypoint: Waypoint): void;
   onUpdate?(waypoint: Waypoint, patch: WaypointPatch): Promise<boolean>;
-  onDelete(waypoint: Waypoint): void;
+  onDelete(waypoint: Waypoint): Promise<DeleteOutcome>;
 }) {
   const normalizedFilter = filterQuery.trim().toLowerCase();
   const visibleWaypoints = useMemo(() => {
@@ -246,7 +247,7 @@ function WaypointRow({
   onFly(): void;
   onRouteTo(): void;
   onUpdate?(waypoint: Waypoint, patch: WaypointPatch): Promise<boolean>;
-  onDelete(): void;
+  onDelete(): Promise<DeleteOutcome>;
 }) {
   const [editing, setEditing] = useState(false);
   const cat = normalizeWaypointCategory(waypoint.category);
@@ -254,7 +255,7 @@ function WaypointRow({
   const catText = categoryLabel(cat);
 
   return (
-    <li data-waypoint-category={cat} className="waypoint-item group flex flex-col gap-2 px-3.5 py-2.5">
+    <li data-waypoint-category={cat} className="waypoint-item group/row flex flex-col gap-2 px-3.5 py-2.5">
       <div className="flex items-center gap-2.5">
         <span
           className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white"
@@ -280,7 +281,7 @@ function WaypointRow({
         {onUpdate && (
           <button
             type="button"
-            className="waypoint-edit btn btn-sm btn-subtle btn-icon text-fg-3 hover:text-fg"
+            className={cx("waypoint-edit btn btn-sm btn-subtle btn-icon text-fg-3 hover:text-fg", HIDE_WHILE_CONFIRMING)}
             aria-label={`Edit ${waypoint.name}`}
             aria-expanded={editing}
             onClick={() => setEditing(v => !v)}
@@ -288,10 +289,8 @@ function WaypointRow({
             <Pencil size={12.5} />
           </button>
         )}
-        <button type="button" className="btn btn-sm btn-ghost px-2.5" onClick={onRouteTo}>Go</button>
-        <button type="button" className="waypoint-delete btn btn-sm btn-subtle btn-icon text-fg-3 hover:text-danger" aria-label={`Delete ${waypoint.name}`} onClick={onDelete}>
-          <Trash size={13} />
-        </button>
+        <button type="button" className={cx("btn btn-sm btn-ghost px-2.5", HIDE_WHILE_CONFIRMING)} onClick={onRouteTo}>Go</button>
+        <ConfirmDelete kind="waypoint" id={waypoint.id} name={waypoint.name} onDelete={onDelete} />
       </div>
 
       {editing && onUpdate && (

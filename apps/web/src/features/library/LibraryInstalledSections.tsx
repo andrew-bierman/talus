@@ -1,8 +1,9 @@
-import { ChevronRight, Search, Trash, X } from "lucide-react";
+import { ChevronRight, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { Bounds, CollectionSummary, LibraryEntry } from "@/lib/api";
 import { canonicalRole, conciseLayerTitle, formatBounds, formatBytes, roleLabel } from "@/lib/geo";
 import { CoverageMiniMap, groupArchivesByRegion } from "./CoverageMiniMap";
+import { ConfirmDelete, HIDE_WHILE_CONFIRMING, type DeleteOutcome } from "@/components/ui/ConfirmDelete";
 import { Badge, cx, Message, SectionHeader, Segmented } from "@/components/ui/primitives";
 
 type RegionArchiveGroup = ReturnType<typeof groupArchivesByRegion>[number];
@@ -131,11 +132,7 @@ export function InstalledArchivesSection({
   archiveGroups,
   query,
   normalizedQuery,
-  confirmArchiveSHA,
-  deletingArchiveSHA,
-  onStartConfirmDelete,
-  onCancelConfirmDelete,
-  onExecuteDelete,
+  onDelete,
   onPreview,
 }: {
   totalEntriesCount: number;
@@ -143,11 +140,7 @@ export function InstalledArchivesSection({
   archiveGroups: RegionArchiveGroup[];
   query: string;
   normalizedQuery: string;
-  confirmArchiveSHA: string | null;
-  deletingArchiveSHA: string | null;
-  onStartConfirmDelete(sha: string): void;
-  onCancelConfirmDelete(): void;
-  onExecuteDelete(sha: string): void;
+  onDelete(sha: string): Promise<DeleteOutcome>;
   onPreview(bounds: Bounds, title: string): void;
 }) {
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
@@ -176,13 +169,9 @@ export function InstalledArchivesSection({
                 key={group.id}
                 group={group}
                 isOpen={isOpen}
-                confirmArchiveSHA={confirmArchiveSHA}
-                deletingArchiveSHA={deletingArchiveSHA}
                 onToggle={() => setCollapsedGroups(cur => ({ ...cur, [group.id]: isOpen }))}
                 onPreview={onPreview}
-                onStartConfirmDelete={onStartConfirmDelete}
-                onCancelConfirmDelete={onCancelConfirmDelete}
-                onExecuteDelete={onExecuteDelete}
+                onDelete={onDelete}
               />
             );
           })}
@@ -195,23 +184,15 @@ export function InstalledArchivesSection({
 function ArchiveGroupCard({
   group,
   isOpen,
-  confirmArchiveSHA,
-  deletingArchiveSHA,
   onToggle,
   onPreview,
-  onStartConfirmDelete,
-  onCancelConfirmDelete,
-  onExecuteDelete,
+  onDelete,
 }: {
   group: RegionArchiveGroup;
   isOpen: boolean;
-  confirmArchiveSHA: string | null;
-  deletingArchiveSHA: string | null;
   onToggle(): void;
   onPreview(bounds: Bounds, title: string): void;
-  onStartConfirmDelete(sha: string): void;
-  onCancelConfirmDelete(): void;
-  onExecuteDelete(sha: string): void;
+  onDelete(sha: string): Promise<DeleteOutcome>;
 }) {
   const countLabel = group.entries.length === 1 ? "1 layer" : `${group.entries.length} layers`;
   return (
@@ -254,12 +235,8 @@ function ArchiveGroupCard({
               key={entry.id}
               entry={entry}
               groupTitle={group.title}
-              confirming={confirmArchiveSHA === (entry.sha256 || entry.id)}
-              deleting={deletingArchiveSHA === (entry.sha256 || entry.id)}
               onPreview={() => onPreview(entry.bounds, entry.title)}
-              onStartConfirm={() => onStartConfirmDelete(entry.sha256 || entry.id)}
-              onCancelConfirm={onCancelConfirmDelete}
-              onConfirmDelete={() => onExecuteDelete(entry.sha256 || entry.id)}
+              onDelete={() => onDelete(entry.sha256 || entry.id)}
             />
           ))}
         </ul>
@@ -271,21 +248,13 @@ function ArchiveGroupCard({
 function InstalledArchiveRow({
   entry,
   groupTitle,
-  confirming,
-  deleting,
   onPreview,
-  onStartConfirm,
-  onCancelConfirm,
-  onConfirmDelete,
+  onDelete,
 }: {
   entry: LibraryEntry;
   groupTitle: string;
-  confirming: boolean;
-  deleting: boolean;
   onPreview(): void;
-  onStartConfirm(): void;
-  onCancelConfirm(): void;
-  onConfirmDelete(): void;
+  onDelete(): Promise<DeleteOutcome>;
 }) {
   const layerTitle = conciseLayerTitle(entry, groupTitle);
   const rLabel = roleLabel(entry.role, entry.format, entry.title);
@@ -300,7 +269,7 @@ function InstalledArchiveRow({
   ].filter(Boolean);
 
   return (
-    <li data-archive-sha={sha} className="flex flex-wrap items-center justify-between gap-3 py-2.5 pl-11 pr-4 max-sm:pl-4">
+    <li data-archive-sha={sha} className="group/row flex flex-wrap items-center justify-between gap-3 py-2.5 pl-11 pr-4 max-sm:pl-4">
       <div className="min-w-0 flex-1" title={entry.title}>
         <div className="flex flex-wrap items-baseline gap-x-2">
           <strong className="truncate text-[13.5px] font-medium tracking-[-0.01em] text-fg">{layerTitle}</strong>
@@ -309,41 +278,10 @@ function InstalledArchiveRow({
         <p className="num m-0 mt-0.5 truncate text-[11.5px] text-fg-3">{metaParts.join(" · ")}</p>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
-        <button type="button" className="btn btn-sm btn-ghost shrink-0" onClick={onPreview}>
+        <button type="button" className={cx("btn btn-sm btn-ghost shrink-0", HIDE_WHILE_CONFIRMING)} onClick={onPreview}>
           Show Bounds
         </button>
-        {confirming ? (
-          <>
-            <button
-              type="button"
-              data-confirm-delete-archive={sha}
-              disabled={deleting}
-              onClick={onConfirmDelete}
-              className="archive-delete-confirm btn btn-sm bg-danger-badge px-2.5 text-[11.5px] font-semibold text-white hover:brightness-105"
-            >
-              {deleting ? "Deleting…" : "Confirm"}
-            </button>
-            <button
-              type="button"
-              disabled={deleting}
-              onClick={onCancelConfirm}
-              className="btn btn-sm btn-subtle px-2 text-[11.5px]"
-            >
-              Cancel
-            </button>
-          </>
-        ) : (
-          <button
-            type="button"
-            data-delete-archive={sha}
-            aria-label={`Delete ${entry.title}`}
-            title="Delete archive from rig storage"
-            onClick={onStartConfirm}
-            className="archive-delete-btn btn btn-sm btn-subtle btn-icon h-7 w-7 text-fg-3 hover:text-danger-fg"
-          >
-            <Trash size={13} />
-          </button>
-        )}
+        <ConfirmDelete kind="archive" id={sha} name={entry.title} onDelete={onDelete} className="h-7 w-7" />
       </div>
     </li>
   );

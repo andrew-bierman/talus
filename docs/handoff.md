@@ -257,6 +257,13 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - Decisions needed: where acquired regions should live, because re-staging and activating the live collection version deletes them and activating another hides them; whether to block writes from other websites, because a request without a `Content-Type` is read as JSON and no `Origin` is checked (not tried in a browser); what `-buffer-km 0` means, because it is treated as 5 km.
    - Known gaps: a retried POST can still create a duplicate, which needs an idempotency key in the API and native clients. User data cannot be read while the state directory is read-only. Three operator routes validate the body before the token, so a bad body answers `400` or `422` instead of `401`. `pack fetch` drops the manifest URL's query string and needs a server that sends the SHA-256 as the `ETag`. Killed `.stage-*`, `.collection-build-*` and `.pack-*` directories are not removed. Search needs exact accents for doubly accented letters such as `ồ`. Route lines across the antimeridian are probably drawn the long way round.
 
+## Follow a line
+
+- **Web deletes and missing tests** (branch `feat/follow-line-3-web-deletes`, `aca731a` and the commits after it): `ConfirmDelete.tsx` is the one delete control for archives, packs, waypoints, tracks, advisories and manuals. It asks in the row, sends one request even when a token form asks for the same delete, and decides where the keyboard focus goes. No HTTP API change.
+  - New proof: `web-client.e2e.test.ts` deletes one of each kind at 390 px with real key events. `planning.e2e.test.ts` covers custom regions and routes with stops. `collection_test.go` checks how many bytes a resumed copy sends.
+  - Checked on 2026-12-25 with Go 1.27.4 and Bun 1.4.5, on synthetic fixtures: 41 e2e tests, 106 web unit tests and every `check-local.sh` gate. Twenty-one deliberate breaks in a scratch copy each failed a test. A double press is stopped twice, by the row and by the shared request, so removing only the first goes unnoticed.
+  - Not run: a real Valhalla server and `prepare-region.sh` with live downloads. Stubs stand in for both.
+
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):
