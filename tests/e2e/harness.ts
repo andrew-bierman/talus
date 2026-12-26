@@ -548,7 +548,7 @@ export function prepareIsolatedLeadvilleFixtures(workDir: string, talusBin: stri
 export function createDeterministicAcquireStub(
   workDir: string,
   talusBin: string,
-): { scriptPath: string; modeFile: string; readyFile: string } {
+): { scriptPath: string; modeFile: string; readyFile: string; argsFile: string } {
   const moabBundle = buildSyntheticRegionBundle(workDir, talusBin, {
     slug: "moab-se-utah",
     titlePrefix: "Moab",
@@ -561,6 +561,8 @@ export function createDeterministicAcquireStub(
   const bundleRoot = dirname(moabBundle.libraryDir);
   const modeFile = join(workDir, "acquire.mode");
   const readyFile = join(workDir, "acquire.ready");
+  /** The arguments of the last run, one per line. */
+  const argsFile = join(workDir, "acquire.args");
   writeFileSync(modeFile, "hang");
 
   const scriptPath = join(workDir, "stub-acquire-region.sh");
@@ -568,6 +570,7 @@ export function createDeterministicAcquireStub(
     scriptPath,
     `#!/usr/bin/env bash
 set -euo pipefail
+printf '%s\\n' "$@" > ${JSON.stringify(argsFile)}
 OUT=""
 REGION=""
 while [ "$#" -gt 0 ]; do
@@ -597,7 +600,7 @@ echo "==> Completed $REGION"
     { mode: 0o755 },
   );
 
-  return { scriptPath, modeFile, readyFile };
+  return { scriptPath, modeFile, readyFile, argsFile };
 }
 
 export interface TalusProcess {
