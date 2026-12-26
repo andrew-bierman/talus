@@ -4354,7 +4354,7 @@ private fun RigSyncIcon(color: Color) {
 }
 
 /** [name], or the first of `name (2)`, `name (3)`… that is not in [taken]. */
-private fun unusedName(name: String, taken: Set<String>): String =
+internal fun unusedName(name: String, taken: Set<String>): String =
     if (name !in taken) name else generateSequence(2) { it + 1 }.map { "$name ($it)" }.first { it !in taken }
 
 private fun formatCompactDistance(meters: Double): String =
