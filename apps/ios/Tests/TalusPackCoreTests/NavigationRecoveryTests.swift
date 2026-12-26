@@ -114,6 +114,43 @@ struct NavigationRecoveryTests {
         #expect(await next.takeRecoveredTrack() == nil)
     }
 
+    @Test("A device that tears a line and refuses the next ones gets each of them once, in order, when it has space again")
+    func journalRecoversFromTornWrites() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let points = try (0..<5).map { try GPXTrackPoint(latitude: 39 + Double($0) / 10, longitude: -106.5, timestamp: nil) }
+        let track = try GPXTrack(id: "torn", name: "Torn", startedAt: Date(timeIntervalSince1970: 0))
+        let url = RecordingJournal.fileURL(id: "torn", in: directory)
+        try Data().write(to: url)
+        let file = try FileHandle(forWritingTo: url)
+        let journal = RecordingJournal(directoryURL: directory, track: track) { _ in file }
+        try journal.append(points[0])
+
+        // Writes to a descriptor that is only open for reading fail, as they do on a full device.
+        let space = FileHandle(fileDescriptor: dup(file.fileDescriptor), closeOnDealloc: true)
+        let full = try FileHandle(forReadingFrom: url)
+        func fillDevice(after torn: String) throws {
+            try space.write(contentsOf: Data(torn.utf8))
+            #expect(dup2(full.fileDescriptor, file.fileDescriptor) >= 0)
+        }
+        func freeSpace() { #expect(dup2(space.fileDescriptor, file.fileDescriptor) >= 0) }
+
+        try fillDevice(after: #"{"lat":39.1,"lo"#)
+        #expect(throws: (any Error).self) { try journal.append(points[1]) }
+        #expect(throws: (any Error).self) { try journal.append(points[2]) }
+        freeSpace()
+        // No new fix comes from someone who has parked.
+        journal.syncIfDue(after: .zero)
+        #expect(try RecordingJournal.read(from: url).points == Array(points[...2]))
+
+        // This time the line was whole when the write failed.
+        try fillDevice(after: #"{"lat":39.3,"lon":-106.5}"#)
+        #expect(throws: (any Error).self) { try journal.append(points[3]) }
+        freeSpace()
+        try journal.append(points[4])
+        #expect(try RecordingJournal.read(from: url).points == points)
+    }
+
     @Test("A torn last line costs only that point, and an empty recording leaves nothing")
     func tornAndEmptyJournals() async throws {
         let directory = try makeTemporaryDirectory()
@@ -155,6 +192,21 @@ struct NavigationRecoveryTests {
         try FileManager.default.removeItem(at: directory.appendingPathComponent("creek.gpx"))
         #expect(try await store.listTracks().map(\.id) == ["creek"])
         #expect(await store.takeRecoveredTrack()?.id == "creek")
+    }
+
+    @Test("Deleting a recovered track that has only its journal deletes it for good")
+    func deletesJournalOnlyTrack() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data(#"{"lat":39.1,"lon":-106.3}"#.utf8).write(to: directory.appendingPathComponent(".recording-creek.jsonl"))
+        let blocker = directory.appendingPathComponent("creek.gpx", isDirectory: true)
+        try FileManager.default.createDirectory(at: blocker.appendingPathComponent("inside"), withIntermediateDirectories: true)
+        let store = GPXTrackStore(directoryURL: directory)
+        #expect(try await store.listTracks().map(\.id) == ["creek"])
+        try FileManager.default.removeItem(at: blocker)
+
+        try await store.removeTrack(id: "creek")
+        #expect(try await GPXTrackStore(directoryURL: directory).listTracks().isEmpty)
     }
 
     @Test("Each fix writes the same few bytes however long the recording is")
