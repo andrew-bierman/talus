@@ -34,7 +34,7 @@ internal data class FollowReadout(
 )
 
 /** A line prepared for [follow]: the lengths are measured once, not on each fix. */
-internal class FollowLine(segments: List<List<TrackPoint>>) {
+internal class FollowLine(val segments: List<List<TrackPoint>>) {
     private val points = segments.flatten()
     private val latitudes = DoubleArray(points.size) { points[it].latitude }
     private val longitudes = DoubleArray(points.size) { points[it].longitude }

@@ -10,6 +10,8 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
 import androidx.core.location.LocationManagerCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +21,7 @@ import kotlin.math.abs
 private const val FIX_FRESH_MS = 15_000L
 private const val START_FIX_MAX_AGE_MS = 60_000L
 private const val COARSE_ACCURACY_METERS = 50f
+private const val BUZZ_MS = 400L
 
 internal data class RecordingSnapshot(
     val active: Boolean = false,
@@ -28,6 +31,19 @@ internal data class RecordingSnapshot(
     val revision: Int = 0,
     /** Android refused the foreground service, so points stop when Talus leaves the screen. */
     val backgroundBlocked: Boolean = false,
+)
+
+/** The line a person follows. It outlives the screen, as a recording does. */
+internal data class Following(
+    val line: FollowLine,
+    val name: String,
+    /** The saved track, or `null` while the line is the start of the live recording. */
+    val trackId: String?,
+    /** How many of the recording's points the line holds. Later ones are the way back. */
+    val pointLimit: Int? = null,
+    /** `null` until the first fix shows which end is nearer. */
+    val reversed: Boolean? = null,
+    val readout: FollowReadout? = null,
 )
 
 internal fun hasFineLocationPermission(context: Context): Boolean =
@@ -62,10 +78,12 @@ internal class TrackSession(
     private val finishLock = Any()
     private val currentFix = MutableStateFlow<GpsFix?>(null)
     private val currentRecording = MutableStateFlow(RecordingSnapshot())
+    private val currentFollowing = MutableStateFlow<Following?>(null)
     private var screenVisible = false
 
     val fix: StateFlow<GpsFix?> = currentFix.asStateFlow()
     val recording: StateFlow<RecordingSnapshot> = currentRecording.asStateFlow()
+    val following: StateFlow<Following?> = currentFollowing.asStateFlow()
 
     private val locationManager: LocationManager?
         get() = context.getSystemService(LocationManager::class.java)
@@ -105,15 +123,46 @@ internal class TrackSession(
         if (!isUsableFix(currentFix.value, fix)) return@synchronized
         currentFix.value = fix
         if (recorder.recordFix(fix)) publish()
+        moveAlongLine(fix)
     }
+
+    fun follow(next: Following, nowEpochMs: Long = System.currentTimeMillis()) = synchronized(lock) {
+        currentFollowing.value = next
+        recentFix(nowEpochMs)?.let(::moveAlongLine)
+    }
+
+    fun reverseFollowing() = synchronized(lock) {
+        val now = currentFollowing.value ?: return@synchronized
+        currentFollowing.value = now.copy(reversed = !(now.reversed ?: return@synchronized))
+        currentFix.value?.let(::moveAlongLine)
+    }
+
+    fun stopFollowing() = synchronized(lock) { currentFollowing.value = null }
+
+    private fun moveAlongLine(fix: GpsFix) {
+        val now = currentFollowing.value ?: return
+        val reversed = now.reversed ?: now.line.startsNearerItsEnd(fix)
+        val readout = now.line.follow(fix, reversed, now.readout)
+        currentFollowing.value = now.copy(reversed = reversed, readout = readout)
+        if (now.readout?.state == FollowState.ON_LINE && readout.state == FollowState.OFF_LINE) buzz()
+    }
+
+    private fun buzz() {
+        runCatching {
+            context.getSystemService(Vibrator::class.java)
+                ?.vibrate(VibrationEffect.createOneShot(BUZZ_MS, VibrationEffect.DEFAULT_AMPLITUDE))
+        }
+    }
+
+    private fun recentFix(nowEpochMs: Long): GpsFix? =
+        currentFix.value?.takeIf { nowEpochMs - it.timeEpochMs <= START_FIX_MAX_AGE_MS }
 
     /** Does nothing when a track is already recording, so a double tap cannot erase its points. */
     fun start(name: String, nowEpochMs: Long = System.currentTimeMillis()) {
         synchronized(lock) {
             if (recorder.isRecording) return
             recorder.start(name)
-            val recent = currentFix.value?.takeIf { nowEpochMs - it.timeEpochMs <= START_FIX_MAX_AGE_MS }
-            if (recent != null) recorder.recordFix(recent)
+            recentFix(nowEpochMs)?.let(recorder::recordFix)
             publish()
             updateSubscription()
         }
@@ -139,6 +188,10 @@ internal class TrackSession(
         }
         synchronized(lock) {
             currentRecording.value = RecordingSnapshot(revision = currentRecording.value.revision + 1)
+            val followed = currentFollowing.value
+            if (saved != null && followed != null && followed.trackId == null) {
+                currentFollowing.value = followed.copy(trackId = saved.id)
+            }
             updateSubscription()
         }
         runCatching { context.stopService(serviceIntent()) }
@@ -165,7 +218,11 @@ internal class TrackSession(
 
     fun saveImport(import: GpxImport, waypoints: WaypointStore): List<SavedTrack> = saveImport(import, recorder, waypoints)
 
-    fun deleteTrack(trackId: String): Boolean = recorder.deleteTrack(trackId)
+    fun deleteTrack(trackId: String): Boolean {
+        val deleted = recorder.deleteTrack(trackId)
+        synchronized(lock) { if (deleted && currentFollowing.value?.trackId == trackId) currentFollowing.value = null }
+        return deleted
+    }
 
     private fun publish() {
         currentRecording.value = currentRecording.value.copy(
