@@ -69,7 +69,7 @@ internal fun summarizeGpx(input: InputStream): GpxSummary {
     val failure = runCatching { parseGpx(input, events) }.exceptionOrNull()
     val line = if (events.track.points > 0) events.track else events.route
     return GpxSummary(
-        name = line.name.ifEmpty { events.fileName },
+        name = line.name.ifEmpty { events.track.name }.ifEmpty { events.fileName },
         createdAtIso = events.createdAtIso,
         pointCount = line.points,
         distanceMeters = line.meters,
