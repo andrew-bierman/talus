@@ -227,7 +227,7 @@ for path in files:
         bad.append(f"{path}: hand-written JS/MJS/CJS file tracked in git (use TypeScript .ts/.tsx)")
         continue
     size = os.path.getsize(path)
-    limit = 2 * 1024 * 1024 if path.startswith("docs/assets/") else 512 * 1024
+    limit = 4 * 1024 * 1024 if path.startswith(("docs/assets/", "docs/app-store/screenshots/")) else 512 * 1024
     if size > limit:
         bad.append(f"{path}: {size} bytes exceeds limit ({limit} bytes)")
 
