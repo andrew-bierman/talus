@@ -85,8 +85,19 @@ function unescapeXml(value: string): string {
     .replaceAll("&amp;", "&");
 }
 
-/** What is on the screen now, or nothing while the screen is still moving. */
+/**
+ * What is on the screen now, or nothing while the screen is still moving. A slow machine can make Android's own System
+ * UI stop responding, and its dialog covers the app. Only that dialog is answered: one about Talus is a failure.
+ */
 async function screen(): Promise<UiNode[]> {
+  const nodes = await dumpScreen();
+  if (!nodes.some(says("System UI isn't responding"))) return nodes;
+  const wait = nodes.find(says("Wait"));
+  if (wait) await shell(`input tap ${wait.x} ${wait.y}`);
+  return [];
+}
+
+async function dumpScreen(): Promise<UiNode[]> {
   const xml = await adb("exec-out", "uiautomator", "dump", "/dev/tty").catch(() => "");
   return [...xml.matchAll(/<node ([^>]*)>/g)].map(([, attributes = ""]) => {
     const read = (name: string): string => unescapeXml(new RegExp(`(?:^| )${name}="([^"]*)"`).exec(attributes)?.[1] ?? "");
