@@ -384,7 +384,7 @@ class CockpitScreenTest {
     @Test
     fun aTrackSavedDuringTheStartupListingIsListedWithTheOthers() {
         val tracks = File(app.filesDir, "tracks")
-        TrackRecorder(tracks).saveTrack("Long", List(200_000) { TrackPoint(10 + it / 25_000.0, 20.0) })
+        TrackRecorder(tracks).saveTrack("Long", listOf(List(200_000) { TrackPoint(10 + it / 25_000.0, 20.0) }))
         installTestPack(app.filesDir, "Leadville")
         shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
         showCockpit()
@@ -439,7 +439,7 @@ class CockpitScreenTest {
         installTestPack(app.filesDir, "Leadville")
         val tracks = File(app.filesDir, "tracks")
         TrackRecorder(tracks).apply {
-            saveTrack("Old", listOf(TrackPoint(39.25, -106.29)))
+            saveTrack("Old", listOf(listOf(TrackPoint(39.25, -106.29))))
             start("Cut off")
             recordFix(GpsFix(39.25, -106.29))
         }

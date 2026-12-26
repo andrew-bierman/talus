@@ -166,13 +166,15 @@ internal class TrackRecorder(
         require(points.isNotEmpty()) { "Record at least one GPS point before saving a GPX track." }
         live?.syncNow()
         // Forget the recording only once it is on disk, so a full device can be cleaned up and retried.
-        val saved = saveTrack(name, points, now)
+        val saved = saveTrack(name, listOf(points), now)
         discard()
         return saved
     }
 
-    fun saveTrack(name: String, points: List<TrackPoint>, now: Instant = Instant.now()): SavedTrack = synchronized(savingLock) {
-        require(points.isNotEmpty()) { "GPX track requires at least one coordinate." }
+    /** Saves each of [segments] as its own `<trkseg>`, so a gap stays a gap. */
+    fun saveTrack(name: String, segments: List<List<TrackPoint>>, now: Instant = Instant.now()): SavedTrack = synchronized(savingLock) {
+        val pointCount = segments.sumOf { it.size }
+        require(pointCount > 0) { "GPX track requires at least one coordinate." }
         check(tracksDirectory.mkdirs() || tracksDirectory.isDirectory) {
             "Could not create offline tracks directory."
         }
@@ -194,17 +196,17 @@ internal class TrackRecorder(
 
         val targetFile = trackFile(candidateId)
         targetFile.writeAtomically { out ->
-            out.bufferedWriter().apply { appendGpx11(cleanName, points, now.toString()) }.flush()
+            out.bufferedWriter().apply { appendGpx11(cleanName, segments, now.toString()) }.flush()
         }
 
         SavedTrack(
             id = candidateId,
             name = cleanName,
             file = targetFile,
-            pointCount = points.size,
-            distanceMeters = totalDistanceMeters(points),
+            pointCount = pointCount,
+            distanceMeters = segments.sumOf(::totalDistanceMeters),
             createdAtIso = now.toString(),
-            problem = drawingProblem(points.size),
+            problem = drawingProblem(pointCount),
         )
     }
 
@@ -216,7 +218,7 @@ internal class TrackRecorder(
             runCatching {
                 val recording = RecordingJournal.read(file)
                 if (recording.points.isNotEmpty()) {
-                    val track = saveTrack("${recording.name} (recovered)", recording.points, recording.startedAt)
+                    val track = saveTrack("${recording.name} (recovered)", listOf(recording.points), recording.startedAt)
                     recovered += RecoveredTrack(track, recording.stoppedAt)
                 }
                 file.delete()
@@ -301,7 +303,7 @@ internal fun formatDistance(meters: Double): String {
 }
 
 /** Written straight to the file: the whole document of a long track would not fit in memory twice. */
-internal fun Appendable.appendGpx11(name: String, points: List<TrackPoint>, createdAtIso: String) {
+internal fun Appendable.appendGpx11(name: String, segments: List<List<TrackPoint>>, createdAtIso: String) {
     val escapedName = escapeXml(name.trim().ifEmpty { "Talus Track" })
     val escapedCreated = escapeXml(createdAtIso)
     appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
@@ -312,24 +314,26 @@ internal fun Appendable.appendGpx11(name: String, points: List<TrackPoint>, crea
     appendLine("  </metadata>")
     appendLine("  <trk>")
     appendLine("    <name>$escapedName</name>")
-    appendLine("    <trkseg>")
-    for (pt in points) {
-        val latStr = String.format(Locale.US, "%.6f", pt.latitude)
-        val lonStr = String.format(Locale.US, "%.6f", pt.longitude)
-        if (pt.elevationMeters == null && pt.timeIso.isNullOrBlank()) {
-            appendLine("""      <trkpt lat="$latStr" lon="$lonStr"/>""")
-        } else {
-            appendLine("""      <trkpt lat="$latStr" lon="$lonStr">""")
-            if (pt.elevationMeters != null) {
-                appendLine(String.format(Locale.US, "        <ele>%.1f</ele>", pt.elevationMeters))
+    for (points in segments) {
+        appendLine("    <trkseg>")
+        for (pt in points) {
+            val latStr = String.format(Locale.US, "%.6f", pt.latitude)
+            val lonStr = String.format(Locale.US, "%.6f", pt.longitude)
+            if (pt.elevationMeters == null && pt.timeIso.isNullOrBlank()) {
+                appendLine("""      <trkpt lat="$latStr" lon="$lonStr"/>""")
+            } else {
+                appendLine("""      <trkpt lat="$latStr" lon="$lonStr">""")
+                if (pt.elevationMeters != null) {
+                    appendLine(String.format(Locale.US, "        <ele>%.1f</ele>", pt.elevationMeters))
+                }
+                if (!pt.timeIso.isNullOrBlank()) {
+                    appendLine("        <time>${escapeXml(pt.timeIso)}</time>")
+                }
+                appendLine("      </trkpt>")
             }
-            if (!pt.timeIso.isNullOrBlank()) {
-                appendLine("        <time>${escapeXml(pt.timeIso)}</time>")
-            }
-            appendLine("      </trkpt>")
         }
+        appendLine("    </trkseg>")
     }
-    appendLine("    </trkseg>")
     appendLine("  </trk>")
     append("</gpx>\n")
 }
