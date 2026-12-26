@@ -271,7 +271,7 @@ Plan: [`docs/plans/2026-12-25-1930-feat-follow-a-line-plan.md`](plans/2026-12-25
   - Not run: a real phone outdoors, a vibration that a person feels, and an OEM build that stops background apps.
 - **iPhone, iPad and Mac** (PR #63, branch `feat/follow-line-4-ios`; its merge waits for the owner because it starts a TestFlight build): `RecordingJournal.swift` writes each fix once. `GPXImport.swift`, `LineFollower.swift` and `Following.swift` follow the Android rules, and `FollowPanel.swift` and `GPXImportSheet.swift` show them.
   - Location goes on in the background only while a track records. The App Review notes are drafted in `apps/ios/STORE.md`.
-  - Checked on 2026-12-25: 84 Swift tests pass on Linux in a Swift 6.0 container. With sixteen faults put in one at a time, each makes a test fail. `NavigationModelTests` and the UI tests need the hosted Mac jobs.
+  - Checked on 2026-12-25: 84 Swift tests pass on Linux in a Swift 6.0 container. With sixteen faults put in one at a time, each makes a test fail. `NavigationModelTests` and the UI tests need the hosted Mac jobs, which passed on `0d71c71` (run 51895474512, second attempt of `apple-ui`). PR #63 names later runs and describes the first attempt.
   - Not run: a real iPhone with the screen locked, and an App Review answer.
 - **Remaining**: web deletes and missing tests (PR #62).
 - No Android SDK or Mac is installed on the build machine. The hosted jobs in `native.yaml` are the proof for the Compose tests, the emulator and Apple.
