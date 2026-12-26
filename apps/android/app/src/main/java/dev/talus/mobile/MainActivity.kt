@@ -6,6 +6,8 @@ import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentCallbacks
+import android.content.ComponentName
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -19,6 +21,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -123,6 +126,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -173,6 +177,7 @@ private const val TRACK_LIST_ERROR = "Couldn't list your saved tracks. Restart T
 private const val PENDING_MANIFEST_URL = "pending_manifest_url"
 private const val PENDING_AUTO_DOWNLOAD = "pending_auto_download"
 private const val PENDING_INITIAL_SEARCH = "pending_initial_search"
+private const val PENDING_GPX = "pending_gpx"
 
 /**
  * Apple Maps / iOS 18 HIG surface, vibrancy, and semantic color tokens.
@@ -315,6 +320,7 @@ class MainActivity : ComponentActivity() {
     private val incomingManifestUrl = MutableStateFlow("")
     private val incomingAutoDownload = MutableStateFlow(false)
     private val incomingInitialSearch = MutableStateFlow("")
+    private val incomingGpx = MutableStateFlow("")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         applyEdgeToEdge(MapTheme.DAYLIGHT)
@@ -325,11 +331,13 @@ class MainActivity : ComponentActivity() {
             incomingManifestUrl.value = extractIncomingRigAddress(intent)
             incomingAutoDownload.value = requestsAutoDownload(intent)
             incomingInitialSearch.value = intent?.getStringExtra("initial_search")?.trim().orEmpty()
+            incomingGpx.value = extractIncomingGpx(intent)
         } else {
             // A rotation redelivers the launch intent; only carry over what was not handled yet.
             incomingManifestUrl.value = savedInstanceState.getString(PENDING_MANIFEST_URL).orEmpty()
             incomingAutoDownload.value = savedInstanceState.getBoolean(PENDING_AUTO_DOWNLOAD)
             incomingInitialSearch.value = savedInstanceState.getString(PENDING_INITIAL_SEARCH).orEmpty()
+            incomingGpx.value = savedInstanceState.getString(PENDING_GPX).orEmpty()
         }
         setContent {
             val model: TalusViewModel = viewModel()
@@ -337,6 +345,7 @@ class MainActivity : ComponentActivity() {
             val manifestOverride by incomingManifestUrl.collectAsStateWithLifecycle()
             val autoDownloadOverride by incomingAutoDownload.collectAsStateWithLifecycle()
             val initialSearchOverride by incomingInitialSearch.collectAsStateWithLifecycle()
+            val gpxOverride by incomingGpx.collectAsStateWithLifecycle()
             val theme = state.layerSettings.theme
 
             LaunchedEffect(theme) {
@@ -353,6 +362,8 @@ class MainActivity : ComponentActivity() {
                     onConsumeAutoDownload = { incomingAutoDownload.value = false },
                     initialSearchOverride = initialSearchOverride,
                     onConsumeInitialSearch = { incomingInitialSearch.value = "" },
+                    gpxOverride = gpxOverride,
+                    onConsumeGpx = { incomingGpx.value = "" },
                     model = model,
                 )
             }
@@ -364,6 +375,7 @@ class MainActivity : ComponentActivity() {
         outState.putString(PENDING_MANIFEST_URL, incomingManifestUrl.value)
         outState.putBoolean(PENDING_AUTO_DOWNLOAD, incomingAutoDownload.value)
         outState.putString(PENDING_INITIAL_SEARCH, incomingInitialSearch.value)
+        outState.putString(PENDING_GPX, incomingGpx.value)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -383,6 +395,7 @@ class MainActivity : ComponentActivity() {
         if (incomingSearch.isNotBlank()) {
             incomingInitialSearch.value = incomingSearch
         }
+        extractIncomingGpx(intent).takeIf { it.isNotEmpty() }?.let { incomingGpx.value = it }
     }
 
     // Any app can start this exported activity, so only debug builds (the offline proof) may skip the tap.
@@ -392,9 +405,23 @@ class MainActivity : ComponentActivity() {
     private fun extractIncomingRigAddress(intent: Intent?): String {
         if (intent == null) return ""
         val raw = intent.getStringExtra("manifest_url")?.takeIf { it.isNotBlank() }
-            ?: intent.dataString?.takeIf { intent.action == Intent.ACTION_VIEW && it.isNotBlank() }
+            ?: intent.dataString?.takeIf {
+                intent.action == Intent.ACTION_VIEW && it.isNotBlank() && intent.scheme != ContentResolver.SCHEME_CONTENT
+            }
             ?: return ""
         return runCatching { parseRigLink(raw) }.getOrDefault(raw)
+    }
+
+    /** The file another app opens in Talus or shares to it. Reading it only shows what it holds. */
+    private fun extractIncomingGpx(intent: Intent?): String {
+        // Recents starts Talus with the old intent again, when its right to read the file has ended.
+        if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return ""
+        val uri = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            else -> null
+        }
+        return uri?.takeIf { it.scheme == ContentResolver.SCHEME_CONTENT }?.toString().orEmpty()
     }
 
     private fun applyEdgeToEdge(theme: MapTheme) {
@@ -472,6 +499,11 @@ internal data class ScreenState(
     val activeWaypoint: Waypoint? = null,
     val savingWaypoint: Boolean = false,
     val waypointError: String? = null,
+    val readingGpx: Boolean = false,
+    /** A file that waits for the person to save or cancel it. */
+    val gpxImport: GpxImport? = null,
+    val savingImport: Boolean = false,
+    val importError: String? = null,
     val overviewRequest: Int = 0,
     val layerSettings: MapLayerSettings = MapLayerSettings(),
     val error: String? = null,
@@ -507,6 +539,7 @@ internal class TalusViewModel @JvmOverloads constructor(
     private var downloadJob: Job? = null
     private var searchJob: Job? = null
     private var showJob: Job? = null
+    private var importJob: Job? = null
     private val trackListing = Mutex()
     private var savingTrack = false
     private var backgroundWarningShown = false
@@ -1010,6 +1043,66 @@ internal class TalusViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Reads a GPX file for the person to check. Files are taken one at a time, so none interrupts a save. */
+    fun openGpx(uri: Uri) {
+        val earlier = importJob
+        importJob = viewModelScope.launch {
+            earlier?.join()
+            current.update { it.copy(readingGpx = true, gpxImport = null, importError = null, error = null, errorAction = null) }
+            attempt("Couldn't open that file. Choose it again, or share it to Talus from the app that has it.") {
+                val resolver = getApplication<Application>().contentResolver
+                val takenNames = current.value.savedTracks.mapTo(HashSet()) { it.name }
+                val import = withContext(Dispatchers.IO) {
+                    readImport(
+                        fileName = displayName(resolver, uri),
+                        copy = File(getApplication<Application>().cacheDir, "import.gpx"),
+                        takenNames = takenNames,
+                        waypointRoom = MAX_WAYPOINTS - waypointStore.list().size,
+                    ) { resolver.openInputStream(uri) }
+                }
+                current.update { it.copy(gpxImport = import) }
+            }
+            current.update { it.copy(readingGpx = false) }
+        }
+    }
+
+    fun dismissGpxImport() = current.update { it.copy(gpxImport = null, importError = null) }
+
+    /** Saves the file that was read, then shows its first track. */
+    fun saveGpxImport(onSaved: (List<SavedTrack>) -> Unit = {}) {
+        val import = current.value.gpxImport ?: return
+        if (current.value.savingImport) return
+        current.update { it.copy(savingImport = true, importError = null) }
+        importJob = viewModelScope.launch {
+            try {
+                val (saved, pins) = withContext(Dispatchers.IO) {
+                    trackSession.saveImport(import, waypointStore) to waypointStore.list()
+                }
+                current.update { it.copy(waypoints = pins, gpxImport = null) }
+                saved.firstOrNull()?.let(::toggleSavedTrackDisplay)
+                onSaved(saved)
+                changeTracks { tracks -> (saved + tracks).distinctBy { it.id }.sortedByDescending { it.id } }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                proofLogW("error ${error.message}")
+                val message = friendlyError(error, "Couldn't save that file. Nothing was imported. Try again.")
+                // The sheet may have been swiped away during the save.
+                if (current.value.gpxImport == null) reportError(message) else current.update { it.copy(importError = message) }
+                // A listing under way may have seen tracks that are gone again.
+                changeTracks { it }
+            } finally {
+                current.update { it.copy(savingImport = false) }
+            }
+        }
+    }
+
+    private fun displayName(resolver: ContentResolver, uri: Uri): String = runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    }.getOrNull().orEmpty()
+
     fun addWaypoint(
         name: String,
         latitude: Double,
@@ -1268,6 +1361,8 @@ internal fun TalusCockpitScreen(
     onConsumeAutoDownload: () -> Unit = {},
     initialSearchOverride: String = "",
     onConsumeInitialSearch: () -> Unit = {},
+    gpxOverride: String = "",
+    onConsumeGpx: () -> Unit = {},
     model: TalusViewModel = viewModel(),
     map: CockpitMap = { pack, state, attempt, events -> FullBleedOfflineMap(pack, state, attempt, events, model::activeTrackPoints) },
 ) {
@@ -1305,6 +1400,10 @@ internal fun TalusCockpitScreen(
             pendingLocationAction = action
             permissionLauncher.launch(missing)
         }
+    }
+
+    val gpxPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) model.openGpx(uri)
     }
 
     LifecycleStartEffect(model) {
@@ -1370,6 +1469,12 @@ internal fun TalusCockpitScreen(
             if (state.pack != null) activeDrawerTab = DrawerTab.RIG_SYNC
             onConsumeManifestOverride()
         }
+    }
+
+    LaunchedEffect(gpxOverride) {
+        if (gpxOverride.isEmpty()) return@LaunchedEffect
+        model.openGpx(Uri.parse(gpxOverride))
+        onConsumeGpx()
     }
 
     LaunchedEffect(initialSearchOverride, state.pack?.id) {
@@ -1482,6 +1587,11 @@ internal fun TalusCockpitScreen(
                 isRecording = state.isRecordingTrack,
                 activePointCount = state.activeTrackPointCount,
                 activeDistanceMeters = state.activeTrackDistanceMeters,
+                onImportGpx = {
+                    // Any type, because many file apps do not know what a GPX file is.
+                    runCatching { gpxPicker.launch(arrayOf("*/*")) }
+                        .onFailure { model.reportError("This device has no app for choosing files. Share the GPX file to Talus instead.") }
+                },
                 onStartRecording = { requestLocation(LocationAction.RECORD) },
                 onStopRecording = model::stopAndSaveTrackRecording,
                 onToggleTrackDisplay = { track ->
@@ -1525,6 +1635,23 @@ internal fun TalusCockpitScreen(
                 },
             )
         }
+    }
+
+    state.gpxImport?.let { import ->
+        LaunchedEffect(import) { activeDrawerTab = null }
+        GpxImportSheet(
+            import = import,
+            hasPack = state.pack != null,
+            saving = state.savingImport,
+            error = state.importError,
+            palette = palette,
+            onSave = {
+                model.saveGpxImport { saved ->
+                    if (saved.isEmpty() && state.pack != null) activeDrawerTab = DrawerTab.WAYPOINTS
+                }
+            },
+            onDismiss = model::dismissGpxImport,
+        )
     }
 
     Box(
@@ -1639,6 +1766,8 @@ internal fun TalusCockpitScreen(
                     onDismiss = { model.dismissRecoveredTrack(recovered) },
                 )
             }
+
+            if (state.readingGpx) MessageBanner(message = "Reading the GPX file…", palette = palette, isError = false)
 
             if (activePack != null && mapFailed) {
                 MessageBanner(
@@ -2724,6 +2853,7 @@ internal fun AppleFieldDrawerContent(
     isRecording: Boolean,
     activePointCount: Int,
     activeDistanceMeters: Double,
+    onImportGpx: () -> Unit,
     onStartRecording: () -> Unit,
     onStopRecording: () -> Unit,
     onToggleTrackDisplay: (SavedTrack) -> Unit,
@@ -3131,6 +3261,15 @@ internal fun AppleFieldDrawerContent(
                             fontFeatureSettings = "tnum",
                         ),
                         modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "Import GPX",
+                        color = palette.blue,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clickable(role = Role.Button, onClick = onImportGpx)
+                            .padding(end = 16.dp),
                     )
                     if (!isRecording) {
                         Text(
@@ -4405,6 +4544,8 @@ private fun shareGpxFile(context: Context, file: File, title: String) {
     }
     val chooser = Intent.createChooser(send, title).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Talus takes GPX files too, but sharing its own track to itself only makes a copy.
+        putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, MainActivity::class.java)))
     }
     context.startActivity(chooser)
 }

@@ -163,6 +163,8 @@ internal class TrackSession(
 
     fun loadTrack(track: SavedTrack): LoadedTrack = recorder.loadTrack(track)
 
+    fun saveImport(import: GpxImport, waypoints: WaypointStore): List<SavedTrack> = saveImport(import, recorder, waypoints)
+
     fun deleteTrack(trackId: String): Boolean = recorder.deleteTrack(trackId)
 
     private fun publish() {

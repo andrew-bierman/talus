@@ -76,6 +76,7 @@ class CockpitContentTest {
             isRecording = recording,
             activePointCount = 0,
             activeDistanceMeters = 0.0,
+            onImportGpx = {},
             onStartRecording = {},
             onStopRecording = { calls += "stop recording" },
             onToggleTrackDisplay = {},

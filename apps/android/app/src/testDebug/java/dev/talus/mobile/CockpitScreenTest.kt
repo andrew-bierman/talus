@@ -3,6 +3,7 @@ package dev.talus.mobile
 import android.Manifest
 import android.content.Intent
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Looper
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -60,6 +61,16 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.system.measureNanoTime
 
+private const val ROUTE_GPX = """<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="Talus">
+  <wpt lat="39.250000" lon="-106.290000"><name>Start</name></wpt>
+  <wpt lat="39.270000" lon="-106.290000"><name>Destination</name></wpt>
+  <trk><name>To the lake</name><trkseg>
+    <trkpt lat="39.250000" lon="-106.290000"></trkpt>
+    <trkpt lat="39.260000" lon="-106.290000"></trkpt>
+    <trkpt lat="39.270000" lon="-106.290000"></trkpt>
+  </trkseg></trk>
+</gpx>"""
+
 /** Drives the whole cockpit over real storage and a real HTTP rig; only the native map is replaced. */
 @RunWith(RobolectricTestRunner::class)
 class CockpitScreenTest {
@@ -102,21 +113,28 @@ class CockpitScreenTest {
         }
     }
 
-    private fun showCockpit(prompt: ActivityResultRegistryOwner? = null, manifestOverride: String = "") {
+    private fun showCockpit(
+        prompt: ActivityResultRegistryOwner? = null,
+        manifestOverride: String = "",
+        gpxOverride: String = "",
+    ) {
         compose.setContent {
             CompositionLocalProvider(
                 LocalActivityResultRegistryOwner provides (prompt ?: compose.activity),
-            ) { Cockpit(manifestOverride) }
+            ) { Cockpit(manifestOverride, gpxOverride) }
         }
     }
 
     @Composable
-    private fun Cockpit(manifestOverride: String) {
+    private fun Cockpit(manifestOverride: String, gpxOverride: String) {
         // Consumed once, as MainActivity does.
         var pendingLink by remember { mutableStateOf(manifestOverride) }
+        var pendingGpx by remember { mutableStateOf(gpxOverride) }
         TalusCockpitScreen(
             manifestOverride = pendingLink,
             onConsumeManifestOverride = { pendingLink = "" },
+            gpxOverride = pendingGpx,
+            onConsumeGpx = { pendingGpx = "" },
             model = model,
             map = { _, _, attempt, events ->
                 mapAttempt = attempt
@@ -516,6 +534,79 @@ class CockpitScreenTest {
         compose.onNode(hasText("Delete") and SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription))
             .performClick()
         waitUntil { !file.exists() && model.state.value.savedTracks.isEmpty() }
+    }
+
+    private val savedTrackFiles get() = File(app.filesDir, "tracks").listFiles().orEmpty().filter { it.name.endsWith(".gpx") }
+
+    @Test
+    fun aFileFromAnotherAppIsSavedOnlyAfterTheTapAndThenShown() {
+        installTestPack(app.filesDir, "Leadville")
+        showCockpit(gpxOverride = shareGpx(ROUTE_GPX))
+        waitForText("1 track and 2 waypoints")
+        compose.onNodeWithText("To the lake").assertIsDisplayed()
+        assertTrue(savedTrackFiles.isEmpty() && model.state.value.waypoints.isEmpty())
+        assertFalse(File(app.cacheDir, "import.gpx").exists())
+
+        compose.onNodeWithText("Save import").performClick()
+        waitUntil { model.state.value.displayedTrack?.track?.name == "To the lake" }
+        waitUntil { model.state.value.savedTracks.map { it.name } == listOf("To the lake") }
+        assertEquals(setOf("Start", "Destination"), model.state.value.waypoints.map { it.name }.toSet())
+        compose.onNodeWithText("Import GPX").assertDoesNotExist()
+        assertEquals(1, savedTrackFiles.size)
+    }
+
+    @Test
+    fun cancellingAnImportSavesNothing() {
+        installTestPack(app.filesDir, "Leadville")
+        showCockpit(gpxOverride = shareGpx(ROUTE_GPX))
+        waitForText("Save import")
+        compose.onNodeWithText("Cancel").performClick()
+        waitUntil { compose.onAllNodesWithText("Save import").fetchSemanticsNodes().isEmpty() }
+        assertNull(model.state.value.gpxImport)
+        assertTrue(savedTrackFiles.isEmpty() && model.state.value.waypoints.isEmpty())
+    }
+
+    @Test
+    fun aFileThatCannotBeImportedSaysWhy() {
+        installTestPack(app.filesDir, "Leadville")
+        showCockpit(gpxOverride = shareGpx("<gpx><trk><trkseg>"))
+        waitForText("This file is damaged or is not a GPX file.")
+        compose.runOnUiThread { model.openGpx(Uri.parse("content://dev.talus.test/gone.gpx")) }
+        waitForText("Couldn't open that file.")
+        assertNull(model.state.value.gpxImport)
+        assertFalse(model.state.value.readingGpx)
+        assertTrue(savedTrackFiles.isEmpty())
+    }
+
+    @Test
+    fun aFailedImportKeepsNothingAndCanBeTriedAgain() {
+        installTestPack(app.filesDir, "Leadville")
+        val blocker = File(app.filesDir, "waypoints/waypoints.json.staging/x").apply { mkdirs() }
+        showCockpit(gpxOverride = shareGpx(ROUTE_GPX))
+        waitForText("Save import")
+        compose.onNodeWithText("Save import").performClick()
+        waitForText("Nothing was imported")
+        assertTrue(savedTrackFiles.isEmpty())
+
+        assertTrue(blocker.delete() && blocker.parentFile!!.delete())
+        compose.onNodeWithText("Save import").performClick()
+        waitUntil { model.state.value.waypoints.size == 2 && savedTrackFiles.size == 1 }
+    }
+
+    @Test
+    fun aFileWithOnlyWaypointsOpensThePins() {
+        installTestPack(app.filesDir, "Leadville")
+        showCockpit(gpxOverride = shareGpx("""<gpx><wpt lat="39.25" lon="-106.29"><name>Spring</name></wpt></gpx>"""))
+        waitForText("1 waypoint")
+        compose.onNodeWithText("Save import").performClick()
+        waitForText("Pins (1)")
+        compose.onNodeWithText("Spring").assertExists()
+    }
+
+    private fun shareGpx(xml: String): String {
+        val uri = "content://dev.talus.test/trip.gpx"
+        shadowOf(app.contentResolver).registerInputStreamSupplier(Uri.parse(uri)) { xml.byteInputStream() }
+        return uri
     }
 
     @Test
