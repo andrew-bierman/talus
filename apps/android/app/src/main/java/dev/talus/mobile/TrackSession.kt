@@ -144,9 +144,12 @@ internal class TrackSession(
         }
     }
 
-    fun listSavedTracks(): List<SavedTrack> = synchronized(lock) { recorder.listSavedTracks() }
+    // These read whole files. Taking the lock would hold up every GPS fix, and the main thread with it.
+    fun listSavedTracks(): List<SavedTrack> = recorder.listSavedTracks()
 
-    fun deleteTrack(trackId: String): Boolean = synchronized(lock) { recorder.deleteTrack(trackId) }
+    fun loadTrack(track: SavedTrack): LoadedTrack = recorder.loadTrack(track)
+
+    fun deleteTrack(trackId: String): Boolean = recorder.deleteTrack(trackId)
 
     private fun publish(points: List<TrackPoint>) {
         currentRecording.value = currentRecording.value.copy(

@@ -32,7 +32,7 @@ internal fun cameraFocus(
     followGps: Boolean,
     gpsFix: GpsFix?,
     activeWaypoint: Waypoint?,
-    displayedTrack: SavedTrack?,
+    displayedTrack: LoadedTrack?,
 ): CameraFocus? = when {
     selected != null -> CameraFocus(
         key = "place:${selected.name}:${selected.latitude}:${selected.longitude}",
@@ -52,10 +52,11 @@ internal fun cameraFocus(
         longitude = activeWaypoint.longitude,
         zoom = 13.6,
     )
-    displayedTrack != null && displayedTrack.points.isNotEmpty() -> {
-        val middle = displayedTrack.points[displayedTrack.points.size / 2]
+    displayedTrack != null && displayedTrack.segments.isNotEmpty() -> {
+        val longest = displayedTrack.segments.maxBy { it.size }
+        val middle = longest[longest.size / 2]
         if (bounds.contains(middle.longitude, middle.latitude)) {
-            CameraFocus("track:${displayedTrack.id}", middle.latitude, middle.longitude, 13.5)
+            CameraFocus("track:${displayedTrack.track.id}", middle.latitude, middle.longitude, 13.5)
         } else {
             null
         }

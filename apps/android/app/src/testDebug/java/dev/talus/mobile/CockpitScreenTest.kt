@@ -1,6 +1,7 @@
 package dev.talus.mobile
 
 import android.Manifest
+import android.content.Intent
 import android.location.LocationManager
 import android.os.Looper
 import android.provider.Settings
@@ -29,7 +30,10 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.core.app.ActivityOptionsCompat
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -330,6 +334,46 @@ class CockpitScreenTest {
         compose.onNodeWithContentDescription("Stop & save GPX").performClick()
         waitUntil { model.state.value.savedTracks.size == 1 }
         assertFalse(model.state.value.isRecordingTrack)
+    }
+
+    @Test
+    fun theMapOpensBeforeALongTrackListIsRead() {
+        installTestPack(app.filesDir, "Leadville")
+        val tracks = File(app.filesDir, "tracks").apply { mkdirs() }
+        File(tracks, "long.gpx").bufferedWriter().use { out ->
+            out.write("<gpx><trk><name>Long way</name><trkseg>")
+            repeat(300_000) { out.write("<trkpt lat=\"39.${100_000 + it}\" lon=\"-106.3\"/>") }
+            out.write("</trkseg></trk></gpx>")
+        }
+        // Unconfined sees every published state, so this does not depend on how fast the file is read.
+        val states = CopyOnWriteArrayList<ScreenState>()
+        CoroutineScope(Dispatchers.Unconfined).launch { model.state.collect { states += it } }
+        showCockpit()
+        waitUntil { !model.state.value.loadingTracks }
+        assertTrue(states.any { it.pack != null && !it.starting && it.loadingTracks })
+
+        compose.onNodeWithContentDescription("Tracks (1)").performClick()
+        waitForText("more than 250,000 points")
+    }
+
+    @Test
+    fun aDamagedTrackCanBeSharedAndDeletedButNotShown() {
+        installTestPack(app.filesDir, "Leadville")
+        val file = File(app.filesDir, "tracks/broken.gpx").apply {
+            parentFile!!.mkdirs()
+            writeText("<gpx><trk><name>Half a pass</name>")
+        }
+        showCockpit()
+        waitUntil { model.state.value.savedTracks.size == 1 }
+        compose.onNodeWithContentDescription("Tracks (1)").performClick()
+        waitForText("Can't be shown: the file is damaged.")
+        compose.onNodeWithContentDescription("Show track Half a pass").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Share GPX track Half a pass").performClick()
+        assertEquals(Intent.ACTION_CHOOSER, shadowOf(compose.activity).nextStartedActivity.action)
+
+        compose.onNodeWithContentDescription("Delete track Half a pass").performClick()
+        compose.onNodeWithText("Delete").performClick()
+        waitUntil { !file.exists() && model.state.value.savedTracks.isEmpty() }
     }
 
     @Test

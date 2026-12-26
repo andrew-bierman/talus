@@ -2,16 +2,12 @@ package dev.talus.mobile
 
 import org.json.JSONArray
 import org.json.JSONObject
-import org.w3c.dom.Element
-import org.xml.sax.InputSource
 import java.io.File
-import java.io.StringReader
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
-import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.asin
 import kotlin.math.cos
 import kotlin.math.pow
@@ -20,9 +16,7 @@ import kotlin.math.sqrt
 
 private const val EARTH_RADIUS_METERS = 6_371_008.8
 private const val METERS_PER_MILE = 1_609.344
-private const val MAX_GPX_BYTES = 16 * 1024 * 1024
 private const val JOURNAL_PREFIX = ".recording-"
-private val trackIdPattern = Regex("[a-z0-9][a-z0-9._-]{0,79}")
 
 internal data class GpsFix(
     val latitude: Double,
@@ -59,25 +53,39 @@ internal data class TrackPoint(
     }
 }
 
+/** One file in the track list. Its points stay on disk until the track is shown. */
 internal data class SavedTrack(
     val id: String,
     val name: String,
     val file: File,
-    val points: List<TrackPoint>,
+    val pointCount: Int,
     val distanceMeters: Double,
     val createdAtIso: String,
-) {
-    val pointCount: Int get() = points.size
-}
+    /** Why the track cannot be drawn, or `null` when it can. */
+    val problem: String? = null,
+)
+
+internal data class LoadedTrack(
+    val track: SavedTrack,
+    val segments: List<List<TrackPoint>>,
+)
 
 /**
  * Pure Kotlin/JVM offline breadcrumb track recorder + GPX 1.1 persistence store (`tracks/<id>.gpx`).
  *
  * Each recording is journaled to `tracks/.recording-*.jsonl` as fixes arrive. When Android kills the process
- * mid-recording, the next [listSavedTracks] turns the journal into a saved track. Use one recorder per
- * directory at a time: listing from a second instance would claim the first one's live journal.
+ * mid-recording, the next recorder's [listSavedTracks] turns the journal into a saved track. Use one recorder
+ * per directory at a time: a second one would claim the first one's live journal.
+ *
+ * Listing and loading read whole files, so they take their own lock and may run while a track is recording.
  */
 internal class TrackRecorder(private val tracksDirectory: File) {
+    private val filesLock = Any()
+
+    /** Journals already here when this recorder was made. Any later one belongs to its own recording. */
+    private var interrupted: List<File> = tracksDirectory.listFiles().orEmpty()
+        .filter { it.isFile && it.name.startsWith(JOURNAL_PREFIX) }
+
     private var recordingName: String? = null
     private val activePoints = mutableListOf<TrackPoint>()
     private var journal: File? = null
@@ -165,41 +173,38 @@ internal class TrackRecorder(private val tracksDirectory: File) {
             id = candidateId,
             name = cleanName,
             file = targetFile,
-            points = points,
+            pointCount = points.size,
             distanceMeters = totalDistanceMeters(points),
             createdAtIso = now.toString(),
         )
     }
 
-    fun listSavedTracks(): List<SavedTrack> {
-        if (!tracksDirectory.isDirectory) return emptyList()
+    /** Every GPX file in the folder, newest first. One that cannot be drawn carries the reason. */
+    fun listSavedTracks(): List<SavedTrack> = synchronized(filesLock) {
         recoverInterruptedRecordings()
-        return tracksDirectory.listFiles().orEmpty()
-            .filter { file ->
-                file.isFile &&
-                    file.name.endsWith(".gpx") &&
-                    !file.name.startsWith(".") &&
-                    file.length() in 1..MAX_GPX_BYTES.toLong() &&
-                    trackIdPattern.matches(file.name.removeSuffix(".gpx"))
-            }
-            .mapNotNull { file ->
-                runCatching { loadTrackFile(file) }.getOrNull()
-            }
+        tracksDirectory.listFiles().orEmpty()
+            .filter { it.isFile && it.name.endsWith(".gpx") && !it.name.startsWith(".") }
+            .map(::summarize)
             .sortedByDescending { it.id }
     }
 
+    /** Reads the points of a listed track. Slow for a long one. */
+    fun loadTrack(track: SavedTrack): LoadedTrack =
+        LoadedTrack(track, trackFile(track.id).inputStream().use { readGpx(it) }.drawnSegments)
+
     fun deleteTrack(trackId: String): Boolean {
-        val cleanId = trackId.trim()
-        require(trackIdPattern.matches(cleanId)) { "Invalid track identifier." }
-        val target = File(tracksDirectory, "$cleanId.gpx")
+        val target = trackFile(trackId)
         return target.isFile && target.delete()
     }
 
+    private fun trackFile(trackId: String): File {
+        require(trackId.isNotEmpty() && !trackId.startsWith(".") && '/' !in trackId) { "Invalid track identifier." }
+        return File(tracksDirectory, "$trackId.gpx")
+    }
+
     private fun recoverInterruptedRecordings() {
-        val interrupted = tracksDirectory.listFiles().orEmpty()
-            .filter { it.isFile && it.name.startsWith(JOURNAL_PREFIX) && it != journal }
-        for (file in interrupted) {
-            // A journal that cannot be saved yet, for example on a full device, stays for the next attempt.
+        // A journal that cannot be saved yet, for example on a full device, stays for the next attempt.
+        interrupted = interrupted.filterNot { file ->
             runCatching {
                 // The header and a line torn by the kill have no coordinates and are skipped as points.
                 val lines = file.readLines().mapNotNull { runCatching { JSONObject(it) }.getOrNull() }
@@ -212,22 +217,21 @@ internal class TrackRecorder(private val tracksDirectory: File) {
                     saveTrack("$name (recovered)", points, startedAt)
                 }
                 file.delete()
-            }
+            }.isSuccess
         }
     }
 
-    private fun loadTrackFile(file: File): SavedTrack {
-        val xml = file.inputStream().use { it.readLimited(MAX_GPX_BYTES) }.decodeToString()
-        val parsed = parseGpx11Xml(xml)
+    private fun summarize(file: File): SavedTrack {
+        val summary = runCatching { file.inputStream().use { summarizeGpx(it) } }.getOrNull()
+        val id = file.name.removeSuffix(".gpx")
         return SavedTrack(
-            id = file.name.removeSuffix(".gpx"),
-            name = parsed.name.ifBlank { file.name.removeSuffix(".gpx") },
+            id = id,
+            name = summary?.name.orEmpty().ifEmpty { id },
             file = file,
-            points = parsed.points,
-            distanceMeters = totalDistanceMeters(parsed.points),
-            createdAtIso = parsed.createdAtIso.ifBlank {
-                Instant.ofEpochMilli(file.lastModified()).toString()
-            },
+            pointCount = summary?.pointCount ?: 0,
+            distanceMeters = summary?.distanceMeters ?: 0.0,
+            createdAtIso = summary?.createdAtIso.orEmpty().ifEmpty { Instant.ofEpochMilli(file.lastModified()).toString() },
+            problem = if (summary == null) "Can't be shown: the file couldn't be read." else summary.problem,
         )
     }
 
@@ -255,12 +259,6 @@ private fun JSONObject.toJournaledPoint(): TrackPoint = TrackPoint(
     longitude = getDouble("lon"),
     elevationMeters = if (has("ele")) getDouble("ele") else null,
     timeIso = if (has("time")) getString("time") else null,
-)
-
-internal data class ParsedGpxTrack(
-    val name: String,
-    val createdAtIso: String,
-    val points: List<TrackPoint>,
 )
 
 internal fun haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
@@ -333,86 +331,6 @@ internal fun toGpx11Xml(
     }
 }
 
-internal fun parseGpx11Xml(xml: String): ParsedGpxTrack {
-    val factory = DocumentBuilderFactory.newInstance().apply {
-        isNamespaceAware = true
-        runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
-        runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
-        runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
-        isExpandEntityReferences = false
-    }
-    val doc = try {
-        factory.newDocumentBuilder().parse(InputSource(StringReader(xml)))
-    } catch (error: Exception) {
-        throw IllegalArgumentException("Invalid GPX XML document.", error)
-    }
-    val root = doc.documentElement ?: throw IllegalArgumentException("Empty GPX document.")
-    val rootName = root.localName ?: root.tagName
-    val ns = root.namespaceURI
-    require(
-        rootName == "gpx" &&
-            ns in setOf(null, "", "http://www.topografix.com/GPX/1/0", "http://www.topografix.com/GPX/1/1"),
-    ) { "Expected a GPX 1.0 or 1.1 root element." }
-
-    fun Element.directChildren(tag: String): List<Element> {
-        val nodes = childNodes
-        return buildList {
-            for (i in 0 until nodes.length) {
-                val n = nodes.item(i)
-                if (n is Element && (n.localName ?: n.tagName) == tag) {
-                    add(n)
-                }
-            }
-        }
-    }
-
-    fun parsePointElement(el: Element): TrackPoint {
-        val lat = el.getAttribute("lat").trim().toDoubleOrNull()
-            ?: throw IllegalArgumentException("GPX point is missing lat.")
-        val lon = el.getAttribute("lon").trim().toDoubleOrNull()
-            ?: throw IllegalArgumentException("GPX point is missing lon.")
-        val ele = el.directChildren("ele").firstOrNull()?.textContent?.trim()?.toDoubleOrNull()
-        val time = el.directChildren("time").firstOrNull()?.textContent?.trim()?.takeIf { it.isNotEmpty() }
-        return TrackPoint(latitude = lat, longitude = lon, elevationMeters = ele, timeIso = time)
-    }
-
-    val metadata = root.directChildren("metadata").firstOrNull()
-    val metaName = metadata?.directChildren("name")?.firstOrNull()?.textContent?.trim().orEmpty()
-    val metaTime = metadata?.directChildren("time")?.firstOrNull()?.textContent?.trim().orEmpty()
-
-    val tracks = root.directChildren("trk")
-    val trkName = tracks.firstOrNull()?.directChildren("name")?.firstOrNull()?.textContent?.trim().orEmpty()
-
-    val points = buildList {
-        for (trk in tracks) {
-            for (seg in trk.directChildren("trkseg")) {
-                for (pt in seg.directChildren("trkpt")) {
-                    add(parsePointElement(pt))
-                }
-            }
-        }
-        if (isEmpty()) {
-            for (rte in root.directChildren("rte")) {
-                for (pt in rte.directChildren("rtept")) {
-                    add(parsePointElement(pt))
-                }
-            }
-        }
-        if (isEmpty()) {
-            for (wpt in root.directChildren("wpt")) {
-                add(parsePointElement(wpt))
-            }
-        }
-    }
-    require(points.isNotEmpty()) { "GPX document contains no track, route, or waypoint coordinates." }
-
-    return ParsedGpxTrack(
-        name = trkName.ifBlank { metaName.ifBlank { "Saved Track" } },
-        createdAtIso = metaTime,
-        points = points,
-    )
-}
-
 internal fun gpsLocationGeoJson(fix: GpsFix?): String {
     val features = JSONArray()
     if (fix != null) {
@@ -440,42 +358,35 @@ internal fun gpsLocationGeoJson(fix: GpsFix?): String {
         .toString()
 }
 
-internal fun trackGeoJson(points: List<TrackPoint>): String {
-    val features = JSONArray()
-    if (points.size >= 2) {
-        val coords = JSONArray()
-        for (pt in points) {
-            coords.put(JSONArray().put(pt.longitude).put(pt.latitude))
-        }
-        features.put(
-            JSONObject()
-                .put("type", "Feature")
-                .put("geometry", JSONObject().put("type", "LineString").put("coordinates", coords))
-                .put("properties", JSONObject().put("kind", "line")),
-        )
+/** One line per segment plus the start and end of the whole track. Written directly, because a long track is large. */
+internal fun trackGeoJson(segments: List<List<TrackPoint>>): String = buildString {
+    fun coordinates(point: TrackPoint) {
+        append('[').append(point.longitude).append(',').append(point.latitude).append(']')
     }
-    for ((index, pt) in points.withIndex()) {
-        val role = when (index) {
-            0 -> "start"
-            points.lastIndex -> "end"
-            else -> "crumb"
-        }
-        features.put(
-            JSONObject()
-                .put("type", "Feature")
-                .put(
-                    "geometry",
-                    JSONObject()
-                        .put("type", "Point")
-                        .put("coordinates", JSONArray().put(pt.longitude).put(pt.latitude)),
-                )
-                .put("properties", JSONObject().put("kind", "point").put("role", role)),
-        )
+    fun feature(geometry: String, properties: String, writeCoordinates: () -> Unit) {
+        if (last() != '[') append(',')
+        append("""{"type":"Feature","properties":$properties,"geometry":{"type":"$geometry","coordinates":""")
+        writeCoordinates()
+        append("}}")
     }
-    return JSONObject()
-        .put("type", "FeatureCollection")
-        .put("features", features)
-        .toString()
+    append("""{"type":"FeatureCollection","features":[""")
+    for (segment in segments) {
+        if (segment.size < 2) continue
+        feature("LineString", """{"kind":"line"}""") {
+            append('[')
+            segment.forEachIndexed { index, point ->
+                if (index > 0) append(',')
+                coordinates(point)
+            }
+            append(']')
+        }
+    }
+    val drawn = segments.filter { it.isNotEmpty() }
+    if (drawn.isNotEmpty()) {
+        feature("Point", """{"kind":"point","role":"start"}""") { coordinates(drawn.first().first()) }
+        feature("Point", """{"kind":"point","role":"end"}""") { coordinates(drawn.last().last()) }
+    }
+    append("]}")
 }
 
 /** Escapes markup and drops characters XML 1.0 forbids, which would make the whole GPX file unreadable. */
