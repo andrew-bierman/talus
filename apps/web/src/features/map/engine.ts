@@ -24,6 +24,8 @@ export interface MountOptions {
   glyphs: Glyphs | null;
   units?: Units;
   terrain3d?: boolean;
+  /** Stay where the map is instead of framing the basemap. */
+  keepView?: boolean;
 }
 
 export interface ViewState {
@@ -101,6 +103,9 @@ export class MapEngine {
     if (options.terrain3d !== undefined) this.terrain3d = options.terrain3d;
     const pm = window.pmtiles;
     if (!pm) throw new Error("Local mapping assets are missing. Run bun run assets.");
+    const view = options.keepView && this.map
+      ? { center: this.map.getCenter(), zoom: this.map.getZoom(), bearing: this.map.getBearing(), pitch: this.map.getPitch() }
+      : null;
     this.remove();
 
     // Every mount gets new readers, because PMTiles caches failed reads. The
@@ -191,8 +196,7 @@ export class MapEngine {
       style,
       attributionControl: false,
       maxPitch: 70,
-      bounds: options.basemap.bounds,
-      fitBoundsOptions: { padding: 28, maxZoom: header.maxZoom },
+      ...(view ?? { bounds: options.basemap.bounds, fitBoundsOptions: { padding: 28, maxZoom: header.maxZoom } }),
     });
     this.map = map;
     this.failedSources.clear();

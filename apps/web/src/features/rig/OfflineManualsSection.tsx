@@ -1,9 +1,10 @@
-import { Download, FileText, Trash } from "lucide-react";
+import { Download, FileText } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
 import { documentURL, type UserDocument } from "@/lib/api";
 import { formatBytes } from "@/lib/geo";
 import { useDeleteDocumentMutation, useUploadDocumentMutation } from "@/lib/queries";
-import { Message, SectionHeader } from "@/components/ui/primitives";
+import { ConfirmDelete, HIDE_WHILE_CONFIRMING, type DeleteOutcome } from "@/components/ui/ConfirmDelete";
+import { cx, Message, SectionHeader } from "@/components/ui/primitives";
 
 export function OfflineManualsSection({ documents }: { documents: UserDocument[] | null }) {
   const uploadDocumentMutation = useUploadDocumentMutation();
@@ -43,11 +44,14 @@ export function OfflineManualsSection({ documents }: { documents: UserDocument[]
     }
   }
 
-  async function handleDeleteDocument(doc: UserDocument) {
+  async function handleDeleteDocument(doc: UserDocument): Promise<DeleteOutcome> {
+    setStatus({ text: "", error: false });
     try {
       await deleteDocumentMutation.mutateAsync(doc.id);
+      return "deleted";
     } catch (error) {
       setStatus({ text: error instanceof Error ? error.message : "Could not delete manual.", error: true });
+      return "failed";
     }
   }
 
@@ -130,7 +134,7 @@ export function OfflineManualsSection({ documents }: { documents: UserDocument[]
       ) : (
         <ul id="document-list" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
           {documents.map(doc => (
-            <li key={doc.id} className="document-item flex items-center gap-3 px-4 py-3">
+            <li key={doc.id} className="document-item group/row flex items-center gap-3 px-4 py-3">
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] bg-accent-soft text-accent">
                 <FileText size={16} />
               </span>
@@ -138,15 +142,14 @@ export function OfflineManualsSection({ documents }: { documents: UserDocument[]
                 <span className="block truncate text-[13.5px] font-medium tracking-[-0.01em] text-fg">{doc.title || doc.filename}</span>
                 <span className="num block truncate text-[11.5px] text-fg-3">{doc.filename} · {formatBytes(doc.bytes)}</span>
               </div>
-              <a className="manual-download btn btn-sm btn-ghost" href={documentURL(doc)}>Open</a>
-              <button
-                type="button"
-                aria-label={`Delete ${doc.title || doc.filename}`}
-                onClick={() => void handleDeleteDocument(doc)}
-                className="document-delete btn btn-sm btn-subtle btn-icon h-7 w-7 text-fg-3 hover:text-danger"
-              >
-                <Trash size={13} />
-              </button>
+              <a className={cx("manual-download btn btn-sm btn-ghost", HIDE_WHILE_CONFIRMING)} href={documentURL(doc)}>Open</a>
+              <ConfirmDelete
+                kind="document"
+                id={doc.id}
+                name={doc.title || doc.filename}
+                onDelete={() => handleDeleteDocument(doc)}
+                className="h-7 w-7"
+              />
             </li>
           ))}
         </ul>

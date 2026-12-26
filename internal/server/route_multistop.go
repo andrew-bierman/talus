@@ -70,7 +70,7 @@ func mergeInlineElevation(legs []routeLeg, inputs []routeLegInput) []elevationPo
 		if len(points) < 2 {
 			return nil
 		}
-		if i > 0 {
+		if i > 0 && inputs[i].Elevation[0] != nil {
 			points = points[1:] // First point repeats the previous leg's last point.
 		}
 		for _, p := range points {
@@ -82,6 +82,34 @@ func mergeInlineElevation(legs []routeLeg, inputs []routeLegInput) []elevationPo
 		offset += leg.DistanceKm
 	}
 	return merged
+}
+
+// distancesAlongRoute returns the route distance in km of every coordinate.
+// legEnds holds the index of each leg's last coordinate; each leg's shape is
+// scaled to the leg's distance, so stops land exactly on the leg boundaries.
+func distancesAlongRoute(coordinates [][2]float64, legEnds []int, legs []routeLeg) []float64 {
+	out := make([]float64, len(coordinates))
+	point := func(i int) gpxInPoint { return gpxInPoint{Lon: coordinates[i][0], Lat: coordinates[i][1]} }
+	start, offset := 0, 0.0
+	for i, end := range legEnds {
+		length := 0.0
+		for j := start + 1; j <= end; j++ {
+			length += haversineKm(point(j-1), point(j))
+			out[j] = length
+		}
+		for j := start + 1; j <= end; j++ {
+			if length > 0 {
+				out[j] *= legs[i].DistanceKm / length
+			}
+			out[j] += offset
+		}
+		offset += legs[i].DistanceKm
+		start = end
+	}
+	for j := start + 1; j < len(out); j++ {
+		out[j] = offset
+	}
+	return out
 }
 
 // elevationAt interpolates the profile linearly and clamps outside its range.

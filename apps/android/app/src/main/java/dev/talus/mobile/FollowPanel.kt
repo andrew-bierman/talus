@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -27,6 +28,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -99,10 +101,12 @@ internal fun FollowPanel(
             Button(
                 onClick = onStop,
                 shape = RoundedCornerShape(12.dp),
+                // Narrow, so that large text wraps between the words and not inside one.
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = palette.blue, contentColor = Color.White),
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             ) {
-                Text(text = "Stop following", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(text = "Stop following", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
             }
         }
     }

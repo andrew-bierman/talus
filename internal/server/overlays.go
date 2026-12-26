@@ -16,7 +16,7 @@ func overlayBounds(file io.ReaderAt, size int64) ([4]float64, error) {
 		Type     string
 		Features []struct {
 			Type     string
-			Geometry struct {
+			Geometry *struct {
 				Type        string
 				Coordinates json.RawMessage
 			}
@@ -34,14 +34,25 @@ func overlayBounds(file io.ReaderAt, size int64) ([4]float64, error) {
 		return bounds, errors.New("expected one nonempty GeoJSON FeatureCollection")
 	}
 	depths := map[string]int{"Point": 0, "MultiPoint": 1, "LineString": 1, "MultiLineString": 2, "Polygon": 2, "MultiPolygon": 3}
+	located := false
 	for _, feature := range collection.Features {
+		if feature.Type == "Feature" && feature.Geometry == nil {
+			continue // RFC 7946 allows features without a location.
+		}
+		if feature.Type != "Feature" {
+			return bounds, errors.New("unsupported GeoJSON feature")
+		}
+		located = true
 		depth, ok := depths[feature.Geometry.Type]
-		if feature.Type != "Feature" || !ok {
+		if !ok {
 			return bounds, errors.New("unsupported GeoJSON feature geometry")
 		}
 		if err := extendBounds(&bounds, feature.Geometry.Coordinates, depth); err != nil {
 			return bounds, err
 		}
+	}
+	if !located {
+		return bounds, errors.New("GeoJSON overlay has no feature with a geometry")
 	}
 	return bounds, nil
 }

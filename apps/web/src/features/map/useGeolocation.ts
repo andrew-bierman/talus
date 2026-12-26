@@ -14,6 +14,28 @@ const GEO_ERRORS: Record<number, string> = {
   3: "Finding your location timed out. Try again.",
 };
 
+const RECORDING_KEY = "talus-recording";
+
+// Kept per tab, so two tabs recording at once cannot overwrite each other.
+function restoreRecording(): Breadcrumb[] {
+  try {
+    const stored: unknown = JSON.parse(sessionStorage.getItem(RECORDING_KEY) ?? "[]");
+    if (!Array.isArray(stored)) return [];
+    return stored.filter(point => Number.isFinite(point?.lon) && Number.isFinite(point?.lat) && typeof point.time === "string");
+  } catch {
+    return [];
+  }
+}
+
+function storeRecording(breadcrumbs: Breadcrumb[]) {
+  try {
+    if (breadcrumbs.length) sessionStorage.setItem(RECORDING_KEY, JSON.stringify(breadcrumbs));
+    else sessionStorage.removeItem(RECORDING_KEY);
+  } catch {
+    // Blocked or full storage: the recording lasts as long as the page.
+  }
+}
+
 const geolocationAvailable = () => window.isSecureContext && Boolean(navigator.geolocation);
 
 // One-shot locate, continuous follow, and breadcrumb recording share a single
@@ -24,7 +46,7 @@ export function useGeolocation(onPosition: (position: LngLat, follow: boolean) =
   const [pending, setPending] = useState(false);
   const [follow, setFollow] = useState(false);
   const [recording, setRecording] = useState(false);
-  const [breadcrumbs, setBreadcrumbs] = useState<Breadcrumb[]>([]);
+  const [breadcrumbs, setBreadcrumbs] = useState<Breadcrumb[]>(restoreRecording);
   const locateVersion = useRef(0);
   const watchID = useRef<number | null>(null);
   const live = useRef({ follow, recording, onPosition });
@@ -39,6 +61,21 @@ export function useGeolocation(onPosition: (position: LngLat, follow: boolean) =
       return [...current, sample];
     });
   }, []);
+
+  // A page that is reloaded, or dropped by a phone short on memory, is hidden first.
+  useEffect(() => {
+    if (!breadcrumbs.length) {
+      storeRecording([]);
+      return;
+    }
+    const store = () => storeRecording(breadcrumbs);
+    window.addEventListener("pagehide", store);
+    document.addEventListener("visibilitychange", store);
+    return () => {
+      window.removeEventListener("pagehide", store);
+      document.removeEventListener("visibilitychange", store);
+    };
+  }, [breadcrumbs]);
 
   const needsWatch = follow || recording;
   useEffect(() => {
@@ -125,11 +162,12 @@ export function useGeolocation(onPosition: (position: LngLat, follow: boolean) =
       setStatus({ text: "Track recording requires browser geolocation on HTTPS or localhost.", error: true });
       return;
     }
-    if (!recording && position && breadcrumbs.length === 0) {
+    // Only a live watch vouches for the position. One found earlier may be miles back.
+    if (!recording && follow && position && breadcrumbs.length === 0) {
       append({ lon: position[0], lat: position[1], time: new Date().toISOString() });
     }
     setRecording(!recording);
-  }, [recording, position, breadcrumbs.length, append]);
+  }, [recording, follow, position, breadcrumbs.length, append]);
 
   const discardRecording = useCallback(() => {
     setRecording(false);

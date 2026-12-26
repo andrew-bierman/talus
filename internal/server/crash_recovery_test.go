@@ -2,12 +2,15 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -48,12 +51,15 @@ func TestRestartRestoresDirectoriesACrashSetAside(t *testing.T) {
 
 	abandoned := []string{
 		mustMkdir(t, filepath.Join(packs, ".acquire-pack-moab-1")),
+		mustMkdir(t, filepath.Join(library, ".acquire-archive-1")),
 		mustMkdir(t, filepath.Join(routing, ".valhalla-moab-1")),
 		mustMkdir(t, filepath.Join(state, "backups", ".work-1")),
 		mustMkdir(t, filepath.Join(state, "tmp", "tpr.abc")),
+		mustMkdir(t, filepath.Join(packs, ".slice-1")),
+		mustMkdir(t, filepath.Join(library, ".import-1")),
 		mustMkdir(t, filepath.Join(library, versionsDirName, ".replaced-leadville@1.0.0-0a1b2c3d", ".acquire-archive-1")),
 	}
-	cliOwned := mustMkdir(t, filepath.Join(packs, ".slice-1"))
+	cliOwned := mustMkdir(t, filepath.Join(library, stagingDirName, ".stage-1"))
 
 	// startServeProcess waits for /health, which is 503 while the active collection is missing.
 	server := startServeProcess(t, buildTestBinary(t, ""), library, state)
@@ -77,7 +83,7 @@ func TestRestartRestoresDirectoriesACrashSetAside(t *testing.T) {
 			t.Errorf("%s = %q, %v, want %q", path, got, err, want)
 		}
 	}
-	abandoned[4] = filepath.Join(live, ".acquire-archive-1")
+	abandoned[len(abandoned)-1] = filepath.Join(live, ".acquire-archive-1")
 	for _, dir := range append(abandoned, filepath.Join(packs, ".prev-san-juan-0a1b2c3d")) {
 		if _, err := os.Stat(dir); !os.IsNotExist(err) {
 			t.Errorf("restart kept %s: %v", dir, err)
@@ -85,6 +91,50 @@ func TestRestartRestoresDirectoriesACrashSetAside(t *testing.T) {
 	}
 	if _, err := os.Stat(cliOwned); err != nil {
 		t.Errorf("restart removed staging a CLI command may be using: %v", err)
+	}
+}
+
+func TestRestartKeepsRunningSliceStagingAndRemovesItOnceKilled(t *testing.T) {
+	library, _, basemap := setupPilotStyleLibraryAndPack(t)
+	state, tools, bin := t.TempDir(), t.TempDir(), buildTestBinary(t, "")
+	packs := mustMkdir(t, filepath.Join(state, packsSubdirName))
+	mustWrite(t, filepath.Join(tools, "pmtiles"), "#!/bin/sh\nexec sleep 60\n")
+	if err := os.Chmod(filepath.Join(tools, "pmtiles"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	b := basemap.Bounds
+	slice := exec.Command(bin, "pack", "slice", "-library", library, "-archive", basemap.ID,
+		"-bbox", fmt.Sprintf("%f,%f,%f,%f", b[0], b[1], b[2], b[3]), "-out", filepath.Join(packs, "corridor"))
+	slice.Env = append(os.Environ(), "PATH="+tools+":"+os.Getenv("PATH"))
+	slice.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := slice.Start(); err != nil {
+		t.Fatal(err)
+	}
+	kill := sync.OnceFunc(func() {
+		_ = syscall.Kill(-slice.Process.Pid, syscall.SIGKILL)
+		_ = slice.Wait()
+	})
+	t.Cleanup(kill)
+	staging := func() []string {
+		found, _ := filepath.Glob(filepath.Join(packs, ".slice-*"))
+		return found
+	}
+	eventually(t, "slice staging", func() bool { return len(staging()) == 1 })
+
+	server := startServeProcess(t, bin, library, state)
+	if len(staging()) != 1 {
+		t.Fatal("a starting server removed the staging of a running slice")
+	}
+	_ = server.cmd.Process.Kill()
+	<-server.done
+
+	kill()
+	if len(staging()) != 1 {
+		t.Fatal("test did not reproduce an abandoned slice")
+	}
+	startServeProcess(t, bin, library, state)
+	if left := staging(); len(left) != 0 {
+		t.Errorf("restart kept abandoned staging %v", left)
 	}
 }
 

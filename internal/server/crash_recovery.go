@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 // Publishing over an existing directory takes two renames: the live copy moves
@@ -21,7 +23,8 @@ var (
 
 // recoverInterruptedSwaps puts back live directories a crash left set aside and
 // removes the server's abandoned staging. The caller must hold the state lock.
-// Staging that a CLI command may be using (.import-, .stage-, .slice-) stays.
+// Staging that a running CLI command still holds (.import-, .slice-) stays, and
+// so does .stage-, which does not record whether its command is still running.
 func recoverInterruptedSwaps(root, stateDir string) error {
 	packsRoot := filepath.Join(stateDir, packsSubdirName)
 	routingRoot := filepath.Join(stateDir, "routing")
@@ -29,12 +32,16 @@ func recoverInterruptedSwaps(root, stateDir string) error {
 		restoreSetAside(filepath.Join(root, versionsDirName), replacedCollectionPattern, ""),
 		restoreSetAside(packsRoot, previousPackPattern, ""),
 		restoreSetAside(routingRoot, previousRoutingPattern, "valhalla_tiles"),
+		removeStaging(root, ".acquire-archive-"),
 		removeStaging(packsRoot, ".acquire-pack-"),
 		removeStaging(routingRoot, ".valhalla-"),
 		removeStaging(filepath.Join(stateDir, "backups"), ".work-"),
 		removeStaging(filepath.Join(stateDir, "tmp"), "tpr."),
+		removeUnlockedStaging(packsRoot, ".slice-"),
+		removeUnlockedStaging(root, ".import-"),
 	)
-	// Resolve the library last: its active link may point at a restored collection.
+	// Older releases staged inside the active collection. Resolve it last: its
+	// link may point at a restored collection.
 	activeRoot, activeErr := resolveActiveLibrary(root)
 	if activeErr != nil {
 		return err // The library may simply not be mounted yet.
@@ -80,6 +87,46 @@ func removeStaging(parent, prefix string) error {
 		if e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
 			err = errors.Join(err, os.RemoveAll(filepath.Join(parent, e.Name())))
 		}
+	}
+	return err
+}
+
+// makeLockedStaging creates a staging directory that stays locked until discard
+// removes it. The kernel drops the lock if the process dies, which is how
+// removeUnlockedStaging recognizes an abandoned one.
+func makeLockedStaging(parent, prefix string) (dir string, discard func(), err error) {
+	dir, err = os.MkdirTemp(parent, prefix)
+	if err != nil {
+		return "", nil, err
+	}
+	lock, err := os.Open(dir)
+	if err != nil {
+		return "", nil, errors.Join(err, os.RemoveAll(dir))
+	}
+	// Where directories cannot be locked, recovery cannot lock this one either and leaves it.
+	_ = unix.Flock(int(lock.Fd()), unix.LOCK_EX)
+	return dir, func() {
+		_ = os.RemoveAll(dir)
+		lock.Close()
+	}, nil
+}
+
+func removeUnlockedStaging(parent, prefix string) error {
+	entries, err := readDirIfPresent(parent)
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
+		dir := filepath.Join(parent, e.Name())
+		lock, openErr := os.Open(dir)
+		if openErr != nil {
+			err = errors.Join(err, openErr)
+			continue
+		}
+		if unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil {
+			err = errors.Join(err, os.RemoveAll(dir))
+		}
+		lock.Close()
 	}
 	return err
 }

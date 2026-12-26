@@ -469,8 +469,10 @@ test.skipIf(!fieldBase || !debuggerURL)("exercise 4-view rail workspace, Night C
     await evaluate(`(() => {
       const cards = Array.from(document.querySelectorAll("#waypoint-list .waypoint-item"));
       const card = cards.find(c => c.querySelector(".waypoint-fly")?.textContent.includes("Halfmoon Trailhead"));
-      card?.querySelector(".waypoint-delete")?.click();
+      card?.querySelector("[data-delete-waypoint]")?.click();
     })()`);
+    await until('Boolean(document.querySelector("[data-confirm-delete-waypoint]"))');
+    await evaluate('document.querySelector("[data-confirm-delete-waypoint]").click()');
     await until('!Array.from(document.querySelectorAll("#waypoint-list .waypoint-fly")).some(b => b.textContent.includes("Halfmoon Trailhead"))');
 
     // Open Field reference & rig view: verify advisories, rig discovery, and 10-row engine health table.

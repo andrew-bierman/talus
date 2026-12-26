@@ -331,6 +331,17 @@ func fetchPackFile(ctx context.Context, client *http.Client, address, stage stri
 	if resp.Header.Get("ETag") != fileETag(expected) {
 		return fmt.Errorf("asset version mismatch (%s)", resp.Status)
 	}
+	if offset > 0 && resp.StatusCode == http.StatusOK {
+		// Something between here and the pack ignores Range and sent the whole
+		// file. Take it: every later attempt would get the same answer.
+		if err = file.Truncate(0); err != nil {
+			return err
+		}
+		if _, err = file.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		offset = 0
+	}
 	if offset > 0 {
 		rangeHeader := fmt.Sprintf("bytes %d-%d/%d", offset, expected.Bytes-1, expected.Bytes)
 		if resp.StatusCode != http.StatusPartialContent || resp.Header.Get("Content-Range") != rangeHeader {

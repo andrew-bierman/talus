@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { SliceMode } from "@/features/trips/TripsPanel";
 import type { MapEngine, ViewState } from "./engine";
@@ -17,6 +18,7 @@ import {
   type Track,
   type Waypoint,
   type WaypointCategory,
+  type WaypointPatch,
 } from "@/lib/api";
 import type { Theme } from "@/lib/cartography";
 import {
@@ -31,9 +33,10 @@ import {
   unwrapPath,
   type Units,
 } from "@/lib/geo";
-import { buildGPX, buildRouteGPX, parseGPX, type ParsedGPX } from "@/lib/gpx";
+import { buildGPX, buildRouteGPX, decodeGPX, parseGPX, type ParsedGPX } from "@/lib/gpx";
 import type { FeatureInspection } from "@/lib/inspector";
 import {
+  queryKeys,
   useCreateTrackMutation,
   useCreateWaypointMutation,
   useDeletePackMutation,
@@ -44,6 +47,7 @@ import {
 } from "@/lib/queries";
 import { createSingleFlight } from "@/lib/singleFlight";
 import { normalizeWaypointCategory } from "@/lib/waypointMeta";
+import type { DeleteOutcome } from "@/components/ui/ConfirmDelete";
 
 export interface LoadedGPX extends ParsedGPX {
   xml: string;
@@ -167,11 +171,12 @@ export function useRouteController(
       engineRef.current?.fitBounds(body.bounds, 14, 56);
     } catch (error) {
       if (version !== routeVersion.current) return;
-      setRouteStatus({ text: errorText(error, "Local routing is unavailable."), error: true });
+      const suffix = route ? " The previous route is still displayed." : "";
+      setRouteStatus({ text: errorText(error, "Local routing is unavailable.") + suffix, error: true });
     } finally {
       if (version === routeVersion.current) setRouteBusy(false);
     }
-  }, [costing, engineRef, stops]);
+  }, [costing, engineRef, route, stops]);
 
   const exportRouteGPX = useCallback((): string => {
     if (!route) return "";
@@ -243,6 +248,7 @@ export function useRouteController(
 }
 
 export function useGpxTrackController(engineRef: RefObject<MapEngine | null>) {
+  const queryClient = useQueryClient();
   const createTrackMutation = useCreateTrackMutation();
   const deleteTrackMutation = useDeleteTrackMutation();
   const [gpx, setGPX] = useState<LoadedGPX | null>(null);
@@ -266,7 +272,7 @@ export function useGpxTrackController(engineRef: RefObject<MapEngine | null>) {
     setGPXStatus({ text: "Reading GPX…", error: false });
     try {
       if (file.size > 20 * 1024 * 1024) throw new Error("Choose a GPX file up to 20 MiB.");
-      const xml = await file.text();
+      const xml = decodeGPX(new Uint8Array(await file.arrayBuffer()));
       if (version !== gpxVersion.current) return;
       applyGPX(xml, file.name);
     } catch (error) {
@@ -285,18 +291,27 @@ export function useGpxTrackController(engineRef: RefObject<MapEngine | null>) {
 
   const saveTrack = useCallback(async (name: string, xml: string, onStatus: (status: Status) => void) => {
     try {
-      await once(`save:${name}:${xml}`, () => createTrackMutation.mutateAsync({ name, gpx: xml }));
+      await once(`save:${name}:${xml}`, async () => {
+        // The list is refreshed after every save, including one that timed out
+        // but reached the rig, so saving again finds the track already there.
+        const tracks = queryClient.getQueryData<Track[] | null>(queryKeys.tracks);
+        if (tracks?.some(track => track.name === name && track.gpx === xml)) return;
+        await createTrackMutation.mutateAsync({ name, gpx: xml });
+      });
       onStatus({ text: `Saved “${name}” to the rig.`, error: false });
     } catch (error) {
       onStatus({ text: errorText(error, "The rig track store is unavailable."), error: true });
     }
-  }, [createTrackMutation, once]);
+  }, [createTrackMutation, once, queryClient]);
 
-  const deleteTrack = useCallback(async (track: Track) => {
+  const deleteTrack = useCallback(async (track: Track): Promise<DeleteOutcome> => {
+    setTrackStatus({ text: "", error: false });
     try {
       await once(`delete:${track.id}`, () => deleteTrackMutation.mutateAsync(track.id));
+      return "deleted";
     } catch (error) {
       setTrackStatus({ text: errorText(error, "Could not delete the track."), error: true });
+      return "failed";
     }
   }, [deleteTrackMutation, once]);
 
@@ -374,12 +389,9 @@ export function useWaypointAndRecorderController({
     }
   }, [createWaypointMutation, once]);
 
-  const updateWaypoint = useCallback(async (waypoint: Waypoint, patch: { notes: string; category: WaypointCategory | "" }) => {
+  const updateWaypoint = useCallback(async (waypoint: Waypoint, patch: WaypointPatch) => {
     try {
-      await updateWaypointMutation.mutateAsync({
-        id: waypoint.id,
-        body: { notes: patch.notes, category: patch.category },
-      });
+      await updateWaypointMutation.mutateAsync({ id: waypoint.id, body: patch });
       setWaypointStatus({ text: `Updated “${waypoint.name}”.`, error: false });
       return true;
     } catch (error) {
@@ -423,11 +435,14 @@ export function useWaypointAndRecorderController({
     }
   }, [createWaypointMutation, once]);
 
-  const deleteWaypoint = useCallback(async (waypoint: Waypoint) => {
+  const deleteWaypoint = useCallback(async (waypoint: Waypoint): Promise<DeleteOutcome> => {
+    setWaypointStatus({ text: "", error: false });
     try {
       await once(`delete:${waypoint.id}`, () => deleteWaypointMutation.mutateAsync(waypoint.id));
+      return "deleted";
     } catch (error) {
       setWaypointStatus({ text: errorText(error, "Could not delete the waypoint."), error: true });
+      return "failed";
     }
   }, [deleteWaypointMutation, once]);
 

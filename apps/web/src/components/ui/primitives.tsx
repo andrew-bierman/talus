@@ -223,6 +223,7 @@ export function SectionHeader({ title, count, showZeroCount, open, onToggle, act
       {onToggle ? (
         <button
           type="button"
+          data-section-heading=""
           aria-expanded={open}
           onClick={onToggle}
           className="group -ml-1.5 inline-flex min-w-0 items-center gap-1 rounded-full px-2 py-0.5 text-left text-[14px] font-semibold tracking-[-0.015em] text-fg transition-colors hover:bg-panel-2"
@@ -234,7 +235,7 @@ export function SectionHeader({ title, count, showZeroCount, open, onToggle, act
           {label}
         </button>
       ) : (
-        <h3 className="m-0 text-[14px] font-semibold tracking-[-0.015em] text-fg">
+        <h3 data-section-heading="" tabIndex={-1} className="m-0 text-[14px] font-semibold tracking-[-0.015em] text-fg">
           {label}
         </h3>
       )}
