@@ -866,8 +866,7 @@ public final class TalusAppModel {
             endedAt: baseTime.addingTimeInterval(3_600),
             points: pts
         ) {
-            let xml = GPXDocument(waypoints: [], tracks: [demoTrack]).serializeXMLData()
-            _ = try? await trackStore.importGPX(data: xml)
+            try? await trackStore.saveTracks([demoTrack])
         }
         await reloadNavigationState()
     }

@@ -9,6 +9,7 @@ public enum NavigationStoreError: Error, LocalizedError, Sendable, Equatable {
     case recordingAlreadyActive
     case noActiveRecording
     case invalidGPXDocument(String)
+    case tooManyPoints(limit: Int)
     case storageFailure(String)
     case damagedWaypointFile
 
@@ -28,6 +29,8 @@ public enum NavigationStoreError: Error, LocalizedError, Sendable, Equatable {
             return "No active GPX track recording to finish."
         case .invalidGPXDocument(let detail):
             return "Invalid GPX 1.1 file: \(detail)."
+        case .tooManyPoints(let limit):
+            return "This GPX file has more than \(limit.formatted(.number.locale(Locale(identifier: "en_US")))) points."
         case .storageFailure(let detail):
             return "Could not save offline navigation data: \(detail)."
         case .damagedWaypointFile:
@@ -202,15 +205,19 @@ public actor FieldWaypointStore {
             elevationMeters: elevationMeters,
             createdAt: createdAt
         )
-        var current: [FieldWaypoint]
+        try addWaypoints([waypoint])
+        return waypoint
+    }
+
+    /// Adds every waypoint, or none when they cannot be written.
+    public func addWaypoints(_ added: [FieldWaypoint]) throws {
+        let current: [FieldWaypoint]
         do {
             current = try listWaypoints()
         } catch NavigationStoreError.damagedWaypointFile {
             current = try recoverDamagedFile()
         }
-        current.insert(waypoint, at: 0)
-        try saveAll(current)
-        return waypoint
+        try saveAll(added + current)
     }
 
     /// Updates a saved waypoint's name, category, or notes atomically in place.
