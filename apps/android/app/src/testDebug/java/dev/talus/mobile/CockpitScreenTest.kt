@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -31,8 +32,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.core.app.ActivityOptionsCompat
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CompletableDeferred
@@ -54,6 +57,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -640,6 +644,7 @@ class CockpitScreenTest {
 
     @Test
     @Config(qualifiers = "w320dp-h568dp", fontScale = 2f)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE) // Measures text as a phone does.
     fun theLargestTextOnASmallPhoneLeavesTheButtonsInReach() {
         installTestPack(app.filesDir, "Leadville")
         val names = listOf("🏔️ مسار البحيرة الطويل ".repeat(8), "Ein sehr langer Name ohne Ende ".repeat(8)) + List(10) { "Track $it" }
@@ -655,6 +660,10 @@ class CockpitScreenTest {
         arriveAt(39.26)
         waitForText("On the line")
         compose.onNodeWithText("Reverse").assertIsDisplayed()
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText("Stop following", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertFalse("The Stop button loses a word", layouts.single().hasVisualOverflow)
         compose.onNodeWithText("Stop following").assertIsDisplayed().performClick()
         waitUntil { model.state.value.following == null }
     }
