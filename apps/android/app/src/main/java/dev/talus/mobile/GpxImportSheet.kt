@@ -9,13 +9,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +47,7 @@ internal fun GpxImportSheet(
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = palette.sheetCanvas,
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
     ) {
@@ -51,58 +55,64 @@ internal fun GpxImportSheet(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "Import GPX",
-                color = palette.label,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.semantics { heading() },
-            )
-            Text(text = importSummary(import), color = palette.secondaryLabel, fontSize = 14.sp)
-            if (import.lines.isNotEmpty()) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 280.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.groupedCard),
-                ) {
-                    items(import.lines) { line ->
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp)) {
-                            Text(
-                                text = line.name,
-                                color = palette.label,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(text = formatDistance(line.distanceMeters), color = palette.secondaryLabel, fontSize = 12.sp)
+            // Scrolls by itself, so that the buttons stay in reach with large text on a small screen.
+            Column(
+                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Import GPX",
+                    color = palette.label,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(text = importSummary(import), color = palette.secondaryLabel, fontSize = 14.sp)
+                if (import.lines.isNotEmpty()) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 280.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.groupedCard),
+                    ) {
+                        items(import.lines) { line ->
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp)) {
+                                Text(
+                                    text = line.name,
+                                    color = palette.label,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(text = formatDistance(line.distanceMeters), color = palette.secondaryLabel, fontSize = 12.sp)
+                            }
                         }
                     }
                 }
-            }
-            if (import.shortenedWaypoints > 0) {
-                Text(
-                    text = "${counted(import.shortenedWaypoints, "waypoint")} will lose the end of a long name or note.",
-                    color = palette.secondaryLabel,
-                    fontSize = 13.sp,
-                )
-            }
-            if (!hasPack) {
-                Text(
-                    text = "You will see them on the map once a trip pack is installed.",
-                    color = palette.secondaryLabel,
-                    fontSize = 13.sp,
-                )
-            }
-            error?.let {
-                Text(
-                    text = it,
-                    color = palette.red,
-                    fontSize = 13.sp,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
+                if (import.shortenedWaypoints > 0) {
+                    Text(
+                        text = "${counted(import.shortenedWaypoints, "waypoint")} will lose the end of a long name or note.",
+                        color = palette.secondaryLabel,
+                        fontSize = 13.sp,
+                    )
+                }
+                if (!hasPack) {
+                    Text(
+                        text = "You will see them on the map once a trip pack is installed.",
+                        color = palette.secondaryLabel,
+                        fontSize = 13.sp,
+                    )
+                }
+                error?.let {
+                    Text(
+                        text = it,
+                        color = palette.red,
+                        fontSize = 13.sp,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TextButton(onClick = onDismiss, enabled = !saving, modifier = Modifier.weight(1f)) {

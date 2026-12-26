@@ -53,6 +53,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -603,6 +604,27 @@ class CockpitScreenTest {
         compose.onNodeWithText("Save import").performClick()
         waitForText("Pins (1)")
         compose.onNodeWithText("Spring").assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp", fontScale = 2f)
+    fun theLargestTextOnASmallPhoneLeavesTheButtonsInReach() {
+        installTestPack(app.filesDir, "Leadville")
+        val names = listOf("🏔️ مسار البحيرة الطويل ".repeat(8), "Ein sehr langer Name ohne Ende ".repeat(8)) + List(10) { "Track $it" }
+        val point = """<trkpt lat="39.25" lon="-106.29"/><trkpt lat="39.27" lon="-106.29"/>"""
+        showCockpit(gpxOverride = shareGpx(names.joinToString("", "<gpx>", "</gpx>") { "<trk><name>$it</name><trkseg>$point</trkseg></trk>" }))
+        waitForText("12 tracks")
+        compose.onNodeWithText("Cancel").assertIsDisplayed()
+        compose.onNodeWithText("Save import").assertIsDisplayed().performClick()
+        waitUntil { model.state.value.displayedTrack?.track?.name == names[0].trim() }
+
+        waitForText("Follow")
+        compose.onNodeWithText("Follow").assertIsDisplayed().performClick()
+        arriveAt(39.26)
+        waitForText("On the line")
+        compose.onNodeWithText("Reverse").assertIsDisplayed()
+        compose.onNodeWithText("Stop following").assertIsDisplayed().performClick()
+        waitUntil { model.state.value.following == null }
     }
 
     /** A straight line north, about 2.2 km long, saved and listed. */
