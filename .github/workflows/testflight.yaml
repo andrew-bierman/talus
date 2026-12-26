@@ -7,6 +7,7 @@ on:
     paths:
       - 'apps/ios/**'
       - '!apps/ios/**/*.md'
+      - '.github/workflows/testflight.yaml'
   workflow_dispatch:
 
 permissions:
@@ -22,27 +23,29 @@ jobs:
     if: ${{ !github.event.repository.fork && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    outputs:
-      configured: ${{ steps.secrets.outputs.configured }}
     steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: '1.4.5'
       - name: Check that signing secrets are configured
-        id: secrets
         env:
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID || secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID || secrets.ASC_ISSUER_ID }}
+          ASC_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-        run: bun apps/ios/scripts/testflight-release.ts preflight
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -n "${ASC_KEY_ID:-}" ] || missing+=("APP_STORE_CONNECT_API_KEY_ID / ASC_KEY_ID")
+          [ -n "${ASC_ISSUER_ID:-}" ] || missing+=("APP_STORE_CONNECT_ISSUER_ID / ASC_ISSUER_ID")
+          if [ -z "${ASC_KEY_BASE64:-}" ] && [ -z "${ASC_KEY_P8:-}" ]; then
+            missing+=("APP_STORE_CONNECT_API_KEY_BASE64 / ASC_KEY_P8")
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required TestFlight secret(s): ${missing[*]}"
+            exit 1
+          fi
+          echo "TestFlight secrets are configured."
 
   tests:
     needs: preflight
-    if: ${{ needs.preflight.outputs.configured == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -78,34 +81,102 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: '1.4.5'
+      - uses: astral-sh/setup-uv@v7
       - name: Install XcodeGen
         timeout-minutes: 7
         run: |
           xcodebuild -version
           xcodegen_bin="$(bash apps/ios/scripts/install-xcodegen.sh "$RUNNER_TEMP/xcodegen")"
           echo "$xcodegen_bin" >> "$GITHUB_PATH"
-      - name: Derive the build number
-        id: version
-        run: bun apps/ios/scripts/testflight-release.ts build-number
       - name: Write the App Store Connect key
         env:
+          ASC_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
         run: |
+          set -euo pipefail
           umask 077
-          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
-          chmod 600 "$RUNNER_TEMP/AuthKey.p8"
+          KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          if [ -n "${ASC_KEY_BASE64:-}" ]; then
+            printf '%s' "$ASC_KEY_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEY_PATH"
+          elif [ -n "${ASC_KEY_P8:-}" ]; then
+            printf '%s\n' "$ASC_KEY_P8" > "$KEY_PATH"
+          else
+            echo "::error::Missing ASC private key"
+            exit 1
+          fi
+          chmod 600 "$KEY_PATH"
+          echo "ASC_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+      - name: Query App Store Connect /v1/builds for max + 1
+        id: version
+        env:
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID || secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID || secrets.ASC_ISSUER_ID }}
+          BUNDLE_ID: com.biermancollective.talus.app
+        run: |
+          set -euo pipefail
+          BUILD_NUM="$(uv run --no-project --with pyjwt --with cryptography python3 - <<'PY'
+          import json, os, time, urllib.parse, urllib.request
+          from pathlib import Path
+          import jwt
+
+          key_id = os.environ["ASC_KEY_ID"].strip()
+          issuer_id = os.environ["ASC_ISSUER_ID"].strip()
+          key_pem = Path(os.environ["ASC_KEY_PATH"]).read_bytes()
+          bundle_id = os.environ["BUNDLE_ID"]
+
+          now = int(time.time())
+          token = jwt.encode(
+              {"iss": issuer_id, "iat": now, "exp": now + 600, "aud": "appstoreconnect-v1"},
+              key_pem,
+              algorithm="ES256",
+              headers={"kid": key_id},
+          )
+
+          def get_json(url: str) -> dict:
+              req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          apps_resp = get_json(
+              f"https://api.appstoreconnect.apple.com/v1/apps?filter[bundleId]={urllib.parse.quote(bundle_id)}"
+          )
+          app = next(
+              (a for a in apps_resp.get("data", []) if (a.get("attributes") or {}).get("bundleId") == bundle_id),
+              None,
+          )
+          if not app:
+              raise SystemExit(f"App {bundle_id} not found in App Store Connect")
+
+          highest = 0
+          next_url = f"https://api.appstoreconnect.apple.com/v1/builds?filter[app]={app['id']}&limit=200"
+          while next_url:
+              resp = get_json(next_url)
+              for b in resp.get("data", []):
+                  ver = str((b.get("attributes") or {}).get("version") or "").strip()
+                  first = ver.split(".", 1)[0]
+                  digits = "".join(ch for ch in first if ch.isdigit())
+                  if digits:
+                      highest = max(highest, int(digits))
+              next_url = (resp.get("links") or {}).get("next")
+
+          print(highest + 1)
+          PY
+          )"
+          if ! [[ "$BUILD_NUM" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Expected positive integer build number, got: $BUILD_NUM"
+            exit 1
+          fi
+          echo "Resolved ASC build number (max + 1): $BUILD_NUM"
+          echo "build_number=$BUILD_NUM" >> "$GITHUB_OUTPUT"
       - name: Archive and upload to TestFlight
         timeout-minutes: 45
         env:
-          DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID || '666HGMV2LU' }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID || secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID || secrets.ASC_ISSUER_ID }}
           CURRENT_PROJECT_VERSION: ${{ steps.version.outputs.build_number }}
         run: |
-          export ASC_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          set -euo pipefail
           export OUTPUT_DIR="$RUNNER_TEMP/talus-ios-release"
           bash apps/ios/scripts/archive-testflight.sh --platform ios --unsigned-archive --upload
           echo "Uploaded build $CURRENT_PROJECT_VERSION to TestFlight." >> "$GITHUB_STEP_SUMMARY"
