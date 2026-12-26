@@ -52,16 +52,23 @@ internal class RecordingJournal(
         unwritten += line
         writePending()
         if (unsyncedSince == null) {
-            unsyncedSince = elapsedMs()
-            nextSync = syncThread.schedule(::syncNow, syncAfterMs, MILLISECONDS)
+            scheduleSync()
         } else {
             syncIfDue()
         }
     }
 
+    private fun scheduleSync() {
+        unsyncedSince = elapsedMs()
+        nextSync = syncThread.schedule(::syncNow, syncAfterMs, MILLISECONDS)
+    }
+
     private fun writePending() {
         try {
-            val stream = out ?: open(file).also { out = it }
+            val stream = out ?: run {
+                file.parentFile?.mkdirs()
+                open(file).also { out = it }
+            }
             while (unwritten.isNotEmpty()) {
                 // After a failed write, end the line it may have torn so that the next can still be read.
                 stream.write(((if (torn) "\n" else "") + unwritten.first() + "\n").encodeToByteArray())
@@ -87,6 +94,8 @@ internal class RecordingJournal(
             unsyncedSince = null
             nextSync?.cancel(false)
             writePending()
+            // Someone who has parked adds no points, and may free the space only now.
+            if (unwritten.isNotEmpty()) scheduleSync()
             out
         }
         runCatching { stream?.let(sync) }

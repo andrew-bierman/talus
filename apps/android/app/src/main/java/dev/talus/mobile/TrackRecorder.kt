@@ -126,7 +126,6 @@ internal class TrackRecorder(
         activePoints.clear()
         distanceMeters = 0.0
         // An unwritable journal must not stop the recording itself: it keeps trying.
-        tracksDirectory.mkdirs()
         val file = RecordingJournal.newFile(tracksDirectory, UUID.randomUUID().toString())
         journal = RecordingJournal(file, cleanName, elapsedMs, syncJournal)
     }
@@ -236,10 +235,8 @@ internal class TrackRecorder(
     fun loadTrack(track: SavedTrack): LoadedTrack =
         LoadedTrack(track, trackFile(track.id).inputStream().use { readGpx(it) }.drawnSegments)
 
-    fun deleteTrack(trackId: String): Boolean {
-        val target = trackFile(trackId)
-        return target.isFile && target.delete()
-    }
+    /** Whether the track is gone, which it also is when an earlier delete removed it. */
+    fun deleteTrack(trackId: String): Boolean = trackFile(trackId).let { it.delete() || !it.exists() }
 
     private fun trackFile(trackId: String): File {
         require(trackId.isNotEmpty() && !trackId.startsWith(".") && '/' !in trackId) { "Invalid track identifier." }

@@ -17,6 +17,7 @@ import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.system.measureNanoTime
 
@@ -253,6 +254,48 @@ class TrackRecorderTest {
     }
 
     @Test
+    fun refusedPointsAreWrittenOnceThereIsSpaceThoughNoMoreArrive() {
+        val file = File(temporary.root, "parked.jsonl")
+        val syncs = Semaphore(0)
+        val full = AtomicBoolean(true)
+        val journal = RecordingJournal(file, "Parked", { 0 }, { syncs.release() }, syncAfterMs = 50) {
+            object : FileOutputStream(it) {
+                override fun write(bytes: ByteArray) {
+                    if (full.get()) throw IOException("No space left on device")
+                    super.write(bytes)
+                }
+            }
+        }
+        journal.append(first.toTrackPoint())
+        assertTrue(syncs.tryAcquire(5, TimeUnit.SECONDS))
+        full.set(false)
+        // The first may have been under way while the disk was still full.
+        assertTrue(syncs.tryAcquire(5, TimeUnit.SECONDS))
+        waitUntil { RecordingJournal.read(file).points == listOf(first.toTrackPoint()) }
+        journal.delete()
+    }
+
+    @Test
+    fun aRecordingThatStartsWithoutATracksFolderIsStillRecoverable() {
+        val tracks = File(temporary.root, "missing").apply { writeText("in the way") }
+        val recorder = TrackRecorder(tracks)
+        recorder.start("Late")
+        recorder.recordFix(first)
+        assertTrue(tracks.delete())
+        recorder.recordFix(second)
+        assertEquals(2, TrackRecorder(tracks).recoverInterrupted().single().track.pointCount)
+    }
+
+    @Test
+    fun deletingATrackTwiceIsNoFailure() {
+        val recorder = TrackRecorder(temporary.newFolder("twice"))
+        val saved = recorder.saveTrack("Once", listOf(first.toTrackPoint()))
+        assertTrue(recorder.deleteTrack(saved.id))
+        assertTrue(recorder.deleteTrack(saved.id))
+        assertTrue(recorder.listSavedTracks().isEmpty())
+    }
+
+    @Test
     fun aRecordingThatStartsOnAnUnwritableFolderIsStillRecoverable() {
         val tracks = temporary.newFolder("late")
         val recorder = TrackRecorder(tracks)
@@ -338,6 +381,14 @@ class TrackRecorderTest {
         assertTrue(listed.getValue("pins").problem!!.contains("no track"))
         for (track in listed.values) assertTrue(recorder.deleteTrack(track.id))
         assertTrue(recorder.listSavedTracks().isEmpty())
+    }
+
+    private fun waitUntil(condition: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (!condition()) {
+            assertTrue("Timed out", System.nanoTime() < deadline)
+            Thread.sleep(10)
+        }
     }
 
     private fun journals(directory: File) = directory.listFiles().orEmpty().filter { it.name.startsWith(".recording-") }
