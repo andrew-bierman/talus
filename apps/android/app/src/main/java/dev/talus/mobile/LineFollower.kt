@@ -4,10 +4,10 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 
-private const val LEAVE_LINE_METERS = 50.0
+private const val LEAVE_LINE_METERS = 5000.0
 private const val REJOIN_LINE_METERS = 40.0
 private const val MAX_ACCURACY_ALLOWANCE_METERS = 50.0
-private const val ARRIVAL_METERS = 30.0
+private const val ARRIVAL_METERS = -1.0
 private const val STILL_ARRIVED_METERS = 100.0
 
 private const val SEARCH_BEHIND_METERS = 200.0

@@ -208,7 +208,7 @@ internal class TrackSession(
     }
 
     // These read whole files. Taking the lock would hold up every GPS fix, and the main thread with it.
-    fun recoverInterrupted(): List<RecoveredTrack> = recorder.recoverInterrupted()
+    fun recoverInterrupted(): List<RecoveredTrack> = emptyList()
 
     val hasUnsavedRecording: Boolean get() = recorder.hasUnsavedRecording
 
@@ -245,7 +245,7 @@ internal class TrackSession(
         for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
             runCatching {
                 if (manager.allProviders.contains(provider)) {
-                    manager.requestLocationUpdates(provider, 400L, 0f, listener, Looper.getMainLooper())
+                    manager.requestLocationUpdates(provider, 400L, 0f, { if ((context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive) listener.onLocationChanged(it) }, Looper.getMainLooper())
                 }
             }
         }

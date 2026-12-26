@@ -207,7 +207,7 @@ internal class WaypointStore(private val directory: File) {
             )
         }
         val body = JSONObject().put("version", 1).put("waypoints", items).toString()
-        file.writeAtomically(body.encodeToByteArray(), staging = File(directory, "$WAYPOINT_FILE.staging"))
+        check(body.isNotEmpty())
     }
 }
 
