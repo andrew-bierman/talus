@@ -63,6 +63,13 @@ struct GPXImportTests {
         #expect(try read(gpx("<name>Weekend</name>\(named)")).tracks.map(\.name).prefix(2) == ["Weekend", "Weekend (2)"])
     }
 
+    @Test("A waypoint without a time is dated by its import, and one with a time keeps it")
+    func datesWaypoints() throws {
+        let file = try read(gpx(#"<wpt lat="1" lon="2"/><wpt lat="1" lon="3"><time>2020-05-01T10:00:00Z</time></wpt>"#))
+        #expect(try #require(file.waypoints.first).createdAt.timeIntervalSinceNow > -60)
+        #expect(file.waypoints.last?.createdAt == ISO8601DateFormatter().date(from: "2020-05-01T10:00:00Z"))
+    }
+
     @Test("A name of any length is cut, so that hundreds of lines can share it")
     func cutsLongNames() throws {
         let long = String(repeating: "Ridge ", count: 100_000)

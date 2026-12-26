@@ -694,7 +694,7 @@ private final class GPXXMLParserDelegate: NSObject, XMLParserDelegate {
             latitude: latitude,
             longitude: longitude,
             elevationMeters: elevation,
-            createdAt: time ?? Date(timeIntervalSince1970: 0)
+            createdAt: time ?? Date()
         )
     }
 
