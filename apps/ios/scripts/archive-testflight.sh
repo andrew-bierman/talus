@@ -150,6 +150,10 @@ if [[ -n "${MARKETING_VERSION:-}" ]]; then
   fi
   VERSION_ARGS+=("MARKETING_VERSION=${MARKETING_VERSION}")
 fi
+if [[ "${UPLOAD_MODE}" -eq 1 && "${MARKETING_VERSION:-$(project_setting MARKETING_VERSION)}" == "0.0.0" ]]; then
+  echo "ERROR: The version is 0.0.0, which only main holds. Check out a version tag (git checkout vX.Y.Z) to upload." >&2
+  exit 1
+fi
 if [[ -n "${CURRENT_PROJECT_VERSION:-}" ]]; then
   if [[ ! "${CURRENT_PROJECT_VERSION}" =~ ^[0-9]+(\.[0-9]+){0,2}$ || "${#CURRENT_PROJECT_VERSION}" -gt 18 ]]; then
     echo "ERROR: CURRENT_PROJECT_VERSION must be one to three period-separated integers of at most 18 characters (got '${CURRENT_PROJECT_VERSION}')." >&2
