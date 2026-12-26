@@ -62,6 +62,7 @@ public struct TalusRootView: View {
                                 FollowPanel(
                                     following: following,
                                     units: model.distanceUnits,
+                                    isRecording: model.activeRecordingTrack != nil,
                                     onReverse: model.reverseFollowing,
                                     onStop: model.stopFollowing
                                 )

@@ -7,6 +7,7 @@ import TalusPackCore
 struct FollowPanel: View {
     let following: Following
     let units: DistanceUnitSystem
+    let isRecording: Bool
     let onReverse: () -> Void
     let onStop: () -> Void
 
@@ -71,6 +72,14 @@ struct FollowPanel: View {
                     .foregroundStyle(TalusTheme.slateInk)
                     .accessibilityIdentifier("follow.detail")
             }
+            #if os(iOS)
+            if !isRecording {
+                Text("Keep Talus on screen. It follows you in the background only while a track records.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            #endif
             Text("Talus does not check closures, legal access or vehicle limits.")
                 .font(.caption)
                 .foregroundStyle(.secondary)

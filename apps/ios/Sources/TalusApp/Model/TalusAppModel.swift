@@ -82,6 +82,7 @@ public final class TalusAppModel {
     /// A GPX file that was opened but not saved yet.
     public private(set) var pendingImport: GPXImport?
     public private(set) var isSavingImport = false
+    private var openedFiles = 0
     public var selectedTrackID: String?
     public private(set) var combinedGPXExportURL: URL?
     public private(set) var isChangingRecording = false
@@ -788,14 +789,19 @@ public final class TalusAppModel {
         await onLaunch()
         guard !isSavingImport else { return }
         errorMessage = nil
+        // iCloud can take long over a file. By then another may have been opened, and the newest wins.
+        openedFiles += 1
+        let request = openedFiles
         let takenNames = Set(savedTracks.map(\.name))
         do {
             let opened = try await Task.detached(priority: .userInitiated) {
                 try Self.readGPXFile(at: url, takenNames: takenNames)
             }.value
+            guard request == openedFiles, !isSavingImport else { return }
             activeSheet = .gpxImport
             pendingImport = opened
         } catch {
+            guard request == openedFiles else { return }
             errorMessage = error.localizedDescription
         }
     }
