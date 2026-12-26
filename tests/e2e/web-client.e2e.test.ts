@@ -1,0 +1,327 @@
+import assert from "node:assert/strict";
+import { chmodSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, test } from "bun:test";
+import {
+  cleanupHarness,
+  createDeterministicAcquireStub,
+  ensureTalusBinary,
+  makeWorkDir,
+  rmWorkDir,
+  runCommandChecked,
+  startHeadlessBrowser,
+  startTalusServer,
+  type E2EPage,
+  type HeadlessBrowserCluster,
+} from "./harness";
+
+let browser: HeadlessBrowserCluster;
+
+beforeAll(async () => {
+  ensureTalusBinary();
+  browser = await startHeadlessBrowser();
+}, 60000);
+
+afterAll(async () => {
+  if (browser) await browser.stop();
+  await cleanupHarness();
+}, 30000);
+
+const beforeLoad = (page: E2EPage, source: string) => page.call("Page.addScriptToEvaluateOnNewDocument", { source });
+
+// Stands in for the GPS receiver. emitTestGPS() reports a fix to whatever is watching.
+const FAKE_GPS = `(() => {
+  let watching = null;
+  const fix = ([longitude, latitude], timestamp = Date.now()) => ({ coords: { longitude, latitude, altitude: null, accuracy: 5 }, timestamp });
+  navigator.geolocation.watchPosition = success => { watching = success; return 1; };
+  navigator.geolocation.clearWatch = () => { watching = null; };
+  navigator.geolocation.getCurrentPosition = success => success(fix(window.testPosition));
+  window.emitTestGPS = (lon, lat) => watching(fix([lon, lat]));
+})()`;
+
+const LEADVILLE_GPX = `<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="talus-e2e"><trk><name>Loop</name><trkseg>
+<trkpt lat="39.2508" lon="-106.2925"/><trkpt lat="39.2120" lon="-106.3550"/></trkseg></trk></gpx>`;
+
+const text = (selector: string) => `(document.querySelector(${JSON.stringify(selector)})?.textContent ?? "")`;
+
+async function listOf<T>(origin: string, name: "tracks" | "waypoints"): Promise<T[]> {
+  const body = (await (await fetch(`${origin}/api/user/${name}`)).json()) as Record<string, T[] | null>;
+  return body[name] ?? [];
+}
+
+describe("Web client: storage, GPS, saves and live updates", () => {
+  test(
+    "the map opens in a browser that blocks site data",
+    async () => {
+      const server = await startTalusServer();
+      const page = await browser.openPage();
+      try {
+        await beforeLoad(page, `Object.defineProperty(window, "localStorage", { get() { throw new DOMException("Access is denied for this document.", "SecurityError"); } })`);
+        await page.goto(server.baseURL);
+        await page.waitForMapReady();
+        await page.click('#units-toggle [data-value="metric"]');
+        await page.until('document.documentElement.dataset.units === "metric"', "units still change for this visit");
+        assert.deepEqual(page.pageErrors, []);
+      } finally {
+        await page.close();
+        await server.stop();
+      }
+    },
+    120000,
+  );
+
+  test(
+    "an opened GPX file can be saved once, whatever other tracks are called",
+    async () => {
+      const server = await startTalusServer();
+      const page = await browser.openPage();
+      try {
+        await page.goto(server.baseURL);
+        await page.waitForMapReady();
+        await page.click('[data-view="trips"]');
+        await page.attachFile("#gpx-file", "loop.gpx", LEADVILLE_GPX, "application/gpx+xml");
+        await page.until('Boolean(document.querySelector("#track-save-btn"))', "save offered");
+        await page.click("#track-save-btn");
+        await page.until(`/^Saved/.test(${text("#track-store-status")})`, "saved");
+        assert.equal(await page.evaluate('Boolean(document.querySelector("#track-save-btn"))'), false, "a saved file is not offered again");
+
+        await page.attachFile("#gpx-file", "loop", LEADVILLE_GPX.replace("39.2120", "39.3000"), "application/gpx+xml");
+        await page.until('document.querySelector("#gpx-status")?.textContent === "loop"', "other file opened");
+        assert.equal(await page.evaluate('Boolean(document.querySelector("#track-save-btn"))'), true, "another file with a used name can be saved");
+      } finally {
+        await page.close();
+        await server.stop();
+      }
+    },
+    120000,
+  );
+
+  test(
+    "a recording starts where the rig is, survives a reload, and is saved once",
+    async () => {
+      const server = await startTalusServer();
+      const page = await browser.openPage();
+      try {
+        await beforeLoad(page, FAKE_GPS);
+        await page.goto(server.baseURL);
+        await page.waitForMapReady();
+
+        // Located at breakfast in Leadville, recording from a trailhead 60 km away.
+        await page.evaluate("window.testPosition = [-106.2925, 39.2508]");
+        await page.click("#locate");
+        await page.until(`/accuracy/.test(${text("#location-status")})`, "located");
+        await page.click("#record-track-btn");
+        await page.evaluate("window.emitTestGPS(-106.9000, 39.6000)");
+        await page.evaluate("window.emitTestGPS(-106.9010, 39.6010)");
+        await page.until(`/Recording/.test(${text("#record-track-status")})`, "recording");
+        assert.match(await page.evaluate<string>(text("#record-track-status")), /Recording · 2 pts · 0\.\d+ mi/);
+
+        await page.reload({ soft: true });
+        await page.until(`/Recorded · 2 pts/.test(${text("#record-track-status")})`, "recording kept through a reload", 8000);
+        await page.fill("#record-track-name", "Trailhead");
+        for (let tap = 0; tap < 2; tap++) {
+          await page.click("#record-save-btn");
+          await page.until(`/^Saved/.test(${text("#record-track-status")})`, "saved");
+        }
+        assert.equal((await listOf(server.origin, "tracks")).length, 1, "a second tap must not save the recording again");
+
+        await page.click("#record-clear-btn");
+        await page.reload({ soft: true });
+        await page.until('Boolean(document.querySelector("#record-track-btn"))', "reloaded");
+        assert.equal(await page.evaluate('Boolean(document.querySelector("#record-save-btn"))'), false, "a discarded recording stays gone");
+      } finally {
+        await page.close();
+        await server.stop();
+      }
+    },
+    120000,
+  );
+
+  test(
+    "a GPX track across the antimeridian is drawn the short way",
+    async () => {
+      const server = await startTalusServer();
+      const page = await browser.openPage();
+      try {
+        await page.goto(server.baseURL);
+        await page.waitForMapReady();
+        await page.click('[data-view="trips"]');
+        const fiji = LEADVILLE_GPX.replace('lat="39.2508" lon="-106.2925"', 'lat="-16.8" lon="179.9"').replace('lat="39.2120" lon="-106.3550"', 'lat="-16.9" lon="-179.9"');
+        await page.attachFile("#gpx-file", "taveuni.gpx", fiji, "application/gpx+xml");
+        await page.until(`${text("#gpx-status")} === "taveuni.gpx"`, "opened");
+        const lons = await page.evaluate<number[]>(
+          'window.testMap.getSource("field-gpx").getData().then(d => d.features[0].geometry.coordinates.map(c => c[0]))',
+        );
+        assert.ok(Math.abs(lons[0]! - lons[1]!) < 1, `line spans ${lons}`);
+        await page.until("window.testMap.getZoom() > 7", "map frames the track, not the world", 5000);
+      } finally {
+        await page.close();
+        await server.stop();
+      }
+    },
+    120000,
+  );
+
+  test(
+    "pins added, edited or deleted on another device are kept in step",
+    async () => {
+      const server = await startTalusServer();
+      const page = await browser.openPage();
+      const post = async (name: string) =>
+        (await (
+          await fetch(`${server.origin}/api/user/waypoints`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name, lat: 39.2, lon: -106.3, notes: "" }),
+          })
+        ).json()) as { id: string };
+      try {
+        await page.goto(server.baseURL);
+        await page.waitForMapReady();
+        const camp = await post("Camp from another phone");
+        await page.click('[data-view="trips"]');
+        await page.until(`/Camp from another phone/.test(${text("#waypoint-list")})`, "opening Trips shows the new pin", 8000);
+
+        // Both devices edit the pin, each a different field.
+        await page.click(".waypoint-edit");
+        await page.click('.waypoint-inline-editor [data-waypoint-category="camp"]');
+        await fetch(`${server.origin}/api/user/waypoints/${camp.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ notes: "Spring is dry" }),
+        });
+        await page.click(".waypoint-edit-save");
+        await page.until('!document.querySelector(".waypoint-inline-editor")', "edit saved");
+        const [edited] = await listOf<{ notes: string; category: string }>(server.origin, "waypoints");
+        assert.deepEqual([edited?.notes, edited?.category], ["Spring is dry", "camp"], "the other device's note survives");
+
+        await fetch(`${server.origin}/api/user/waypoints/${camp.id}`, { method: "DELETE" });
+        await page.click(".waypoint-delete");
+        await page.until('!document.querySelector(".waypoint-item")', "a pin that is already gone leaves the list", 8000);
+      } finally {
+        await page.close();
+        await server.stop();
+      }
+    },
+    120000,
+  );
+
+  test(
+    "a region that finishes downloading while the map is open can be searched",
+    async () => {
+      const workDir = makeWorkDir("late-acquire-");
+      const stub = createDeterministicAcquireStub(workDir, ensureTalusBinary());
+      writeFileSync(stub.modeFile, "complete");
+      const release = join(workDir, "release");
+      const script = join(workDir, "slow-acquire.sh");
+      writeFileSync(script, `#!/usr/bin/env bash\nwhile [ ! -f '${release}' ]; do sleep 0.2; done\nexec '${stub.scriptPath}' "$@"\n`);
+      chmodSync(script, 0o755);
+      const server = await startTalusServer({ operatorToken: "web-client-token", acquireScript: script });
+      const page = await browser.openPage();
+      try {
+        // The job list asked for just before the download starts arrives after it.
+        await beforeLoad(page, `(() => {
+          const real = window.fetch;
+          let held = false;
+          window.fetch = async (...args) => {
+            const response = await real(...args);
+            if (!held && String(args[0]) === "/api/operator/jobs") { held = true; await response.clone().text(); await new Promise(done => setTimeout(done, 1500)); }
+            return response;
+          };
+        })()`);
+        await page.goto(server.baseURL);
+        await page.waitForMapReady();
+        await page.click('[data-view="library"]');
+        await page.click('[data-acquire-region="moab-se-utah"]');
+        await page.until('Boolean(document.querySelector("#operator-token-panel"))', "token prompt");
+        await page.fill("#operator-token-input", server.operatorToken);
+        await page.submit("#operator-token-panel");
+        await Bun.sleep(3000);
+        const job = 'Boolean(document.querySelector(\'[data-region-id="moab-se-utah"] .region-job-box\'))';
+        assert.equal(await page.evaluate(job), true, "the running download stays visible");
+
+        await page.click('[data-view="map"]');
+        writeFileSync(release, "");
+        const packs = 'Array.from(document.querySelectorAll("#search-pack option")).some(option => /moab/i.test(option.textContent))';
+        await page.until('Boolean(document.querySelector("#region-switcher")) && /Moab/.test(document.querySelector("#region-switcher").textContent)', "region offered", 60000);
+        await page.until(packs, "its place index is offered too", 10000);
+      } finally {
+        await page.close();
+        await server.stop();
+        rmWorkDir(workDir);
+      }
+    },
+    180000,
+  );
+
+  test(
+    "a layer installed while the map is open is drawn without moving the map",
+    async () => {
+      const server = await startTalusServer();
+      const page = await browser.openPage();
+      const workDir = makeWorkDir("late-layer-");
+      try {
+        await page.goto(server.baseURL);
+        await page.waitForMapReady();
+        await page.evaluate("void window.testMap.jumpTo({ center: [-106.31, 39.21], zoom: 12.5 })");
+        const file = join(workDir, "land.geojson");
+        const ring = [[-106.4, 39.1], [-106.2, 39.1], [-106.2, 39.3], [-106.4, 39.3], [-106.4, 39.1]];
+        writeFileSync(file, JSON.stringify({ type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [ring] } }] }));
+        const imported = runCommandChecked([
+          server.talusBin, "import", "-library", server.libraryDir, "-title", "Late land status", "-role", "land-management",
+          "-source", "https://example.invalid/", "-attribution", "Test", "-license", "CC0-1.0", file,
+        ]);
+        const id = imported.stdout.trim().split(/\s+/)[0];
+        await page.until(`Boolean(window.testMap.getSource("overlay-${id}"))`, "new layer mounted", 45000);
+        const view = await page.evaluate<number[]>("[window.testMap.getCenter().lng, window.testMap.getCenter().lat, window.testMap.getZoom()]");
+        [-106.31, 39.21, 12.5].forEach((value, i) => assert.ok(Math.abs(view[i]! - value) < 0.001, `map moved to ${view}`));
+      } finally {
+        await page.close();
+        await server.stop();
+        rmWorkDir(workDir);
+      }
+    },
+    120000,
+  );
+
+  test(
+    "a route that fails says the line on the map is the previous one",
+    async () => {
+      let found = true;
+      const valhalla = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req) {
+          const { pathname } = new URL(req.url);
+          if (pathname === "/status") return Response.json({ version: "3.5.1" });
+          if (pathname === "/height") return Response.json({ range_height: [] });
+          if (!found) return Response.json({ error_code: 442, error: "No path could be found for input" }, { status: 400 });
+          const summary = { length: 1.4, time: 120 };
+          // Polyline6 of 39.25,-106.29 to 39.26,-106.3.
+          return Response.json({ trip: { summary, legs: [{ summary, shape: "_yfejA~`ytiE_pR~oR", maneuvers: [{ instruction: "Drive.", ...summary }] }] } });
+        },
+      });
+      const server = await startTalusServer({ routingURL: `http://127.0.0.1:${valhalla.port}` });
+      const page = await browser.openPage();
+      try {
+        await page.goto(server.baseURL);
+        await page.waitForMapReady();
+        await page.click("#route-toggle");
+        await page.fill("#route-start", "-106.29, 39.25");
+        await page.fill("#route-end", "-106.30, 39.26");
+        await page.submit("#route-form");
+        await page.until('Boolean(document.querySelector("#route-metrics"))', "first route");
+        found = false;
+        await page.fill("#route-end", "-106.10, 39.30");
+        await page.submit("#route-form");
+        await page.until('document.querySelector("#route-status")?.dataset.error === "true"', "second route fails");
+        assert.match(await page.evaluate<string>(text("#route-status")), /previous route is still displayed/);
+      } finally {
+        await page.close();
+        await server.stop();
+        valhalla.stop(true);
+      }
+    },
+    120000,
+  );
+});

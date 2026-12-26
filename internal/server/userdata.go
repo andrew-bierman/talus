@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,11 @@ const (
 	// Huma's 5 s default rejects multi-megabyte uploads over slow rig Wi-Fi.
 	largeUploadReadTimeout = 5 * time.Minute
 )
+
+// The driver replaces a connection whose query was interrupted, for example by a
+// client that hung up, so these settings belong in the DSN and not on one connection.
+// synchronous=FULL: an acknowledged waypoint must survive a power cut.
+const userDBOptions = "mode=rwc&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)"
 
 const userDataSchema = `
 PRAGMA user_version = 1;
@@ -164,23 +170,12 @@ func (s *userStore) openWritable(ctx context.Context) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=rwc"}
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: userDBOptions}
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // Serialize writers cleanly over WAL; SQLite handles busy_timeout across processes.
-	for _, pragma := range []string{
-		"PRAGMA busy_timeout = 5000;",
-		"PRAGMA journal_mode = WAL;",
-		"PRAGMA synchronous = FULL;", // An acknowledged waypoint must survive a power cut.
-		"PRAGMA foreign_keys = ON;",
-	} {
-		if _, err := db.ExecContext(ctx, pragma); err != nil {
-			_ = db.Close()
-			return nil, err
-		}
-	}
 	if _, err := db.ExecContext(ctx, userDataSchema); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -334,10 +329,10 @@ func (s *userStore) listWaypoints(ctx context.Context) ([]UserWaypoint, error) {
 func (s *userStore) createWaypoint(ctx context.Context, name string, lat, lon *float64, notes, category string) (UserWaypoint, error) {
 	name = strings.TrimSpace(name)
 	notes = strings.TrimSpace(notes)
-	if name == "" || len(name) > 200 {
+	if name == "" || utf8.RuneCountInString(name) > 200 {
 		return UserWaypoint{}, errValidation{"waypoint name must be 1–200 characters"}
 	}
-	if len(notes) > 4000 {
+	if utf8.RuneCountInString(notes) > 4000 {
 		return UserWaypoint{}, errValidation{"waypoint notes must not exceed 4000 characters"}
 	}
 	cat, err := normalizeWaypointCategory(category)
@@ -374,9 +369,43 @@ func (s *userStore) updateWaypoint(ctx context.Context, id string, name, notes, 
 	if id == "" {
 		return UserWaypoint{}, errUserItemNotFound
 	}
+	if name != nil {
+		trimmed := strings.TrimSpace(*name)
+		if trimmed == "" || utf8.RuneCountInString(trimmed) > 200 {
+			return UserWaypoint{}, errValidation{"waypoint name must be 1–200 characters"}
+		}
+		name = &trimmed
+	}
+	if notes != nil {
+		trimmed := strings.TrimSpace(*notes)
+		if utf8.RuneCountInString(trimmed) > 4000 {
+			return UserWaypoint{}, errValidation{"waypoint notes must not exceed 4000 characters"}
+		}
+		notes = &trimmed
+	}
+	if category != nil {
+		cat, err := normalizeWaypointCategory(*category)
+		if err != nil {
+			return UserWaypoint{}, err
+		}
+		category = &cat
+	}
 	db, err := s.openWritable(ctx)
 	if err != nil {
 		return UserWaypoint{}, err
+	}
+	// One statement, so two people editing different fields both keep their change.
+	res, err := db.ExecContext(ctx,
+		`UPDATE waypoints SET name = COALESCE(?, name), notes = COALESCE(?, notes), category = COALESCE(?, category) WHERE id = ?`,
+		name, notes, category, id,
+	)
+	if err != nil {
+		return UserWaypoint{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return UserWaypoint{}, err
+	} else if n == 0 {
+		return UserWaypoint{}, errUserItemNotFound
 	}
 	var item UserWaypoint
 	err = db.QueryRowContext(ctx,
@@ -386,37 +415,7 @@ func (s *userStore) updateWaypoint(ctx context.Context, id string, name, notes, 
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserWaypoint{}, errUserItemNotFound
 	}
-	if err != nil {
-		return UserWaypoint{}, err
-	}
-	if name != nil {
-		trimmed := strings.TrimSpace(*name)
-		if trimmed == "" || len(trimmed) > 200 {
-			return UserWaypoint{}, errValidation{"waypoint name must be 1–200 characters"}
-		}
-		item.Name = trimmed
-	}
-	if notes != nil {
-		trimmed := strings.TrimSpace(*notes)
-		if len(trimmed) > 4000 {
-			return UserWaypoint{}, errValidation{"waypoint notes must not exceed 4000 characters"}
-		}
-		item.Notes = trimmed
-	}
-	if category != nil {
-		cat, err := normalizeWaypointCategory(*category)
-		if err != nil {
-			return UserWaypoint{}, err
-		}
-		item.Category = cat
-	}
-	if _, err := db.ExecContext(ctx,
-		`UPDATE waypoints SET name = ?, notes = ?, category = ? WHERE id = ?`,
-		item.Name, item.Notes, item.Category, item.ID,
-	); err != nil {
-		return UserWaypoint{}, err
-	}
-	return item, nil
+	return item, err
 }
 
 func (s *userStore) deleteByID(ctx context.Context, table, id string) error {
@@ -442,6 +441,18 @@ func (s *userStore) deleteByID(ctx context.Context, table, id string) error {
 	return nil
 }
 
+var gpxEncodingPattern = regexp.MustCompile(`^\x{FEFF}?\s*<\?xml[^>]*?\sencoding\s*=\s*["']([^"']*)["']`)
+
+// declareGPXUTF8 corrects the encoding a GPX document claims. It arrives in a
+// JSON string, so it is UTF-8 by now, whatever the original file was.
+func declareGPXUTF8(raw string) string {
+	loc := gpxEncodingPattern.FindStringSubmatchIndex(raw)
+	if loc == nil || strings.EqualFold(raw[loc[2]:loc[3]], "utf-8") {
+		return raw
+	}
+	return raw[:loc[2]] + "UTF-8" + raw[loc[3]:]
+}
+
 func parseAndValidateGPX(raw string) (derivedName string, bounds [4]float64, points int, err error) {
 	bounds = [4]float64{180, 90, -180, -90}
 	if len(raw) == 0 {
@@ -454,7 +465,7 @@ func parseAndValidateGPX(raw string) (derivedName string, bounds [4]float64, poi
 		return "", bounds, 0, errValidation{"GPX document must be valid UTF-8 XML"}
 	}
 
-	dec := xml.NewDecoder(strings.NewReader(raw))
+	dec := xml.NewDecoder(strings.NewReader(declareGPXUTF8(raw)))
 	seenRoot := false
 	depth := 0
 	var stack []string
@@ -563,7 +574,7 @@ func (s *userStore) createTrack(ctx context.Context, name, gpx string) (UserTrac
 	if name == "" {
 		name = derivedName
 	}
-	if name == "" || len(name) > 200 {
+	if name == "" || utf8.RuneCountInString(name) > 200 {
 		return UserTrack{}, errValidation{"track name must be 1–200 characters"}
 	}
 	db, err := s.openWritable(ctx)
@@ -573,7 +584,7 @@ func (s *userStore) createTrack(ctx context.Context, name, gpx string) (UserTrac
 	item := UserTrack{
 		ID:        newRecordID("trk"),
 		Name:      name,
-		GPX:       gpx,
+		GPX:       declareGPXUTF8(gpx),
 		Bounds:    bounds,
 		Points:    points,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
@@ -593,7 +604,7 @@ func sanitizeDocumentFilename(raw string) string {
 	var b strings.Builder
 	for _, r := range base {
 		switch {
-		case unicode.IsLetter(r) || unicode.IsDigit(r):
+		case unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsDigit(r): // Marks are accents and vowel signs.
 			b.WriteRune(r)
 		case r == '.' || r == '-' || r == '_' || r == ' ':
 			b.WriteRune(r)
@@ -693,7 +704,7 @@ func (s *userStore) createDocument(ctx context.Context, title, filename, content
 	if title == "" {
 		title = safeName
 	}
-	if len(title) > 200 {
+	if utf8.RuneCountInString(title) > 200 {
 		return UserDocument{}, errValidation{"document title must be 1–200 characters"}
 	}
 
@@ -746,14 +757,15 @@ func parseRFC3339UTC(raw string) (time.Time, error) {
 	if raw == "" {
 		return time.Time{}, errors.New("timestamp is empty")
 	}
-	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
-		return t.UTC(), nil
-	}
 	t, err := time.Parse(time.RFC3339, raw)
 	if err != nil {
 		return time.Time{}, err
 	}
-	return t.UTC(), nil
+	t = t.UTC()
+	if t.Year() < 0 || t.Year() > 9999 {
+		return time.Time{}, errors.New("timestamp has no RFC 3339 form in UTC")
+	}
+	return t, nil
 }
 
 func isAdvisoryExpired(expiresAt string, now time.Time) bool {
@@ -791,13 +803,13 @@ func (s *userStore) createAdvisory(ctx context.Context, title, source, body, iss
 	title = strings.TrimSpace(title)
 	source = strings.TrimSpace(source)
 	body = strings.TrimSpace(body)
-	if title == "" || len(title) > 200 {
+	if title == "" || utf8.RuneCountInString(title) > 200 {
 		return UserAdvisory{}, errValidation{"advisory title must be 1–200 characters"}
 	}
-	if source == "" || len(source) > 300 {
+	if source == "" || utf8.RuneCountInString(source) > 300 {
 		return UserAdvisory{}, errValidation{"advisory source must be 1–300 characters"}
 	}
-	if body == "" || len(body) > 16000 {
+	if body == "" || utf8.RuneCountInString(body) > 16000 {
 		return UserAdvisory{}, errValidation{"advisory body must be 1–16000 characters"}
 	}
 	expiresTime, err := parseRFC3339UTC(expiresAtRaw)

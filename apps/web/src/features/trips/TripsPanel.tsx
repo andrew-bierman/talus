@@ -1,7 +1,7 @@
 import { useAtom } from "jotai";
 import { Download, Scissors, Trash } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
-import { api, APIError, readOperatorToken, type Bounds, type LngLat, type Pack, type Track, type Waypoint, type WaypointCategory } from "@/lib/api";
+import { api, APIError, readOperatorToken, type Bounds, type LngLat, type Pack, type Track, type Waypoint, type WaypointCategory, type WaypointPatch } from "@/lib/api";
 import { operatorTokenAtom } from "@/lib/atoms";
 import { boundsMetrics, formatAreaKm2, formatBounds, formatBytes } from "@/lib/geo";
 import { LiquidSheet } from "@/components/liquid";
@@ -38,7 +38,7 @@ export interface WaypointProps {
   onPick(): void;
   onCancelPick?(): void;
   onCreate(input: { name: string; coords: string; notes: string; category?: WaypointCategory | "" }): Promise<boolean>;
-  onUpdate?(waypoint: Waypoint, patch: { notes: string; category: WaypointCategory | "" }): Promise<boolean>;
+  onUpdate?(waypoint: Waypoint, patch: WaypointPatch): Promise<boolean>;
   onFly(waypoint: Waypoint): void;
   onRouteTo(waypoint: Waypoint): void;
   onDelete(waypoint: Waypoint): void;
@@ -47,6 +47,7 @@ export interface WaypointProps {
 
 export interface TrackProps {
   gpxName: string | null;
+  gpxSaved: boolean;
   gpxStatus: { text: string; error: boolean };
   onFile(file: File): void;
   onFocus(): void;
@@ -567,7 +568,6 @@ function Tracks(props: TrackProps) {
 
 function ActiveGpxCard(props: TrackProps) {
   const statusMatchesTitle = Boolean(props.gpxName && !props.gpxStatus.error && props.gpxStatus.text === props.gpxName);
-  const alreadySaved = Boolean(props.gpxName && props.tracks?.some(track => track.name === props.gpxName));
 
   return (
     <div className="inset-group flex flex-col gap-2 px-3.5 py-2.5">
@@ -587,7 +587,7 @@ function ActiveGpxCard(props: TrackProps) {
       {!statusMatchesTitle && (
         <Message id="gpx-status" text={props.gpxStatus.text} error={props.gpxStatus.error} className={cx(!props.gpxStatus.error && "font-medium text-fg")} />
       )}
-      {props.gpxName && !alreadySaved && (
+      {props.gpxName && !props.gpxSaved && (
         <div id="track-save-box" className="flex gap-1.5">
           <input id="track-save-name" className="field-input" value={props.saveName} onChange={event => props.onSaveName(event.currentTarget.value)} aria-label="Track name on rig" />
           <button id="track-save-btn" type="button" className="btn btn-sm btn-primary shrink-0" onClick={props.onSave}>Save</button>

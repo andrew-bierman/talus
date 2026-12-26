@@ -21,15 +21,15 @@ import (
 )
 
 type serveOptions struct {
-	ListenAddr    string
-	StateDir      string
-	OperatorToken string
-	AcquireScript string
-	Acquirer      *regionAcquirer
-	MDNSEnabled   bool
-	MDNSResponder *mdnsResponder
-	HTTPClient    *http.Client
-	Now           func() time.Time
+	ListenAddr     string
+	StateDir       string
+	OperatorToken  string
+	AcquireScript  string
+	Acquirer       *regionAcquirer
+	MDNSEnabled    bool
+	MDNSAdvertiser *mdnsAdvertiser
+	HTTPClient     *http.Client
+	Now            func() time.Time
 }
 
 func defaultServeOptions(root string) serveOptions {
@@ -147,36 +147,36 @@ func sumDirectoryBytes(dir string) (int64, error) {
 	return total, err
 }
 
-func activeCollectionReferencesArchive(root, sha string) (string, bool) {
-	cleanRoot := filepath.Clean(root)
-	activeDir, err := resolveActiveLibrary(cleanRoot)
-	if err != nil {
-		return "", false
+// activeCollectionReferencesArchive fails when the live collection cannot say
+// what it needs, because an archive must not be deleted on a guess.
+func activeCollectionReferencesArchive(root, activeRoot, sha string) (string, bool, error) {
+	if activeRoot == filepath.Clean(root) {
+		return "", false, nil // No collection is active.
 	}
-	manifest, err := readCollectionManifest(activeDir)
+	manifest, err := readCollectionManifest(activeRoot)
 	if err != nil {
-		return "", false
+		return "", false, err
 	}
 	key := collectionKey(manifest.ID, manifest.Version)
 	for _, art := range manifest.Artifacts {
 		if art.ID == sha || art.SHA256 == sha {
-			return key, true
+			return key, true, nil
 		}
 		cleanPath := filepath.ToSlash(filepath.Clean(art.Path))
 		if cleanPath == sha || strings.HasPrefix(cleanPath, sha+"/") {
-			return key, true
+			return key, true, nil
 		}
 	}
 	for _, dep := range manifest.Dependencies {
 		if dep.SHA256 == sha {
-			return key, true
+			return key, true, nil
 		}
 		cleanPath := filepath.ToSlash(filepath.Clean(dep.ArtifactPath))
 		if cleanPath == sha || strings.HasPrefix(cleanPath, sha+"/") {
-			return key, true
+			return key, true, nil
 		}
 	}
-	return "", false
+	return "", false, nil
 }
 
 func authorizeOperator(configuredToken string, authHeader, tokenHeader string) error {
@@ -252,7 +252,7 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 	huma.Get(api, "/api/discovery", func(_ context.Context, _ *struct{}) (*discoveryResponse, error) {
 		svcs := liveServices()
 		hasPack := svcs != nil && svcs["PACK"] != ""
-		info := buildDiscoveryInfo(opts.ListenAddr, opts.MDNSEnabled, opts.MDNSResponder, hasPack)
+		info := buildDiscoveryInfo(opts.ListenAddr, opts.MDNSEnabled, opts.MDNSAdvertiser, hasPack)
 		return &discoveryResponse{CacheControl: "no-store", Body: info}, nil
 	}, func(op *huma.Operation) {
 		op.OperationID = "getDiscovery"
@@ -380,7 +380,7 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 
 		resp.Body.Services = probeAllServices(ctx, client, svcs, cfg.pack)
 		hasPack := svcs != nil && svcs["PACK"] != ""
-		resp.Body.Discovery = buildDiscoveryInfo(opts.ListenAddr, opts.MDNSEnabled, opts.MDNSResponder, hasPack)
+		resp.Body.Discovery = buildDiscoveryInfo(opts.ListenAddr, opts.MDNSEnabled, opts.MDNSAdvertiser, hasPack)
 
 		overall := "healthy"
 		if !resp.Body.LibraryReady {
@@ -425,13 +425,23 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 			defer acquirer.importMu.Unlock()
 		}
 
-		if colKey, referenced := activeCollectionReferencesArchive(root, sha); referenced {
-			return nil, huma.Error409Conflict(fmt.Sprintf("archive %s is referenced by active collection %s", sha, colKey))
+		// A command line activation or import must not change the live library
+		// between the check below and the removal.
+		unlock, err := lockLibrary(root)
+		if err != nil {
+			return nil, huma.Error503ServiceUnavailable("Library unavailable")
 		}
-
+		defer unlock()
 		activeRoot, err := resolveActiveLibrary(root)
 		if err != nil {
 			return nil, huma.Error503ServiceUnavailable("Library unavailable")
+		}
+		colKey, referenced, err := activeCollectionReferencesArchive(root, activeRoot, sha)
+		if err != nil {
+			return nil, huma.Error503ServiceUnavailable("Active collection manifest cannot be read, so the archive may still be in use")
+		}
+		if referenced {
+			return nil, huma.Error409Conflict(fmt.Sprintf("archive %s is referenced by active collection %s", sha, colKey))
 		}
 		cleanActiveRoot := filepath.Clean(activeRoot)
 		targetDir := filepath.Join(cleanActiveRoot, sha)
@@ -525,6 +535,13 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 		}
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return nil, huma.Error400BadRequest("trip pack entry is not a directory")
+		}
+		if cfg.pack != nil {
+			// The shared pack may be one of the saved packs. Without its files the
+			// server cannot serve it, or start again with the same -pack.
+			if shared, err := os.Stat(cfg.pack.dir); err == nil && os.SameFile(shared, info) {
+				return nil, huma.Error400BadRequest("cannot delete the default mounted trip pack")
+			}
 		}
 
 		freedBytes, sumErr := sumDirectoryBytes(targetDir)
@@ -656,9 +673,13 @@ func probeSingleHTTPService(ctx context.Context, client *http.Client, name, conf
 			status.Error = err.Error()
 			return status
 		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_, bodyErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		status.HTTPStatus = resp.StatusCode
+		if bodyErr != nil {
+			status.Error = fmt.Sprintf("reply did not finish: %v", bodyErr)
+			return status
+		}
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			status.Status = "healthy"
 			status.Error = ""

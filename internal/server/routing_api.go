@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -263,6 +264,7 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 		var coordinates [][2]float64
 		maneuvers := []routeManeuver{}
 		legInputs := make([]routeLegInput, 0, len(vResp.Trip.Legs))
+		legEnds := make([]int, 0, len(vResp.Trip.Legs))
 		for legIndex, leg := range vResp.Trip.Legs {
 			legInput := routeLegInput{LengthKm: leg.Summary.Length, TimeSec: leg.Summary.Time, Elevation: leg.Elevation}
 			decoded, err := decodePolyline6(leg.Shape)
@@ -273,6 +275,7 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 				decoded = decoded[1:]
 			}
 			coordinates = append(coordinates, decoded...)
+			legEnds = append(legEnds, len(coordinates)-1)
 			for _, m := range leg.Maneuvers {
 				maneuvers = append(maneuvers, routeManeuver{
 					Instruction:     m.Instruction,
@@ -296,8 +299,8 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 		routeBounds := coordinatesBounds(coordinates)
 		withinBounds := true
 		coverageWarning := ""
-		if mapBounds := installedCoverageBounds(root, cfg.pack); mapBounds != nil {
-			if !boundsWithin(routeBounds, *mapBounds) {
+		if coverage := installedCoverage(root, cfg.pack); len(coverage) > 0 {
+			if !routeCovered(coordinates, coverage) {
 				withinBounds = false
 				coverageWarning = "Route extends outside installed basemap coverage; local map tiles end at the coverage boundary."
 			}
@@ -308,7 +311,7 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 
 		elevationProfile := mergeInlineElevation(legs, legInputs)
 		if len(elevationProfile) == 0 {
-			elevationProfile = fetchValhallaHeightProfile(ctx, cfg.httpClient(), heightURL, coordinates)
+			elevationProfile = fetchValhallaHeightProfile(ctx, cfg.httpClient(), heightURL, coordinates, distancesAlongRoute(coordinates, legEnds, legs))
 		}
 		totalAscent, totalDescent := annotateLegElevation(legs, elevationProfile)
 		disclaimer := routingMVUMDisclaimer
@@ -424,8 +427,16 @@ func coordinatesBounds(coords [][2]float64) [4]float64 {
 	return bounds
 }
 
-func boundsWithin(inner, outer [4]float64) bool {
-	return inner[0] >= outer[0] && inner[1] >= outer[1] && inner[2] <= outer[2] && inner[3] <= outer[3]
+// routeCovered reports whether every route point lies inside one of the boxes.
+func routeCovered(coords [][2]float64, boxes [][4]float64) bool {
+	for _, pt := range coords {
+		if !slices.ContainsFunc(boxes, func(b [4]float64) bool {
+			return pt[0] >= b[0] && pt[1] >= b[1] && pt[0] <= b[2] && pt[1] <= b[3]
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 func extractInlineElevationProfile(totalKm float64, elevations []*float64) []elevationPoint {
@@ -453,7 +464,9 @@ func extractInlineElevationProfile(totalKm float64, elevations []*float64) []ele
 	return out
 }
 
-func fetchValhallaHeightProfile(ctx context.Context, client *http.Client, heightURL string, coordinates [][2]float64) []elevationPoint {
+// fetchValhallaHeightProfile samples /height along the route. distances holds
+// the route distance in km of every coordinate.
+func fetchValhallaHeightProfile(ctx context.Context, client *http.Client, heightURL string, coordinates [][2]float64, distances []float64) []elevationPoint {
 	if heightURL == "" || len(coordinates) < 2 {
 		return nil
 	}
@@ -467,12 +480,15 @@ func fetchValhallaHeightProfile(ctx context.Context, client *http.Client, height
 		Lon float64 `json:"lon"`
 	}
 	shape := make([]latLon, 0, 97)
+	sampledKm := make([]float64, 0, 97)
 	for i := 0; i < len(coordinates); i += step {
 		shape = append(shape, latLon{Lat: coordinates[i][1], Lon: coordinates[i][0]})
+		sampledKm = append(sampledKm, distances[i])
 	}
 	last := coordinates[len(coordinates)-1]
 	if shape[len(shape)-1].Lat != last[1] || shape[len(shape)-1].Lon != last[0] {
 		shape = append(shape, latLon{Lat: last[1], Lon: last[0]})
+		sampledKm = append(sampledKm, distances[len(distances)-1])
 	}
 
 	reqBody, err := json.Marshal(map[string]any{
@@ -508,12 +524,20 @@ func fetchValhallaHeightProfile(ctx context.Context, client *http.Client, height
 		return nil
 	}
 	out := make([]elevationPoint, 0, len(parsed.RangeHeight))
-	for _, pair := range parsed.RangeHeight {
+	// Valhalla measures range (in meters) along the downsampled shape, which cuts
+	// every bend between samples. Place its one height per point at the distance
+	// that point has on the real route.
+	onRoute := len(parsed.RangeHeight) == len(sampledKm) && sampledKm[len(sampledKm)-1] > 0
+	for i, pair := range parsed.RangeHeight {
 		if pair[0] == nil || pair[1] == nil || math.IsNaN(*pair[0]) || math.IsNaN(*pair[1]) {
 			continue
 		}
+		km := *pair[0] / 1000
+		if onRoute {
+			km = sampledKm[i]
+		}
 		out = append(out, elevationPoint{
-			DistanceKm: math.Round(*pair[0]) / 1000, // Valhalla reports range in meters.
+			DistanceKm: math.Round(km*1000) / 1000,
 			ElevationM: math.Round(*pair[1]*10) / 10,
 		})
 	}

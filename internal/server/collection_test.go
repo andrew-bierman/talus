@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -974,5 +975,185 @@ func TestSyncResumeReplacesSameSizeStaleSignature(t *testing.T) {
 	if err := run([]string{"collection", "sync", "-library", root, "-state", t.TempDir(), "-method", "copy",
 		"-pubkey", filepath.Join(keys, "current.pub"), bundle}); err != nil {
 		t.Fatalf("resume after re-signing: %v", err)
+	}
+}
+
+func TestSyncTransfersOnlyDeclaredFiles(t *testing.T) {
+	if _, err := exec.LookPath("rsync"); err != nil {
+		t.Skip("rsync is not installed")
+	}
+	source, _, _ := createTestFlatLibrary(t, "Declared", -1061_000_000)
+	bundle := buildTestCollection(t, source, "1.0.0")
+	prefix := filepath.Join(t.TempDir(), "publisher")
+	if err := run([]string{"keygen", "-out", prefix}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"collection", "sign", "-key", prefix + ".key", bundle}); err != nil {
+		t.Fatal(err)
+	}
+	// Valid on its own, but not covered by the publisher's signature.
+	overlay := filepath.Join(t.TempDir(), "extra.geojson")
+	mustWrite(t, overlay, `{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[-106.29,39.25]},"properties":{}}]}`)
+	extra, err := importArchive(bundle, overlay, entry{Title: "Undeclared", Source: "https://example.org", License: "x", Attribution: "x"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(bundle, "notes.txt"), "private")
+	for _, method := range []string{"copy", "rsync"} {
+		root := t.TempDir()
+		if err := run([]string{"collection", "sync", "-library", root, "-state", t.TempDir(), "-method", method,
+			"-pubkey", prefix + ".pub", "-activate", bundle}); err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		live := filepath.Join(root, activeLinkName)
+		for _, name := range []string{extra.ID, "notes.txt"} {
+			if _, err := os.Stat(filepath.Join(live, name)); !os.IsNotExist(err) {
+				t.Errorf("%s installed undeclared %s (stat error %v)", method, name, err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(live, collectionSigName)); err != nil {
+			t.Errorf("%s dropped the signature: %v", method, err)
+		}
+	}
+}
+
+func TestSyncFromReadOnlySourceCanBeRepeated(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	source, _, _ := createTestFlatLibrary(t, "Read-only", -1061_000_000)
+	bundle := buildTestCollection(t, source, "1.0.0")
+	setDirs := func(mode os.FileMode) {
+		_ = filepath.WalkDir(bundle, func(path string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				return os.Chmod(path, mode)
+			}
+			return err
+		})
+	}
+	setDirs(0555) // As on an ISO image or a read-only export.
+	t.Cleanup(func() { setDirs(0755) })
+	root, state := t.TempDir(), t.TempDir()
+	for attempt := 1; attempt <= 2; attempt++ {
+		if err := run([]string{"collection", "sync", "-library", root, "-state", state, bundle}); err != nil {
+			t.Fatalf("sync %d: %v", attempt, err)
+		}
+	}
+}
+
+func TestActivateByIDPicksTheHighestVersion(t *testing.T) {
+	source, _, _ := createTestFlatLibrary(t, "Newest", -1061_000_000)
+	root, state := t.TempDir(), t.TempDir()
+	for _, version := range []string{"1.10.0", "1.9.0"} {
+		if err := run([]string{"collection", "stage", "-library", root, "-state", state, buildTestCollection(t, source, version)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := run([]string{"collection", "activate", "-library", root, "-state", state, "leadville"}); err != nil {
+		t.Fatal(err)
+	}
+	if target, _ := os.Readlink(filepath.Join(root, activeLinkName)); target != "versions/leadville@1.10.0" {
+		t.Fatalf("activated %s", target)
+	}
+	ascending := []string{"a@1", "a@1.2", "a@1.09", "a@1.10", "a@2", "a@2026.9.30", "a@2026.12.01", "a@v3"}
+	for i := 1; i < len(ascending); i++ {
+		if compareVersions(ascending[i-1], ascending[i]) >= 0 || compareVersions(ascending[i], ascending[i-1]) <= 0 {
+			t.Errorf("%s is not older than %s", ascending[i-1], ascending[i])
+		}
+	}
+}
+
+func TestSecondRollbackFromDamagedCollectionIsRefused(t *testing.T) {
+	source, basemap, _ := createTestFlatLibrary(t, "Damaged", -1061_000_000)
+	root, state := t.TempDir(), t.TempDir()
+	for _, version := range []string{"1.0.0", "2.0.0"} {
+		if err := run([]string{"collection", "stage", "-activate", "-library", root, "-state", state, buildTestCollection(t, source, version)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(t, filepath.Join(root, versionsDirName, "leadville@2.0.0", basemap.ID, basemap.filename()), "damaged")
+	rollback := []string{"collection", "rollback", "-library", root, "-state", state}
+	if err := run(rollback); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(rollback); err == nil {
+		t.Error("a second rollback reported success without changing anything")
+	}
+	if target, _ := os.Readlink(filepath.Join(root, activeLinkName)); target != "versions/leadville@1.0.0" {
+		t.Errorf("active collection = %s", target)
+	}
+}
+
+func TestRegionImportFollowsACollectionSwitch(t *testing.T) {
+	source, _, _ := createTestFlatLibrary(t, "Switched", -1061_000_000)
+	first, second := buildTestCollection(t, source, "1.0.0"), buildTestCollection(t, source, "2.0.0")
+	region := buildSanJuansFixtureBundle(t)
+	// Activation can replace the live version itself, or make another one live.
+	for name, next := range map[string]string{"same version": first, "new version": second} {
+		t.Run(name, func(t *testing.T) {
+			root, state := t.TempDir(), t.TempDir()
+			activate := func(bundle string) {
+				t.Helper()
+				if err := run([]string{"collection", "stage", "-activate", "-library", root, "-state", state, bundle}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			activate(first)
+			// The import polls for cancellation before each archive it copies.
+			polls := 0
+			imported, _, _, err := importAcquiredRegionOutput(root, state, "san-juans-alpine-loop", region, func() bool {
+				if polls++; polls == 3 {
+					activate(next)
+				}
+				return false
+			})
+			if err != nil {
+				t.Fatalf("import during activation: %v", err)
+			}
+			inv, err := scan(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			visible := map[string]bool{}
+			for _, item := range inv.Entries {
+				visible[item.ID] = true
+			}
+			for _, id := range imported {
+				if !visible[id] {
+					t.Errorf("imported archive %s is missing from the live library", id)
+				}
+			}
+			for _, dir := range []string{root, filepath.Join(root, activeLinkName)} {
+				if left, _ := filepath.Glob(filepath.Join(dir, ".acquire-archive-*")); len(left) != 0 {
+					t.Errorf("import left staging behind: %v", left)
+				}
+			}
+		})
+	}
+}
+
+func TestConcurrentRollbacksEachSwapTheLinks(t *testing.T) {
+	source, _, _ := createTestFlatLibrary(t, "Contended", -1061_000_000)
+	root, state := t.TempDir(), t.TempDir()
+	for _, version := range []string{"1.0.0", "2.0.0"} {
+		if err := run([]string{"collection", "stage", "-activate", "-library", root, "-state", state, buildTestCollection(t, source, version)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for round := range 15 {
+		var wg sync.WaitGroup
+		for range 4 { // An even number of swaps ends where it started.
+			wg.Go(func() {
+				if _, err := rollbackCollection(root, state, "cli"); err != nil {
+					t.Errorf("rollback: %v", err)
+				}
+			})
+		}
+		wg.Wait()
+		active, _ := os.Readlink(filepath.Join(root, activeLinkName))
+		previous, _ := os.Readlink(filepath.Join(root, previousLinkName))
+		if active != "versions/leadville@2.0.0" || previous != "versions/leadville@1.0.0" {
+			t.Fatalf("round %d ended with active=%s previous=%s", round, active, previous)
+		}
 	}
 }

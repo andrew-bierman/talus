@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/xml"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -13,7 +14,10 @@ import (
 	"net/textproto"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -393,5 +397,245 @@ func TestLongDocumentFilenameKeepsExtensionAndValidUTF8(t *testing.T) {
 	if !strings.HasPrefix(doc.ContentType, "text/markdown") || !strings.HasSuffix(doc.Filename, "é.md") ||
 		strings.ContainsRune(doc.Filename, '\uFFFD') || len(doc.Filename) > maxDocumentFilenameBytes {
 		t.Fatalf("stored document = %+v", doc)
+	}
+}
+
+func userDataJSON(t *testing.T, base, method, path string, in, out any) int {
+	t.Helper()
+	var body io.Reader
+	if in != nil {
+		raw, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, base+path, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != nil && resp.StatusCode < 300 {
+		if err := json.Unmarshal(raw, out); err != nil {
+			t.Fatalf("%s %s = %d %s: %v", method, path, resp.StatusCode, raw, err)
+		}
+	}
+	return resp.StatusCode
+}
+
+func newUserDataServer(t *testing.T, stateDir string) string {
+	t.Helper()
+	server := httptest.NewServer(handlerWithOptions(t.TempDir(), "", nil, serveOptions{StateDir: stateDir}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func TestConcurrentEditsOfDifferentFieldsAreAllKept(t *testing.T) {
+	base := newUserDataServer(t, t.TempDir())
+	for round := range 60 {
+		var created UserWaypoint
+		if code := userDataJSON(t, base, http.MethodPost, "/api/user/waypoints", map[string]any{"name": "old", "lat": 1, "lon": 2}, &created); code != http.StatusCreated {
+			t.Fatalf("create = %d", code)
+		}
+		var wg sync.WaitGroup
+		for _, patch := range []map[string]string{{"name": "new"}, {"notes": "dry"}, {"category": "water"}} {
+			wg.Go(func() {
+				if code := userDataJSON(t, base, http.MethodPatch, "/api/user/waypoints/"+created.ID, patch, nil); code != http.StatusOK {
+					t.Errorf("patch %v = %d", patch, code)
+				}
+			})
+		}
+		wg.Wait()
+		var list struct{ Waypoints []UserWaypoint }
+		userDataJSON(t, base, http.MethodGet, "/api/user/waypoints", nil, &list)
+		i := slices.IndexFunc(list.Waypoints, func(w UserWaypoint) bool { return w.ID == created.ID })
+		if got := list.Waypoints[i]; got.Name != "new" || got.Notes != "dry" || got.Category != "water" {
+			t.Fatalf("round %d lost an edit: %+v", round, got)
+		}
+	}
+}
+
+func TestSettingsSurviveAnInterruptedQuery(t *testing.T) {
+	store := newUserStore(t.TempDir())
+	t.Cleanup(func() { _ = store.Close() })
+	db, err := store.openWritable(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	var n int
+	err = db.QueryRowContext(ctx, `WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT COUNT(*) FROM c`).Scan(&n)
+	if err == nil {
+		t.Fatal("endless query was not interrupted")
+	}
+	for pragma, want := range map[string]string{"busy_timeout": "5000", "journal_mode": "wal", "synchronous": "2", "foreign_keys": "1"} {
+		var got string
+		if err := db.QueryRow("PRAGMA " + pragma).Scan(&got); err != nil || got != want {
+			t.Errorf("%s = %q, %v after an interrupted query, want %q", pragma, got, err, want)
+		}
+	}
+}
+
+func TestLimitsCountCharactersAndFilenamesKeepTheirMarks(t *testing.T) {
+	base := newUserDataServer(t, t.TempDir())
+	name, notes := strings.Repeat("山", 200), strings.Repeat("水", 4000)
+	var created UserWaypoint
+	if code := userDataJSON(t, base, http.MethodPost, "/api/user/waypoints", map[string]any{"name": name, "notes": notes, "lat": 1, "lon": 2}, &created); code != http.StatusCreated || created.Name != name || created.Notes != notes {
+		t.Fatalf("waypoint at the character limit = %d", code)
+	}
+	if code := userDataJSON(t, base, http.MethodPatch, "/api/user/waypoints/"+created.ID, map[string]any{"name": name, "notes": notes}, nil); code != http.StatusOK {
+		t.Fatalf("patch at the character limit = %d", code)
+	}
+	if code := userDataJSON(t, base, http.MethodPost, "/api/user/waypoints", map[string]any{"name": name + "x", "lat": 1, "lon": 2}, nil); code != http.StatusUnprocessableEntity {
+		t.Fatalf("name over the limit = %d, want 422", code)
+	}
+	for _, filename := range []string{"हिन्दी.txt", "Cafe\u0301.txt"} { // macOS sends accents as separate marks.
+		var doc UserDocument
+		if code := userDataJSON(t, base, http.MethodPost, "/api/user/documents", map[string]any{"filename": filename, "title": name, "text": "x"}, &doc); code != http.StatusCreated || doc.Filename != filename {
+			t.Errorf("filename %q = %d, stored as %q", filename, code, doc.Filename)
+		}
+	}
+}
+
+func TestAdvisoryExpiryWithoutAUTCFormIsRejected(t *testing.T) {
+	base := newUserDataServer(t, t.TempDir())
+	advisory := map[string]any{"title": "Bridge out", "source": "County", "body": "Closed", "expiresAt": "9999-12-31T23:59:59-08:00"}
+	// Stored in UTC this is year 10000, which reads back as already expired.
+	if code := userDataJSON(t, base, http.MethodPost, "/api/user/advisories", advisory, nil); code != http.StatusUnprocessableEntity {
+		t.Fatalf("expiry past year 9999 in UTC = %d, want 422", code)
+	}
+	advisory["expiresAt"] = "9999-12-31T23:59:59Z"
+	if code := userDataJSON(t, base, http.MethodPost, "/api/user/advisories", advisory, nil); code != http.StatusCreated {
+		t.Fatalf("latest expiry = %d", code)
+	}
+	var list struct{ Advisories []UserAdvisory }
+	userDataJSON(t, base, http.MethodGet, "/api/user/advisories", nil, &list)
+	if len(list.Advisories) != 1 || list.Advisories[0].Expired {
+		t.Fatalf("advisories = %+v", list.Advisories)
+	}
+}
+
+func TestGPXDeclaringAnotherEncodingIsSavedAsUTF8(t *testing.T) {
+	base := newUserDataServer(t, t.TempDir())
+	const body = `<gpx version="1.1"><trk><name>Zinalé</name><trkseg><trkpt lat="46" lon="7"/></trkseg></trk></gpx>`
+	for _, declaration := range []string{`<?xml version="1.0" encoding="ISO-8859-1"?>`, "\ufeff<?xml version='1.0' encoding='UTF-16' standalone='no'?>"} {
+		var track UserTrack
+		if code := userDataJSON(t, base, http.MethodPost, "/api/user/tracks", map[string]string{"gpx": declaration + body}, &track); code != http.StatusCreated {
+			t.Fatalf("%s = %d", declaration, code)
+		}
+		if track.Name != "Zinalé" || !strings.Contains(track.GPX, "UTF-8") || !strings.HasSuffix(track.GPX, body) {
+			t.Fatalf("%s saved as %q: %s", declaration, track.Name, track.GPX)
+		}
+	}
+	const untouched = `<?xml version="1.0" encoding="utf-8"?>` + body
+	var track UserTrack
+	if userDataJSON(t, base, http.MethodPost, "/api/user/tracks", map[string]string{"gpx": untouched}, &track); track.GPX != untouched {
+		t.Fatalf("UTF-8 document was rewritten: %s", track.GPX)
+	}
+}
+
+func TestGPXExportKeepsTracksWithUnreadableElevation(t *testing.T) {
+	base := newUserDataServer(t, t.TempDir())
+	const gpx = `<gpx version="1.1"><trk><name>Ridge</name><trkseg>` +
+		`<trkpt lat="1" lon="2"><ele>--</ele><time>2026-01-01T00:00:00.250Z</time></trkpt>` +
+		`<trkpt lat="1" lon="3"><ele></ele><time> 2026-01-01T00:00:00.750Z </time></trkpt>` +
+		`<trkpt lat="1" lon="4"><ele>NaN</ele></trkpt>` +
+		`<trkpt lat="1" lon="5"><ele> 12.5 </ele></trkpt></trkseg></trk></gpx>`
+	if code := userDataJSON(t, base, http.MethodPost, "/api/user/tracks", map[string]string{"gpx": gpx}, nil); code != http.StatusCreated {
+		t.Fatalf("save = %d", code)
+	}
+	resp, err := http.Get(base + "/api/user/export.gpx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	exported, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc gpxOutDoc
+	if err := xml.Unmarshal(exported, &doc); err != nil || len(doc.Tracks) != 1 {
+		t.Fatalf("export lost the track (%v): %s", err, exported)
+	}
+	var got []string
+	for _, p := range doc.Tracks[0].Segments[0].Points {
+		got = append(got, p.Ele+"|"+p.Time)
+	}
+	if want := []string{"|2026-01-01T00:00:00.25Z", "|2026-01-01T00:00:00.75Z", "|", "12.5|"}; !slices.Equal(got, want) {
+		t.Fatalf("elevation|time = %q, want %q", got, want)
+	}
+}
+
+func TestRestoredBackupHoldsAcknowledgedWritesAndNoFailedJob(t *testing.T) {
+	library, state, restored := t.TempDir(), t.TempDir(), t.TempDir()
+	bin := buildTestBinary(t, "")
+	rig := startServeProcess(t, bin, library, state)
+	var acknowledged []string
+	for i := range 20 {
+		var w UserWaypoint
+		if code := userDataJSON(t, rig.base, http.MethodPost, "/api/user/waypoints", map[string]any{"name": strconv.Itoa(i), "lat": 1, "lon": 2}, &w); code != http.StatusCreated {
+			t.Fatalf("save = %d", code)
+		}
+		acknowledged = append(acknowledged, w.ID)
+	}
+	stop := make(chan struct{})
+	var writer sync.WaitGroup
+	writer.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				userDataJSON(t, rig.base, http.MethodPost, "/api/user/waypoints", map[string]any{"name": "during", "lat": 1, "lon": 2}, nil)
+			}
+		}
+	})
+	var first, second BackupResult
+	codes := []int{rig.operator(t, http.MethodPost, "/api/operator/backup", &first), rig.operator(t, http.MethodPost, "/api/operator/backup", &second)}
+	close(stop)
+	writer.Wait()
+	if !slices.Equal(codes, []int{http.StatusOK, http.StatusOK}) {
+		t.Fatalf("backups = %v", codes)
+	}
+
+	archive := filepath.Join(state, filepath.FromSlash(second.Path))
+	if out, err := exec.Command("tar", "-C", restored, "-xzf", archive).CombinedOutput(); err != nil {
+		t.Fatalf("extract: %v %s", err, out)
+	}
+	raw, err := os.ReadFile(filepath.Join(restored, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest backupManifest
+	if err := json.Unmarshal(raw, &manifest); err != nil || len(manifest.Files) != 2 {
+		t.Fatalf("manifest %s: %v", raw, err)
+	}
+	for _, file := range manifest.Files {
+		if digest, size, err := hashFile(filepath.Join(restored, file.Name)); err != nil || digest != file.SHA256 || size != file.Bytes {
+			t.Fatalf("%s does not match its manifest entry: %v", file.Name, err)
+		}
+	}
+
+	replacement := startServeProcess(t, bin, library, restored)
+	var list struct{ Waypoints []UserWaypoint }
+	userDataJSON(t, replacement.base, http.MethodGet, "/api/user/waypoints", nil, &list)
+	for _, id := range acknowledged {
+		if !slices.ContainsFunc(list.Waypoints, func(w UserWaypoint) bool { return w.ID == id }) {
+			t.Fatalf("restored rig is missing %s", id)
+		}
+	}
+	jobs, err := readJobRecords(restored)
+	if err != nil || len(jobs) != 1 || jobs[0].Status != "succeeded" {
+		t.Fatalf("restored jobs = %+v, %v, want only the earlier finished backup", jobs, err)
 	}
 }

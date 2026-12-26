@@ -35,6 +35,7 @@ const (
 	packsSubdirName   = "packs"
 	defaultSliceBufKm = 5.0
 	maxSliceBufKm     = 200.0
+	maxPackNameBytes  = 160
 )
 
 var packIDSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,79}$`)
@@ -97,6 +98,9 @@ func runPackSlice(ctx context.Context, args []string) error {
 	}
 	if flags.NArg() != 0 || strings.TrimSpace(*out) == "" {
 		return usageError("usage: talus pack slice -library <dir> [-archive <id>] (-bbox w,s,e,n | -gpx <file> [-buffer-km 5]) -out <dir> [-places <search.sqlite|geojson>]\nRun 'talus pack slice -h' for usage.")
+	}
+	if *source != "" && !webURL(strings.TrimSpace(*source)) {
+		return usageError("-source must be an HTTP(S) URL\nRun 'talus pack slice -h' for usage.")
 	}
 	if (*bboxRaw == "" && *gpxFile == "") || (*bboxRaw != "" && *gpxFile != "") {
 		return usageError("supply exactly one of -bbox or -gpx\nRun 'talus pack slice -h' for usage.")
@@ -202,7 +206,9 @@ func intersectBounds(a, b [4]float64) ([4]float64, bool) {
 	return inter, true
 }
 
-func selectSliceBasemap(root, archiveID string) (string, entry, error) {
+// selectSliceBasemap returns the requested archive, or the installed basemap
+// that covers the most of bounds. Equal coverage goes to the deeper zoom.
+func selectSliceBasemap(root, archiveID string, bounds [4]float64) (string, entry, error) {
 	activeRoot, err := resolveActiveLibrary(root)
 	if err != nil {
 		return "", entry{}, err
@@ -222,17 +228,29 @@ func selectSliceBasemap(root, archiveID string) (string, entry, error) {
 	if err != nil {
 		return "", entry{}, err
 	}
+	var best entry
+	bestIsBasemap, bestArea := false, -1.0
 	for _, item := range inv.Entries {
-		if item.Format == "" && (item.Role == "basemap" || item.Role == "") {
-			return activeRoot, item, nil
+		if item.Format != "" {
+			continue
+		}
+		isBasemap := item.Role == "basemap" || item.Role == ""
+		area := 0.0
+		if overlap, ok := intersectBounds(bounds, item.Bounds); ok {
+			area = (overlap[2] - overlap[0]) * (overlap[3] - overlap[1])
+		}
+		better := area > bestArea || (area == bestArea && item.MaxZoom > best.MaxZoom)
+		if isBasemap != bestIsBasemap {
+			better = isBasemap // Other tiles are used only when no basemap is installed.
+		}
+		if better {
+			best, bestIsBasemap, bestArea = item, isBasemap, area
 		}
 	}
-	for _, item := range inv.Entries {
-		if item.Format == "" {
-			return activeRoot, item, nil
-		}
+	if best.ID == "" {
+		return "", entry{}, errValidation{"no PMTiles archive is installed in the library to slice"}
 	}
-	return "", entry{}, errValidation{"no PMTiles archive is installed in the library to slice"}
+	return activeRoot, best, nil
 }
 
 func buildSlicedPack(ctx context.Context, opts slicePackOptions) (packManifest, error) {
@@ -250,7 +268,7 @@ func buildSlicedPack(ctx context.Context, opts slicePackOptions) (packManifest, 
 		return manifest, err
 	}
 
-	activeRoot, sourceItem, err := selectSliceBasemap(opts.LibraryRoot, opts.ArchiveID)
+	activeRoot, sourceItem, err := selectSliceBasemap(opts.LibraryRoot, opts.ArchiveID, requestedBounds)
 	if err != nil {
 		return manifest, err
 	}
@@ -265,11 +283,11 @@ func buildSlicedPack(ctx context.Context, opts slicePackOptions) (packManifest, 
 	if err := os.MkdirAll(parent, 0755); err != nil {
 		return manifest, err
 	}
-	stage, err := os.MkdirTemp(parent, ".slice-")
+	stage, discardStage, err := makeLockedStaging(parent, ".slice-")
 	if err != nil {
 		return manifest, err
 	}
-	defer os.RemoveAll(stage)
+	defer discardStage()
 
 	srcArchivePath := filepath.Join(activeRoot, sourceItem.ID, sourceItem.filename())
 	if err := verifyFlatArchive(activeRoot, sourceItem); err != nil {
@@ -284,7 +302,8 @@ func buildSlicedPack(ctx context.Context, opts slicePackOptions) (packManifest, 
 	if strings.TrimSpace(opts.Name) != "" {
 		mapEntry.Title = strings.TrimSpace(opts.Name)
 	} else if derivedName != "" {
-		mapEntry.Title = derivedName
+		// The GPX file sets this name, so it can be any length.
+		mapEntry.Title = strings.ToValidUTF8(derivedName[:min(len(derivedName), maxPackNameBytes)], "")
 	}
 
 	// Build or subset search.sqlite strictly to mapEntry.Bounds.
@@ -330,7 +349,8 @@ func buildSlicedPack(ctx context.Context, opts slicePackOptions) (packManifest, 
 			return manifest, syncErr
 		}
 	}
-	if err := verifyPackFiles(stage, manifest); err != nil {
+	// Read the pack back as a client will, so an unusable one is never published.
+	if err := verifyPack(stage); err != nil {
 		return manifest, err
 	}
 	if err := os.Chmod(stage, 0755); err != nil {
@@ -373,7 +393,7 @@ func extractOrClipPMTilesSlice(ctx context.Context, srcPath, dstPath string, bas
 		if err != nil {
 			return entry{}, err
 		}
-		if _, err := io.Copy(out, in); err != nil {
+		if _, err := copyContext(ctx, out, in); err != nil {
 			out.Close()
 			return entry{}, err
 		}
@@ -748,7 +768,7 @@ func registerPacksAPI(api huma.API, root string, opts serveOptions, cfg serverCo
 		if name == "" && strings.TrimSpace(in.Body.GPX) == "" {
 			return nil, huma.Error422UnprocessableEntity("pack name is required")
 		}
-		if len(name) > 160 {
+		if len(name) > maxPackNameBytes {
 			return nil, huma.Error422UnprocessableEntity("pack name must not exceed 160 characters")
 		}
 
