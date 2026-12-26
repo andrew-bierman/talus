@@ -34,6 +34,17 @@ const on = mergeOnto(load("carplay.yml"), off);
 const setting = (project: Mapping, target: string, name: string) => at(project, "targets", target, "settings", "base", name);
 const info = (project: Mapping, target: string, name: string) => at(project, "targets", target, "info", "properties", name);
 
+describe("Files and background use", () => {
+  test("the phone and the Mac open GPX files, which the Mac sandbox may read", () => {
+    for (const target of ["TalusIOS", "TalusMac"]) {
+      expect(JSON.stringify(info(off, target, "CFBundleDocumentTypes") ?? null)).toContain("com.topografix.gpx");
+      expect(JSON.stringify(info(off, target, "UTImportedTypeDeclarations") ?? null)).toContain('"gpx"');
+    }
+    const entitlements = readFileSync(join(IOS, "AppHost/TalusMac.entitlements"), "utf8");
+    expect(entitlements).toMatch(/files\.user-selected\.read-only<\/key>\s*<true\/>/);
+  });
+});
+
 describe("CarPlay flag", () => {
   test("off: nothing about CarPlay reaches the project", () => {
     expect(off.include).toEqual([{ path: "carplay.yml", enable: "${ENABLE_CARPLAY}" }]);

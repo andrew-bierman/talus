@@ -1,0 +1,130 @@
+#if canImport(SwiftUI)
+import Foundation
+import Testing
+@testable import TalusApp
+import TalusPackCore
+
+/// Recording, importing and following through the app's model, with real storage and simulated GPS.
+@MainActor
+@Suite("Recording, importing and following on the phone", .serialized)
+struct NavigationModelTests {
+    private let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("talus-navigation-\(UUID().uuidString)", isDirectory: true)
+
+    private func launch() async -> TalusAppModel {
+        let model = TalusAppModel(
+            packsDirectoryURL: directory.appendingPathComponent("Packs", isDirectory: true),
+            navigationDirectoryURL: directory.appendingPathComponent("Navigation", isDirectory: true)
+        )
+        await model.onLaunch()
+        return model
+    }
+
+    private func move(_ model: TalusAppModel, to latitude: Double, _ longitude: Double = 10) {
+        model.locationManager.applySimulatedFix(FieldGPSFix(
+            coordinate: GeoCoordinate(latitude: latitude, longitude: longitude), horizontalAccuracyMeters: 4
+        ))
+    }
+
+    private func gpxFile(_ text: String) throws -> URL {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("Pass.gpx")
+        try Data(text.utf8).write(to: url)
+        return url
+    }
+
+    private let route = """
+    <gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1">
+      <wpt lat="10.001" lon="10"><name>Ford</name></wpt>
+      <rte><rtept lat="10" lon="10"/><rtept lat="10.01" lon="10"/></rte>
+    </gpx>
+    """
+
+    @Test("An opened file is saved only on request, then followed across a relaunch until its track is deleted")
+    func importAndFollow() async throws {
+        let model = await launch()
+        await model.openGPXFile(try gpxFile(route))
+        #expect(model.activeSheet == .gpxImport)
+        #expect(model.pendingImport?.summary == "1 track and 1 waypoint")
+        #expect(model.savedTracks.isEmpty)
+
+        model.activeSheet = nil
+        #expect(model.pendingImport == nil)
+        await model.saveImport()
+        #expect(model.savedTracks.isEmpty)
+
+        await model.openGPXFile(try gpxFile(route))
+        await model.saveImport()
+        #expect(model.activeSheet == nil)
+        #expect(model.statusBanner == "Imported 1 track and 1 waypoint.")
+        #expect(model.waypoints.map(\.name) == ["Ford"])
+        let track = try #require(model.savedTracks.first)
+        #expect(track.name == "Pass")
+
+        model.follow(track)
+        move(model, to: 10.009)
+        #expect(model.following?.title == "To the start · Pass")
+        model.reverseFollowing()
+        #expect(model.following?.title == "To the end · Pass")
+        move(model, to: 10.005, 10.01)
+        #expect(model.following?.stateText == "Off the line")
+
+        let relaunched = await launch()
+        #expect(relaunched.following?.title == "To the end · Pass")
+        #expect(relaunched.following?.stateText == "Waiting for GPS")
+        await relaunched.deleteTrack(id: track.id)
+        #expect(relaunched.following == nil)
+        #expect(await launch().following == nil)
+    }
+
+    @Test("A refused file is explained and saves nothing")
+    func refusedFile() async throws {
+        let model = await launch()
+        await model.openGPXFile(try gpxFile("not a track"))
+        #expect(model.errorMessage == "This file is damaged or is not a GPX file.")
+        #expect(model.activeSheet == nil)
+        #expect(model.savedTracks.isEmpty)
+    }
+
+    @Test("Following back leaves the recording running")
+    func followBack() async throws {
+        let model = await launch()
+        move(model, to: 10)
+        #expect(await model.startTrackRecording(name: "Out"))
+        for step in 1...4 {
+            move(model, to: 10 + Double(step) / 1_000)
+            try await waitUntil { model.activeRecordingTrack?.points.count == step + 1 }
+        }
+        model.followBack()
+        move(model, to: 10.003)
+        #expect(model.following?.title == "To the start · Out")
+        #expect(model.following?.stateText == "On the line")
+        try await waitUntil { model.activeRecordingTrack?.points.count == 6 }
+        #expect(model.following?.track.points.count == 5)
+
+        await model.stopTrackRecording()
+        #expect(model.savedTracks.first?.points.count == 6)
+        #expect(model.following != nil)
+        model.stopFollowing()
+        #expect(await launch().following == nil)
+    }
+
+    @Test("A recording that was cut off is saved at the next launch, shown and explained once")
+    func interruptedRecording() async throws {
+        let interrupted = await launch()
+        move(interrupted, to: 10)
+        #expect(await interrupted.startTrackRecording(name: "Cut"))
+
+        let model = await launch()
+        #expect(model.savedTracks.map(\.name) == ["Cut"])
+        #expect(model.displayedTrack?.name == "Cut")
+        #expect(model.statusBanner?.hasPrefix("Recording was cut off after ") == true)
+        #expect(await launch().statusBanner == nil)
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<100 where !condition() { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(condition())
+    }
+}
+#endif

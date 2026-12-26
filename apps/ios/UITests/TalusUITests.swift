@@ -1,3 +1,4 @@
+import CoreLocation
 import XCTest
 
 /// End-to-end checks of the iOS app against a rig served from this process on 127.0.0.1.
@@ -231,6 +232,47 @@ final class TalusUITests: XCTestCase {
         XCTAssertFalse(app.buttons["navigation.finishRecording"].exists, "No recording may be left running")
     }
 
+    func testOpenedRouteIsFollowedAcrossARelaunch() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("Ridge.gpx")
+        try Data("""
+        <gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1">
+          <rte><rtept lat="39.2500" lon="-106.3000"/><rtept lat="39.2700" lon="-106.3000"/></rte>
+        </gpx>
+        """.utf8).write(to: file)
+        moveDevice(latitude: 39.2505)
+        app.resetAuthorizationStatus(for: .location)
+        try launchWithInstalledPack()
+        server?.stop()
+
+        app.open(file)
+        assertLabel(of: element("import.summary"), contains: "1 track")
+        app.buttons["import.save"].tap()
+        assertLabel(of: element("root.notice.status"), contains: "Imported 1 track")
+
+        openSheet("toolbar.navigation", titled: "Field Navigation & GPX")
+        let follow = app.buttons["Follow Ridge"]
+        scroll(to: follow)
+        follow.tap()
+        allowLocation()
+        assertLabel(of: element("follow.state"), contains: "On the line")
+        assertLabel(of: element("follow.title"), contains: "To the end · Ridge")
+        assertLabel(of: element("follow.warning"), contains: "Talus does not check closures")
+
+        moveDevice(latitude: 39.2600, longitude: -106.2950)
+        assertLabel(of: element("follow.state"), contains: "Off the line")
+        assertLabel(of: element("follow.detail"), contains: " W · ")
+
+        relaunch()
+        assertPackIsShown()
+        assertLabel(of: element("follow.title"), contains: "To the end · Ridge")
+        moveDevice(latitude: 39.2610)
+        assertLabel(of: element("follow.state"), contains: "On the line")
+        moveDevice(latitude: 39.2700)
+        assertLabel(of: element("follow.state"), contains: "You have arrived")
+        app.buttons["follow.stop"].tap()
+        XCTAssertTrue(element("follow.state").waitForNonExistence(timeout: 5))
+    }
+
     // MARK: - App lifecycle
 
     private func startServer(stallMapAfterBytes: Int? = nil) throws -> FixtureRigServer {
@@ -253,6 +295,18 @@ final class TalusUITests: XCTestCase {
         let rig = try startServer()
         launch(["TALUS_MANIFEST_URL": rig.manifestURL, "TALUS_AUTO_DOWNLOAD": "1"])
         assertPackIsShown()
+    }
+
+    // MARK: - Location
+
+    private func moveDevice(latitude: Double, longitude: Double = -106.3000) {
+        XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: latitude, longitude: longitude))
+    }
+
+    private func allowLocation() {
+        let prompt = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        assertAppears(prompt)
+        prompt.buttons["Allow While Using App"].tap()
     }
 
     // MARK: - Interaction

@@ -3,6 +3,9 @@ import Foundation
 import Observation
 import os
 import TalusPackCore
+#if os(iOS)
+import UIKit
+#endif
 
 /// Active modal sheet in the Talus SwiftUI field companion.
 public enum TalusSheetDestination: String, Identifiable, Sendable {
@@ -10,6 +13,7 @@ public enum TalusSheetDestination: String, Identifiable, Sendable {
     case placeSearch
     case packIntegrity
     case fieldNavigation
+    case gpxImport
 
     public var id: String { rawValue }
 }
@@ -63,6 +67,16 @@ public final class TalusAppModel {
     public var selectedWaypoint: FieldWaypoint?
     public private(set) var savedTracks: [GPXTrack] = []
     public private(set) var activeRecordingTrack: GPXTrack?
+    public private(set) var following: Following? {
+        didSet {
+            guard following?.resumption != oldValue?.resumption else { return }
+            let saved = following.flatMap { try? JSONEncoder().encode($0.resumption) }
+            defaults.set(saved, forKey: Self.followingDefaultsKey)
+        }
+    }
+    /// A GPX file that was opened but not saved yet.
+    public private(set) var pendingImport: GPXImport?
+    public private(set) var isSavingImport = false
     public var selectedTrackID: String?
     public private(set) var combinedGPXExportURL: URL?
     public private(set) var isChangingRecording = false
@@ -74,6 +88,7 @@ public final class TalusAppModel {
         didSet {
             // Sheets repeat the banner, so a confirmation from an earlier task would look like it belongs to this one.
             if activeSheet != nil, activeSheet != oldValue { statusBanner = nil }
+            if activeSheet != .gpxImport { pendingImport = nil }
         }
     }
     public var statusBanner: String?
@@ -99,6 +114,7 @@ public final class TalusAppModel {
     private static let rigAddressDefaultsKey = "dev.talus.ios.rigAddress"
     private static let manifestOverrideDefaultsKey = "dev.talus.ios.manifestURLOverride"
     private static let distanceUnitsDefaultsKey = "dev.talus.ios.distanceUnits"
+    private static let followingDefaultsKey = "dev.talus.ios.following"
     private static let interruptedTransferDefaultsKey = "dev.talus.ios.interruptedTransferManifestURL"
 
     public init(
@@ -142,7 +158,9 @@ public final class TalusAppModel {
         }
 
         locManager.onFixReceived = { [weak self] fix in
-            guard let self, self.activeRecordingTrack != nil else { return }
+            guard let self else { return }
+            self.moveAlongLine(fix)
+            guard self.activeRecordingTrack != nil else { return }
             Task { @MainActor [weak self] in
                 await self?.recordGPSFixIntoActiveTrack(fix)
             }
@@ -165,6 +183,7 @@ public final class TalusAppModel {
         rigBrowser.startMonitoring()
         await reloadInstalledPack(verifyDigests: false)
         await reloadNavigationState()
+        resumeFollowing()
         hasResumableTransfer = interruptedTransferAddress != nil && hasStagedPartialPack()
 
         recordProof { $0.activePackID = self.installedPack?.versionID }
@@ -514,6 +533,12 @@ public final class TalusAppModel {
         return savedTracks.first
     }
 
+    /// Every line on the map. The first is the one that "Show on Map" and following bring into view.
+    public var mapTracks: [GPXTrack] {
+        guard let following else { return [displayedTrack].compactMap { $0 } }
+        return [following.track] + [activeRecordingTrack].compactMap { $0 }
+    }
+
     /// Reference coordinate for distance and true bearing calculations (live GPS fix, or active pack center fallback).
     public var effectiveReferenceCoordinate: GeoCoordinate? {
         if let fix = locationManager.currentFix {
@@ -551,6 +576,11 @@ public final class TalusAppModel {
         do {
             self.activeRecordingTrack = await trackStore.activeRecording()
             self.savedTracks = try await loadFinishedTracks()
+            if let recovered = await trackStore.takeRecoveredTrack() {
+                selectedTrackID = recovered.id
+                let end = (recovered.endedAt ?? recovered.startedAt).formatted(date: .abbreviated, time: .shortened)
+                statusBanner = "Recording was cut off after \(end). It is saved as “\(recovered.name)”."
+            }
             if selectedTrackID == nil, let first = savedTracks.first {
                 selectedTrackID = first.id
             }
@@ -647,8 +677,8 @@ public final class TalusAppModel {
 
     /// Location access was refused: a recording with no points can never gain any, so end it and say why.
     private func handleLocationAccessDenied() async {
-        guard let track = activeRecordingTrack else { return }
-        if track.points.isEmpty {
+        guard activeRecordingTrack != nil || following != nil else { return }
+        if activeRecordingTrack?.points.isEmpty == true {
             await stopTrackRecording()
             statusBanner = nil
         }
@@ -670,6 +700,7 @@ public final class TalusAppModel {
         errorMessage = nil
         do {
             try await trackStore.removeTrack(id: id)
+            if following?.track.id == id { following = nil }
             self.savedTracks = try await loadFinishedTracks()
             if selectedTrackID == id {
                 selectedTrackID = savedTracks.first?.id
@@ -678,6 +709,123 @@ public final class TalusAppModel {
         } catch {
             self.errorMessage = error.localizedDescription
         }
+    }
+
+    // MARK: - Following a Line
+
+    public func follow(_ track: GPXTrack) {
+        startFollowing(Following(track))
+    }
+
+    /// Leads back to where the live recording began, while it goes on.
+    public func followBack() {
+        startFollowing(activeRecordingTrack.flatMap { Following(backAlong: $0) })
+    }
+
+    private func startFollowing(_ next: Following?) {
+        guard let next else { return }
+        errorMessage = nil
+        following = next
+        selectedTrackID = next.track.id
+        selectedPlace = nil
+        selectedWaypoint = nil
+        mapFocusRequest += 1
+        activeSheet = nil
+        startFollowingFixes()
+    }
+
+    private func resumeFollowing() {
+        guard let saved = defaults.data(forKey: Self.followingDefaultsKey) else { return }
+        guard let resumption = try? JSONDecoder().decode(Following.Resumption.self, from: saved),
+              let resumed = Following(resumption, tracks: savedTracks)
+        else {
+            defaults.removeObject(forKey: Self.followingDefaultsKey)
+            return
+        }
+        following = resumed
+        selectedTrackID = resumed.track.id
+        startFollowingFixes()
+    }
+
+    private func startFollowingFixes() {
+        if let fix = locationManager.freshFix { moveAlongLine(fix) }
+        guard !locationManager.isReceivingFixes else { return }
+        locationManager.startUpdating()
+        if !locationManager.isUpdatingLocation { errorMessage = locationManager.lastLocationError }
+    }
+
+    public func reverseFollowing() {
+        following?.turnAround()
+        if let fix = locationManager.freshFix { moveAlongLine(fix) }
+    }
+
+    public func stopFollowing() {
+        following = nil
+    }
+
+    private func moveAlongLine(_ fix: FieldGPSFix) {
+        guard var next = following else { return }
+        let hasLeftLine = next.move(to: fix.coordinate, accuracyMeters: fix.horizontalAccuracyMeters)
+        following = next
+        if hasLeftLine { vibrate() }
+    }
+
+    private func vibrate() {
+        #if os(iOS)
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        #endif
+    }
+
+    // MARK: - GPX Import
+
+    /// Reads a GPX file and shows what it holds. Nothing is saved until `saveImport`.
+    public func openGPXFile(_ url: URL) async {
+        await onLaunch()
+        guard !isSavingImport else { return }
+        errorMessage = nil
+        let takenNames = Set(savedTracks.map(\.name))
+        do {
+            let opened = try await Task.detached(priority: .userInitiated) {
+                try Self.readGPXFile(at: url, takenNames: takenNames)
+            }.value
+            activeSheet = .gpxImport
+            pendingImport = opened
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Another app owns the file, and iCloud may have to download it first.
+    nonisolated private static func readGPXFile(at url: URL, takenNames: Set<String>) throws -> GPXImport {
+        let hasAccess = url.startAccessingSecurityScopedResource()
+        defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
+        var coordinationError: NSError?
+        var result: Result<GPXImport, any Error> = .failure(GPXImportError.unreadable)
+        NSFileCoordinator().coordinate(readingItemAt: url, error: &coordinationError) { readable in
+            result = Result { try GPXImport(contentsOf: readable, takenNames: takenNames) }
+        }
+        return try result.get()
+    }
+
+    public func saveImport() async {
+        guard let opened = pendingImport, !isSavingImport else { return }
+        isSavingImport = true
+        defer { isSavingImport = false }
+        errorMessage = nil
+        do {
+            try await opened.save(tracks: trackStore, waypoints: waypointStore)
+        } catch {
+            errorMessage = "Nothing was imported. \(error.localizedDescription)"
+            return
+        }
+        await reloadNavigationState()
+        activeSheet = nil
+        if let track = opened.tracks.first {
+            focusTrack(track)
+        } else if let waypoint = opened.waypoints.first {
+            focusWaypoint(waypoint)
+        }
+        statusBanner = "Imported \(opened.summary)."
     }
 
     public func trackFileURL(for track: GPXTrack) async -> URL {
@@ -779,6 +927,8 @@ public final class TalusAppModel {
             self.activeRecordingTrack = updated
         } catch {
             guard activeRecordingTrack?.id == recordingID, !isChangingRecording else { return }
+            // The store kept the fix in memory, so the recording has grown all the same.
+            self.activeRecordingTrack = await trackStore.activeRecording() ?? activeRecordingTrack
             self.errorMessage = error.localizedDescription
         }
     }

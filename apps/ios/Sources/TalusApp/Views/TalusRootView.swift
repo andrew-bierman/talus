@@ -47,7 +47,7 @@ public struct TalusRootView: View {
                             selectedPlace: model.selectedPlace,
                             waypoints: model.waypoints,
                             selectedWaypoint: model.selectedWaypoint,
-                            displayedTrack: model.displayedTrack,
+                            tracks: model.mapTracks,
                             gpsFix: model.locationManager.currentFix,
                             showsHardwareUserLocation: model.locationManager.isUpdatingLocation
                                 && model.locationManager.authorizationSummary.isAuthorized,
@@ -58,6 +58,14 @@ public struct TalusRootView: View {
                         .padding(12)
 
                         VStack(spacing: 8) {
+                            if let following = model.following {
+                                FollowPanel(
+                                    following: following,
+                                    units: model.distanceUnits,
+                                    onReverse: model.reverseFollowing,
+                                    onStop: model.stopFollowing
+                                )
+                            }
                             if let waypoint = model.selectedWaypoint {
                                 selectedWaypointOverlay(waypoint)
                             } else if let place = model.selectedPlace {
@@ -138,8 +146,16 @@ public struct TalusRootView: View {
                 case .fieldNavigation:
                     FieldNavigationSheet(model: model, prefersTwoColumns: usesTwoColumnGrid)
                         .presentationSizing(.page)
+                case .gpxImport:
+                    GPXImportSheet(model: model)
                 }
             }
+            .onOpenURL { url in
+                guard url.isFileURL else { return }
+                Task { await model.openGPXFile(url) }
+            }
+            // Opening a file on the Mac would otherwise make a second window.
+            .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
             .talusAnnouncesNotices(of: model)
             .task {
                 await model.onLaunch()
