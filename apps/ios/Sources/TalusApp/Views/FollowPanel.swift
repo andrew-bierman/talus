@@ -73,12 +73,12 @@ struct FollowPanel: View {
                     .accessibilityIdentifier("follow.detail")
             }
             #if os(iOS)
-            if !isRecording {
-                Text("Keep Talus on screen. It follows you in the background only while a track records.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text(isRecording
+                ? "The phone buzzes when you leave the line only while Talus is on screen."
+                : "Keep Talus on screen. It follows you in the background only while a track records.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             #endif
             Text("Talus does not check closures, legal access or vehicle limits.")
                 .font(.caption)

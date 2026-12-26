@@ -3,9 +3,6 @@ import Foundation
 import Observation
 import os
 import TalusPackCore
-#if os(iOS)
-import UIKit
-#endif
 
 /// Active modal sheet in the Talus SwiftUI field companion.
 public enum TalusSheetDestination: String, Identifiable, Sendable {
@@ -72,7 +69,7 @@ public final class TalusAppModel {
             if locationManager.updatesInBackground != isRecording { locationManager.updatesInBackground = isRecording }
         }
     }
-    public private(set) var following: Following? {
+    public internal(set) var following: Following? {
         didSet {
             guard following?.resumption != oldValue?.resumption else { return }
             let saved = following.flatMap { try? JSONEncoder().encode($0.resumption) }
@@ -80,15 +77,15 @@ public final class TalusAppModel {
         }
     }
     /// A GPX file that was opened but not saved yet.
-    public private(set) var pendingImport: GPXImport?
-    public private(set) var isSavingImport = false
-    private var openedFiles = 0
+    public internal(set) var pendingImport: GPXImport?
+    public internal(set) var isSavingImport = false
+    var openedFiles = 0
     public var selectedTrackID: String?
     public private(set) var combinedGPXExportURL: URL?
     public private(set) var isChangingRecording = false
     public private(set) var isSavingWaypoint = false
     /// Increments whenever the user asks to see something on the map, so asking twice recenters twice.
-    public private(set) var mapFocusRequest = 0
+    public internal(set) var mapFocusRequest = 0
 
     public var activeSheet: TalusSheetDestination? {
         didSet {
@@ -103,11 +100,11 @@ public final class TalusAppModel {
     public let rigBrowser: RigBrowser
     public let locationManager: FieldLocationManager
     private let packStore: PackStore
-    private let waypointStore: FieldWaypointStore
-    private let trackStore: GPXTrackStore
+    let waypointStore: FieldWaypointStore
+    let trackStore: GPXTrackStore
     private let exportsDirectoryURL: URL
     private let packsDirectoryURL: URL
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     private let transport: any HTTPTransport
     private var transferTask: Task<Void, Never>?
     private var transferGeneration = 0
@@ -120,7 +117,7 @@ public final class TalusAppModel {
     private static let rigAddressDefaultsKey = "dev.talus.ios.rigAddress"
     private static let manifestOverrideDefaultsKey = "dev.talus.ios.manifestURLOverride"
     private static let distanceUnitsDefaultsKey = "dev.talus.ios.distanceUnits"
-    private static let followingDefaultsKey = "dev.talus.ios.following"
+    static let followingDefaultsKey = "dev.talus.ios.following"
     private static let interruptedTransferDefaultsKey = "dev.talus.ios.interruptedTransferManifestURL"
 
     public init(
@@ -722,127 +719,6 @@ public final class TalusAppModel {
         } catch {
             self.errorMessage = error.localizedDescription
         }
-    }
-
-    // MARK: - Following a Line
-
-    public func follow(_ track: GPXTrack) {
-        startFollowing(Following(track))
-    }
-
-    /// Leads back to where the live recording began, while it goes on.
-    public func followBack() {
-        startFollowing(activeRecordingTrack.flatMap { Following(backAlong: $0) })
-    }
-
-    private func startFollowing(_ next: Following?) {
-        guard let next else { return }
-        errorMessage = nil
-        following = next
-        selectedTrackID = next.track.id
-        selectedPlace = nil
-        selectedWaypoint = nil
-        mapFocusRequest += 1
-        activeSheet = nil
-        startFollowingFixes()
-    }
-
-    private func resumeFollowing() {
-        guard let saved = defaults.data(forKey: Self.followingDefaultsKey) else { return }
-        guard let resumption = try? JSONDecoder().decode(Following.Resumption.self, from: saved),
-              let resumed = Following(resumption, tracks: savedTracks)
-        else {
-            defaults.removeObject(forKey: Self.followingDefaultsKey)
-            return
-        }
-        following = resumed
-        selectedTrackID = resumed.track.id
-        startFollowingFixes()
-    }
-
-    private func startFollowingFixes() {
-        if let fix = locationManager.freshFix { moveAlongLine(fix) }
-        guard !locationManager.isReceivingFixes else { return }
-        locationManager.startUpdating()
-        if !locationManager.isUpdatingLocation { errorMessage = locationManager.lastLocationError }
-    }
-
-    public func reverseFollowing() {
-        following?.turnAround()
-        if let fix = locationManager.freshFix { moveAlongLine(fix) }
-    }
-
-    public func stopFollowing() {
-        following = nil
-    }
-
-    private func moveAlongLine(_ fix: FieldGPSFix) {
-        guard var next = following else { return }
-        let hasLeftLine = next.move(to: fix.coordinate, accuracyMeters: fix.horizontalAccuracyMeters)
-        following = next
-        if hasLeftLine { vibrate() }
-    }
-
-    private func vibrate() {
-        #if os(iOS)
-        UINotificationFeedbackGenerator().notificationOccurred(.warning)
-        #endif
-    }
-
-    // MARK: - GPX Import
-
-    /// Reads a GPX file and shows what it holds. Nothing is saved until `saveImport`.
-    public func openGPXFile(_ url: URL) async {
-        await onLaunch()
-        guard !isSavingImport else { return }
-        errorMessage = nil
-        // iCloud can take long over a file. By then another may have been opened, and the newest wins.
-        openedFiles += 1
-        let request = openedFiles
-        let takenNames = Set(savedTracks.map(\.name))
-        do {
-            let opened = try await Task.detached(priority: .userInitiated) {
-                try Self.readGPXFile(at: url, takenNames: takenNames)
-            }.value
-            guard request == openedFiles, !isSavingImport else { return }
-            activeSheet = .gpxImport
-            pendingImport = opened
-        } catch {
-            guard request == openedFiles else { return }
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    /// Another app owns the file, and iCloud may have to download it first.
-    nonisolated private static func readGPXFile(at url: URL, takenNames: Set<String>) throws -> GPXImport {
-        let hasAccess = url.startAccessingSecurityScopedResource()
-        defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
-        var result: Result<GPXImport, any Error> = .failure(GPXImportError.unreadable)
-        NSFileCoordinator().coordinate(readingItemAt: url, error: nil) { readable in
-            result = Result { try GPXImport(contentsOf: readable, takenNames: takenNames) }
-        }
-        return try result.get()
-    }
-
-    public func saveImport() async {
-        guard let opened = pendingImport, !isSavingImport else { return }
-        isSavingImport = true
-        defer { isSavingImport = false }
-        errorMessage = nil
-        do {
-            try await opened.save(tracks: trackStore, waypoints: waypointStore)
-        } catch {
-            errorMessage = "Nothing was imported. \(error.localizedDescription)"
-            return
-        }
-        await reloadNavigationState()
-        activeSheet = nil
-        if let track = opened.tracks.first {
-            if canShowOnMap(track) { focusTrack(track) }
-        } else if let waypoint = opened.waypoints.first {
-            focusWaypoint(waypoint)
-        }
-        statusBanner = "Imported \(opened.summary)."
     }
 
     public func trackFileURL(for track: GPXTrack) async -> URL {

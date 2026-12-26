@@ -28,9 +28,9 @@ struct NavigationModelTests {
         ))
     }
 
-    private func gpxFile(_ text: String) throws -> URL {
+    private func gpxFile(_ text: String, _ name: String = "Pass") throws -> URL {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent("Pass.gpx")
+        let url = directory.appendingPathComponent("\(name).gpx")
         try Data(text.utf8).write(to: url)
         return url
     }
@@ -103,6 +103,34 @@ struct NavigationModelTests {
 
         model.stopFollowing()
         #expect(model.canShowOnMap(other))
+    }
+
+    @Test("The newest opened file is shown, also when an earlier one takes longer to read")
+    func newestFileWins() async throws {
+        let model = await launch()
+        let slow = try gpxFile("<gpx><rte>\(String(repeating: #"<rtept lat="1" lon="2"/>"#, count: 200_000))</rte></gpx>", "Slow")
+        let first = Task { await model.openGPXFile(slow) }
+        try await waitUntil { model.openedFiles == 1 }
+        await model.openGPXFile(try gpxFile(route))
+        await first.value
+        #expect(model.pendingImport?.tracks.map(\.name) == ["Pass"])
+    }
+
+    @Test("An import that cannot be saved stays open for another try")
+    func failedSave() async throws {
+        let model = await launch()
+        await model.openGPXFile(try gpxFile(route))
+        let tracks = directory.appendingPathComponent("Navigation/Tracks", isDirectory: true)
+        try FileManager.default.createDirectory(at: tracks, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: tracks.path)
+        await model.saveImport()
+        #expect(model.errorMessage?.hasPrefix("Nothing was imported. ") == true)
+        #expect(model.activeSheet == .gpxImport)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tracks.path)
+        await model.saveImport()
+        #expect(model.savedTracks.map(\.name) == ["Pass"])
+        #expect(model.activeSheet == nil)
     }
 
     @Test("A refused file is explained and saves nothing")
