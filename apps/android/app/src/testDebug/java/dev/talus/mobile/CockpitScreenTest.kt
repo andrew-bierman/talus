@@ -582,6 +582,38 @@ class CockpitScreenTest {
     }
 
     @Test
+    fun aFileThatNeverArrivesDoesNotBlockTheNextOne() {
+        installTestPack(app.filesDir, "Leadville")
+        val stalled = CountDownLatch(1)
+        val asked = CountDownLatch(1)
+        val slow = Uri.parse("content://dev.talus.test/slow.gpx")
+        shadowOf(app.contentResolver).registerInputStreamSupplier(slow) {
+            asked.countDown()
+            stalled.await()
+            "".byteInputStream()
+        }
+        showCockpit(gpxOverride = slow.toString())
+        waitUntil { asked.count == 0L }
+        val next = Uri.parse(shareGpx(ROUTE_GPX))
+        compose.runOnUiThread { model.openGpx(next) }
+        waitForText("Save import")
+        stalled.countDown()
+        waitUntil { app.cacheDir.listFiles().orEmpty().none { it.name.startsWith("import") } }
+        compose.onNodeWithText("Save import").assertExists()
+        assertNull(model.state.value.error)
+    }
+
+    @Test
+    fun aFileOpenedAtLaunchDoesNotRepeatASavedName() {
+        installTestPack(app.filesDir, "Leadville")
+        saveLine("Once")
+        val xml = """<gpx><trk><name>Once</name><trkseg><trkpt lat="39.25" lon="-106.29"/></trkseg></trk></gpx>"""
+        showCockpit(gpxOverride = shareGpx(xml))
+        waitUntil { model.state.value.gpxImport != null }
+        assertEquals("Once (2)", model.state.value.gpxImport!!.lines.single().name)
+    }
+
+    @Test
     fun aFailedImportKeepsNothingAndCanBeTriedAgain() {
         installTestPack(app.filesDir, "Leadville")
         val blocker = File(app.filesDir, "waypoints/waypoints.json.staging/x").apply { mkdirs() }
@@ -649,6 +681,7 @@ class CockpitScreenTest {
         followFromTheList()
         waitForText("Waiting for GPS")
         compose.onNodeWithText(FOLLOW_WARNING).assertIsDisplayed()
+        compose.onNodeWithText(FOLLOW_NEEDS_SCREEN).assertIsDisplayed()
         compose.onNodeWithText("Reverse").assertIsNotEnabled()
         assertEquals("To the lake", model.state.value.displayedTrack?.track?.name)
 
@@ -663,6 +696,10 @@ class CockpitScreenTest {
         waitForText("Off the line")
         waitForText("Line is 172 m W")
         assertTrue(vibrator.isVibrating)
+        compose.runOnUiThread { app.getSystemService(Vibrator::class.java).cancel() }
+        arriveAt(39.2555, -106.288)
+        waitForText("Off the line")
+        assertFalse(vibrator.isVibrating)
         arriveAt(39.256)
         waitForText("On the line")
 
@@ -705,6 +742,7 @@ class CockpitScreenTest {
         compose.onNodeWithText("Follow back").performClick()
         waitForText("To the start · Your recording")
         waitForText("1.11 km")
+        compose.onNodeWithText(FOLLOW_NEEDS_SCREEN).assertDoesNotExist()
         for (step in 9 downTo 5) arriveAt(39.25 + step / 1_000.0)
         waitForText("556 m")
         assertTrue(model.state.value.isRecordingTrack)
@@ -735,6 +773,55 @@ class CockpitScreenTest {
         assertEquals(saved.id, next.state.value.following?.trackId)
         assertEquals(direction, next.state.value.following?.reversed)
         assertNull(next.state.value.following?.readout)
+    }
+
+    @Test
+    fun aRestartOnTheWayBackKeepsTheProgress() {
+        installTestPack(app.filesDir, "Leadville")
+        val out = List(21) { TrackPoint(39.25 + it / 1_000.0, -106.29) }
+        TrackRecorder(File(app.filesDir, "tracks")).saveTrack("There and back", listOf(out + out.reversed()))
+        showCockpit(PermissionPrompt(grant = true))
+        followFromTheList("There and back")
+        for (step in 0..20 step 5) arriveAt(39.25 + step / 1_000.0)
+        for (step in 15 downTo 10 step 5) arriveAt(39.25 + step / 1_000.0)
+        waitForText("1.11 km")
+
+        val session = TrackSession(app, TrackRecorder(File(app.filesDir, "tracks")))
+        val next = TalusViewModel(app, session)
+        waitUntil { next.state.value.following != null }
+        compose.runOnUiThread { session.onFix(GpsFix(39.256, -106.29, accuracyMeters = 5f)) }
+        waitUntil { next.state.value.following?.readout != null }
+        assertEquals(667.0, next.state.value.following!!.readout!!.metersLeft, 5.0)
+    }
+
+    @Test
+    fun turningRoundAtTheEndOfALoopStartsItAgain() {
+        installTestPack(app.filesDir, "Leadville")
+        val corners = listOf(39.25 to -106.29, 39.254 to -106.29, 39.254 to -106.285, 39.25 to -106.285, 39.25 to -106.29)
+        TrackRecorder(File(app.filesDir, "tracks")).saveTrack("Loop", listOf(corners.map { TrackPoint(it.first, it.second) }))
+        showCockpit(PermissionPrompt(grant = true))
+        followFromTheList("Loop")
+        for ((latitude, longitude) in corners) arriveAt(latitude, longitude)
+        waitForText("You have arrived")
+        compose.onNodeWithText("Reverse").performClick()
+        waitForText("On the line")
+    }
+
+    @Test
+    fun aWaypointChosenDuringARestartReplacesTheLine() {
+        installTestPack(app.filesDir, "Leadville")
+        saveLine()
+        val camp = WaypointStore(File(app.filesDir, "waypoints")).add("Camp", 39.25, -106.29)
+        showCockpit(PermissionPrompt(grant = true))
+        followFromTheList()
+
+        val session = TrackSession(app, TrackRecorder(File(app.filesDir, "tracks")))
+        val next = TalusViewModel(app, session)
+        compose.runOnUiThread { next.toggleActiveWaypoint(camp) }
+        waitUntil { !next.state.value.loadingTracks && next.state.value.displayedTrack != null }
+        compose.waitForIdle()
+        assertEquals("Camp", next.state.value.activeWaypoint?.name)
+        assertNull(next.state.value.following)
     }
 
     @Test

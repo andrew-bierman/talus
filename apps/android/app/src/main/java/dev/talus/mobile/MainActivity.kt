@@ -162,6 +162,7 @@ import org.maplibre.android.style.sources.GeoJsonSource
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private const val PREFS_NAME = "talus_prefs"
 
@@ -176,6 +177,8 @@ private const val PREF_RIG_ADDRESS = "rig_address"
 private const val PREF_FOLLOWED_TRACK_ID = "followed_track_id"
 private const val PREF_FOLLOW_REVERSED = "follow_reversed"
 private const val PREF_FOLLOW_POINT_LIMIT = "follow_point_limit"
+private const val PREF_FOLLOW_POSITION = "follow_position"
+private const val SAVED_POSITION_STEP_METERS = 50
 
 private const val TRACK_LIST_ERROR = "Couldn't list your saved tracks. Restart Talus to try again."
 
@@ -545,7 +548,8 @@ internal class TalusViewModel @JvmOverloads constructor(
     private var downloadJob: Job? = null
     private var searchJob: Job? = null
     private var showJob: Job? = null
-    private var importJob: Job? = null
+    private var importReading: Job? = null
+    private var importSaving: Job? = null
     private val trackListing = Mutex()
     private var savingTrack = false
     private var backgroundWarningShown = false
@@ -663,15 +667,17 @@ internal class TalusViewModel @JvmOverloads constructor(
             else -> current.value.savedTracks.firstOrNull { it.id == id }
         }
         var loaded: LoadedTrack? = null
-        if (track != null && track.problem == null && trackSession.following.value == null) {
+        fun nothingChosenSince() = trackSession.following.value == null && current.value.activeWaypoint == null
+        if (track != null && track.problem == null && nothingChosenSince()) {
             val limit = if (prefs.contains(PREF_FOLLOW_POINT_LIMIT)) prefs.getInt(PREF_FOLLOW_POINT_LIMIT, 0) else null
             val reversed = if (prefs.contains(PREF_FOLLOW_REVERSED)) prefs.getBoolean(PREF_FOLLOW_REVERSED, false) else null
             val line = withContext(Dispatchers.IO) {
                 val read = trackSession.loadTrack(track).also { loaded = it }
                 FollowLine(if (limit == null) read.segments else listOf(read.segments.flatten().take(limit)))
             }
-            if (trackSession.following.value == null) {
-                trackSession.follow(Following(line, track.name, track.id, limit, reversed))
+            val position = if (prefs.contains(PREF_FOLLOW_POSITION)) prefs.getInt(PREF_FOLLOW_POSITION, 0).toDouble() else null
+            if (nothingChosenSince()) {
+                trackSession.follow(Following(line, track.name, track.id, limit, reversed, resumeAt = position))
             }
         }
         followingRestored = true
@@ -686,6 +692,12 @@ internal class TalusViewModel @JvmOverloads constructor(
         if (reversed == null) remove(PREF_FOLLOW_REVERSED) else putBoolean(PREF_FOLLOW_REVERSED, reversed)
         val limit = following?.pointLimit
         if (limit == null) remove(PREF_FOLLOW_POINT_LIMIT) else putInt(PREF_FOLLOW_POINT_LIMIT, limit)
+        val position = following?.run { readout?.furthest ?: resumeAt }
+        if (position == null) {
+            remove(PREF_FOLLOW_POSITION)
+        } else {
+            putInt(PREF_FOLLOW_POSITION, (position / SAVED_POSITION_STEP_METERS).roundToInt() * SAVED_POSITION_STEP_METERS)
+        }
     }.apply()
 
     /** One listing at a time, so the last one published is the newest. */
@@ -1139,19 +1151,23 @@ internal class TalusViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Reads a GPX file for the person to check. Files are taken one at a time, so none interrupts a save. */
+    /**
+     * Reads a GPX file for the person to check. A save is finished first. An earlier file that is still being read is
+     * given up, because the app that hands it over may never finish.
+     */
     fun openGpx(uri: Uri) {
-        val earlier = importJob
-        importJob = viewModelScope.launch {
-            earlier?.join()
+        importReading?.cancel()
+        importReading = viewModelScope.launch {
+            importSaving?.join()
             current.update { it.copy(readingGpx = true, gpxImport = null, importError = null, error = null, errorAction = null) }
             attempt("Couldn't open that file. Choose it again, or share it to Talus from the app that has it.") {
                 val resolver = getApplication<Application>().contentResolver
-                val takenNames = current.value.savedTracks.mapTo(HashSet()) { it.name }
+                val listed = current.value.savedTracks.takeUnless { current.value.loadingTracks }
                 val import = withContext(Dispatchers.IO) {
+                    val takenNames = (listed ?: trackSession.listSavedTracks()).mapTo(HashSet()) { it.name }
                     readImport(
                         fileName = displayName(resolver, uri),
-                        copy = File(getApplication<Application>().cacheDir, "import.gpx"),
+                        copy = File.createTempFile("import", ".gpx", getApplication<Application>().cacheDir),
                         takenNames = takenNames,
                         waypointRoom = MAX_WAYPOINTS - waypointStore.list().size,
                     ) { resolver.openInputStream(uri) }
@@ -1169,7 +1185,7 @@ internal class TalusViewModel @JvmOverloads constructor(
         val import = current.value.gpxImport ?: return
         if (current.value.savingImport) return
         current.update { it.copy(savingImport = true, importError = null) }
-        importJob = viewModelScope.launch {
+        importSaving = viewModelScope.launch {
             try {
                 val (saved, pins) = withContext(Dispatchers.IO) {
                     trackSession.saveImport(import, waypointStore) to waypointStore.list()
@@ -2035,7 +2051,7 @@ internal fun TalusCockpitScreen(
                 val following = state.following
                 val shown = state.displayedTrack?.track
                 if (following != null) {
-                    FollowPanel(following, palette, onReverse = model::reverseFollowing, onStop = model::stopFollowing)
+                    FollowPanel(following, state.isRecordingTrack, palette, onReverse = model::reverseFollowing, onStop = model::stopFollowing)
                 } else {
                     if (state.isRecordingTrack && state.activeTrackPointCount > 1) {
                         FollowOffer("Recording this track", "Follow back", palette) { follow(model::followBack) }
@@ -4470,13 +4486,13 @@ private fun FullBleedOfflineMap(
     ) { revision -> trackGeoJson(if (revision == null) emptyList() else listOf(activeTrackPoints())) }
     // The live recording draws itself, so only a saved line that is not shown already is added.
     val followed = state.following?.takeIf { it.trackId != null && it.trackId != displayedTrack?.track?.id }?.line
-    val savedLines = remember(displayedTrack, followed) { displayedTrack?.segments.orEmpty() + followed?.segments.orEmpty() }
+    val savedLines = remember(displayedTrack, followed) { listOfNotNull(displayedTrack?.segments, followed?.segments) }
     GeoJsonSourceUpdates(
         view,
         SAVED_TRACK_SOURCE,
         styleRevision,
         if (showLive) savedLines else emptyList(),
-    ) { trackGeoJson(it) }
+    ) { tracksGeoJson(it) }
     GeoJsonSourceUpdates(
         view,
         WAYPOINTS_SOURCE,
