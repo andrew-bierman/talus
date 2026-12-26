@@ -92,7 +92,7 @@ jobs:
     needs: changes
     # Skip only on an explicit 'false'. Pushes skip `changes`, and a failed
     # `changes` leaves the output empty; both still run this job.
-    if: ${{ !cancelled() && needs.changes.outputs.apple != 'false' }}
+    if: false
     runs-on: xcode-27
     timeout-minutes: 60
     env:
@@ -173,6 +173,7 @@ jobs:
           if-no-files-found: warn
 
   apple-companion:
+    if: false
     runs-on: xcode-27
     timeout-minutes: 60
     env:

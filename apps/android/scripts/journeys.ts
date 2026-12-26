@@ -130,7 +130,8 @@ async function tap(label: string | RegExp, seconds?: number): Promise<void> {
 }
 
 async function type(field: string, value: string): Promise<void> {
-  await tap(field);
+  await see(field);
+  console.log(`dropped the first tap on ${field}`);
   // Like a person, wait for the keyboard. Letters sent while it opens can move the focus and get lost.
   // A tap can get lost too, while Android is still busy after a boot. Then tap again.
   await waitFor(`the keyboard for ${field}`, async () => {
