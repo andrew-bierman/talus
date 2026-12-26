@@ -27,6 +27,7 @@ Talus operates strictly as an offline-first geographic field companion connectin
 - **Runtime Permission Prompts (`Info.plist` / `Info-macOS.plist`)**:
   - `NSLocalNetworkUsageDescription` + `NSBonjourServices` (`_http._tcp`): Discovers `talus.local` over vehicle or cabin Wi-Fi via `NWBrowser`.
   - `NSLocationWhenInUseUsageDescription` / `NSLocationUsageDescription`: Displays on-device GPS coordinates against downloaded offline maps; location data never leaves the device.
+  - `UIBackgroundModes` (`location`, iPhone and iPad only): Keeps recording a track the user started while the screen is locked or another app is open. It is on only while a track records, needs no "Always" permission, and iOS shows its location indicator meanwhile.
   - `NSAppTransportSecurity` (`NSAllowsLocalNetworking = true`): Allows HTTP transfers exclusively to RFC 1918 LAN and `.local` mDNS appliances while keeping public internet hosts strictly on HTTPS.
 
 ## Signing Prerequisites (Mac Workstation or CI)
@@ -144,4 +145,5 @@ Because Talus pairs with a self-hosted offline map appliance, include clear demo
 2. In **App Review Notes**, provide:
    - *"Talus is a self-hosted offline map companion for overlanders. No account or login is required."*
    - *"To test without a local hardware appliance: tap **Connect Rig**, paste `https://<demo-host>/trip-pack/manifest.json` into **Optional manifest URL override**, and tap **Download & Verify Trip Pack**."*
+   - *"Background location: Talus uses it only to go on recording a GPS track that the user started. To test: tap **Field Navigation**, then **Record GPX Track**, allow location while using the app, and lock the screen or open another app while moving. On return, the point count has grown and the track line follows the way taken. **Finish & Save GPX 1.1** ends background use. Location data stays on the device."*
    - *"Once verified, enable Airplane Mode, reopen Talus, pan/zoom the offline vector map, tap **Search Places** to search indexed points of interest offline, and tap **Pack Integrity** to run on-device SHA-256 and SQLite verification."*

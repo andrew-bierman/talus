@@ -86,11 +86,13 @@ struct NavigationModelTests {
         #expect(model.savedTracks.isEmpty)
     }
 
-    @Test("Following back leaves the recording running")
+    @Test("Following back leaves the recording running, and fixes go on in the background only while it runs")
     func followBack() async throws {
         let model = await launch()
         move(model, to: 10)
+        #expect(!model.locationManager.updatesInBackground)
         #expect(await model.startTrackRecording(name: "Out"))
+        #expect(model.locationManager.updatesInBackground)
         for step in 1...4 {
             move(model, to: 10 + Double(step) / 1_000)
             try await waitUntil { model.activeRecordingTrack?.points.count == step + 1 }
@@ -103,6 +105,7 @@ struct NavigationModelTests {
         #expect(model.following?.track.points.count == 5)
 
         await model.stopTrackRecording()
+        #expect(!model.locationManager.updatesInBackground)
         #expect(model.savedTracks.first?.points.count == 6)
         #expect(model.following != nil)
         model.stopFollowing()

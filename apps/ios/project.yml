@@ -55,6 +55,9 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSRequiresIPhoneOS: true
+        # Fixes go on while a track records with the screen locked. The app turns this off otherwise.
+        UIBackgroundModes:
+          - location
         LSSupportsOpeningDocumentsInPlace: true
         CFBundleDocumentTypes:
           - CFBundleTypeName: GPX file

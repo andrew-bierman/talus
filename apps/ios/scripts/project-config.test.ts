@@ -35,6 +35,12 @@ const setting = (project: Mapping, target: string, name: string) => at(project, 
 const info = (project: Mapping, target: string, name: string) => at(project, "targets", target, "info", "properties", name);
 
 describe("Files and background use", () => {
+  test("only the iPhone app may use the location in the background", () => {
+    expect(info(off, "TalusIOS", "UIBackgroundModes")).toEqual(["location"]);
+    expect(info(off, "TalusMac", "UIBackgroundModes")).toBeUndefined();
+    expect(info(off, "TalusWatch", "UIBackgroundModes")).toBeUndefined();
+  });
+
   test("the phone and the Mac open GPX files, which the Mac sandbox may read", () => {
     for (const target of ["TalusIOS", "TalusMac"]) {
       expect(JSON.stringify(info(off, target, "CFBundleDocumentTypes") ?? null)).toContain("com.topografix.gpx");

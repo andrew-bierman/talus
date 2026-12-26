@@ -232,6 +232,36 @@ final class TalusUITests: XCTestCase {
         XCTAssertFalse(app.buttons["navigation.finishRecording"].exists, "No recording may be left running")
     }
 
+    func testRecordingGoesOnWhileAnotherAppIsOpen() throws {
+        moveDevice(latitude: 39.2500)
+        app.resetAuthorizationStatus(for: .location)
+        launch(["TALUS_INITIAL_SHEET": "fieldNavigation"])
+        let record = app.buttons["navigation.record"]
+        scroll(to: record)
+        record.tap()
+        allowLocation()
+        let points = app.staticTexts.matching(NSPredicate(format: "label MATCHES '[0-9]+ pts'")).firstMatch
+        XCTAssertTrue(wait(for: points, toMatch: "label != '0 pts'"), "No first point")
+        let before = try XCTUnwrap(Int(points.label.prefix { $0.isNumber }))
+
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        // Without background updates only the last of these would arrive, on return.
+        for step in 1...6 {
+            moveDevice(latitude: 39.2500 + Double(step) / 1_000)
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 3))
+        }
+        app.activate()
+        assertAppears(points)
+        let after = try XCTUnwrap(Int(points.label.prefix { $0.isNumber }))
+        XCTAssertGreaterThanOrEqual(after - before, 5, "Points were lost in the background")
+
+        let finish = app.buttons["navigation.finishRecording"]
+        scroll(to: finish)
+        finish.tap()
+        assertLabel(of: element("sheet.notice.status"), contains: "Saved GPX")
+    }
+
     func testOpenedRouteIsFollowedAcrossARelaunch() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("Ridge.gpx")
         try Data("""

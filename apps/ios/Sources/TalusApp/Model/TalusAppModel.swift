@@ -66,7 +66,12 @@ public final class TalusAppModel {
     public private(set) var hasUnreadableWaypoints = false
     public var selectedWaypoint: FieldWaypoint?
     public private(set) var savedTracks: [GPXTrack] = []
-    public private(set) var activeRecordingTrack: GPXTrack?
+    public private(set) var activeRecordingTrack: GPXTrack? {
+        didSet {
+            let isRecording = activeRecordingTrack != nil
+            if locationManager.updatesInBackground != isRecording { locationManager.updatesInBackground = isRecording }
+        }
+    }
     public private(set) var following: Following? {
         didSet {
             guard following?.resumption != oldValue?.resumption else { return }

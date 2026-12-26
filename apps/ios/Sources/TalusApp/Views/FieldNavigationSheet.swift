@@ -209,7 +209,7 @@ public struct FieldNavigationSheet: View {
                             .foregroundStyle(.secondary)
                     }
                     #if os(iOS)
-                    Text("Keep Talus on screen while recording. iOS stops sending GPS fixes once the app is in the background.")
+                    Text("Recording goes on while the screen is locked or another app is open.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     #endif
