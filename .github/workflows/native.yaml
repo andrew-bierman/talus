@@ -425,6 +425,12 @@ jobs:
             --boot-timeout 600 \
             --wait-seconds 240 \
             --output "$PROOF_OUTPUT"
+      - name: Run the Android journeys on the emulator
+        run: |
+          bun apps/android/scripts/journeys.ts \
+            --avd talus \
+            --boot-timeout 600 \
+            --output "$PROOF_OUTPUT/journeys"
       - name: Upload screenshots and device report
         if: always()
         uses: actions/upload-artifact@v7.0.2
