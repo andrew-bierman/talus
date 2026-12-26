@@ -341,7 +341,8 @@ public actor GPXTrackStore {
 
     private func syncJournal(of id: String) -> Bool {
         guard currentTrack?.id == id else { return false }
-        journal?.syncIfDue()
+        // Whatever is pending: a line younger than the interval would otherwise wait for the tick after this one.
+        journal?.syncIfDue(after: .zero)
         return true
     }
 
