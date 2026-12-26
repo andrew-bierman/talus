@@ -252,6 +252,26 @@ public final class FieldLocationManager {
         }
     }
 
+    /// The valid positions among those `CoreLocation` delivers, oldest first, as it orders them.
+    nonisolated static func fixes(from locations: [CLLocation]) -> [FieldGPSFix] {
+        locations.compactMap { location in
+            guard location.horizontalAccuracy >= 0 else { return nil }
+            let coordinate = GeoCoordinate(
+                latitude: location.coordinate.latitude,
+                longitude: location.coordinate.longitude,
+                elevationMeters: location.verticalAccuracy >= 0 ? location.altitude : nil
+            )
+            guard coordinate.isValid else { return nil }
+            return FieldGPSFix(
+                coordinate: coordinate,
+                horizontalAccuracyMeters: location.horizontalAccuracy,
+                courseDegrees: location.course >= 0 ? location.course : nil,
+                speedMetersPerSecond: location.speed >= 0 ? location.speed : nil,
+                timestamp: location.timestamp
+            )
+        }
+    }
+
     private static func mapAuthorization(_ status: CLAuthorizationStatus) -> LocationAuthorizationSummary {
         switch status {
         case .notDetermined:
@@ -290,26 +310,11 @@ private final class LocationDelegateProxy: NSObject, CLLocationManagerDelegate, 
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let latest = locations.last, latest.horizontalAccuracy >= 0 else { return }
-        let elevation: Double? = latest.verticalAccuracy >= 0 ? latest.altitude : nil
-        let course: Double? = latest.course >= 0 ? latest.course : nil
-        let speed: Double? = latest.speed >= 0 ? latest.speed : nil
-        let coord = GeoCoordinate(
-            latitude: latest.coordinate.latitude,
-            longitude: latest.coordinate.longitude,
-            elevationMeters: elevation
-        )
-        guard coord.isValid else { return }
-        let fix = FieldGPSFix(
-            coordinate: coord,
-            horizontalAccuracyMeters: latest.horizontalAccuracy,
-            courseDegrees: course,
-            speedMetersPerSecond: speed,
-            timestamp: latest.timestamp
-        )
+        // iOS delivers several at once after holding them back, and a recording needs every one.
+        let fixes = FieldLocationManager.fixes(from: locations)
         let callback = emit
         Task { @MainActor in
-            callback(.fix(fix))
+            for fix in fixes { callback(.fix(fix)) }
         }
     }
 

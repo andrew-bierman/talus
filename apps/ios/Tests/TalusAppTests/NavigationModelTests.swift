@@ -3,6 +3,9 @@ import Foundation
 import Testing
 @testable import TalusApp
 import TalusPackCore
+#if canImport(CoreLocation)
+import CoreLocation
+#endif
 
 /// Recording, importing and following through the app's model, with real storage and simulated GPS.
 @MainActor
@@ -149,6 +152,26 @@ struct NavigationModelTests {
         try await waitUntil { model.activeRecordingTrack?.points.last?.latitude == 10.003 }
         #expect(model.activeRecordingTrack?.points.map(\.latitude) == [10.002, 10.003])
     }
+
+    #if canImport(CoreLocation)
+    @Test("Positions delivered together are all kept, in order, without the invalid ones")
+    func batchedPositions() {
+        func location(_ latitude: Double, accuracy: Double = 4, at seconds: TimeInterval) -> CLLocation {
+            CLLocation(
+                coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: 10),
+                altitude: 0,
+                horizontalAccuracy: accuracy,
+                verticalAccuracy: -1,
+                timestamp: Date(timeIntervalSince1970: seconds)
+            )
+        }
+        let fixes = FieldLocationManager.fixes(from: [
+            location(10.001, at: 1), location(10.002, accuracy: -1, at: 2), location(10.003, at: 3),
+        ])
+        #expect(fixes.map(\.coordinate.latitude) == [10.001, 10.003])
+        #expect(fixes.map(\.timestamp.timeIntervalSince1970) == [1, 3])
+    }
+    #endif
 
     @Test("A file opened while another is being saved is shown after it")
     func openedWhileSaving() async throws {
