@@ -10,7 +10,7 @@ import {
   type JobLogs,
   type OperatorJob,
 } from "@/lib/api";
-import { deleteButtonOf, prepareFocusAfterDelete, type DeleteOutcome } from "@/components/ui/ConfirmDelete";
+import { deleteFromForm, type DeleteOutcome } from "@/components/ui/ConfirmDelete";
 import { operatorTokenAtom } from "@/lib/atoms";
 import { formatBytes } from "@/lib/geo";
 import {
@@ -222,10 +222,8 @@ export function useLibraryOperator(onAcquired: () => void) {
     if (pending.kind === "region") void startAcquire(pending.regionID, formValue);
     else if (pending.kind === "custom") void startCustomAcquire(pending.payload, formValue);
     else {
-      const focusNext = prepareFocusAfterDelete(deleteButtonOf("archive", pending.sha256));
-      void executeDeleteArchive(pending.sha256, formValue).then(outcome => {
-        if (outcome === "deleted") focusNext();
-      });
+      const places = [event.currentTarget, document.getElementById("operator-token-toggle")];
+      void deleteFromForm(places, "archive", pending.sha256, () => executeDeleteArchive(pending.sha256, formValue));
     }
   }, [tokenDraft, setToken, startAcquire, startCustomAcquire, executeDeleteArchive]);
 

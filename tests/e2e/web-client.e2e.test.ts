@@ -59,6 +59,7 @@ const WATCH_DELETES = `(() => {
     if (init?.method !== "DELETE") return real(input, init);
     window.deletes.push(String(input));
     await new Promise(done => setTimeout(done, 300));
+    await window.holdDeletes;
     if (window.refuseDeletes) return Response.json({ detail: "The disk is read-only." }, { status: 500 });
     return real(input, init);
   };
@@ -522,6 +523,24 @@ describe("Web client: storage, GPS, saves and live updates", () => {
             8000,
           );
           await page.until(`!document.querySelector(${JSON.stringify(row(last))})`, "the last row is gone", 8000);
+
+          const [slow] = await ids();
+          await page.evaluate(`document.querySelector(${JSON.stringify(row(slow!))}).focus()`);
+          await page.evaluate("void (window.holdDeletes = new Promise(done => { window.releaseDeletes = done; }))");
+          await confirm();
+          const moved = await page.evaluate(`(() => {
+            for (const button of document.querySelectorAll("button:not(li button)")) {
+              if (button.closest(":has(> [data-section-heading])") || button.matches("[data-section-heading]")) continue;
+              button.focus();
+              if (document.activeElement === button) return Boolean(window.movedTo = button);
+            }
+            return false;
+          })()`);
+          assert.equal(moved, true, "another button takes focus");
+          await page.evaluate("window.releaseDeletes()");
+          await page.until(`!document.querySelector(${JSON.stringify(row(slow!))})`, "the slow delete finished", 8000);
+          await Bun.sleep(300);
+          assert.equal(await page.evaluate("document.activeElement === window.movedTo"), true, "focus stays where the person moved it");
         } finally {
           await page.close();
           await server.stop();

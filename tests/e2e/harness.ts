@@ -561,7 +561,6 @@ export function createDeterministicAcquireStub(
   const bundleRoot = dirname(moabBundle.libraryDir);
   const modeFile = join(workDir, "acquire.mode");
   const readyFile = join(workDir, "acquire.ready");
-  /** The arguments of the last run, one per line. */
   const argsFile = join(workDir, "acquire.args");
   writeFileSync(modeFile, "hang");
 

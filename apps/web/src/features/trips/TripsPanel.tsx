@@ -9,8 +9,8 @@ import { WaypointForm, WaypointListBody } from "./WaypointParts";
 import {
   ConfirmDelete,
   deleteButtonOf,
+  deleteFromForm,
   HIDE_WHILE_CONFIRMING,
-  prepareFocusAfterDelete,
   type DeleteOutcome,
 } from "@/components/ui/ConfirmDelete";
 import { Badge, CloseButton, CopyChip, cx, Message, SectionHeader, Segmented, Slider } from "@/components/ui/primitives";
@@ -259,11 +259,9 @@ function SavedPacks(props: SlicerProps) {
     setOperatorToken(tok);
     authorizingRef.current = true;
     setAuthorizing(true);
-    const focusNext = prepareFocusAfterDelete(deleteButtonOf("pack", pendingTokenPack.id));
-    const outcome = await runDelete(pendingTokenPack, tok);
+    await deleteFromForm([event.currentTarget], "pack", pendingTokenPack.id, () => runDelete(pendingTokenPack, tok));
     authorizingRef.current = false;
     setAuthorizing(false);
-    if (outcome === "deleted") focusNext();
   }
 
   return (
