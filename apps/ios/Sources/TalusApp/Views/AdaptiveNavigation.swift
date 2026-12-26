@@ -305,13 +305,13 @@ public struct TalusAdaptiveSplitContainer<Sidebar: View, Detail: View>: View {
 
 /// Adaptive `.sidebarAdaptable` `TabView` container for iOS 18+ / iOS 27+ Duo & large-display sidebar support,
 /// keeping a clean fallback when the sidebar is not shown.
-public struct TalusSidebarAdaptableTabView<Content: View>: View {
+public struct TalusSidebarAdaptableTabView<Content: TabContent>: View where Content.TabValue == TalusAdaptiveTab {
     @Binding private var selection: TalusAdaptiveTab
     private let content: () -> Content
 
     public init(
         selection: Binding<TalusAdaptiveTab>,
-        @ViewBuilder content: @escaping () -> Content
+        @TabContentBuilder<TalusAdaptiveTab> content: @escaping () -> Content
     ) {
         _selection = selection
         self.content = content
