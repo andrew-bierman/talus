@@ -272,3 +272,13 @@ Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field
 2. **GitHub-hosted Actions CI (`talus-00`)**: Active on the public repository. `native.yaml` now includes the Android emulator offline playback proof (entry 29). On pull requests, `apple-ui` runs only when its `changes` job finds a change to something it reads; pushes to `main` always run it. `bun run check` remains the local gate.
 3. **Physical iPhone / iPad airplane-mode device gate and TestFlight (`FL-10`, `talus-10b`, Issue #5)**: `swift test`, an earlier iOS Simulator build, signed `.ipa`, and native macOS (`TalusMac`) builds + 6.9" screenshots are verified on macOS. The 2026-12-20 interrupted-resume simulator run exited 1 in the staged-map wait and has not been re-run (entry 32). Physical iPhone/iPad airplane-mode trip-pack playback remains open, and TestFlight upload is blocked until the App record for `com.biermancollective.talus.app` is created in the App Store Connect web UI.
 4. **Physical two-host WAN-disconnected Leadville field acceptance (`talus-12`, Issues #2 & #3)** (single-host multi-process simulation verified via `bun run test:field-sim`) and **parked vehicle Wi-Fi / CarPlay / Android Auto trials (`talus-10c`, Issue #5)**.
+
+## Follow a line
+
+Plan: [`docs/plans/2026-12-25-1930-feat-follow-a-line-plan.md`](plans/2026-12-25-1930-feat-follow-a-line-plan.md). Four PRs: Android recording, Android import and following, web deletes and missing tests, iOS.
+
+- **Android recording** (PR #59: `68cf8ad`, `7a36639`, `0ee281f` and the fixes after it): `GpxReader.kt` replaces the DOM parser, `RecordingJournal.kt` holds the live recording, and `TrackRecorder` writes the GPX once. This closes the 16 MiB gap in entry 36. Journals and GPX files from 0.2.0 are still read. Listing and saving run outside the lock that location updates take. Points that a full disk refuses are written later, and a recovery that fails is reported and retried after a delete.
+  - Per-fix time on this machine: about 10 µs at 1,000 points and 3 µs at 100,000.
+  - Checked on 2026-12-25: the JVM unit tests on Linux. Eighteen deliberate breaks of the recorder, journal and reader in a scratch copy each failed a test. The Compose tests and the emulator proof run only in the hosted jobs; PR #59 names the run and commit.
+- **Remaining**: Android import and following, web deletes and missing tests (waits for PR #58), iOS.
+- No Android SDK or Mac is installed on the build machine. The hosted jobs in `native.yaml` are the proof for the Compose tests, the emulator and Apple.

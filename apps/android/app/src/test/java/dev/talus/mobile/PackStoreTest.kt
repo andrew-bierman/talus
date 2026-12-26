@@ -486,8 +486,8 @@ class PackStoreTest {
             recorder.recordFix(fix)
         }
 
-        assertEquals(4, recorder.currentPoints.size)
-        val distance = recorder.currentDistanceMeters
+        assertEquals(4, recorder.pointCount)
+        val distance = recorder.distanceMeters
         // 39.2508,-106.2925 -> 39.2610,-106.3140 is ~2.18 km
         assertTrue("Expected ~2.18 km trail distance, got $distance m", distance in 2_100.0..2_260.0)
         assertTrue(formatDistance(distance).contains("km"))
@@ -512,18 +512,12 @@ class PackStoreTest {
         val restored = reloaded.single()
         assertEquals("Leadville & Mosquito Pass", restored.name)
         assertEquals(4, restored.pointCount)
-        assertEquals(39.2508, restored.points.first().latitude, 1e-6)
-        assertEquals(-106.3140, restored.points.last().longitude, 1e-6)
-        assertEquals(3132.2, restored.points.last().elevationMeters ?: 0.0, 0.1)
+        val points = TrackRecorder(tracksDir).loadTrack(restored).segments.single()
+        assertEquals(39.2508, points.first().latitude, 1e-6)
+        assertEquals(-106.3140, points.last().longitude, 1e-6)
+        assertEquals(3132.2, points.last().elevationMeters ?: 0.0, 0.1)
         assertEquals(distance, restored.distanceMeters, 0.5)
 
-        // XXE / DOCTYPE and invalid GPX rejection
-        assertThrows(IllegalArgumentException::class.java) {
-            parseGpx11Xml("<?xml version=\"1.0\"?><!DOCTYPE gpx [<!ENTITY xxe \"boom\">]><gpx version=\"1.1\"/>")
-        }
-        assertThrows(IllegalArgumentException::class.java) {
-            parseGpx11Xml("<gpx xmlns=\"http://www.topografix.com/GPX/1/1\" version=\"1.1\"><trk><trkseg/></trk></gpx>")
-        }
         assertThrows(IllegalArgumentException::class.java) {
             recorder.deleteTrack("../escape")
         }
@@ -553,10 +547,6 @@ class PackStoreTest {
         assertTrue(overlays.first { it.role == OverlayRole.MVUM_ROADS }.isGeoJson)
 
         val fix = GpsFix(39.2508, -106.2925, elevationMeters = 3094.0)
-        val trail = listOf(
-            TrackPoint(39.2508, -106.2925, 3094.0),
-            TrackPoint(39.2540, -106.2990, 3105.0),
-        )
         val nightSettings = MapLayerSettings(
             theme = MapTheme.NIGHT_CABIN,
             showBasemap = false,
@@ -577,8 +567,6 @@ class PackStoreTest {
                 overlays = overlays,
                 selectedPlace = Place("Leadville", "town", -106.2925, 39.2508),
                 gpsFix = fix,
-                activeTrackPoints = trail,
-                savedTrackPoints = trail,
                 waypoints = listOf(savedPin),
                 activeWaypointId = savedPin.id,
             ),

@@ -2,14 +2,24 @@ package dev.talus.mobile
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.time.Instant
+import java.time.ZoneId
 import java.util.Locale
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.system.measureNanoTime
 
 class TrackRecorderTest {
     @get:Rule
@@ -30,10 +40,12 @@ class TrackRecorderTest {
         journals(tracks).single().appendText("""{"lat":39.26,"lo""") // the write the kill tore
 
         val relaunched = TrackRecorder(tracks)
+        assertEquals(Instant.ofEpochMilli(second.timeEpochMs), relaunched.recoverInterrupted().single().stoppedAt)
         val recovered = relaunched.listSavedTracks().single()
         assertEquals("Mosquito Pass (recovered)", recovered.name)
-        assertEquals(listOf(first.toTrackPoint(), second.toTrackPoint()), recovered.points)
+        assertEquals(listOf(listOf(first.toTrackPoint(), second.toTrackPoint())), relaunched.loadTrack(recovered).segments)
         assertTrue(journals(tracks).isEmpty())
+        assertTrue(TrackRecorder(tracks).recoverInterrupted().isEmpty())
         assertEquals(1, relaunched.listSavedTracks().size)
     }
 
@@ -43,6 +55,7 @@ class TrackRecorderTest {
         val recorder = TrackRecorder(tracks)
         recorder.start("Live")
         recorder.recordFix(first)
+        assertTrue(recorder.recoverInterrupted().isEmpty())
         assertTrue(recorder.listSavedTracks().isEmpty())
         recorder.recordFix(second)
         recorder.stopAndSave()
@@ -84,7 +97,7 @@ class TrackRecorderTest {
         try {
             for (tag in listOf("de-DE", "ar-EG-u-nu-arab", "fa-IR-u-nu-arabext")) {
                 Locale.setDefault(Locale.forLanguageTag(tag))
-                val track = toGpx11Xml("t", listOf(first.toTrackPoint()), Instant.EPOCH.toString())
+                val track = buildString { appendGpx11("t", listOf(first.toTrackPoint()), Instant.EPOCH.toString()) }
                 assertTrue(tag, """<trkpt lat="39.250800" lon="-106.292500">""" in track && "<ele>3094.0</ele>" in track)
                 val pin = Waypoint("id", "Pin", 39.2508, -106.2925, elevationMeters = 3094.0)
                 assertTrue(tag, """<wpt lat="39.250800" lon="-106.292500">""" in waypointsToGpx11Xml(listOf(pin)))
@@ -92,6 +105,289 @@ class TrackRecorderTest {
             }
         } finally {
             Locale.setDefault(original)
+        }
+    }
+
+    @Test
+    fun aJournalFromAnEarlierVersionIsRecovered() {
+        val tracks = temporary.newFolder("upgrade")
+        // Written by 0.2.0, then cut off by the kill.
+        File(tracks, ".recording-2f1c.jsonl").writeText(
+            """
+            {"name":"Hagerman Pass","startedAt":"2026-12-20T17:00:00.123Z"}
+            {"lat":39.2508,"lon":-106.2925,"ele":3094,"time":"2026-12-20T17:00:05Z"}
+            {"lat":39.254,"lon":-106.299,"time":"2026-12-20T17:04:05Z"}
+            {"lat":39.26,"lo
+            """.trimIndent(),
+        )
+        val recorder = TrackRecorder(tracks)
+        val recovered = recorder.recoverInterrupted().single()
+        assertEquals("Hagerman Pass (recovered)", recovered.track.name)
+        assertEquals(Instant.parse("2026-12-20T17:04:05Z"), recovered.stoppedAt)
+        assertEquals("2026-12-20T17:00:00.123Z", recovered.track.createdAtIso)
+        val points = recorder.loadTrack(recorder.listSavedTracks().single()).segments.single()
+        assertEquals(TrackPoint(39.2508, -106.2925, 3094.0, "2026-12-20T17:00:05Z"), points.first())
+        assertEquals(2, points.size)
+    }
+
+    @Test
+    fun aRecoveryThatCannotBeSavedSucceedsOnTheNextLaunch() {
+        val tracks = temporary.newFolder("full")
+        // Written at noon UTC, so the name of the file it will be saved through is known.
+        File(tracks, ".recording-1.jsonl").writeText(
+            """
+            {"name":"Weston Pass","startedAt":"2026-12-20T12:00:00Z"}
+            {"lat":39.2508,"lon":-106.2925,"time":"2026-12-20T12:00:05Z"}
+            """.trimIndent(),
+        )
+        val blocker = File(tracks, ".20261220-120000-weston-pass-recovered.gpx.staging/x").apply { mkdirs() }
+        val blocked = TrackRecorder(tracks)
+        assertTrue(blocked.recoverInterrupted().isEmpty())
+        assertTrue(blocked.hasUnsavedRecording)
+        assertEquals(1, journals(tracks).size)
+
+        assertTrue(blocker.delete() && blocker.parentFile!!.delete())
+        val next = TrackRecorder(tracks)
+        assertEquals("Weston Pass (recovered)", next.recoverInterrupted().single().track.name)
+        assertFalse(next.hasUnsavedRecording)
+        assertTrue(journals(tracks).isEmpty())
+    }
+
+    @Test
+    fun aWriteThatFailsPartwayLeavesTheOldFileAndNothingElse() {
+        val directory = temporary.newFolder("partial")
+        val file = File(directory, "track.gpx").apply { writeText("old") }
+        assertThrows(IllegalStateException::class.java) {
+            file.writeAtomically { it.write(1); error("not a disk error") }
+        }
+        assertEquals(listOf("track.gpx"), directory.list()?.toList())
+        assertEquals("old", file.readText())
+    }
+
+    @Test
+    fun aParkedPhoneAddsNoPoints() {
+        val recorder = TrackRecorder(temporary.newFolder("parked"))
+        recorder.start("Parked")
+        assertTrue(recorder.recordFix(first))
+        for (step in 1..10) assertFalse(recorder.recordFix(first.copy(latitude = first.latitude + (step % 2) * 0.000_015)))
+        assertEquals(1, recorder.pointCount)
+        assertEquals(0.0, recorder.distanceMeters, 0.0)
+        assertTrue(recorder.recordFix(first.copy(latitude = first.latitude + 0.000_020)))
+        assertEquals(2.2, recorder.distanceMeters, 0.1)
+    }
+
+    @Test
+    fun theDiskIsSyncedOncePer30SecondsAndAgainAtTheEnd() {
+        val now = AtomicLong()
+        val syncs = Semaphore(0)
+        val recorder = TrackRecorder(temporary.newFolder("sync"), now::get) { syncs.release() }
+        var latitude = 39.0
+        fun recordPoints(count: Int) = repeat(count) {
+            latitude += 0.001
+            recorder.recordFix(first.copy(latitude = latitude))
+        }
+        recorder.start("Sync")
+        recordPoints(200)
+        now.set(29_999)
+        recordPoints(200)
+        assertFalse(syncs.tryAcquire(200, TimeUnit.MILLISECONDS))
+        now.set(30_000)
+        recordPoints(1)
+        assertTrue(syncs.tryAcquire(5, TimeUnit.SECONDS))
+        now.set(59_000)
+        recordPoints(200)
+        assertFalse(syncs.tryAcquire(200, TimeUnit.MILLISECONDS))
+        recorder.stopAndSave()
+        assertTrue(syncs.tryAcquire())
+        assertEquals(0, syncs.availablePermits())
+    }
+
+    @Test
+    fun pointsReachTheDiskWhenNoMoreArrive() {
+        val syncs = Semaphore(0)
+        val journal = RecordingJournal(File(temporary.root, "idle"), "Idle", { 0 }, { syncs.release() }, syncAfterMs = 50)
+        journal.append(first.toTrackPoint())
+        assertTrue(syncs.tryAcquire(5, TimeUnit.SECONDS))
+        journal.delete()
+    }
+
+    @Test
+    fun aFixThatAddsNoPointStillSyncsOverduePoints() {
+        val now = AtomicLong()
+        val syncs = Semaphore(0)
+        val recorder = TrackRecorder(temporary.newFolder("asleep"), now::get) { syncs.release() }
+        recorder.start("Asleep")
+        recorder.recordFix(first)
+        now.set(30_000)
+        assertFalse(recorder.recordFix(first))
+        assertTrue(syncs.tryAcquire(5, TimeUnit.SECONDS))
+        recorder.discard()
+    }
+
+    @Test
+    fun pointsRefusedByAFullDiskAreWrittenOnceThereIsSpace() {
+        val file = File(temporary.root, "full.jsonl")
+        var room = Int.MAX_VALUE
+        val journal = RecordingJournal(file, "Full", { 0 }, {}) {
+            object : FileOutputStream(it) {
+                override fun write(bytes: ByteArray) {
+                    super.write(bytes, 0, minOf(room, bytes.size))
+                    if (room < bytes.size) throw IOException("No space left on device")
+                }
+            }
+        }
+        val points = List(8) { first.copy(latitude = 39 + it / 100.0).toTrackPoint() }
+        val sample = File(temporary.root, "sample.jsonl")
+        RecordingJournal(sample, "", { 0 }, {}).append(points[1])
+        val line = sample.readLines().last().length
+        journal.append(points[0])
+        // The second point's line: nothing of it, part of it, then all of it but the newline.
+        listOf(0, 10, line + 1).forEachIndexed { index, bytes ->
+            room = bytes
+            journal.append(points[1 + index])
+        }
+        room = Int.MAX_VALUE
+        points.subList(4, 7).forEach(journal::append)
+        assertEquals(points.take(7), RecordingJournal.read(file).points)
+        assertEquals("Full", RecordingJournal.read(file).name)
+        journal.delete()
+    }
+
+    @Test
+    fun refusedPointsAreWrittenOnceThereIsSpaceThoughNoMoreArrive() {
+        val file = File(temporary.root, "parked.jsonl")
+        val syncs = Semaphore(0)
+        val full = AtomicBoolean(true)
+        val journal = RecordingJournal(file, "Parked", { 0 }, { syncs.release() }, syncAfterMs = 50) {
+            object : FileOutputStream(it) {
+                override fun write(bytes: ByteArray) {
+                    if (full.get()) throw IOException("No space left on device")
+                    super.write(bytes)
+                }
+            }
+        }
+        journal.append(first.toTrackPoint())
+        assertTrue(syncs.tryAcquire(5, TimeUnit.SECONDS))
+        full.set(false)
+        // The first may have been under way while the disk was still full.
+        assertTrue(syncs.tryAcquire(5, TimeUnit.SECONDS))
+        waitUntil { RecordingJournal.read(file).points == listOf(first.toTrackPoint()) }
+        journal.delete()
+    }
+
+    @Test
+    fun aRecordingThatStartsWithoutATracksFolderIsStillRecoverable() {
+        val tracks = File(temporary.root, "missing").apply { writeText("in the way") }
+        val recorder = TrackRecorder(tracks)
+        recorder.start("Late")
+        recorder.recordFix(first)
+        assertTrue(tracks.delete())
+        recorder.recordFix(second)
+        assertEquals(2, TrackRecorder(tracks).recoverInterrupted().single().track.pointCount)
+    }
+
+    @Test
+    fun deletingATrackTwiceIsNoFailure() {
+        val recorder = TrackRecorder(temporary.newFolder("twice"))
+        val saved = recorder.saveTrack("Once", listOf(first.toTrackPoint()))
+        assertTrue(recorder.deleteTrack(saved.id))
+        assertTrue(recorder.deleteTrack(saved.id))
+        assertTrue(recorder.listSavedTracks().isEmpty())
+    }
+
+    @Test
+    fun aRecordingThatStartsOnAnUnwritableFolderIsStillRecoverable() {
+        val tracks = temporary.newFolder("late")
+        val recorder = TrackRecorder(tracks)
+        assertTrue(tracks.setWritable(false))
+        try {
+            assumeFalse("root ignores permissions", tracks.canWrite())
+            recorder.start("Late")
+            recorder.recordFix(first)
+        } finally {
+            tracks.setWritable(true)
+        }
+        recorder.recordFix(second)
+        assertEquals(2, TrackRecorder(tracks).recoverInterrupted().single().track.pointCount)
+    }
+
+    @Test
+    fun aHundredThousandPointsAppendInLinearTime() {
+        val recorder = TrackRecorder(temporary.newFolder("steady"))
+        recorder.start("All day")
+        fun appendUpTo(count: Int): Long {
+            val before = recorder.pointCount
+            val nanos = measureNanoTime {
+                for (i in before until count) recorder.recordFix(first.copy(latitude = 10 + i / 10_000.0))
+            }
+            return nanos / (count - before)
+        }
+        appendUpTo(500)
+        val early = appendUpTo(1_500)
+        appendUpTo(99_000)
+        val late = appendUpTo(100_000)
+        println("Per-fix time: ${early / 1_000} µs at 1,000 points, ${late / 1_000} µs at 100,000 points")
+        assertEquals(100_000, recorder.pointCount)
+        assertTrue("early $early ns, late $late ns", late < early * 4 + 100_000)
+        assertEquals(haversineMeters(10.0, 0.0, 19.9999, 0.0), recorder.distanceMeters, 1.0)
+        recorder.discard()
+    }
+
+    @Test
+    fun defaultNamesUseThePhonesOwnTime() {
+        val now = Instant.parse("2026-12-25T23:30:00Z")
+        assertEquals("Trail Dec 26 00:30", TrackRecorder.defaultTrackName(now = now, zone = ZoneId.of("Europe/Paris")))
+        assertEquals("Moab Trail Dec 25 16:30", TrackRecorder.defaultTrackName("Moab Trail", now, ZoneId.of("America/Denver")))
+        val saved = TrackRecorder(temporary.newFolder("utc")).saveTrack("Trail", listOf(first.toTrackPoint()), now)
+        assertEquals("2026-12-25T23:30:00Z", saved.createdAtIso)
+    }
+
+    @Test
+    fun aTrackOver16MegabytesIsListedAndOpens() {
+        val tracks = temporary.newFolder("long")
+        val count = 200_000
+        File(tracks, "long.gpx").bufferedWriter().use { out ->
+            out.write("""<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1"><trk><name>Long way</name><trkseg>""")
+            for (i in 0 until count) {
+                out.write("""<trkpt lat="${"%.5f".format(Locale.US, 10 + i / 10_000.0)}" lon="20.000000"><ele>3094.0</ele>""")
+                out.write("<time>2026-12-01T00:00:00.000Z</time></trkpt>\n")
+            }
+            out.write("</trkseg></trk></gpx>")
+        }
+        assertTrue(File(tracks, "long.gpx").length() > 16 * 1024 * 1024)
+        val listed = TrackRecorder(tracks).listSavedTracks().single()
+        assertEquals("Long way", listed.name)
+        assertEquals(count, listed.pointCount)
+        assertEquals(haversineMeters(10.0, 20.0, 10 + (count - 1) / 10_000.0, 20.0), listed.distanceMeters, 1.0)
+        assertEquals(count, TrackRecorder(tracks).loadTrack(listed).segments.single().size)
+    }
+
+    @Test
+    fun everyGpxFileIsListedAndOneThatCannotBeDrawnSaysWhy() {
+        val tracks = temporary.newFolder("mixed")
+        val recorder = TrackRecorder(tracks)
+        recorder.saveTrack("Good", listOf(first.toTrackPoint(), second.toTrackPoint()))
+        File(tracks, "empty.gpx").writeText("")
+        File(tracks, "Cut off (1).gpx").writeText("<gpx><trk><name>Half</name><trkseg><trkpt lat=\"1\" lon=\"2\"/>")
+        File(tracks, "short.gpx").writeText("<gpx><trk><name>Named</name>")
+        File(tracks, "pins.gpx").writeText("""<gpx><wpt lat="1" lon="2"/></gpx>""")
+        File(tracks, ".recording.gpx.staging").writeText("ignored")
+
+        val listed = recorder.listSavedTracks().associateBy { it.name }
+        assertEquals(setOf("Good", "empty", "Half", "Named", "pins"), listed.keys)
+        assertNull(listed.getValue("Good").problem)
+        assertTrue(listed.getValue("empty").problem!!.contains("damaged"))
+        assertTrue(listed.getValue("Half").problem!!.contains("damaged"))
+        assertTrue(listed.getValue("pins").problem!!.contains("no track"))
+        for (track in listed.values) assertTrue(recorder.deleteTrack(track.id))
+        assertTrue(recorder.listSavedTracks().isEmpty())
+    }
+
+    private fun waitUntil(condition: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (!condition()) {
+            assertTrue("Timed out", System.nanoTime() < deadline)
+            Thread.sleep(10)
         }
     }
 

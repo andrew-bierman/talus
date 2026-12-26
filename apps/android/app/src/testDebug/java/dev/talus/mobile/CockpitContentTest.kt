@@ -39,7 +39,7 @@ class CockpitContentTest {
         id = "t1",
         name = "Pass Trail",
         file = File("t1.gpx"),
-        points = listOf(TrackPoint(39.2, -106.3)),
+        pointCount = 1,
         distanceMeters = 1_500.0,
         createdAtIso = "",
     )
@@ -71,6 +71,7 @@ class CockpitContentTest {
             onDeleteWaypoint = { calls += "delete waypoint $it" },
             onExportAndShareWaypoints = {},
             savedTracks = tracks,
+            loadingTracks = false,
             displayedTrackId = null,
             isRecording = recording,
             activePointCount = 0,

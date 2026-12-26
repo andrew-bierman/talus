@@ -34,6 +34,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **iOS and macOS**: a damaged active pack can be repaired by downloading it again, a download checks free space first, one unreadable waypoint no longer hides the rest, and special characters in a track name no longer make its file unreadable. Errors now appear inside the open sheet, and deleting a pack, track or waypoint asks first.
 - **Android**: recording continues with the screen off, and a track interrupted by a crash or a failed save is recovered. Damaged packs and half-finished downloads can be downloaded again, downloads can be stopped and resumed, a failed map load offers a retry, and packs show their map data credits. Only debug builds accept the `auto_download` launch extra.
+- **Android tracks**: tracks over 16 MiB are listed, and one that cannot be drawn says why and can still be shared or deleted. The map opens before the track list is read. A long recording no longer slows down with every point, and adds a point only after 2 meters. After a recording was cut off, the next start says when it stopped and which track holds it. New tracks are named in the phone's local time, and lines stay apart where a file has a gap.
 - **Leadville trip pack**: source downloads retry after a failed connection.
 - Canceling an acquisition removes the script's staging data, and a very long Valhalla output line no longer blocks a routing build.
 - `talus pack build` finds archives when the library has an active collection.

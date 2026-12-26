@@ -30,8 +30,6 @@ internal fun mapStyle(
     overlays: List<LocalOverlayLayer> = emptyList(),
     selectedPlace: Place? = null,
     gpsFix: GpsFix? = null,
-    activeTrackPoints: List<TrackPoint> = emptyList(),
-    savedTrackPoints: List<TrackPoint> = emptyList(),
     waypoints: List<Waypoint> = emptyList(),
     activeWaypointId: String? = null,
 ): String {
@@ -66,11 +64,11 @@ internal fun mapStyle(
         )
         .put(
             ACTIVE_TRACK_SOURCE,
-            JSONObject().put("type", "geojson").put("data", JSONObject(trackGeoJson(if (settings.showGpsAndTracks) activeTrackPoints else emptyList()))),
+            JSONObject().put("type", "geojson").put("data", JSONObject(trackGeoJson(emptyList()))),
         )
         .put(
             SAVED_TRACK_SOURCE,
-            JSONObject().put("type", "geojson").put("data", JSONObject(trackGeoJson(if (settings.showGpsAndTracks) savedTrackPoints else emptyList()))),
+            JSONObject().put("type", "geojson").put("data", JSONObject(trackGeoJson(emptyList()))),
         )
         .put(
             WAYPOINTS_SOURCE,

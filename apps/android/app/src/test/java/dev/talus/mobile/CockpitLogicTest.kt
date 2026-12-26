@@ -49,13 +49,16 @@ class CockpitLogicTest {
 
     @Test
     fun aTrackOutsideTheActivePackDoesNotPullTheCameraOffTheMap() {
-        fun track(latitude: Double) = SavedTrack(
-            id = "t",
-            name = "Trail",
-            file = File("t.gpx"),
-            points = listOf(TrackPoint(latitude, -106.3)),
-            distanceMeters = 0.0,
-            createdAtIso = "",
+        fun track(latitude: Double) = LoadedTrack(
+            SavedTrack(
+                id = "t",
+                name = "Trail",
+                file = File("t.gpx"),
+                pointCount = 1,
+                distanceMeters = 0.0,
+                createdAtIso = "",
+            ),
+            segments = listOf(listOf(TrackPoint(latitude, -106.3))),
         )
         assertEquals("track:t", cameraFocus(bounds, null, false, null, null, track(39.2))?.key)
         assertNull(cameraFocus(bounds, null, false, null, null, track(45.0)))

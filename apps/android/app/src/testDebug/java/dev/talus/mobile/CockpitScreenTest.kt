@@ -1,6 +1,7 @@
 package dev.talus.mobile
 
 import android.Manifest
+import android.content.Intent
 import android.location.LocationManager
 import android.os.Looper
 import android.provider.Settings
@@ -17,7 +18,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -29,7 +33,10 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.core.app.ActivityOptionsCompat
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -46,9 +53,12 @@ import org.robolectric.Shadows.shadowOf
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.system.measureNanoTime
 
 /** Drives the whole cockpit over real storage and a real HTTP rig; only the native map is replaced. */
 @RunWith(RobolectricTestRunner::class)
@@ -303,7 +313,7 @@ class CockpitScreenTest {
         val now = System.currentTimeMillis()
         app.trackSession.onFix(GpsFix(39.25, -106.29, timeEpochMs = now))
         app.trackSession.onFix(GpsFix(39.26, -106.30, timeEpochMs = now + 1_000))
-        assertEquals(2, TalusViewModel(app).state.value.activeTrackPoints.size)
+        assertEquals(2, TalusViewModel(app).state.value.activeTrackPointCount)
 
         waitForText("REC · 2 pts")
         compose.onNodeWithContentDescription("Stop & save GPX").performClick()
@@ -330,6 +340,182 @@ class CockpitScreenTest {
         compose.onNodeWithContentDescription("Stop & save GPX").performClick()
         waitUntil { model.state.value.savedTracks.size == 1 }
         assertFalse(model.state.value.isRecordingTrack)
+    }
+
+    @Test
+    fun aRecordingKilledMidTrackIsSavedAndNamedOnceOnTheNextLaunch() {
+        installTestPack(app.filesDir, "Leadville")
+        val tracks = File(app.filesDir, "tracks")
+        TrackRecorder(tracks).apply {
+            start("Mosquito Pass")
+            repeat(50) { recordFix(GpsFix(39.25 + it / 1_000.0, -106.29, timeEpochMs = 1_764_500_000_000L + it * 1_000L)) }
+            // The process dies here: neither stopAndSave nor discard runs.
+        }
+        showCockpit()
+        val stoppedAt = formatLocalTime(Instant.ofEpochMilli(1_764_500_049_000L))
+        waitForText("Recording was cut off after $stoppedAt. It is saved as “Mosquito Pass (recovered)”.")
+        waitUntil { model.state.value.savedTracks.map { it.pointCount } == listOf(50) }
+        compose.onNodeWithText("Show").performClick()
+        waitUntil { model.state.value.displayedTrack?.segments?.single()?.size == 50 }
+        compose.onNodeWithText("Recording was cut off", substring = true).assertDoesNotExist()
+
+        val nextLaunch = TrackRecorder(tracks)
+        assertTrue(nextLaunch.recoverInterrupted().isEmpty())
+        assertEquals(1, nextLaunch.listSavedTracks().size)
+    }
+
+    @Test
+    fun aLongRecordingTakesEachFixAsFastAsAShortOne() {
+        app.trackSession.start("All day")
+        val start = System.currentTimeMillis()
+        fun fixes(range: IntRange) = measureNanoTime {
+            for (i in range) app.trackSession.onFix(GpsFix(10 + i / 10_000.0, 20.0, timeEpochMs = start + i * 1_000L))
+        }
+        fixes(0 until 5_000) // warm up
+        val early = fixes(5_000 until 15_000)
+        fixes(15_000 until 90_000)
+        val late = fixes(90_000 until 100_000)
+        assertEquals(100_000, app.trackSession.recording.value.pointCount)
+        // Copying or measuring the whole track for each fix makes the late ones more than 15 times slower.
+        assertTrue("early ${early / 1_000_000} ms, late ${late / 1_000_000} ms", late < early * 4 + 500_000_000)
+        app.trackSession.finish()
+    }
+
+    @Test
+    fun aTrackSavedDuringTheStartupListingIsListedWithTheOthers() {
+        val tracks = File(app.filesDir, "tracks")
+        TrackRecorder(tracks).saveTrack("Long", List(200_000) { TrackPoint(10 + it / 25_000.0, 20.0) })
+        installTestPack(app.filesDir, "Leadville")
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        showCockpit()
+        // Once it reads this file, the listing has the folder's old contents.
+        waitUntil { Thread.getAllStackTraces().values.any { stack -> stack.any { it.methodName == "summarizeGpx" } } }
+        compose.runOnUiThread { model.startTrackRecording() }
+        app.trackSession.onFix(GpsFix(39.25, -106.29))
+        compose.runOnUiThread { model.stopAndSaveTrackRecording() }
+        waitUntil { !model.state.value.isRecordingTrack && !model.state.value.loadingTracks }
+        waitUntil { model.state.value.savedTracks.map { it.pointCount }.toSet() == setOf(1, 200_000) }
+    }
+
+    @Test
+    fun aSlowSaveHoldsUpNoFix() {
+        val saving = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val recorder = TrackRecorder(File(app.filesDir, "slow"), syncJournal = {
+            saving.countDown()
+            release.await(30, TimeUnit.SECONDS)
+        })
+        val session = TrackSession(app, recorder)
+        session.start("Slow")
+        session.onFix(GpsFix(39.25, -106.29))
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val saved = executor.submit<SavedTrack?> { session.finish() }
+            assertTrue(saving.await(10, TimeUnit.SECONDS))
+            executor.submit { session.onFix(GpsFix(39.26, -106.29)) }.get(5, TimeUnit.SECONDS)
+            assertEquals(39.26, session.fix.value!!.latitude, 0.0)
+            release.countDown()
+            assertEquals("Slow", saved.get(10, TimeUnit.SECONDS)?.name)
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun aTrackSavedByAnEarlierScreenAppearsInTheList() {
+        installTestPack(app.filesDir, "Leadville")
+        app.trackSession.start("Earlier screen")
+        app.trackSession.onFix(GpsFix(39.25, -106.29))
+        showCockpit()
+        waitUntil { model.state.value.isRecordingTrack && !model.state.value.loadingTracks }
+        assertEquals("Earlier screen", app.trackSession.finish()?.name)
+        waitUntil { model.state.value.savedTracks.map { it.name } == listOf("Earlier screen") }
+        assertNull(app.trackSession.finish())
+    }
+
+    @Test
+    fun aRecordingThatCouldNotBeRecoveredSaysSoAndIsSavedOnceThereIsSpace() {
+        installTestPack(app.filesDir, "Leadville")
+        val tracks = File(app.filesDir, "tracks")
+        TrackRecorder(tracks).apply {
+            saveTrack("Old", listOf(TrackPoint(39.25, -106.29)))
+            start("Cut off")
+            recordFix(GpsFix(39.25, -106.29))
+        }
+        val journal = tracks.listFiles()!!.single { it.name.startsWith(".recording-") }
+        // Its staging name is taken by a folder, so the GPX cannot be written.
+        val slug = RecordingJournal.read(journal).startedAt.let {
+            java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(java.time.ZoneOffset.UTC).format(it)
+        }
+        val blocker = File(tracks, ".$slug-cut-off-recovered.gpx.staging/x").apply { mkdirs() }
+        showCockpit()
+        waitForText("couldn't be saved yet")
+        assertTrue(model.state.value.recoveredTracks.isEmpty())
+        assertTrue(blocker.delete() && blocker.parentFile!!.delete())
+        waitUntil { model.state.value.savedTracks.size == 1 }
+        compose.runOnUiThread { model.deleteSavedTrack(model.state.value.savedTracks.single().id) }
+        waitForText("Recording was cut off")
+        waitUntil { model.state.value.savedTracks.map { it.name } == listOf("Cut off (recovered)") }
+    }
+
+    @Test
+    fun twoTracksOnTheSameMapGetDifferentNames() {
+        installTestPack(app.filesDir, "Leadville, Colorado")
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        showCockpit()
+        waitUntil { !model.state.value.loadingTracks }
+        for (count in 1..2) {
+            compose.runOnUiThread { model.startTrackRecording() }
+            app.trackSession.onFix(GpsFix(39.25, -106.29))
+            compose.runOnUiThread { model.stopAndSaveTrackRecording() }
+            waitUntil { model.state.value.savedTracks.size == count && !model.state.value.isRecordingTrack }
+        }
+        val names = model.state.value.savedTracks.map { it.name }
+        assertEquals(2, names.toSet().size)
+        assertTrue(names.toString(), names.all { it.startsWith("Leadville Trail ") })
+    }
+
+    @Test
+    fun theMapOpensBeforeALongTrackListIsRead() {
+        installTestPack(app.filesDir, "Leadville")
+        val tracks = File(app.filesDir, "tracks").apply { mkdirs() }
+        File(tracks, "long.gpx").bufferedWriter().use { out ->
+            out.write("<gpx><trk><name>Long way</name><trkseg>")
+            repeat(300_000) { out.write("<trkpt lat=\"39.${100_000 + it}\" lon=\"-106.3\"/>") }
+            out.write("</trkseg></trk></gpx>")
+        }
+        // Unconfined sees every published state, so this does not depend on how fast the file is read.
+        val states = CopyOnWriteArrayList<ScreenState>()
+        CoroutineScope(Dispatchers.Unconfined).launch { model.state.collect { states += it } }
+        showCockpit()
+        waitUntil { !model.state.value.loadingTracks }
+        assertTrue(states.any { it.pack != null && !it.starting && it.loadingTracks })
+
+        compose.onNodeWithContentDescription("Tracks (1)").performClick()
+        waitForText("more than 250,000 points")
+    }
+
+    @Test
+    fun aDamagedTrackCanBeSharedAndDeletedButNotShown() {
+        installTestPack(app.filesDir, "Leadville")
+        val file = File(app.filesDir, "tracks/broken.gpx").apply {
+            parentFile!!.mkdirs()
+            writeText("<gpx><trk><name>Half a pass</name>")
+        }
+        showCockpit()
+        waitUntil { model.state.value.savedTracks.size == 1 }
+        compose.onNodeWithContentDescription("Tracks (1)").performClick()
+        waitForText("Can't be shown: the file is damaged.")
+        compose.onNodeWithContentDescription("Show track Half a pass").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Share GPX track Half a pass").performClick()
+        assertEquals(Intent.ACTION_CHOOSER, shadowOf(compose.activity).nextStartedActivity.action)
+
+        compose.onNodeWithContentDescription("Delete track Half a pass").performClick()
+        // The dialog's button. The row's own has a description.
+        compose.onNode(hasText("Delete") and SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription))
+            .performClick()
+        waitUntil { !file.exists() && model.state.value.savedTracks.isEmpty() }
     }
 
     @Test
