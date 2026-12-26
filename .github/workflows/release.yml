@@ -1,12 +1,10 @@
 name: Release
 
-# Builds the Linux binaries and publishes the GitHub release for a vX.Y.Z tag. auto-release.yml starts
-# it after a version bump lands on main; pushing a tag by hand works too.
+# Builds the Linux binaries and publishes the GitHub release for a vX.Y.Z tag. Merging to main makes
+# the tag (version.yml) but publishes nothing: start this by hand on the tag to publish.
 # A manual run on a branch builds and checks the binaries but publishes nothing.
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 concurrency:
@@ -20,6 +18,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -32,10 +33,26 @@ jobs:
           package=$(jq -r .version package.json)
           [ "$GITHUB_REF_NAME" = "v$package" ] \
             || { echo "::error::$GITHUB_REF_NAME does not match package.json ($package)"; exit 1; }
-          git merge-base --is-ancestor HEAD origin/main \
-            || { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
+          # version.yml tags a commit that only sets the version, on top of a commit from main.
+          git merge-base --is-ancestor HEAD^ origin/main \
+            || { echo "::error::$GITHUB_REF_NAME was not made from main"; exit 1; }
+          [ "$(git diff --name-only HEAD^ HEAD | sort)" = "$(jq -r '.files[].file' .github/version.json | sort -u)" ] \
+            || { echo "::error::$GITHUB_REF_NAME changes more than the version"; exit 1; }
           mkdir -p "$RUNNER_TEMP/dist"
           sh scripts/changelog-notes.sh "$package" > "$RUNNER_TEMP/dist/notes.md"
+      - name: Check that CI passed on the tagged commit
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          merged=$(git rev-parse HEAD^)
+          for workflow in checks.yaml native.yaml; do
+            result=$(gh run list --workflow "$workflow" --commit "$merged" --event push --limit 1 \
+              --json status,conclusion --jq '.[0] | .conclusion // .status')
+            [ "$result" = success ] \
+              || { echo "::error::$workflow is '${result:-missing}' on $merged. Start this again once it passes."; exit 1; }
+          done
       - uses: actions/setup-go@v7.1.0
         with:
           go-version: '1.27.4'
