@@ -12,7 +12,13 @@ shared_screenshot_scripts() {
   fi
   local ref="${ASC_SHARED_REF:-main}"
   local dir="${XDG_CACHE_HOME:-$HOME/.cache}/asc-screenshots/shared"
+  local lock="${dir}.lock"
   local url="https://github.com/andrew-bierman/.github"
+  mkdir -p "$(dirname "${dir}")"
+  while ! mkdir "${lock}" 2>/dev/null; do
+    sleep 0.2
+  done
+  trap 'rmdir "'"${lock}"'" 2>/dev/null || true' RETURN
   if [[ -d "${dir}/.git" ]]; then
     if git -C "${dir}" fetch -q --depth 1 origin "${ref}" >&2; then
       git -C "${dir}" checkout -q -f --detach FETCH_HEAD >&2 || return 1
@@ -20,7 +26,6 @@ shared_screenshot_scripts() {
       echo "WARNING: could not update ${dir}; using the copy already there." >&2
     fi
   else
-    mkdir -p "$(dirname "${dir}")"
     git clone -q --depth 1 --branch "${ref}" "${url}" "${dir}" >&2 || return 1
   fi
   if [[ ! -f "${dir}/scripts/frame_screenshots.sh" ]]; then
