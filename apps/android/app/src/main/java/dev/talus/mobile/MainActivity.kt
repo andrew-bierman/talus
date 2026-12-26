@@ -795,7 +795,8 @@ internal class TalusViewModel @JvmOverloads constructor(
         } else {
             current.update { it.copy(installedPacks = allPacks, error = null, errorAction = null) }
         }
-        if (trackSession.hasUnsavedRecording) refreshTracks()
+        // On its own, because no other pack change can start until this one ends.
+        if (trackSession.hasUnsavedRecording) viewModelScope.launch { attempt(TRACK_LIST_ERROR) { refreshTracks() } }
     }
 
     /** One pack change at a time, so two quick taps can't leave the map and disk disagreeing. */
