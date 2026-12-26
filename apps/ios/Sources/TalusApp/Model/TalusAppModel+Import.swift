@@ -6,24 +6,31 @@ extension TalusAppModel {
     /// Reads a GPX file and shows what it holds. Nothing is saved until `saveImport`.
     public func openGPXFile(_ url: URL) async {
         await onLaunch()
-        guard !isSavingImport else { return }
-        errorMessage = nil
         // iCloud can take long over a file. By then another may have been opened, and the newest wins.
         openedFiles += 1
         let request = openedFiles
+        await waitForImportSave()
+        guard request == openedFiles else { return }
+        errorMessage = nil
         let takenNames = Set(savedTracks.map(\.name))
         do {
             let opened = try await Task.detached(priority: .userInitiated) {
                 defer { Self.removeInboxCopy(at: url) }
                 return try Self.readGPXFile(at: url, takenNames: takenNames)
             }.value
-            guard request == openedFiles, !isSavingImport else { return }
+            await waitForImportSave()
+            guard request == openedFiles else { return }
             activeSheet = .gpxImport
             pendingImport = opened
         } catch {
             guard request == openedFiles else { return }
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// Saving closes the import sheet, which would take a newer file with it.
+    private func waitForImportSave() async {
+        while isSavingImport { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
     /// Another app owns the file, and iCloud may have to download it first.

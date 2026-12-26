@@ -8,6 +8,7 @@ struct FollowPanel: View {
     let following: Following
     let units: DistanceUnitSystem
     let isRecording: Bool
+    let isReceivingFixes: Bool
     let onReverse: () -> Void
     let onStop: () -> Void
 
@@ -61,12 +62,12 @@ struct FollowPanel: View {
                     .fill(stateColor)
                     .frame(width: 10, height: 10)
                     .accessibilityHidden(true)
-                Text(following.stateText)
+                Text(isReceivingFixes ? following.stateText : "GPS is paused")
                     .font(.headline)
                     .foregroundStyle(TalusTheme.slateInk)
                     .accessibilityIdentifier("follow.state")
             }
-            if let detail = following.detailText(units: units) {
+            if isReceivingFixes, let detail = following.detailText(units: units) {
                 Text(detail)
                     .font(.subheadline.monospacedDigit().weight(.medium))
                     .foregroundStyle(TalusTheme.slateInk)
@@ -90,7 +91,8 @@ struct FollowPanel: View {
     }
 
     private var stateColor: Color {
-        switch following.readout?.state {
+        guard isReceivingFixes else { return .secondary }
+        return switch following.readout?.state {
         case nil: .secondary
         case .onLine: .green
         case .offLine: .orange

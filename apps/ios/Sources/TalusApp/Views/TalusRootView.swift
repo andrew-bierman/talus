@@ -63,6 +63,7 @@ public struct TalusRootView: View {
                                     following: following,
                                     units: model.distanceUnits,
                                     isRecording: model.activeRecordingTrack != nil,
+                                    isReceivingFixes: model.locationManager.isReceivingFixes,
                                     onReverse: { model.reverseFollowing() },
                                     onStop: { model.stopFollowing() }
                                 )

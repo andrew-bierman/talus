@@ -95,6 +95,8 @@ public final class TalusAppModel {
         }
     }
     public var statusBanner: String?
+    /// Which track holds a recording that was cut off. It stays until it is dismissed, also when a file opens the app.
+    public var recoveryNotice: String?
     public var errorMessage: String?
 
     public let rigBrowser: RigBrowser
@@ -163,7 +165,8 @@ public final class TalusAppModel {
 
         locManager.onFixReceived = { [weak self] fix in
             guard let self else { return }
-            self.moveAlongLine(fix)
+            // iOS may deliver an old position first. It must not choose the direction of a line.
+            if self.locationManager.freshFix != nil { self.moveAlongLine(fix) }
             guard self.activeRecordingTrack != nil else { return }
             Task { @MainActor [weak self] in
                 await self?.recordGPSFixIntoActiveTrack(fix)
@@ -589,7 +592,7 @@ public final class TalusAppModel {
             if let recovered = await trackStore.takeRecoveredTrack() {
                 selectedTrackID = recovered.id
                 let end = (recovered.endedAt ?? recovered.startedAt).formatted(date: .abbreviated, time: .shortened)
-                statusBanner = "Recording was cut off after \(end). It is saved as “\(recovered.name)”."
+                recoveryNotice = "Recording was cut off after \(end). It is saved as “\(recovered.name)”."
             }
             if selectedTrackID == nil, let first = savedTracks.first {
                 selectedTrackID = first.id

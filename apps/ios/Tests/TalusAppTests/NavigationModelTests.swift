@@ -116,6 +116,33 @@ struct NavigationModelTests {
         #expect(model.pendingImport?.tracks.map(\.name) == ["Pass"])
     }
 
+    @Test("An old position does not choose the direction of a line")
+    func ignoresOldFixes() async throws {
+        let model = await launch()
+        await model.openGPXFile(try gpxFile(route))
+        await model.saveImport()
+        model.follow(try #require(model.savedTracks.first))
+        model.locationManager.onFixReceived?(FieldGPSFix(
+            coordinate: GeoCoordinate(latitude: 10.009, longitude: 10),
+            horizontalAccuracyMeters: 4,
+            timestamp: Date(timeIntervalSinceNow: -600)
+        ))
+        #expect(model.following?.reversed == nil)
+        move(model, to: 10)
+        #expect(model.following?.title == "To the end · Pass")
+    }
+
+    @Test("A file opened while another is being saved is shown after it")
+    func openedWhileSaving() async throws {
+        let model = await launch()
+        await model.openGPXFile(try gpxFile(route))
+        let save = Task { await model.saveImport() }
+        await model.openGPXFile(try gpxFile(route, "Next"))
+        await save.value
+        #expect(model.savedTracks.map(\.name) == ["Pass"])
+        #expect(model.pendingImport?.tracks.map(\.name) == ["Next"])
+    }
+
     @Test("An import that cannot be saved stays open for another try")
     func failedSave() async throws {
         let model = await launch()
@@ -177,8 +204,11 @@ struct NavigationModelTests {
         let model = await launch()
         #expect(model.savedTracks.map(\.name) == ["Cut"])
         #expect(model.displayedTrack?.name == "Cut")
-        #expect(model.statusBanner?.hasPrefix("Recording was cut off after ") == true)
-        #expect(await launch().statusBanner == nil)
+        // Opening a file may be what launched the app.
+        await model.openGPXFile(try gpxFile(route))
+        #expect(model.activeSheet == .gpxImport)
+        #expect(model.recoveryNotice?.hasPrefix("Recording was cut off after ") == true)
+        #expect(await launch().recoveryNotice == nil)
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {
