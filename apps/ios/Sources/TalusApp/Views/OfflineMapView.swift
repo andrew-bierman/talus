@@ -7,6 +7,159 @@ import MapLibre
 import UIKit
 #endif
 
+/// Cross-platform representation of a Duo/foldable `.division` reserved region for testable layout math.
+public struct TalusFoldDivision: Equatable, Sendable {
+    public let minX: Double
+    public let maxX: Double
+    public let width: Double
+    public let height: Double
+    public let isActive: Bool
+
+    public init(minX: Double, maxX: Double, width: Double, height: Double, isActive: Bool) {
+        self.minX = minX
+        self.maxX = maxX
+        self.width = width
+        self.height = height
+        self.isActive = isActive
+    }
+
+    /// Only vertical divisions (`height > width`) split side-by-side columns; horizontal folds do not.
+    public var isVertical: Bool {
+        height > width && height > 0
+    }
+
+    /// Selects the primary vertical division, preferring an active fold over an inactive one.
+    public static func verticalDivision(from candidates: [TalusFoldDivision]) -> TalusFoldDivision? {
+        let vertical = candidates.filter(\.isVertical)
+        return vertical.first(where: \.isActive) ?? vertical.first
+    }
+
+    /// Widens the inter-column gutter only while the vertical fold is active.
+    public func gutterWidth(baseSpacing: Double) -> Double {
+        guard isActive, width > 0 else { return baseSpacing }
+        return max(baseSpacing, width)
+    }
+
+    /// Computes leading, gutter, and trailing widths around an active vertical fold, falling back to an even split.
+    public func columnWidths(totalWidth: Double, baseSpacing: Double) -> (leading: Double, gutter: Double, trailing: Double) {
+        let available = max(0, totalWidth)
+        guard isActive, width > 0, minX > 0, maxX < available else {
+            let gutter = baseSpacing
+            let col = max(0, (available - gutter) / 2)
+            return (col, gutter, col)
+        }
+        let gutter = max(baseSpacing, maxX - minX)
+        let leading = max(0, minX)
+        let trailing = max(0, available - maxX)
+        return (leading, gutter, trailing)
+    }
+}
+
+/// Cross-platform representation of an `.occlusion` reserved region (such as an active FaceTime camera).
+public struct TalusOcclusionRegion: Equatable, Sendable {
+    public let minX: Double
+    public let minY: Double
+    public let maxX: Double
+    public let maxY: Double
+    public let isActive: Bool
+
+    public init(minX: Double, minY: Double, maxX: Double, maxY: Double, isActive: Bool) {
+        self.minX = minX
+        self.minY = minY
+        self.maxX = maxX
+        self.maxY = maxY
+        self.isActive = isActive
+    }
+}
+
+/// Computes safe HUD placement on the offline map canvas around active occlusions and fold divisions.
+public enum TalusMapHUDPlacement {
+    public static func topLeadingOffset(
+        hudWidth: Double,
+        hudHeight: Double,
+        containerWidth: Double,
+        containerHeight: Double,
+        occlusions: [TalusOcclusionRegion],
+        divisions: [TalusFoldDivision],
+        baseMargin: Double = 14
+    ) -> (leading: Double, top: Double) {
+        var leading = baseMargin
+        var top = baseMargin
+
+        for occlusion in occlusions where occlusion.isActive {
+            let hudRight = leading + hudWidth
+            let hudBottom = top + hudHeight
+            let overlapsX = leading < occlusion.maxX && hudRight > occlusion.minX
+            let overlapsY = top < occlusion.maxY && hudBottom > occlusion.minY
+            if overlapsX && overlapsY {
+                let shiftedTop = occlusion.maxY + 8
+                let shiftedLeading = occlusion.maxX + 8
+                if shiftedTop + hudHeight + baseMargin <= containerHeight {
+                    top = shiftedTop
+                } else if shiftedLeading + hudWidth + baseMargin <= containerWidth {
+                    leading = shiftedLeading
+                }
+            }
+        }
+
+        if let activeFold = divisions.first(where: { $0.isActive && $0.isVertical }) {
+            let hudRight = leading + hudWidth
+            if leading < activeFold.maxX && hudRight > activeFold.minX {
+                let trailingSpace = containerWidth - activeFold.maxX - baseMargin
+                if trailingSpace >= hudWidth && activeFold.minX - baseMargin < hudWidth {
+                    leading = activeFold.maxX + 8
+                }
+            }
+        }
+
+        return (leading, top)
+    }
+}
+
+/// Size-class and Dynamic Type policy for Talus's map and modal sheet layouts.
+public struct TalusSheetLayoutPolicy: Sendable, Equatable {
+    public let horizontalSizeClass: TalusLayoutSizeClass
+    public let dynamicTypeIsAccessibility: Bool
+    public let hasSavedNavigationItems: Bool
+
+    public init(
+        horizontalSizeClass: TalusLayoutSizeClass,
+        dynamicTypeIsAccessibility: Bool = false,
+        hasSavedNavigationItems: Bool = false
+    ) {
+        self.horizontalSizeClass = horizontalSizeClass
+        self.dynamicTypeIsAccessibility = dynamicTypeIsAccessibility
+        self.hasSavedNavigationItems = hasSavedNavigationItems
+    }
+
+    /// Two-column card grids are active on regular horizontal width unless accessibility Dynamic Type is enabled.
+    public var usesTwoColumnReflow: Bool {
+        horizontalSizeClass == .regular && !dynamicTypeIsAccessibility
+    }
+
+    /// Two-pane `ArrangementView` split is active on regular horizontal width unless accessibility Dynamic Type is enabled.
+    public var usesTwoPaneArrangement: Bool {
+        usesTwoColumnReflow
+    }
+
+    /// Field Navigation splits controls and saved logs into two panes when saved items exist.
+    public var usesTwoPaneNavigationArrangement: Bool {
+        usesTwoPaneArrangement && hasSavedNavigationItems
+    }
+
+    public var mapEdgePadding: Double {
+        horizontalSizeClass == .regular ? 40 : 28
+    }
+
+    public var trackEdgePadding: Double {
+        horizontalSizeClass == .regular ? 64 : 48
+    }
+
+    public var readableSheetMaxWidth: Double? {
+        usesTwoColumnReflow ? 1040 : nil
+    }
+}
+
 /// Renders a verified local `map.pmtiles` archive directly from device storage using MapLibre Native
 /// (`pmtiles://file://...`), overlaid with offline GPS puck, pinned waypoints, and GPX 1.1 track polylines,
 /// with a zero-network SwiftUI topographic coverage canvas fallback on macOS CLI or non-MapLibre builds.
@@ -109,6 +262,11 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
         mapView.logoView.isHidden = true
         mapView.attributionButton.isHidden = true
         context.coordinator.onRender = onRender
+        #if os(iOS)
+        context.coordinator.layoutPolicy = TalusSheetLayoutPolicy(
+            horizontalSizeClass: TalusLayoutSizeClass(context.environment.horizontalSizeClass)
+        )
+        #endif
         context.coordinator.configure(mapView: mapView, with: pack)
         context.coordinator.syncOverlays(
             on: mapView,
@@ -125,6 +283,11 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
 
     func updateUIView(_ mapView: MLNMapView, context: Context) {
         context.coordinator.onRender = onRender
+        #if os(iOS)
+        context.coordinator.layoutPolicy = TalusSheetLayoutPolicy(
+            horizontalSizeClass: TalusLayoutSizeClass(context.environment.horizontalSizeClass)
+        )
+        #endif
         if context.coordinator.loadedPackVersion != pack.versionID {
             context.coordinator.configure(mapView: mapView, with: pack)
         }
@@ -145,6 +308,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
     final class Coordinator: NSObject, MLNMapViewDelegate {
         var loadedPackVersion: String?
         var onRender: (@MainActor ([String: Int]) -> Void)?
+        var layoutPolicy = TalusSheetLayoutPolicy(horizontalSizeClass: .compact)
         private var styleTempURL: URL?
         private var pendingPackBounds: BoundingBox?
 
@@ -186,9 +350,10 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
             pendingPackBounds = nil
             let sw = CLLocationCoordinate2D(latitude: bounds.south, longitude: bounds.west)
             let ne = CLLocationCoordinate2D(latitude: bounds.north, longitude: bounds.east)
+            let pad = layoutPolicy.mapEdgePadding
             mapView.setVisibleCoordinateBounds(
                 MLNCoordinateBounds(sw: sw, ne: ne),
-                edgePadding: UIEdgeInsets(top: 28, left: 28, bottom: 28, right: 28),
+                edgePadding: UIEdgeInsets(top: pad, left: pad, bottom: pad, right: pad),
                 animated: false,
                 completionHandler: nil
             )
@@ -323,12 +488,13 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
                let track, track.points.count >= 2, let bounds = track.bounds
             {
                 pendingPackBounds = nil
+                let trackPad = layoutPolicy.trackEdgePadding
                 mapView.setVisibleCoordinateBounds(
                     MLNCoordinateBounds(
                         sw: CLLocationCoordinate2D(latitude: bounds.south, longitude: bounds.west),
                         ne: CLLocationCoordinate2D(latitude: bounds.north, longitude: bounds.east)
                     ),
-                    edgePadding: UIEdgeInsets(top: 48, left: 48, bottom: 48, right: 48),
+                    edgePadding: UIEdgeInsets(top: trackPad, left: trackPad, bottom: trackPad, right: trackPad),
                     animated: true,
                     completionHandler: nil
                 )
@@ -367,6 +533,9 @@ private struct OfflineCoverageCanvasView: View {
     let selectedWaypoint: FieldWaypoint?
     let displayedTrack: GPXTrack?
     let gpsFix: FieldGPSFix?
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var hudOffset: (leading: Double, top: Double) = (14, 14)
 
     private static let gpsBlue = Color(red: 0x1e / 255.0, green: 0x6f / 255.0, blue: 0xd9 / 255.0)
 
@@ -505,8 +674,8 @@ private struct OfflineCoverageCanvasView: View {
                     Text(String(format: "W %.3f  S %.3f  E %.3f  N %.3f", bounds.west, bounds.south, bounds.east, bounds.north))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .minimumScaleFactor(0.8)
                 }
                 Text("Coverage sketch: this build plots waypoints, tracks, and GPS without basemap tiles.")
                     .font(.caption2)
@@ -524,8 +693,14 @@ private struct OfflineCoverageCanvasView: View {
                 RoundedRectangle(cornerRadius: 12)
                     .strokeBorder(TalusTheme.glassStroke, lineWidth: 1)
             )
-            .padding(14)
+            .padding(.leading, hudOffset.leading)
+            .padding(.top, hudOffset.top)
         }
+        #if os(iOS) && compiler(>=6.4)
+        .modifier(DuoMapReservedRegionModifier { offset in
+            hudOffset = offset
+        })
+        #endif
     }
 
     private var canvasDescription: String {
@@ -564,4 +739,53 @@ private struct OfflineCoverageCanvasView: View {
         )
     }
 }
+
+#if os(iOS) && compiler(>=6.4)
+private struct MapHUDOffsetPair: Equatable, Sendable {
+    let leading: Double
+    let top: Double
+}
+
+private struct DuoMapReservedRegionModifier: ViewModifier {
+    let onChangeOffset: @MainActor ((leading: Double, top: Double)) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27.1, *) {
+            content.onGeometryChange(for: MapHUDOffsetPair.self) { proxy in
+                let occlusions = proxy.reservedRegions(kind: .occlusion).map { region in
+                    TalusOcclusionRegion(
+                        minX: region.frame.minX,
+                        minY: region.frame.minY,
+                        maxX: region.frame.maxX,
+                        maxY: region.frame.maxY,
+                        isActive: region.isActive
+                    )
+                }
+                let divisions = proxy.reservedRegions(kind: .division, options: .includeInactive).map { region in
+                    TalusFoldDivision(
+                        minX: region.frame.minX,
+                        maxX: region.frame.maxX,
+                        width: region.frame.width,
+                        height: region.frame.height,
+                        isActive: region.isActive
+                    )
+                }
+                let computed = TalusMapHUDPlacement.topLeadingOffset(
+                    hudWidth: 340,
+                    hudHeight: 110,
+                    containerWidth: proxy.size.width,
+                    containerHeight: proxy.size.height,
+                    occlusions: occlusions,
+                    divisions: divisions
+                )
+                return MapHUDOffsetPair(leading: computed.leading, top: computed.top)
+            } action: { newValue in
+                onChangeOffset((newValue.leading, newValue.top))
+            }
+        } else {
+            content
+        }
+    }
+}
+#endif
 #endif

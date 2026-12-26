@@ -11,6 +11,7 @@ public struct FieldNavigationSheet: View {
     @Bindable private var model: TalusAppModel
     private let prefersTwoColumnsOverride: Bool?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -23,6 +24,7 @@ public struct FieldNavigationSheet: View {
     @State private var draftLongitudeText = ""
     @State private var didSeedInitialDraft = false
     @State private var pendingDeletion: PendingDeletion?
+    @State private var foldDivision: TalusFoldDivision?
 
     private enum PendingDeletion {
         case waypoint(FieldWaypoint)
@@ -41,15 +43,35 @@ public struct FieldNavigationSheet: View {
         self.prefersTwoColumnsOverride = prefersTwoColumns
     }
 
+    private var layoutPolicy: TalusSheetLayoutPolicy {
+        let hasSaved = !model.waypoints.isEmpty || !model.savedTracks.isEmpty
+        #if os(iOS)
+        return TalusSheetLayoutPolicy(
+            horizontalSizeClass: TalusLayoutSizeClass(horizontalSizeClass),
+            dynamicTypeIsAccessibility: dynamicTypeSize.isAccessibilitySize,
+            hasSavedNavigationItems: hasSaved
+        )
+        #else
+        return TalusSheetLayoutPolicy(
+            horizontalSizeClass: .regular,
+            dynamicTypeIsAccessibility: dynamicTypeSize.isAccessibilitySize,
+            hasSavedNavigationItems: hasSaved
+        )
+        #endif
+    }
+
     private var usesTwoColumnGrid: Bool {
         if let prefersTwoColumnsOverride {
             return prefersTwoColumnsOverride
         }
-        #if os(iOS)
-        return horizontalSizeClass == .regular
-        #else
-        return true
-        #endif
+        return layoutPolicy.usesTwoColumnReflow
+    }
+
+    private var usesTwoPaneSplit: Bool {
+        if let prefersTwoColumnsOverride {
+            return prefersTwoColumnsOverride && (!model.waypoints.isEmpty || !model.savedTracks.isEmpty)
+        }
+        return layoutPolicy.usesTwoPaneNavigationArrangement
     }
 
     private var cardGridColumns: [GridItem] {
@@ -58,26 +80,32 @@ public struct FieldNavigationSheet: View {
             : [GridItem(.flexible())]
     }
 
+    private var activeFoldGutter: CGFloat {
+        guard usesTwoColumnGrid, let foldDivision, foldDivision.isActive else { return 0 }
+        return CGFloat(foldDivision.gutterWidth(baseSpacing: 12))
+    }
+
+    @ViewBuilder
+    private func adaptiveCardGrid<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        if activeFoldGutter > 0 {
+            TalusTwoColumnReflowLayout(columns: 2, spacing: 12, foldGutterWidth: activeFoldGutter) {
+                content()
+            }
+        } else {
+            LazyVGrid(columns: cardGridColumns, spacing: 12) {
+                content()
+            }
+        }
+    }
+
     public var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    LazyVGrid(columns: cardGridColumns, spacing: 12) {
-                        gpsAndRecorderCard
-                        exportAndUnitsCard
-                    }
-
-                    pinWaypointCard
-
-                    if !model.waypoints.isEmpty {
-                        savedWaypointsSection
-                    }
-
-                    if !model.savedTracks.isEmpty {
-                        savedTracksSection
-                    }
+            Group {
+                if usesTwoPaneSplit {
+                    twoPaneContent
+                } else {
+                    unifiedScrollContent
                 }
-                .padding(16)
             }
             .background(TalusTheme.parchment.ignoresSafeArea())
             .talusSheetNotice(model)
@@ -124,6 +152,89 @@ public struct FieldNavigationSheet: View {
             }
         }
         .talusSheetFrame()
+    }
+
+    @ViewBuilder
+    private var twoPaneContent: some View {
+        #if os(iOS) && compiler(>=6.4)
+        if #available(iOS 27.1, *) {
+            ArrangementView {
+                controlsScrollPane
+            } secondary: {
+                savedLogsScrollPane
+            }
+            .arrangementViewStyle(.split)
+        } else {
+            fallbackTwoPaneHStack
+        }
+        #else
+        fallbackTwoPaneHStack
+        #endif
+    }
+
+    private var fallbackTwoPaneHStack: some View {
+        HStack(alignment: .top, spacing: 0) {
+            controlsScrollPane
+            Divider()
+            savedLogsScrollPane
+        }
+    }
+
+    private var controlsScrollPane: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                gpsAndRecorderCard
+                exportAndUnitsCard
+                pinWaypointCard
+            }
+            .padding(16)
+        }
+    }
+
+    private var savedLogsScrollPane: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if !model.waypoints.isEmpty {
+                    savedWaypointsSection
+                }
+                if !model.savedTracks.isEmpty {
+                    savedTracksSection
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private var unifiedScrollContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                adaptiveCardGrid {
+                    gpsAndRecorderCard
+                    exportAndUnitsCard
+                }
+
+                pinWaypointCard
+
+                if !model.waypoints.isEmpty {
+                    savedWaypointsSection
+                }
+
+                if !model.savedTracks.isEmpty {
+                    savedTracksSection
+                }
+            }
+            .frame(
+                maxWidth: activeFoldGutter > 0 ? .infinity : (layoutPolicy.readableSheetMaxWidth ?? .infinity),
+                alignment: .leading
+            )
+            .frame(maxWidth: .infinity)
+            .padding(16)
+        }
+        #if os(iOS) && compiler(>=6.4)
+        .modifier(DuoFoldDivisionModifier { division in
+            foldDivision = division
+        })
+        #endif
     }
 
     // MARK: - GPS & Atomic GPX 1.1 Recorder Card
@@ -415,7 +526,10 @@ public struct FieldNavigationSheet: View {
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("waypoint.name")
 
-            HStack(spacing: 8) {
+            let coordinatePairLayout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 8))
+            coordinatePairLayout {
                 TextField("Latitude", text: $draftLatitudeText)
                     .accessibilityIdentifier("waypoint.latitude")
                     .textFieldStyle(.roundedBorder)
@@ -532,9 +646,17 @@ public struct FieldNavigationSheet: View {
                 TalusBadge("\(model.waypoints.count)", monospaced: true)
             }
 
-            LazyVGrid(columns: cardGridColumns, spacing: 12) {
-                ForEach(model.waypoints) { waypoint in
-                    waypointCard(waypoint)
+            if usesTwoPaneSplit {
+                VStack(spacing: 12) {
+                    ForEach(model.waypoints) { waypoint in
+                        waypointCard(waypoint)
+                    }
+                }
+            } else {
+                adaptiveCardGrid {
+                    ForEach(model.waypoints) { waypoint in
+                        waypointCard(waypoint)
+                    }
                 }
             }
         }
@@ -629,9 +751,17 @@ public struct FieldNavigationSheet: View {
                 TalusBadge("\(model.savedTracks.count)", monospaced: true)
             }
 
-            LazyVGrid(columns: cardGridColumns, spacing: 12) {
-                ForEach(model.savedTracks) { track in
-                    trackCard(track)
+            if usesTwoPaneSplit {
+                VStack(spacing: 12) {
+                    ForEach(model.savedTracks) { track in
+                        trackCard(track)
+                    }
+                }
+            } else {
+                adaptiveCardGrid {
+                    ForEach(model.savedTracks) { track in
+                        trackCard(track)
+                    }
                 }
             }
         }
