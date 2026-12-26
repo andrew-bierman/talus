@@ -263,6 +263,11 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - **Verification**: `bash scripts/check-local.sh --only ios-contracts` PASS (66 Swift 6 files audited, 23 bun tests pass, 5 skip, 0 fail) and `repo-hygiene` PASS. `swift` is not installed on this Linux host, so `cd apps/ios && swift test` and `TalusUITests` remain gated on macOS / Xcode 27+.
    - **Remaining work**: macOS `swift test` + `xcodebuild test` run (including `apple-ui` / `apple-companion` CI on PR) and PR targeting `main`.
 
+41. **Versions on merge (PR #73, branch `feat-version-on-merge`)**:
+   - Every version field reads `0.0.0` on `main`, and `version.yml` tags the next version on merge. `testflight.yaml` runs on that tag. `release.yml` is started by hand on it. `auto-release.yml` and `bun run bump` are gone. The steps are in `docs/release-checklist.md`.
+   - Checked on 2026-12-26 on Linux: the TestFlight script tests, including an archive with another version and an upload of `0.0.0`, both refused; and in a scratch copy stamped `0.2.1`, the CLI tests, `verify-contracts.ts` and the changed-files check from `release.yml`.
+   - Not run: `testflight.yaml` past its first step, because the App Store Connect secrets are missing, and `release.yml` on an automatic tag.
+
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):
