@@ -9,6 +9,7 @@ public struct PlaceSearchSheet: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     #endif
     @State private var selectedCategoryChip = "all"
     @State private var sheetDetent: PresentationDetent = .large
@@ -32,13 +33,25 @@ public struct PlaceSearchSheet: View {
         self.model = model
     }
 
-    /// Medium/large detents are for compact iPhone sheets; regular-width form sheets size to content instead.
-    private var usesCompactDetents: Bool {
+    private var layoutPolicy: TalusAdaptiveLayoutPolicy {
         #if os(iOS)
-        horizontalSizeClass != .regular
+        TalusAdaptiveLayoutPolicy(
+            horizontalSizeClass: TalusLayoutSizeClass(horizontalSizeClass),
+            verticalSizeClass: TalusLayoutSizeClass(verticalSizeClass),
+            dynamicTypeIsAccessibility: dynamicTypeSize.isAccessibilitySize
+        )
         #else
-        false
+        TalusAdaptiveLayoutPolicy(
+            horizontalSizeClass: .regular,
+            verticalSizeClass: .regular,
+            dynamicTypeIsAccessibility: dynamicTypeSize.isAccessibilitySize
+        )
         #endif
+    }
+
+    /// Medium/large detents are for compact iPhone sheets; form sheets on regular displays size to content instead.
+    private var usesCompactDetents: Bool {
+        !layoutPolicy.usesFormSheetPresentation
     }
 
     public var body: some View {
