@@ -4,13 +4,12 @@ public enum FollowState: Sendable, Equatable {
     case onLine, offLine, arrived
 }
 
-/// Positions count meters from the first point, whichever way the line is followed. Gaps have no length.
+/// `furthest` counts meters from the first point, whichever way the line is followed. Gaps have no length.
 public struct FollowReadout: Sendable, Equatable {
     public let state: FollowState
     public let metersLeft: Double
     public let metersToLine: Double
     public let bearingToLine: Double
-    let position: Double
     /// The most advanced recent position. It tells the way back from the way out when both are close.
     let furthest: Double
 }
@@ -96,7 +95,6 @@ public struct FollowLine: Sendable {
             metersLeft: left,
             metersToLine: near.meters,
             bearingToLine: GeoMath.initialBearingDegrees(from: place, to: near.coordinate),
-            position: near.position,
             furthest: reversed
                 ? min(max(recent, near.position - Self.maxBacktrackMeters), near.position)
                 : min(max(recent, near.position), near.position + Self.maxBacktrackMeters)
