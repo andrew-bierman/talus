@@ -428,6 +428,11 @@ public actor GPXTrackStore {
     private func recoverRecordings() throws -> [GPXTrack] {
         var recovered: [GPXTrack] = []
         for (id, url) in try RecordingJournal.files(in: directoryURL) where id != currentTrack?.id {
+            // A `.gpx` is written atomically, so this one is whole and the journal outlived its recording.
+            if (try? trackFileURL(id: id).resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
+                try? FileManager.default.removeItem(at: url)
+                continue
+            }
             guard let recording = try? RecordingJournal.read(from: url) else { continue }
             if !recording.points.isEmpty {
                 guard let track = try? GPXTrack(

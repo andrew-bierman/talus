@@ -151,6 +151,33 @@ struct NavigationRecoveryTests {
         #expect(try RecordingJournal.read(from: url).points == points)
     }
 
+    @Test("A journal left beside its finished track is removed, and the track stays as it was")
+    func leftoverJournalIsRemoved() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let start = Date(timeIntervalSince1970: 1_765_810_000)
+        let store = GPXTrackStore(directoryURL: directory)
+        _ = try await store.startRecording(id: "loop", name: "Loop", startedAt: start)
+        _ = try await store.appendPoint(GPXTrackPoint(latitude: 39.1, longitude: -106.3, timestamp: start))
+        let journal = directory.appendingPathComponent(".recording-loop.jsonl")
+        // As a power cut leaves it: without the last point.
+        let leftover = try Data(contentsOf: journal)
+        _ = try await store.appendPoint(GPXTrackPoint(
+            latitude: 39.2, longitude: -106.3, timestamp: start.addingTimeInterval(60)
+        ))
+        _ = try await store.finishRecording()
+        let finished = try Data(contentsOf: directory.appendingPathComponent("loop.gpx"))
+        try leftover.write(to: journal)
+
+        let next = GPXTrackStore(directoryURL: directory)
+        let listed = try await next.listTracks()
+        #expect(listed.map(\.points.count) == [2])
+        #expect(listed.first?.endedAt == start.addingTimeInterval(60))
+        #expect(await next.takeRecoveredTrack() == nil)
+        #expect(try Data(contentsOf: directory.appendingPathComponent("loop.gpx")) == finished)
+        #expect(try files(in: directory) == ["loop.gpx"])
+    }
+
     @Test("A torn last line costs only that point, and an empty recording leaves nothing")
     func tornAndEmptyJournals() async throws {
         let directory = try makeTemporaryDirectory()
