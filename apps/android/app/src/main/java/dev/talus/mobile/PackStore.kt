@@ -764,7 +764,7 @@ internal fun File.writeAtomically(staging: File = File(parentFile, ".$name.stagi
             it.fd.sync()
         }
         Files.move(staging.toPath(), toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
-    } catch (error: IOException) {
+    } catch (error: Throwable) {
         staging.delete()
         throw error
     }

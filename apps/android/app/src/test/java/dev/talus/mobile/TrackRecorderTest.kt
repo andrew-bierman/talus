@@ -147,6 +147,17 @@ class TrackRecorderTest {
     }
 
     @Test
+    fun aWriteThatFailsPartwayLeavesTheOldFileAndNothingElse() {
+        val directory = temporary.newFolder("partial")
+        val file = File(directory, "track.gpx").apply { writeText("old") }
+        assertThrows(IllegalStateException::class.java) {
+            file.writeAtomically { it.write(1); error("not a disk error") }
+        }
+        assertEquals(listOf("track.gpx"), directory.list()?.toList())
+        assertEquals("old", file.readText())
+    }
+
+    @Test
     fun aParkedPhoneAddsNoPoints() {
         val recorder = TrackRecorder(temporary.newFolder("parked"))
         recorder.start("Parked")
