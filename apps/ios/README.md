@@ -16,6 +16,16 @@ The Swift package targets the repository's **Swift 6 / SwiftUI / iOS 18+** basel
 - **`TalusApp`** (`Sources/TalusApp/`, guarded with `#if canImport(SwiftUI)`): Native SwiftUI screens (`TalusRootView`, `RigConnectionSheet`, `PackStatusSheet`, `FieldNavigationSheet`, `OfflineMapView`, `PlaceSearchSheet`), `FieldLocationManager` (`CoreLocation` live GPS puck and track sample feed), `NWBrowser` Bonjour discovery for `_http._tcp` (`talus.local`) + `NWPathMonitor` offline indicator, native SwiftUI `ShareLink` GPX 1.1 file export, and a MapLibre Native `UIViewRepresentable` rendering `pmtiles://file://.../map.pmtiles` with offline GPX polylines and waypoint pins.
 - **`AppHost`** & **`project.yml`**: XcodeGen multiplatform Apple project defining both **`TalusIOS`** (`iOS 18.0`) and **`TalusMac`** (`macOS 15.0`) application targets (`com.biermancollective.talus.app`) sharing `PrivacyInfo.xcprivacy`, the 1024×1024 opaque `AppIcon.appiconset` (universal iOS + macOS sizes), export compliance (`ITSAppUsesNonExemptEncryption = false`), local-network Bonjour entitlements, and location usage strings.
 - **`TalusPackCoreTests`** (`Tests/TalusPackCoreTests/`): Swift Testing (`import Testing`) suite covering manifest decoding, path-traversal and 64 KiB rejection, PMTiles v3 binary header parsing, HTTP Range interruption/resume, SHA-256 mismatch rejection, `PackStore` active-pack preservation on failed updates, and portable SQLite FTS5/R-Tree search.
+- **`TalusAppTests`** (`Tests/TalusAppTests/`): Swift Testing suite covering adaptive navigation policy (`AdaptiveNavigationTests.swift`), two-column reflow, fold-gutter sizing, and companion model behavior.
+- **`TalusUITests`** (`UITests/TalusUITests.swift`): XCUITest suite running against a loopback `FixtureRigServer` covering empty state, offline relaunch, resumable downloads, GPX recording, and portrait/landscape adaptive layout checks.
+
+## Adaptive Duo, Foldable & Large-Display Layout
+
+`TalusApp` adapts continuously across compact iPhone, iPhone Duo (outer and inner displays), iPad, and macOS using SwiftUI size classes and Dynamic Type rather than device-model or `UIScreen.main` checks:
+
+- **Split Navigation & Compact Fallback (`AdaptiveNavigation.swift`, `TalusRootView.swift`):** `TalusAdaptiveSplitContainer` wraps `NavigationSplitView` (preserving `.detail` as `preferredCompactColumn` on compact iPhone so the map stays primary) and `TalusSidebarAdaptableTabView` provides `.sidebarAdaptable` tab/sidebar presentation.
+- **Two-Column Reflow & Safe Areas:** `TalusAdaptiveLayoutPolicy` and `TalusTwoColumnReflowLayout` switch card grids between single-column (compact width or accessibility Dynamic Type) and two-column reflow (regular width, with optional vertical fold gutter), cap floating overlay widths (`640 pt`), and use `safeAreaInset` (`talusSafeAreaBar`) rather than double-applying `GeometryProxy.safeAreaInsets`.
+- **Sheets & Map Canvas:** Detail sheets (`RigConnectionSheet`, `PackStatusSheet`, `FieldNavigationSheet`) use `.presentationSizing(.page)` and two-column regular-width grids while preserving compact iPhone single-column scrolling.
 
 ## Contract & Store-Hygiene Verification (Linux & macOS)
 
@@ -71,3 +81,10 @@ On a macOS host with Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen)
    - Tap **Check Rig Readiness**, then **Download & Verify Trip Pack**; pause and resume once to exercise HTTP `Range` (`206 Partial Content`) transfer.
    - Stop `./talus serve` (and enable Airplane Mode with Wi-Fi disabled on a physical iPhone), force-quit **Talus**, and relaunch.
    - Confirm the regional vector basemap renders from local `map.pmtiles`, open **Search Places**, center on an offline result, and run **Re-Verify On-Disk Checksums & SQLite** in **Pack & Attribution**.
+
+5. **Adaptive Duo / large-display layout validation (macOS with Xcode 27+):**
+   ```sh
+   cd apps/ios
+   swift test --filter TalusAppTests
+   ```
+   When running on an iPhone Duo simulator, pair with RocketSim (`rocketsim duo pose closed|book|open` and `rocketsim duo hinge`) or run `TalusUITests` (`testAdaptiveLayoutSurvivesPortraitAndLandscapeRotation`) to verify portrait/landscape transitions and non-overlapping map/sheet layouts.
