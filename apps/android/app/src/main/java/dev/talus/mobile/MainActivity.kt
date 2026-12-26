@@ -140,6 +140,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -1398,6 +1399,8 @@ internal class TalusViewModel @JvmOverloads constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
+            // Work that was given up may still fail later, and nobody waits for it any more.
+            currentCoroutineContext().ensureActive()
             proofLogW("error ${error.message}")
             reportError(friendlyError(error, fallback))
         }
