@@ -164,6 +164,15 @@
       ]
     },
     {
+      "name": "a shortcut across a bend finds the later part of the line",
+      "segments": [[[0, 0], [0, 3000], [600, 3000], [600, 0]]],
+      "steps": [
+        { "at": [0, 1000], "expect": { "state": "on", "left": 5600 } },
+        { "at": [300, 1000], "expect": { "state": "off", "off": 300 } },
+        { "at": [600, 1000], "expect": { "state": "on", "left": 1000 } }
+      ]
+    },
+    {
       "name": "a 5 km jump finds the line again",
       "segments": [[[0, 0], [0, 8000]]],
       "steps": [
