@@ -50,6 +50,7 @@ interface UiNode {
   text: string;
   description: string;
   enabled: boolean;
+  isFocusedField: boolean;
   x: number;
   y: number;
 }
@@ -106,6 +107,7 @@ async function dumpScreen(): Promise<UiNode[]> {
       text: read("text"),
       description: read("content-desc"),
       enabled: read("enabled") === "true",
+      isFocusedField: read("focused") === "true" && read("class") === "android.widget.EditText",
       x: Math.round((left + right) / 2),
       y: Math.round((top + bottom) / 2),
     };
@@ -129,6 +131,11 @@ async function tap(label: string | RegExp, seconds?: number): Promise<void> {
 
 async function type(field: string, value: string): Promise<void> {
   await tap(field);
+  // Like a person, wait for the keyboard. Letters sent while it opens can move the focus and get lost.
+  await waitFor(`the keyboard for ${field}`, async () => {
+    const isOpen = (await shell("dumpsys input_method")).includes("mInputShown=true");
+    return isOpen && (await screen()).some(node => node.isFocusedField);
+  });
   await shell(`input text '${value}'`);
   await waitFor(`"${value}" in ${field}`, async () => (await screen()).some(node => node.text === value));
   await shell("input keyevent KEYCODE_ENTER");
