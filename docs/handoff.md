@@ -262,6 +262,6 @@ Plan: [`docs/plans/2026-12-25-1930-feat-follow-a-line-plan.md`](plans/2026-12-25
 
 - **Android recording** (PR #59: `68cf8ad`, `7a36639`, `0ee281f` and the fixes after it): `GpxReader.kt` replaces the DOM parser, `RecordingJournal.kt` holds the live recording, and `TrackRecorder` writes the GPX once. This closes the 16 MiB gap in entry 36. Journals and GPX files from 0.2.0 are still read. Listing and saving run outside the lock that location updates take. Points that a full disk refuses are written later, and a recovery that fails is reported and retried after a delete.
   - Per-fix time on this machine: about 10 µs at 1,000 points and 3 µs at 100,000.
-  - Checked on 2026-12-25: the JVM unit tests on Linux. Fifteen deliberate breaks of the recorder, journal and reader in a scratch copy each failed a test. The Compose tests and the emulator proof run only in the hosted jobs; PR #59 names the run and commit.
+  - Checked on 2026-12-25: the JVM unit tests on Linux. Eighteen deliberate breaks of the recorder, journal and reader in a scratch copy each failed a test. The Compose tests and the emulator proof run only in the hosted jobs; PR #59 names the run and commit.
 - **Remaining**: Android import and following, web deletes and missing tests (waits for PR #58), iOS.
 - No Android SDK or Mac is installed on the build machine. The hosted jobs in `native.yaml` are the proof for the Compose tests, the emulator and Apple.
