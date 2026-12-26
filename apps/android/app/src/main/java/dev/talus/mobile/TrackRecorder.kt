@@ -65,7 +65,6 @@ internal data class SavedTrack(
     val pointCount: Int,
     val distanceMeters: Double,
     val createdAtIso: String,
-    /** Why the track cannot be drawn, or `null` when it can. */
     val problem: String? = null,
 )
 
@@ -184,12 +183,12 @@ internal class TrackRecorder(
             .ifEmpty { "track" }
         var candidateId = "$stamp-$slug"
         var suffix = 2
-        while (File(tracksDirectory, "$candidateId.gpx").exists()) {
+        while (trackFile(candidateId).exists()) {
             candidateId = "$stamp-$slug-$suffix"
             suffix++
         }
 
-        val targetFile = File(tracksDirectory, "$candidateId.gpx")
+        val targetFile = trackFile(candidateId)
         targetFile.writeAtomically { out ->
             out.bufferedWriter().apply { appendGpx11(cleanName, points, now.toString()) }.flush()
         }
@@ -222,7 +221,6 @@ internal class TrackRecorder(
         recovered
     }
 
-    /** Every GPX file in the folder, newest first. One that cannot be drawn carries the reason. */
     fun listSavedTracks(): List<SavedTrack> = synchronized(listingLock) {
         tracksDirectory.listFiles().orEmpty()
             .filter { it.isFile && it.name.endsWith(".gpx") && !it.name.startsWith(".") }
@@ -230,7 +228,6 @@ internal class TrackRecorder(
             .sortedByDescending { it.id }
     }
 
-    /** Reads the points of a listed track. Slow for a long one. */
     fun loadTrack(track: SavedTrack): LoadedTrack =
         LoadedTrack(track, trackFile(track.id).inputStream().use { readGpx(it) }.drawnSegments)
 
@@ -268,7 +265,6 @@ internal class TrackRecorder(
     }
 }
 
-/** `Dec 25 14:05` in the phone's time zone. */
 internal fun formatLocalTime(time: Instant, zone: ZoneId = ZoneId.systemDefault()): String =
     DateTimeFormatter.ofPattern("MMM d HH:mm", Locale.US).withZone(zone).format(time)
 

@@ -48,13 +48,11 @@ internal data class GpxDocument(
     val drawnSegments: List<List<TrackPoint>> get() = tracks.ifEmpty { routes }.flatMap { it.segments }
 }
 
-/** What the track list shows, read without keeping any point. */
 internal data class GpxSummary(
     val name: String,
     val createdAtIso: String,
     val pointCount: Int,
     val distanceMeters: Double,
-    /** Why the track cannot be drawn, or `null` when it can. */
     val problem: String?,
 )
 
@@ -129,11 +127,11 @@ private class DocumentEvents(private val maxPoints: Int) : GpxEvents() {
     }
 
     fun document(): GpxDocument {
-        val (routes, tracks) = paths
-            .map { path -> path.isRoute to GpxPath(path.name, path.segments.filter { it.isNotEmpty() }) }
-            .filter { (_, path) -> path.segments.isNotEmpty() }
-            .partition { (isRoute, _) -> isRoute }
-        return GpxDocument(fileName, tracks.map { it.second }, routes.map { it.second }, waypoints)
+        fun drawable(isRoute: Boolean) = paths
+            .filter { it.isRoute == isRoute }
+            .map { path -> GpxPath(path.name, path.segments.filter { it.isNotEmpty() }) }
+            .filter { it.segments.isNotEmpty() }
+        return GpxDocument(fileName, drawable(isRoute = false), drawable(isRoute = true), waypoints)
     }
 }
 
