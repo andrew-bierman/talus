@@ -168,7 +168,7 @@ public struct OfflineMapView: View {
     public let selectedPlace: Place?
     public let waypoints: [FieldWaypoint]
     public let selectedWaypoint: FieldWaypoint?
-    public let displayedTrack: GPXTrack?
+    public let tracks: [GPXTrack]
     public let gpsFix: FieldGPSFix?
     public let showsHardwareUserLocation: Bool
     /// Changes when the user asks again to see the selection, so the camera returns to it after panning away.
@@ -181,7 +181,7 @@ public struct OfflineMapView: View {
         selectedPlace: Place?,
         waypoints: [FieldWaypoint] = [],
         selectedWaypoint: FieldWaypoint? = nil,
-        displayedTrack: GPXTrack? = nil,
+        tracks: [GPXTrack] = [],
         gpsFix: FieldGPSFix? = nil,
         showsHardwareUserLocation: Bool = false,
         focusRequest: Int = 0,
@@ -191,7 +191,7 @@ public struct OfflineMapView: View {
         self.selectedPlace = selectedPlace
         self.waypoints = waypoints
         self.selectedWaypoint = selectedWaypoint
-        self.displayedTrack = displayedTrack
+        self.tracks = tracks
         self.gpsFix = gpsFix
         self.showsHardwareUserLocation = showsHardwareUserLocation
         self.focusRequest = focusRequest
@@ -205,7 +205,7 @@ public struct OfflineMapView: View {
             selectedPlace: selectedPlace,
             waypoints: waypoints,
             selectedWaypoint: selectedWaypoint,
-            displayedTrack: displayedTrack,
+            tracks: tracks,
             gpsFix: gpsFix,
             showsHardwareUserLocation: showsHardwareUserLocation,
             focusRequest: focusRequest,
@@ -225,7 +225,7 @@ public struct OfflineMapView: View {
             selectedPlace: selectedPlace,
             waypoints: waypoints,
             selectedWaypoint: selectedWaypoint,
-            displayedTrack: displayedTrack,
+            tracks: tracks,
             gpsFix: gpsFix
         )
         .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -246,7 +246,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
     let selectedPlace: Place?
     let waypoints: [FieldWaypoint]
     let selectedWaypoint: FieldWaypoint?
-    let displayedTrack: GPXTrack?
+    let tracks: [GPXTrack]
     let gpsFix: FieldGPSFix?
     let showsHardwareUserLocation: Bool
     let focusRequest: Int
@@ -273,7 +273,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
             place: selectedPlace,
             waypoints: waypoints,
             selectedWaypoint: selectedWaypoint,
-            track: displayedTrack,
+            tracks: tracks,
             gpsFix: gpsFix,
             showsHardwareUserLocation: showsHardwareUserLocation,
             focusRequest: focusRequest
@@ -297,7 +297,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
             place: selectedPlace,
             waypoints: waypoints,
             selectedWaypoint: selectedWaypoint,
-            track: displayedTrack,
+            tracks: tracks,
             gpsFix: gpsFix,
             showsHardwareUserLocation: showsHardwareUserLocation,
             focusRequest: focusRequest
@@ -319,8 +319,8 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
         private var lastWaypointsFingerprint: String = ""
         private var lastFocusedWaypointID: String?
 
-        private var trackPolyline: MLNPolyline?
-        private var lastTrackFingerprint: String = ""
+        /// By track id and point count.
+        private var trackPolylines: [String: [MLNPolyline]] = [:]
 
         private var simulatedGPSAnnotation: MLNPointAnnotation?
         private var lastGPSCoordinate: GeoCoordinate?
@@ -377,7 +377,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
             place: Place?,
             waypoints: [FieldWaypoint],
             selectedWaypoint: FieldWaypoint?,
-            track: GPXTrack?,
+            tracks: [GPXTrack],
             gpsFix: FieldGPSFix?,
             showsHardwareUserLocation: Bool,
             focusRequest: Int
@@ -432,23 +432,24 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
                 lastWaypointsFingerprint = wptFingerprint
             }
 
-            // 3. GPX 1.1 track polyline
-            let trkFingerprint = track.map { "\($0.id):\($0.points.count)" } ?? ""
-            if trkFingerprint != lastTrackFingerprint {
-                if let existingLine = trackPolyline {
-                    mapView.removeAnnotation(existingLine)
-                    trackPolyline = nil
-                }
-                if let track, track.points.count >= 2 {
-                    var coords = track.points.map {
+            // 3. GPX 1.1 track polylines, one for each segment so that no line crosses a gap
+            let trackKey: (GPXTrack) -> String = { "\($0.id):\($0.points.count)" }
+            let shownKeys = Set(tracks.map(trackKey))
+            for (key, lines) in trackPolylines where !shownKeys.contains(key) {
+                mapView.removeAnnotations(lines)
+                trackPolylines[key] = nil
+            }
+            for track in tracks where trackPolylines[trackKey(track)] == nil {
+                let lines = track.segments.filter { $0.count >= 2 }.map { segment in
+                    var coords = segment.map {
                         CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude)
                     }
                     let polyline = MLNPolyline(coordinates: &coords, count: UInt(coords.count))
                     polyline.title = track.name
-                    mapView.addAnnotation(polyline)
-                    trackPolyline = polyline
+                    return polyline
                 }
-                lastTrackFingerprint = trkFingerprint
+                mapView.addAnnotations(lines)
+                trackPolylines[trackKey(track)] = lines
             }
 
             // 4. Selected search place & camera focus
@@ -485,7 +486,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
 
             // 5. "Show on Map" for a recorded track, which may lie outside the current view
             if shouldRefocus, place == nil, selectedWaypoint == nil,
-               let track, track.points.count >= 2, let bounds = track.bounds
+               let track = tracks.first, track.points.count >= 2, let bounds = track.bounds
             {
                 pendingPackBounds = nil
                 let trackPad = layoutPolicy.trackEdgePadding
@@ -531,7 +532,7 @@ private struct OfflineCoverageCanvasView: View {
     let selectedPlace: Place?
     let waypoints: [FieldWaypoint]
     let selectedWaypoint: FieldWaypoint?
-    let displayedTrack: GPXTrack?
+    let tracks: [GPXTrack]
     let gpsFix: FieldGPSFix?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -572,21 +573,11 @@ private struct OfflineCoverageCanvasView: View {
                 context.clip(to: Path(roundedRect: insetRect, cornerRadius: 10))
 
                 // 1. GPX 1.1 Track Polyline
-                if let track = displayedTrack, track.points.count >= 2 {
+                for segment in tracks.flatMap(\.segments) where segment.count >= 2 {
                     var trackPath = Path()
-                    for (idx, pt) in track.points.enumerated() {
-                        let projected = Self.project(
-                            latitude: pt.latitude,
-                            longitude: pt.longitude,
-                            bounds: bounds,
-                            into: insetRect
-                        )
-                        if idx == 0 {
-                            trackPath.move(to: projected)
-                        } else {
-                            trackPath.addLine(to: projected)
-                        }
-                    }
+                    trackPath.addLines(segment.map {
+                        Self.project(latitude: $0.latitude, longitude: $0.longitude, bounds: bounds, into: insetRect)
+                    })
                     context.stroke(
                         trackPath,
                         with: .color(TalusTheme.pine.opacity(0.88)),
@@ -666,7 +657,7 @@ private struct OfflineCoverageCanvasView: View {
                         ByteCountFormatter.string(fromByteCount: pack.manifest.mapFile.bytes, countStyle: .file),
                         monospaced: true
                     )
-                    if let track = displayedTrack, !track.points.isEmpty {
+                    if let track = tracks.first, !track.points.isEmpty {
                         TalusBadge("GPX \(track.points.count) pts", systemImage: "point.topleft.down.curvedto.point.bottomright.up", monospaced: true)
                     }
                 }

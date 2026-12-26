@@ -289,5 +289,12 @@ Plan: [`docs/plans/2026-12-25-1930-feat-follow-a-line-plan.md`](plans/2026-12-25
   - New proof: `web-client.e2e.test.ts` deletes one of each kind at 390 px with real key events. `planning.e2e.test.ts` covers custom regions and routes with stops. `collection_test.go` checks how many bytes a resumed copy sends.
   - Checked on 2026-12-25 with Go 1.27.4 and Bun 1.4.5, on synthetic fixtures: 41 e2e tests, 106 web unit tests and every `check-local.sh` gate. Twenty-one deliberate breaks in a scratch copy each failed a test. A double press is stopped twice, by the row and by the shared request, so removing only the first goes unnoticed.
   - Not run: a real Valhalla server and `prepare-region.sh` with live downloads. Stubs stand in for both.
-- **Remaining**: iOS (PR #63, waits for the owner because its merge starts a TestFlight build).
+- **iPhone, iPad and Mac** (PR #63, branch `feat/follow-line-4-ios`; its merge starts the TestFlight workflow): `RecordingJournal.swift` writes each fix once. `GPXImport.swift`, `LineFollower.swift` and `Following.swift` follow the Android rules, and `FollowPanel.swift` and `GPXImportSheet.swift` show them.
+  - Location goes on in the background only while a track records. The App Review notes are drafted in `apps/ios/STORE.md`.
+  - A second code review, after the merge with the wide-screen layouts, led to five fixes: a recording leaves out a position cached before it, keeps every position iOS delivers at once, and syncs within 30 seconds also when no more fixes come. A finished track is not overwritten by a journal that outlived it. The test for old positions now goes through the age check.
+  - Checked on 2026-12-26: 90 Swift tests pass on Linux in a Swift 6.0 container. With seventeen faults put in one at a time, each makes a test fail; the 30-second sync has no test of its own. `NavigationModelTests` and the UI tests need the hosted Mac jobs. PR #63 names their runs and describes one earlier `apple-ui` attempt that froze.
+  - An import that iOS ends between two tracks leaves the first ones saved, as on Android.
+  - No test covers: location access refused while following, the "GPS is paused" readout, removing the copy another app hands over, CarPlay disconnecting while a line is followed, and following on an iPad or a Mac.
+  - Not run: a real iPhone with the screen locked, and an App Review answer.
+- **Remaining**: the checks on real phones listed above, and the App Store Connect secrets. Without them the TestFlight workflow stops at its first step.
 - No Android SDK or Mac is installed on the build machine. The hosted jobs in `native.yaml` are the proof for the Compose tests, the emulator and Apple.

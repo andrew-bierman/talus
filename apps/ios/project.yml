@@ -55,6 +55,26 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSRequiresIPhoneOS: true
+        # Fixes go on while a track records with the screen locked. The app turns this off otherwise.
+        UIBackgroundModes:
+          - location
+        LSSupportsOpeningDocumentsInPlace: true
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: GPX file
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.topografix.gpx
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.topografix.gpx
+            UTTypeDescription: GPX file
+            UTTypeConformsTo:
+              - public.xml
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - gpx
+              public.mime-type:
+                - application/gpx+xml
         ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
         # TalusTheme is a light-only palette; in dark mode white text lands on its parchment surfaces.
@@ -99,7 +119,7 @@ targets:
       base:
         PRODUCT_NAME: Talus
         ENABLE_HARDENED_RUNTIME: YES
-        # Browsing the declared _http._tcp service needs only network.client, and ShareLink needs no file access.
+        # Browsing the declared _http._tcp service needs only network.client. Importing a GPX file needs read access.
         CODE_SIGN_ENTITLEMENTS: AppHost/TalusMac.entitlements
     info:
       path: AppHost/Info-macOS.plist
@@ -108,6 +128,22 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: GPX file
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.topografix.gpx
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.topografix.gpx
+            UTTypeDescription: GPX file
+            UTTypeConformsTo:
+              - public.xml
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - gpx
+              public.mime-type:
+                - application/gpx+xml
         LSApplicationCategoryType: public.app-category.travel
         # Same light-only palette as UIUserInterfaceStyle on iOS.
         NSRequiresAquaSystemAppearance: true

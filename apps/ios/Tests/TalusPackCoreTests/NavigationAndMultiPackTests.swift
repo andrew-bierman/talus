@@ -145,7 +145,7 @@ struct NavigationAndMultiPackTests {
         #expect(abs((parsed.waypoints[0].elevationMeters ?? 0) - 3_094.5) < 0.01)
     }
 
-    @Test("GPXTrackStore checkpoints GPX 1.1 atomically during recording, filters GPS jitter, and round-trips XML")
+    @Test("GPXTrackStore keeps every fix on disk during recording, filters GPS jitter, and round-trips XML")
     func gpxTrackAtomicRecordingAndParsing() async throws {
         let tempDir = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -168,10 +168,17 @@ struct NavigationAndMultiPackTests {
         let midTrack = try await store.appendPoint(p3)
         #expect(midTrack.points.count == 3)
 
-        // Mid-recording checkpoint file must already be valid parseable GPX 1.1 on disk
-        let liveFileURL = await store.trackFileURL(id: "leadville-loop")
-        let checkpointDoc = try GPXDocument.parse(from: try Data(contentsOf: liveFileURL))
-        #expect(checkpointDoc.tracks.first?.points.count == 3)
+        // Killing the app now must lose nothing: another store reads the same points and totals from a copy of the folder.
+        let killedDir = tempDir.appendingPathComponent("killed", isDirectory: true)
+        try FileManager.default.createDirectory(at: killedDir, withIntermediateDirectories: true)
+        for name in try FileManager.default.contentsOfDirectory(atPath: tempDir.path) where name != "killed" {
+            try FileManager.default.copyItem(
+                at: tempDir.appendingPathComponent(name), to: killedDir.appendingPathComponent(name)
+            )
+        }
+        let survivors = try await GPXTrackStore(directoryURL: killedDir).listTracks()
+        #expect(survivors.map(\.points) == [midTrack.points])
+        #expect(survivors.first?.distanceMeters == midTrack.distanceMeters)
 
         // Active recording cannot be deleted mid-session
         await #expect(throws: NavigationStoreError.recordingAlreadyActive) {

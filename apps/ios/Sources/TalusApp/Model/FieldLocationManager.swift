@@ -86,6 +86,18 @@ public final class FieldLocationManager {
         }
     }
 
+    /// Keeps fixes arriving while the screen is locked or another app is open. Otherwise iOS stops them there.
+    public var updatesInBackground = false {
+        didSet {
+            #if canImport(CoreLocation) && os(iOS)
+            manager.allowsBackgroundLocationUpdates = updatesInBackground
+            manager.showsBackgroundLocationIndicator = updatesInBackground
+            // A pause while the person rests would end the track there.
+            manager.pausesLocationUpdatesAutomatically = !updatesInBackground
+            #endif
+        }
+    }
+
     #if canImport(CoreLocation)
     @ObservationIgnored
     private let manager: CLLocationManager
@@ -164,6 +176,14 @@ public final class FieldLocationManager {
         onFixReceived?(fix)
     }
 
+    /// Takes a position from the device's GPS.
+    func receive(_ fix: FieldGPSFix) {
+        isUsingSimulatedFix = false
+        currentFix = fix
+        lastLocationError = nil
+        onFixReceived?(fix)
+    }
+
     /// Parses a comma-separated `"lat,lon[,ele[,course]]"` launch fixture string into a `FieldGPSFix`.
     public static func parseSimulatedFix(_ raw: String) -> FieldGPSFix? {
         let parts = raw
@@ -217,10 +237,7 @@ public final class FieldLocationManager {
                 }
             }
         case .fix(let fix):
-            isUsingSimulatedFix = false
-            currentFix = fix
-            lastLocationError = nil
-            onFixReceived?(fix)
+            receive(fix)
         case .heading(let trueHeading):
             guard let existing = currentFix, trueHeading >= 0, trueHeading.isFinite else { return }
             currentFix = FieldGPSFix(
@@ -232,6 +249,26 @@ public final class FieldLocationManager {
             )
         case .failed(let message):
             lastLocationError = message
+        }
+    }
+
+    /// The valid positions among those `CoreLocation` delivers, oldest first, as it orders them.
+    nonisolated static func fixes(from locations: [CLLocation]) -> [FieldGPSFix] {
+        locations.compactMap { location in
+            guard location.horizontalAccuracy >= 0 else { return nil }
+            let coordinate = GeoCoordinate(
+                latitude: location.coordinate.latitude,
+                longitude: location.coordinate.longitude,
+                elevationMeters: location.verticalAccuracy >= 0 ? location.altitude : nil
+            )
+            guard coordinate.isValid else { return nil }
+            return FieldGPSFix(
+                coordinate: coordinate,
+                horizontalAccuracyMeters: location.horizontalAccuracy,
+                courseDegrees: location.course >= 0 ? location.course : nil,
+                speedMetersPerSecond: location.speed >= 0 ? location.speed : nil,
+                timestamp: location.timestamp
+            )
         }
     }
 
@@ -273,26 +310,11 @@ private final class LocationDelegateProxy: NSObject, CLLocationManagerDelegate, 
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let latest = locations.last, latest.horizontalAccuracy >= 0 else { return }
-        let elevation: Double? = latest.verticalAccuracy >= 0 ? latest.altitude : nil
-        let course: Double? = latest.course >= 0 ? latest.course : nil
-        let speed: Double? = latest.speed >= 0 ? latest.speed : nil
-        let coord = GeoCoordinate(
-            latitude: latest.coordinate.latitude,
-            longitude: latest.coordinate.longitude,
-            elevationMeters: elevation
-        )
-        guard coord.isValid else { return }
-        let fix = FieldGPSFix(
-            coordinate: coord,
-            horizontalAccuracyMeters: latest.horizontalAccuracy,
-            courseDegrees: course,
-            speedMetersPerSecond: speed,
-            timestamp: latest.timestamp
-        )
+        // iOS delivers several at once after holding them back, and a recording needs every one.
+        let fixes = FieldLocationManager.fixes(from: locations)
         let callback = emit
         Task { @MainActor in
-            callback(.fix(fix))
+            for fix in fixes { callback(.fix(fix)) }
         }
     }
 

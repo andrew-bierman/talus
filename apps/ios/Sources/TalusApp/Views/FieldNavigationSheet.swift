@@ -1,6 +1,7 @@
 #if canImport(SwiftUI)
 import SwiftUI
 import TalusPackCore
+import UniformTypeIdentifiers
 #if os(iOS)
 import UIKit
 #endif
@@ -24,7 +25,10 @@ public struct FieldNavigationSheet: View {
     @State private var draftLongitudeText = ""
     @State private var didSeedInitialDraft = false
     @State private var pendingDeletion: PendingDeletion?
+    @State private var isChoosingFile = false
     @State private var foldDivision: TalusFoldDivision?
+
+    private static let gpxTypes: [UTType] = [UTType(importedAs: "com.topografix.gpx"), .xml]
 
     private enum PendingDeletion {
         case waypoint(FieldWaypoint)
@@ -130,6 +134,12 @@ public struct FieldNavigationSheet: View {
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
                 Text("This is the only copy unless you exported it as GPX. It cannot be undone.")
+            }
+            .fileImporter(isPresented: $isChoosingFile, allowedContentTypes: Self.gpxTypes) { result in
+                switch result {
+                case .success(let url): Task { await model.openGPXFile(url) }
+                case .failure(let error): model.errorMessage = error.localizedDescription
+                }
             }
             .navigationTitle("Field Navigation & GPX")
             #if os(iOS)
@@ -310,10 +320,21 @@ public struct FieldNavigationSheet: View {
                             .foregroundStyle(.secondary)
                     }
                     #if os(iOS)
-                    Text("Keep Talus on screen while recording. iOS stops sending GPS fixes once the app is in the background.")
+                    Text("Recording goes on while the screen is locked or another app is open.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     #endif
+
+                    Button {
+                        model.followBack()
+                    } label: {
+                        Label("Follow Back to the Start", systemImage: "arrow.uturn.backward")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(active.points.isEmpty)
+                    .accessibilityIdentifier("navigation.followBack")
 
                     Button {
                         Task { await model.stopTrackRecording() }
@@ -407,7 +428,7 @@ public struct FieldNavigationSheet: View {
             }
             .pickerStyle(.segmented)
 
-            Text("Waypoints and tracks checkpoint atomically via .pending + fsync + rename so abrupt power loss never corrupts field logs.")
+            Text("A power cut loses at most the last 30 seconds of a recording. Saved waypoints and tracks stay whole.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -431,6 +452,16 @@ public struct FieldNavigationSheet: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            Button {
+                isChoosingFile = true
+            } label: {
+                Label("Import GPX File", systemImage: "square.and.arrow.down")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("navigation.importGPX")
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -745,7 +776,7 @@ public struct FieldNavigationSheet: View {
     private var savedTracksSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Recorded GPX 1.1 Tracks")
+                Text("Saved GPX 1.1 Tracks")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 TalusBadge("\(model.savedTracks.count)", monospaced: true)
@@ -768,7 +799,8 @@ public struct FieldNavigationSheet: View {
     }
 
     private func trackCard(_ track: GPXTrack) -> some View {
-        let isDisplayed = model.displayedTrack?.id == track.id
+        let isDisplayed = model.mapTracks.contains { $0.id == track.id }
+        let isFollowed = model.following?.track.id == track.id
         let shareURL = model.synchronousTrackFileURL(for: track)
 
         return VStack(alignment: .leading, spacing: 8) {
@@ -800,6 +832,17 @@ public struct FieldNavigationSheet: View {
                 }
             }
 
+            Button {
+                if isFollowed { model.stopFollowing() } else { model.follow(track) }
+            } label: {
+                Label(isFollowed ? "Stop Following" : "Follow", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                    .font(.caption.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(track.points.isEmpty)
+            .accessibilityLabel("\(isFollowed ? "Stop following" : "Follow") \(track.name)")
+
             HStack(spacing: 8) {
                 Button {
                     model.focusTrack(track)
@@ -811,8 +854,7 @@ public struct FieldNavigationSheet: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                // The map always follows the track being recorded.
-                .disabled(model.activeRecordingTrack != nil)
+                .disabled(!model.canShowOnMap(track))
 
                 ShareLink(
                     item: shareURL,

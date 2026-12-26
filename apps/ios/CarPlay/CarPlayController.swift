@@ -64,6 +64,7 @@ final class CarPlayController {
         locationSession.end(
             isNeededElsewhere: model.activeRecordingTrack != nil
                 || model.isChangingRecording
+                || model.following != nil
                 || Self.isPhoneWindowVisible
         )
     }
