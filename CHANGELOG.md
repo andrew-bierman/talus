@@ -15,6 +15,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Web**: deleting a pin, track, advisory or manual now asks first, in the same way as packs and archives. Escape or Cancel keeps it, and the keyboard focus stays in the list.
 - `talus serve` handles `SIGINT` and `SIGTERM`: it stops acquisition scripts, records their jobs as interrupted, and exits 0. After a crash, the next start marks unfinished server jobs as failed and removes their partial downloads.
 - `talus serve` holds a lock on `<state>/server.lock`. Stop an older server before starting this version on the same state directory: older versions do not take the lock, so their running jobs would be marked failed.
 - Signed trip-pack manifests are served byte for byte. Android derives its installed pack version from those bytes, so a signed pack appears as a new version once.
