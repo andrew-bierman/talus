@@ -178,10 +178,14 @@ struct NavigationModelTests {
         let model = await launch()
         await model.openGPXFile(try gpxFile(route))
         let save = Task { await model.saveImport() }
-        await model.openGPXFile(try gpxFile(route, "Next"))
+        // Yields, as a sleep could outlast the save.
+        for _ in 0..<10_000 where !model.isSavingImport { await Task.yield() }
+        #expect(model.isSavingImport)
+        // The same name again, so it is numbered only if it was read after the first was saved.
+        await model.openGPXFile(try gpxFile(route))
         await save.value
         #expect(model.savedTracks.map(\.name) == ["Pass"])
-        #expect(model.pendingImport?.tracks.map(\.name) == ["Next"])
+        #expect(model.pendingImport?.tracks.map(\.name) == ["Pass (2)"])
     }
 
     @Test("An import that cannot be saved stays open for another try")
