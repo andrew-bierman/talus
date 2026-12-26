@@ -132,16 +132,9 @@ async function tap(label: string | RegExp, seconds?: number): Promise<void> {
 async function type(field: string, value: string): Promise<void> {
   await tap(field);
   // Like a person, wait for the keyboard. Letters sent while it opens can move the focus and get lost.
-  // A tap can get lost too, while Android is still busy after a boot. Then tap again.
   await waitFor(`the keyboard for ${field}`, async () => {
-    const nodes = await screen();
-    if (nodes.some(node => node.isFocusedField)) return (await shell("dumpsys input_method")).includes("mInputShown=true");
-    const missed = nodes.find(says(field));
-    if (missed) {
-      console.log(`${field} is not focused, so tapping it again`);
-      await shell(`input tap ${missed.x} ${missed.y}`);
-    }
-    return false;
+    const isOpen = (await shell("dumpsys input_method")).includes("mInputShown=true");
+    return isOpen && (await screen()).some(node => node.isFocusedField);
   });
   await shell(`input text '${value}'`);
   await waitFor(`"${value}" in ${field}`, async () => (await screen()).some(node => node.text === value));
