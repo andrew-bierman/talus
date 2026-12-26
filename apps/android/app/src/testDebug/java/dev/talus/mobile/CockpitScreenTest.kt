@@ -388,7 +388,8 @@ class CockpitScreenTest {
         installTestPack(app.filesDir, "Leadville")
         shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
         showCockpit()
-        assertTrue(model.state.value.loadingTracks)
+        // Once it reads this file, the listing has the folder's old contents.
+        waitUntil { Thread.getAllStackTraces().values.any { stack -> stack.any { it.methodName == "summarizeGpx" } } }
         compose.runOnUiThread { model.startTrackRecording() }
         app.trackSession.onFix(GpsFix(39.25, -106.29))
         compose.runOnUiThread { model.stopAndSaveTrackRecording() }
@@ -452,6 +453,7 @@ class CockpitScreenTest {
         waitForText("couldn't be saved yet")
         assertTrue(model.state.value.recoveredTracks.isEmpty())
         assertTrue(blocker.delete() && blocker.parentFile!!.delete())
+        waitUntil { model.state.value.savedTracks.size == 1 }
         compose.runOnUiThread { model.deleteSavedTrack(model.state.value.savedTracks.single().id) }
         waitForText("Recording was cut off")
         waitUntil { model.state.value.savedTracks.map { it.name } == listOf("Cut off (recovered)") }
