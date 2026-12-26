@@ -641,25 +641,34 @@ internal class TalusViewModel @JvmOverloads constructor(
 
     private suspend fun openSavedTracks() {
         refreshTracks()
-        restoreFollowing()
-        val shown = current.value.savedTracks.firstOrNull { it.id == prefs.getString(PREF_DISPLAYED_TRACK_ID, null) }
-        if (shown != null) showTrack(shown)
+        val followed = restoreFollowing()
+        val shown = current.value.savedTracks.firstOrNull { it.id == prefs.getString(PREF_DISPLAYED_TRACK_ID, null) } ?: return
+        if (followed?.track?.id == shown.id) {
+            showJob?.cancel()
+            current.update { it.copy(displayedTrack = followed) }
+        } else {
+            showTrack(shown)
+        }
     }
 
-    /** Takes up the line again after Android ended the app. A recording that was followed is a recovered track by now. */
-    private suspend fun restoreFollowing() {
+    /**
+     * Takes up the line again after Android ended the app. A recording that was followed is a recovered track by now.
+     * Returns the track it read, so that showing it does not read a long file twice.
+     */
+    private suspend fun restoreFollowing(): LoadedTrack? {
         val id = prefs.getString(PREF_FOLLOWED_TRACK_ID, null)
         val track = when {
             id == null -> null
             id.isEmpty() -> current.value.recoveredTracks.maxByOrNull { it.stoppedAt }?.track
             else -> current.value.savedTracks.firstOrNull { it.id == id }
         }
+        var loaded: LoadedTrack? = null
         if (track != null && track.problem == null && trackSession.following.value == null) {
             val limit = if (prefs.contains(PREF_FOLLOW_POINT_LIMIT)) prefs.getInt(PREF_FOLLOW_POINT_LIMIT, 0) else null
             val reversed = if (prefs.contains(PREF_FOLLOW_REVERSED)) prefs.getBoolean(PREF_FOLLOW_REVERSED, false) else null
             val line = withContext(Dispatchers.IO) {
-                val segments = trackSession.loadTrack(track).segments
-                FollowLine(if (limit == null) segments else listOf(segments.flatten().take(limit)))
+                val read = trackSession.loadTrack(track).also { loaded = it }
+                FollowLine(if (limit == null) read.segments else listOf(read.segments.flatten().take(limit)))
             }
             if (trackSession.following.value == null) {
                 trackSession.follow(Following(line, track.name, track.id, limit, reversed))
@@ -667,6 +676,7 @@ internal class TalusViewModel @JvmOverloads constructor(
         }
         followingRestored = true
         persistFollowing(trackSession.following.value)
+        return loaded
     }
 
     /** Called on every fix: a value that did not change is not written again. */
