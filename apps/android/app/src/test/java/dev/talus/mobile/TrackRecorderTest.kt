@@ -10,6 +10,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
@@ -196,6 +198,73 @@ class TrackRecorderTest {
     }
 
     @Test
+    fun pointsReachTheDiskWhenNoMoreArrive() {
+        val syncs = Semaphore(0)
+        val journal = RecordingJournal(File(temporary.root, "idle"), "Idle", { 0 }, { syncs.release() }, syncAfterMs = 50)
+        journal.append(first.toTrackPoint())
+        assertTrue(syncs.tryAcquire(5, TimeUnit.SECONDS))
+        journal.delete()
+    }
+
+    @Test
+    fun aFixThatAddsNoPointStillSyncsOverduePoints() {
+        val now = AtomicLong()
+        val syncs = Semaphore(0)
+        val recorder = TrackRecorder(temporary.newFolder("asleep"), now::get) { syncs.release() }
+        recorder.start("Asleep")
+        recorder.recordFix(first)
+        now.set(30_000)
+        assertFalse(recorder.recordFix(first))
+        assertTrue(syncs.tryAcquire(5, TimeUnit.SECONDS))
+        recorder.discard()
+    }
+
+    @Test
+    fun pointsRefusedByAFullDiskAreWrittenOnceThereIsSpace() {
+        val file = File(temporary.root, "full.jsonl")
+        var room = Int.MAX_VALUE
+        val journal = RecordingJournal(file, "Full", { 0 }, {}) {
+            object : FileOutputStream(it) {
+                override fun write(bytes: ByteArray) {
+                    super.write(bytes, 0, minOf(room, bytes.size))
+                    if (room < bytes.size) throw IOException("No space left on device")
+                }
+            }
+        }
+        val points = List(8) { first.copy(latitude = 39 + it / 100.0).toTrackPoint() }
+        val sample = File(temporary.root, "sample.jsonl")
+        RecordingJournal(sample, "", { 0 }, {}).append(points[1])
+        val line = sample.readLines().last().length
+        journal.append(points[0])
+        // The second point's line: nothing of it, part of it, then all of it but the newline.
+        listOf(0, 10, line + 1).forEachIndexed { index, bytes ->
+            room = bytes
+            journal.append(points[1 + index])
+        }
+        room = Int.MAX_VALUE
+        points.subList(4, 7).forEach(journal::append)
+        assertEquals(points.take(7), RecordingJournal.read(file).points)
+        assertEquals("Full", RecordingJournal.read(file).name)
+        journal.delete()
+    }
+
+    @Test
+    fun aRecordingThatStartsOnAnUnwritableFolderIsStillRecoverable() {
+        val tracks = temporary.newFolder("late")
+        val recorder = TrackRecorder(tracks)
+        assertTrue(tracks.setWritable(false))
+        try {
+            assumeFalse("root ignores permissions", tracks.canWrite())
+            recorder.start("Late")
+            recorder.recordFix(first)
+        } finally {
+            tracks.setWritable(true)
+        }
+        recorder.recordFix(second)
+        assertEquals(2, TrackRecorder(tracks).recoverInterrupted().single().track.pointCount)
+    }
+
+    @Test
     fun aHundredThousandPointsAppendInLinearTime() {
         val recorder = TrackRecorder(temporary.newFolder("steady"))
         recorder.start("All day")
@@ -253,11 +322,12 @@ class TrackRecorderTest {
         recorder.saveTrack("Good", listOf(first.toTrackPoint(), second.toTrackPoint()))
         File(tracks, "empty.gpx").writeText("")
         File(tracks, "Cut off (1).gpx").writeText("<gpx><trk><name>Half</name><trkseg><trkpt lat=\"1\" lon=\"2\"/>")
+        File(tracks, "short.gpx").writeText("<gpx><trk><name>Named</name>")
         File(tracks, "pins.gpx").writeText("""<gpx><wpt lat="1" lon="2"/></gpx>""")
         File(tracks, ".recording.gpx.staging").writeText("ignored")
 
         val listed = recorder.listSavedTracks().associateBy { it.name }
-        assertEquals(setOf("Good", "empty", "Half", "pins"), listed.keys)
+        assertEquals(setOf("Good", "empty", "Half", "Named", "pins"), listed.keys)
         assertNull(listed.getValue("Good").problem)
         assertTrue(listed.getValue("empty").problem!!.contains("damaged"))
         assertTrue(listed.getValue("Half").problem!!.contains("damaged"))

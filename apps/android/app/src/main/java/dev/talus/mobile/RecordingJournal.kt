@@ -3,6 +3,7 @@ package dev.talus.mobile
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.time.Instant
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -30,8 +31,12 @@ internal class RecordingJournal(
     /** Must count time asleep: a phone recording in a pocket sleeps between fixes and timers stop with it. */
     private val elapsedMs: () -> Long,
     private val sync: (FileOutputStream) -> Unit,
+    private val syncAfterMs: Long = SYNC_AFTER_MS,
+    private val open: (File) -> FileOutputStream = ::FileOutputStream,
 ) {
-    private val out = FileOutputStream(file)
+    private var out: FileOutputStream? = null
+    /** Lines a full device refused. They go out first, in order, as soon as it takes writes again. */
+    private val unwritten = ArrayDeque<String>()
     private var unsyncedSince: Long? = null
     private var nextSync: ScheduledFuture<*>? = null
     private var torn = false
@@ -44,34 +49,54 @@ internal class RecordingJournal(
     fun append(point: TrackPoint) = write(point.toJournalLine())
 
     private fun write(line: String) {
-        // After a failed write, end the line it may have torn so that this one can still be read.
-        val written = runCatching { out.write((if (torn) "\n$line\n" else "$line\n").encodeToByteArray()) }
-        torn = written.isFailure
-        val now = elapsedMs()
-        val since = unsyncedSince
-        if (since == null) {
-            unsyncedSince = now
-            nextSync = syncThread.schedule(::syncNow, SYNC_AFTER_MS, MILLISECONDS)
-        } else if (now - since >= SYNC_AFTER_MS) {
-            syncThread.execute(::syncNow)
+        unwritten += line
+        writePending()
+        if (unsyncedSince == null) {
+            unsyncedSince = elapsedMs()
+            nextSync = syncThread.schedule(::syncNow, syncAfterMs, MILLISECONDS)
+        } else {
+            syncIfDue()
         }
+    }
+
+    private fun writePending() {
+        try {
+            val stream = out ?: open(file).also { out = it }
+            while (unwritten.isNotEmpty()) {
+                // After a failed write, end the line it may have torn so that the next can still be read.
+                stream.write(((if (torn) "\n" else "") + unwritten.first() + "\n").encodeToByteArray())
+                torn = false
+                unwritten.removeFirst()
+            }
+        } catch (_: IOException) {
+            torn = out != null
+        }
+    }
+
+    /** The timer stops while the phone sleeps, so every fix checks too, including one that adds no point. */
+    @Synchronized
+    fun syncIfDue() {
+        val since = unsyncedSince ?: return
+        if (elapsedMs() - since >= syncAfterMs) syncThread.execute(::syncNow)
     }
 
     /** Appending never waits for the disk: only the bookkeeping holds the lock. */
     fun syncNow() {
-        synchronized(this) {
+        val stream = synchronized(this) {
             if (unsyncedSince == null) return
             unsyncedSince = null
             nextSync?.cancel(false)
+            writePending()
+            out
         }
-        runCatching { sync(out) }
+        runCatching { stream?.let(sync) }
     }
 
     @Synchronized
     fun delete() {
         unsyncedSince = null
         nextSync?.cancel(false)
-        runCatching { out.close() }
+        runCatching { out?.close() }
         file.delete()
     }
 
@@ -95,7 +120,8 @@ internal class RecordingJournal(
                     val json = runCatching { JSONObject(line) }.getOrNull() ?: continue
                     val point = runCatching { json.toJournaledPoint() }.getOrNull()
                     if (point != null) {
-                        points += point
+                        // A line written whole just before the write failed was written again.
+                        if (point != points.lastOrNull()) points += point
                     } else {
                         name = name.ifBlank { json.optString("name") }
                         startedAt = startedAt ?: json.optInstant("startedAt")

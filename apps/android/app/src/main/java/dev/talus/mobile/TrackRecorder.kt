@@ -94,7 +94,11 @@ internal class TrackRecorder(
     private val savingLock = Any()
 
     /** Journals already here when this recorder was made. Any later one belongs to its own recording. */
+    @Volatile
     private var interrupted = RecordingJournal.filesIn(tracksDirectory)
+
+    /** Whether a recording an earlier run left behind is still waiting to be saved. */
+    val hasUnsavedRecording: Boolean get() = interrupted.isNotEmpty()
 
     private var recordingName: String? = null
     private val activePoints = mutableListOf<TrackPoint>()
@@ -121,12 +125,10 @@ internal class TrackRecorder(
         recordingName = cleanName
         activePoints.clear()
         distanceMeters = 0.0
-        // An unwritable journal must not stop the recording itself.
-        journal = runCatching {
-            tracksDirectory.mkdirs()
-            val file = RecordingJournal.newFile(tracksDirectory, UUID.randomUUID().toString())
-            RecordingJournal(file, cleanName, elapsedMs, syncJournal)
-        }.getOrNull()
+        // An unwritable journal must not stop the recording itself: it keeps trying.
+        tracksDirectory.mkdirs()
+        val file = RecordingJournal.newFile(tracksDirectory, UUID.randomUUID().toString())
+        journal = RecordingJournal(file, cleanName, elapsedMs, syncJournal)
     }
 
     fun recordFix(fix: GpsFix): Boolean = recordPoint(fix.toTrackPoint())
@@ -138,7 +140,10 @@ internal class TrackRecorder(
         val moved = activePoints.lastOrNull()?.let {
             haversineMeters(it.latitude, it.longitude, point.latitude, point.longitude)
         }
-        if (moved != null && moved < MIN_POINT_SPACING_METERS) return false
+        if (moved != null && moved < MIN_POINT_SPACING_METERS) {
+            journal?.syncIfDue()
+            return false
+        }
         activePoints.add(point)
         distanceMeters += moved ?: 0.0
         journal?.append(point)
