@@ -32,11 +32,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 internal const val FOLLOW_WARNING = "Talus does not check closures, legal access or vehicle limits."
+internal const val FOLLOW_NEEDS_SCREEN = "Keep Talus on screen. It follows you in the background only while a track records."
 
 /** Where the person is on the line. The buttons stay in place however large the text is. */
 @Composable
 internal fun FollowPanel(
     following: Following,
+    recording: Boolean,
     palette: ApplePalette,
     onReverse: () -> Unit,
     onStop: () -> Unit,
@@ -82,6 +84,7 @@ internal fun FollowPanel(
                     ),
                 )
             }
+            if (!recording) Text(text = FOLLOW_NEEDS_SCREEN, color = palette.secondaryLabel, fontSize = 12.sp)
             Text(text = FOLLOW_WARNING, color = palette.secondaryLabel, fontSize = 12.sp)
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

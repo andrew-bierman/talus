@@ -103,6 +103,30 @@ class ActivityRecreationTest {
 
     @Test
     @Config(instrumentedPackages = ["org.maplibre.android"])
+    fun aFileSharedToTalusIsReadButNotAgainFromRecents() {
+        val uri = Uri.parse("content://dev.talus.test/shared.gpx")
+        shadowOf(app.contentResolver).registerInputStreamSupplier(uri) {
+            """<gpx><trk><name>Shared</name><trkseg><trkpt lat="39.25" lon="-106.29"/></trkseg></trk></gpx>""".byteInputStream()
+        }
+        val share = Intent(Intent.ACTION_SEND, null, app, MainActivity::class.java)
+            .setType("application/gpx+xml")
+            .putExtra(Intent.EXTRA_STREAM, uri)
+        ActivityScenario.launch<MainActivity>(share).use { waitForText("Save import") }
+
+        val again = Intent(share).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        ActivityScenario.launch<MainActivity>(again).use { scenario ->
+            lateinit var model: TalusViewModel
+            scenario.onActivity { model = ViewModelProvider(it)[TalusViewModel::class.java] }
+            waitUntil { !model.state.value.loadingTracks }
+            compose.waitForIdle()
+            assertFalse(model.state.value.readingGpx)
+            assertNull(model.state.value.gpxImport)
+            assertNull(model.state.value.error)
+        }
+    }
+
+    @Test
+    @Config(instrumentedPackages = ["org.maplibre.android"])
     fun rotationDoesNotRepeatTheLaunchIntentsDownload() {
         val launch = Intent(app, MainActivity::class.java)
             .putExtra("manifest_url", "http://127.0.0.1:1/trip-pack/manifest.json")

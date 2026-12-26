@@ -1,5 +1,6 @@
 package dev.talus.mobile
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -179,5 +180,30 @@ class GpxImportTest {
             left -= count
             return count
         }
+    }
+
+    @Test
+    fun aFileMadeToFillTheMemoryIsRefusedOrRead() {
+        val point = """<trkpt lat="1" lon="2"/>"""
+        val empties = "<trk><trkseg/></trk>".repeat(200_000) + "<trk>" + "<trkseg/>".repeat(200_000) + "<trkseg>$point</trkseg></trk>"
+        assertEquals(1, read(gpx(empties)).lines.single().segments.size)
+        assertEquals(
+            "This GPX file has 501 tracks and routes. Talus imports 500 at most.",
+            refusal { gpx("<trk><trkseg>$point</trkseg></trk>".repeat(501)).byteInputStream() },
+        )
+        assertEquals(
+            "This GPX file has more than 5,000 waypoints.",
+            refusal { gpx("""<wpt lat="1" lon="2"/>""".repeat(MAX_WAYPOINTS + 1)).byteInputStream() },
+        )
+    }
+
+    @Test
+    fun everyTrackOnTheMapHasItsOwnEnds() {
+        fun line(from: Double) = listOf(listOf(TrackPoint(from, 2.0), TrackPoint(from + 1, 2.0)))
+        val features = JSONObject(tracksGeoJson(listOf(line(10.0), line(20.0)))).getJSONArray("features")
+        val ends = List(features.length()) { features.getJSONObject(it) }
+            .filter { it.getJSONObject("geometry").getString("type") == "Point" }
+            .map { it.getJSONObject("properties").getString("role") to it.getJSONObject("geometry").getJSONArray("coordinates").getDouble(1) }
+        assertEquals(listOf("start" to 10.0, "end" to 11.0, "start" to 20.0, "end" to 21.0), ends)
     }
 }

@@ -44,6 +44,8 @@ internal data class Following(
     /** `null` until the first fix shows which end is nearer. */
     val reversed: Boolean? = null,
     val readout: FollowReadout? = null,
+    /** How far along the line the person was before a restart. */
+    val resumeAt: Double? = null,
 )
 
 internal fun hasFineLocationPermission(context: Context): Boolean =
@@ -133,7 +135,8 @@ internal class TrackSession(
 
     fun reverseFollowing() = synchronized(lock) {
         val now = currentFollowing.value ?: return@synchronized
-        currentFollowing.value = now.copy(reversed = !(now.reversed ?: return@synchronized))
+        val reversed = now.reversed ?: return@synchronized
+        currentFollowing.value = now.copy(reversed = !reversed, readout = now.readout?.turnedRound())
         currentFix.value?.let(::moveAlongLine)
     }
 
@@ -142,7 +145,7 @@ internal class TrackSession(
     private fun moveAlongLine(fix: GpsFix) {
         val now = currentFollowing.value ?: return
         val reversed = now.reversed ?: now.line.startsNearerItsEnd(fix)
-        val readout = now.line.follow(fix, reversed, now.readout)
+        val readout = now.line.follow(fix, reversed, now.readout, now.resumeAt)
         currentFollowing.value = now.copy(reversed = reversed, readout = readout)
         if (now.readout?.state == FollowState.ON_LINE && readout.state == FollowState.OFF_LINE) buzz()
     }

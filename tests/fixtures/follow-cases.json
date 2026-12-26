@@ -1,5 +1,5 @@
 {
-  "about": "Cases for a line follower on any platform. Lines and fixes are meters [east, north] of the origin. `left` and `off` are meters, `bearing` is degrees back to the line. `reversed` left out means the follower chooses the direction from the first fix.",
+  "about": "Cases for a line follower on any platform. Lines and fixes are meters [east, north] of the origin. `left` and `off` are meters, `bearing` is degrees back to the line. `turnRound` turns before the fix, and `restart` keeps only the direction and the progress. `reversed` left out means the follower chooses the direction from the first fix.",
   "origin": [39.25, -106.29],
   "toleranceMeters": 2,
   "cases": [
@@ -178,6 +178,75 @@
       "steps": [
         { "at": [0, 100], "expect": { "state": "on", "left": 7900 } },
         { "at": [0, 5100], "expect": { "state": "on", "left": 2900 } }
+      ]
+    },
+    {
+      "name": "one poor fix does not end being off the line",
+      "segments": [[[0, 0], [0, 2000]]],
+      "steps": [
+        { "at": [0, 500], "accuracy": 5, "expect": { "state": "on" } },
+        { "at": [80, 510], "accuracy": 5, "expect": { "state": "off", "off": 80 } },
+        { "at": [80, 515], "accuracy": 50, "expect": { "state": "off", "off": 80 } },
+        { "at": [80, 520], "accuracy": 5, "expect": { "state": "off", "off": 80 } },
+        { "at": [44, 530], "accuracy": 50, "expect": { "state": "on" } }
+      ]
+    },
+    {
+      "name": "crossing to the return leg beside the way out is on the line",
+      "segments": [[[0, 0], [0, 3000], [120, 3000], [120, 0]]],
+      "steps": [
+        { "at": [0, 1000], "expect": { "state": "on", "left": 5120 } },
+        { "at": [60, 1000], "accuracy": 5, "expect": { "state": "off", "left": 5120, "off": 60 } },
+        { "at": [120, 1000], "expect": { "state": "on", "left": 1000 } }
+      ]
+    },
+    {
+      "name": "out and back: straying on the way back keeps the progress",
+      "segments": [[[0, 0], [0, 2000], [0, 0]]],
+      "reversed": false,
+      "steps": [
+        { "at": [0, 0], "accuracy": 5, "expect": { "state": "on", "left": 4000 } },
+        { "at": [0, 900], "accuracy": 5, "expect": { "state": "on", "left": 3100 } },
+        { "at": [0, 1800], "accuracy": 5, "expect": { "state": "on", "left": 2200 } },
+        { "at": [0, 2000], "accuracy": 5, "expect": { "state": "on", "left": 2000 } },
+        { "at": [0, 1700], "accuracy": 5, "expect": { "state": "on", "left": 1700 } },
+        { "at": [0, 1000], "accuracy": 5, "expect": { "state": "on", "left": 1000 } },
+        { "at": [300, 900], "accuracy": 5, "expect": { "state": "off", "left": 900, "off": 300, "bearing": 270 } },
+        { "at": [0, 700], "accuracy": 5, "expect": { "state": "on", "left": 700 } },
+        { "at": [0, 10], "accuracy": 5, "expect": { "state": "arrived", "left": 10 } }
+      ]
+    },
+    {
+      "name": "out and back: a restart on the way back keeps the progress",
+      "segments": [[[0, 0], [0, 2000], [0, 0]]],
+      "reversed": false,
+      "steps": [
+        { "at": [0, 1800], "accuracy": 5, "expect": { "state": "on", "left": 2200 } },
+        { "at": [0, 2000], "accuracy": 5, "expect": { "state": "on", "left": 2000 } },
+        { "at": [0, 1200], "accuracy": 5, "expect": { "state": "on", "left": 1200 } },
+        { "at": [0, 800], "accuracy": 5, "restart": true, "expect": { "state": "on", "left": 800 } },
+        { "at": [0, 700], "accuracy": 5, "expect": { "state": "on", "left": 700 } }
+      ]
+    },
+    {
+      "name": "turning round at the end of a loop starts it again the other way",
+      "segments": [[[0, 0], [0, 200], [200, 200], [200, 0], [0, 0]]],
+      "reversed": false,
+      "steps": [
+        { "at": [200, 100], "expect": { "state": "on", "left": 300 } },
+        { "at": [10, 0], "expect": { "state": "arrived", "left": 10 } },
+        { "at": [10, 0], "turnRound": true, "expect": { "state": "on", "left": 790 } },
+        { "at": [100, 0], "expect": { "state": "on", "left": 700 } }
+      ]
+    },
+    {
+      "name": "out and back drawn with three points stays on the way out",
+      "segments": [[[0, 0], [0, 2000], [5, 0]]],
+      "reversed": false,
+      "steps": [
+        { "at": [0, 0], "accuracy": 5, "expect": { "state": "on", "left": 4000 } },
+        { "at": [2, 900], "accuracy": 5, "expect": { "state": "on", "left": 3100 } },
+        { "at": [2, 1000], "accuracy": 5, "expect": { "state": "on", "left": 3000 } }
       ]
     }
   ]
