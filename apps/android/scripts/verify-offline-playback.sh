@@ -23,6 +23,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ANDROID_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$ANDROID_DIR/../.." && pwd)"
+# shellcheck source=apps/android/scripts/lib/emulator.sh
+. "$SCRIPT_DIR/lib/emulator.sh"
 
 AVD_NAME="${TALUS_ANDROID_AVD:-talus}"
 EMU_PORT="${TALUS_ANDROID_EMU_PORT:-}"
@@ -321,26 +323,6 @@ s.close()
 PY
 }
 
-pick_free_emu_port() {
-  python3 - <<'PY'
-import socket, sys
-for port in range(5584, 5600, 2):
-    s1 = socket.socket()
-    s2 = socket.socket()
-    try:
-        s1.bind(("127.0.0.1", port))
-        s2.bind(("127.0.0.1", port + 1))
-        print(port)
-        sys.exit(0)
-    except OSError:
-        pass
-    finally:
-        s1.close()
-        s2.close()
-raise SystemExit("ERROR: No free even emulator console port in 5584..5598.")
-PY
-}
-
 if [ -z "$SERVE_PORT" ]; then
   SERVE_PORT="$(pick_free_port)"
 fi
@@ -402,35 +384,12 @@ LOGCAT_PID=""
 PROOF_LOG_FILE=""
 EMU_STARTED=0
 
-stop_process_bounded() {
-  pid="$1"
-  if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
-    return 0
-  fi
-  kill "$pid" 2>/dev/null || true
-  waited=0
-  while [ "$waited" -lt 10 ] && kill -0 "$pid" 2>/dev/null; do
-    sleep 1
-    waited=$((waited + 1))
-  done
-  if kill -0 "$pid" 2>/dev/null; then
-    kill -9 "$pid" 2>/dev/null || true
-  fi
-  wait "$pid" 2>/dev/null || true
-}
-
 cleanup() {
   stop_process_bounded "$LOGCAT_PID"
   stop_process_bounded "$PROXY_PID"
   stop_process_bounded "$TALUS_PID"
   if [ "$EMU_STARTED" -eq 1 ]; then
-    "$ADB" -s "$SERIAL" emu kill >/dev/null 2>&1 || true
-    waited=0
-    while [ "$waited" -lt 10 ] && [ -n "$EMU_PID" ] && kill -0 "$EMU_PID" 2>/dev/null; do
-      sleep 1
-      waited=$((waited + 1))
-    done
-    stop_process_bounded "$EMU_PID"
+    stop_emulator "$EMU_PORT" "$EMU_PID"
   fi
 }
 trap cleanup EXIT
@@ -522,35 +481,8 @@ if [ "$(wc -c < "$PARTIAL_MAP")" -ne "$RESUME_OFFSET" ]; then
 fi
 
 echo "==> Booting headless KVM AVD '$AVD_NAME' on $SERIAL..."
-"$ADB" start-server
-nice -n 10 "$EMULATOR_BIN" -avd "$AVD_NAME" -port "$EMU_PORT" \
-  -no-window -no-audio -no-boot-anim -no-metrics -no-snapshot \
-  -gpu swiftshader_indirect \
-  >"$OUTPUT_DIR/emulator.log" 2>&1 &
-EMU_PID=$!
 EMU_STARTED=1
-
-BOOTED=0
-boot_waited=0
-while [ "$boot_waited" -lt "$BOOT_TIMEOUT" ]; do
-  if ! kill -0 "$EMU_PID" 2>/dev/null; then
-    echo "ERROR: Android emulator exited prematurely before boot completed:" >&2
-    tail -n 60 "$OUTPUT_DIR/emulator.log" >&2 || true
-    exit 1
-  fi
-  boot_state="$("$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)"
-  if [ "$boot_state" = "1" ]; then
-    BOOTED=1
-    break
-  fi
-  sleep 2
-  boot_waited=$((boot_waited + 2))
-done
-if [ "$BOOTED" -ne 1 ]; then
-  echo "ERROR: Timed out after ${BOOT_TIMEOUT}s waiting for $SERIAL to boot:" >&2
-  tail -n 60 "$OUTPUT_DIR/emulator.log" >&2 || true
-  exit 1
-fi
+start_emulator "$AVD_NAME" "$EMU_PORT" "$OUTPUT_DIR/emulator.log" "$BOOT_TIMEOUT"
 
 device_shell() {
   "$ADB" -s "$SERIAL" shell "$@" | tr -d '\r'
@@ -600,17 +532,6 @@ wait_for_proof() {
   done
   return 1
 }
-
-echo "==> Waiting for the package manager on $SERIAL..."
-pm_waited=0
-until "$ADB" -s "$SERIAL" shell pm path android >/dev/null 2>&1; do
-  if [ "$pm_waited" -ge 120 ]; then
-    echo "ERROR: package manager not ready after boot" >&2
-    exit 1
-  fi
-  sleep 2
-  pm_waited=$((pm_waited + 2))
-done
 
 echo "==> Installing debug APK and resetting app state..."
 "$ADB" -s "$SERIAL" install -r -g "$APK_PATH"

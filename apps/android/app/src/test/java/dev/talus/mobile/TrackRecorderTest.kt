@@ -87,7 +87,7 @@ class TrackRecorderTest {
     fun namesWithCharactersXmlForbidsStillReload() {
         val tracks = temporary.newFolder("xml")
         val name = "Camp\u0001 \uD83C\uDFD5 \uD83C& <Pass>\uFFFF"
-        TrackRecorder(tracks).saveTrack(name, listOf(first.toTrackPoint()))
+        TrackRecorder(tracks).saveTrack(name, listOf(listOf(first.toTrackPoint())))
         assertEquals("Camp \uD83C\uDFD5 & <Pass>", TrackRecorder(tracks).listSavedTracks().single().name)
     }
 
@@ -97,7 +97,7 @@ class TrackRecorderTest {
         try {
             for (tag in listOf("de-DE", "ar-EG-u-nu-arab", "fa-IR-u-nu-arabext")) {
                 Locale.setDefault(Locale.forLanguageTag(tag))
-                val track = buildString { appendGpx11("t", listOf(first.toTrackPoint()), Instant.EPOCH.toString()) }
+                val track = buildString { appendGpx11("t", listOf(listOf(first.toTrackPoint())), Instant.EPOCH.toString()) }
                 assertTrue(tag, """<trkpt lat="39.250800" lon="-106.292500">""" in track && "<ele>3094.0</ele>" in track)
                 val pin = Waypoint("id", "Pin", 39.2508, -106.2925, elevationMeters = 3094.0)
                 assertTrue(tag, """<wpt lat="39.250800" lon="-106.292500">""" in waypointsToGpx11Xml(listOf(pin)))
@@ -289,7 +289,7 @@ class TrackRecorderTest {
     @Test
     fun deletingATrackTwiceIsNoFailure() {
         val recorder = TrackRecorder(temporary.newFolder("twice"))
-        val saved = recorder.saveTrack("Once", listOf(first.toTrackPoint()))
+        val saved = recorder.saveTrack("Once", listOf(listOf(first.toTrackPoint())))
         assertTrue(recorder.deleteTrack(saved.id))
         assertTrue(recorder.deleteTrack(saved.id))
         assertTrue(recorder.listSavedTracks().isEmpty())
@@ -338,7 +338,7 @@ class TrackRecorderTest {
         val now = Instant.parse("2026-12-25T23:30:00Z")
         assertEquals("Trail Dec 26 00:30", TrackRecorder.defaultTrackName(now = now, zone = ZoneId.of("Europe/Paris")))
         assertEquals("Moab Trail Dec 25 16:30", TrackRecorder.defaultTrackName("Moab Trail", now, ZoneId.of("America/Denver")))
-        val saved = TrackRecorder(temporary.newFolder("utc")).saveTrack("Trail", listOf(first.toTrackPoint()), now)
+        val saved = TrackRecorder(temporary.newFolder("utc")).saveTrack("Trail", listOf(listOf(first.toTrackPoint())), now)
         assertEquals("2026-12-25T23:30:00Z", saved.createdAtIso)
     }
 
@@ -366,7 +366,7 @@ class TrackRecorderTest {
     fun everyGpxFileIsListedAndOneThatCannotBeDrawnSaysWhy() {
         val tracks = temporary.newFolder("mixed")
         val recorder = TrackRecorder(tracks)
-        recorder.saveTrack("Good", listOf(first.toTrackPoint(), second.toTrackPoint()))
+        recorder.saveTrack("Good", listOf(listOf(first.toTrackPoint(), second.toTrackPoint())))
         File(tracks, "empty.gpx").writeText("")
         File(tracks, "Cut off (1).gpx").writeText("<gpx><trk><name>Half</name><trkseg><trkpt lat=\"1\" lon=\"2\"/>")
         File(tracks, "short.gpx").writeText("<gpx><trk><name>Named</name>")

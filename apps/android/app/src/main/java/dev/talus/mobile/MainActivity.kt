@@ -6,6 +6,8 @@ import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentCallbacks
+import android.content.ComponentName
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -19,6 +21,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -37,6 +40,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -123,6 +127,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -135,6 +140,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -157,6 +163,7 @@ import org.maplibre.android.style.sources.GeoJsonSource
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private const val PREFS_NAME = "talus_prefs"
 
@@ -167,12 +174,19 @@ private const val PREF_ENABLED_OVERLAYS = "enabled_overlays"
 private const val PREF_DISPLAYED_TRACK_ID = "displayed_track_id"
 private const val PREF_ACTIVE_WAYPOINT_ID = "active_waypoint_id"
 private const val PREF_RIG_ADDRESS = "rig_address"
+/** Empty while the followed line is the live recording. */
+private const val PREF_FOLLOWED_TRACK_ID = "followed_track_id"
+private const val PREF_FOLLOW_REVERSED = "follow_reversed"
+private const val PREF_FOLLOW_POINT_LIMIT = "follow_point_limit"
+private const val PREF_FOLLOW_POSITION = "follow_position"
+private const val SAVED_POSITION_STEP_METERS = 50
 
 private const val TRACK_LIST_ERROR = "Couldn't list your saved tracks. Restart Talus to try again."
 
 private const val PENDING_MANIFEST_URL = "pending_manifest_url"
 private const val PENDING_AUTO_DOWNLOAD = "pending_auto_download"
 private const val PENDING_INITIAL_SEARCH = "pending_initial_search"
+private const val PENDING_GPX = "pending_gpx"
 
 /**
  * Apple Maps / iOS 18 HIG surface, vibrancy, and semantic color tokens.
@@ -315,6 +329,7 @@ class MainActivity : ComponentActivity() {
     private val incomingManifestUrl = MutableStateFlow("")
     private val incomingAutoDownload = MutableStateFlow(false)
     private val incomingInitialSearch = MutableStateFlow("")
+    private val incomingGpx = MutableStateFlow("")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         applyEdgeToEdge(MapTheme.DAYLIGHT)
@@ -325,11 +340,13 @@ class MainActivity : ComponentActivity() {
             incomingManifestUrl.value = extractIncomingRigAddress(intent)
             incomingAutoDownload.value = requestsAutoDownload(intent)
             incomingInitialSearch.value = intent?.getStringExtra("initial_search")?.trim().orEmpty()
+            incomingGpx.value = extractIncomingGpx(intent)
         } else {
             // A rotation redelivers the launch intent; only carry over what was not handled yet.
             incomingManifestUrl.value = savedInstanceState.getString(PENDING_MANIFEST_URL).orEmpty()
             incomingAutoDownload.value = savedInstanceState.getBoolean(PENDING_AUTO_DOWNLOAD)
             incomingInitialSearch.value = savedInstanceState.getString(PENDING_INITIAL_SEARCH).orEmpty()
+            incomingGpx.value = savedInstanceState.getString(PENDING_GPX).orEmpty()
         }
         setContent {
             val model: TalusViewModel = viewModel()
@@ -337,6 +354,7 @@ class MainActivity : ComponentActivity() {
             val manifestOverride by incomingManifestUrl.collectAsStateWithLifecycle()
             val autoDownloadOverride by incomingAutoDownload.collectAsStateWithLifecycle()
             val initialSearchOverride by incomingInitialSearch.collectAsStateWithLifecycle()
+            val gpxOverride by incomingGpx.collectAsStateWithLifecycle()
             val theme = state.layerSettings.theme
 
             LaunchedEffect(theme) {
@@ -353,6 +371,8 @@ class MainActivity : ComponentActivity() {
                     onConsumeAutoDownload = { incomingAutoDownload.value = false },
                     initialSearchOverride = initialSearchOverride,
                     onConsumeInitialSearch = { incomingInitialSearch.value = "" },
+                    gpxOverride = gpxOverride,
+                    onConsumeGpx = { incomingGpx.value = "" },
                     model = model,
                 )
             }
@@ -364,6 +384,7 @@ class MainActivity : ComponentActivity() {
         outState.putString(PENDING_MANIFEST_URL, incomingManifestUrl.value)
         outState.putBoolean(PENDING_AUTO_DOWNLOAD, incomingAutoDownload.value)
         outState.putString(PENDING_INITIAL_SEARCH, incomingInitialSearch.value)
+        outState.putString(PENDING_GPX, incomingGpx.value)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -383,6 +404,7 @@ class MainActivity : ComponentActivity() {
         if (incomingSearch.isNotBlank()) {
             incomingInitialSearch.value = incomingSearch
         }
+        extractIncomingGpx(intent).takeIf { it.isNotEmpty() }?.let { incomingGpx.value = it }
     }
 
     // Any app can start this exported activity, so only debug builds (the offline proof) may skip the tap.
@@ -392,9 +414,23 @@ class MainActivity : ComponentActivity() {
     private fun extractIncomingRigAddress(intent: Intent?): String {
         if (intent == null) return ""
         val raw = intent.getStringExtra("manifest_url")?.takeIf { it.isNotBlank() }
-            ?: intent.dataString?.takeIf { intent.action == Intent.ACTION_VIEW && it.isNotBlank() }
+            ?: intent.dataString?.takeIf {
+                intent.action == Intent.ACTION_VIEW && it.isNotBlank() && intent.scheme != ContentResolver.SCHEME_CONTENT
+            }
             ?: return ""
         return runCatching { parseRigLink(raw) }.getOrDefault(raw)
+    }
+
+    /** The file another app opens in Talus or shares to it. Reading it only shows what it holds. */
+    private fun extractIncomingGpx(intent: Intent?): String {
+        // Recents starts Talus with the old intent again, when its right to read the file has ended.
+        if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return ""
+        val uri = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            else -> null
+        }
+        return uri?.takeIf { it.scheme == ContentResolver.SCHEME_CONTENT }?.toString().orEmpty()
     }
 
     private fun applyEdgeToEdge(theme: MapTheme) {
@@ -466,12 +502,18 @@ internal data class ScreenState(
     val savedTracks: List<SavedTrack> = emptyList(),
     val loadingTracks: Boolean = true,
     val displayedTrack: LoadedTrack? = null,
+    val following: Following? = null,
     /** Recordings an earlier run did not finish, until the person has seen the notice. */
     val recoveredTracks: List<RecoveredTrack> = emptyList(),
     val waypoints: List<Waypoint> = emptyList(),
     val activeWaypoint: Waypoint? = null,
     val savingWaypoint: Boolean = false,
     val waypointError: String? = null,
+    val readingGpx: Boolean = false,
+    /** A file that waits for the person to save or cancel it. */
+    val gpxImport: GpxImport? = null,
+    val savingImport: Boolean = false,
+    val importError: String? = null,
     val overviewRequest: Int = 0,
     val layerSettings: MapLayerSettings = MapLayerSettings(),
     val error: String? = null,
@@ -484,6 +526,7 @@ internal fun interface PlaceSearch {
 
 internal class TalusViewModel @JvmOverloads constructor(
     application: Application,
+    private val trackSession: TrackSession = (application as TalusApplication).trackSession,
     placeSearch: PlaceSearch? = null,
 ) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -492,7 +535,6 @@ internal class TalusViewModel @JvmOverloads constructor(
         sharedOverlaysDirectory = File(application.filesDir, "overlays"),
     )
     private val placeSearch = placeSearch ?: PlaceSearch { pack, query, bounds -> packs.search(pack, query, bounds) }
-    private val trackSession = (application as TalusApplication).trackSession
     private val waypointStore = WaypointStore(File(application.filesDir, "waypoints"))
     private val exportsDirectory = File(application.filesDir, "exports")
 
@@ -507,9 +549,12 @@ internal class TalusViewModel @JvmOverloads constructor(
     private var downloadJob: Job? = null
     private var searchJob: Job? = null
     private var showJob: Job? = null
+    private var importReading: Job? = null
+    private var importSaving: Job? = null
     private val trackListing = Mutex()
     private var savingTrack = false
     private var backgroundWarningShown = false
+    private var followingRestored = false
 
     init {
         viewModelScope.launch {
@@ -533,6 +578,12 @@ internal class TalusViewModel @JvmOverloads constructor(
                 backgroundWarningShown = blocked
                 // Closing and reopening Talus during a long save leaves the save to the earlier screen.
                 if (savedElsewhere) viewModelScope.launch { attempt(TRACK_LIST_ERROR) { refreshTracks() } }
+            }
+        }
+        viewModelScope.launch {
+            trackSession.following.collect { following ->
+                current.update { it.copy(following = following) }
+                if (following != null || followingRestored) persistFollowing(following)
             }
         }
         startup = viewModelScope.launch {
@@ -595,9 +646,60 @@ internal class TalusViewModel @JvmOverloads constructor(
 
     private suspend fun openSavedTracks() {
         refreshTracks()
-        val shown = current.value.savedTracks.firstOrNull { it.id == prefs.getString(PREF_DISPLAYED_TRACK_ID, null) }
-        if (shown != null) showTrack(shown)
+        val followed = restoreFollowing()
+        val shown = current.value.savedTracks.firstOrNull { it.id == prefs.getString(PREF_DISPLAYED_TRACK_ID, null) } ?: return
+        if (followed?.track?.id == shown.id) {
+            showJob?.cancel()
+            current.update { it.copy(displayedTrack = followed) }
+        } else {
+            showTrack(shown)
+        }
     }
+
+    /**
+     * Takes up the line again after Android ended the app. A recording that was followed is a recovered track by now.
+     * Returns the track it read, so that showing it does not read a long file twice.
+     */
+    private suspend fun restoreFollowing(): LoadedTrack? {
+        val id = prefs.getString(PREF_FOLLOWED_TRACK_ID, null)
+        val track = when {
+            id == null -> null
+            id.isEmpty() -> current.value.recoveredTracks.maxByOrNull { it.stoppedAt }?.track
+            else -> current.value.savedTracks.firstOrNull { it.id == id }
+        }
+        var loaded: LoadedTrack? = null
+        fun nothingChosenSince() = trackSession.following.value == null && current.value.activeWaypoint == null
+        if (track != null && track.problem == null && nothingChosenSince()) {
+            val limit = if (prefs.contains(PREF_FOLLOW_POINT_LIMIT)) prefs.getInt(PREF_FOLLOW_POINT_LIMIT, 0) else null
+            val reversed = if (prefs.contains(PREF_FOLLOW_REVERSED)) prefs.getBoolean(PREF_FOLLOW_REVERSED, false) else null
+            val line = withContext(Dispatchers.IO) {
+                val read = trackSession.loadTrack(track).also { loaded = it }
+                FollowLine(if (limit == null) read.segments else listOf(read.segments.flatten().take(limit)))
+            }
+            val position = if (prefs.contains(PREF_FOLLOW_POSITION)) prefs.getInt(PREF_FOLLOW_POSITION, 0).toDouble() else null
+            if (nothingChosenSince()) {
+                trackSession.follow(Following(line, track.name, track.id, limit, reversed, resumeAt = position))
+            }
+        }
+        followingRestored = true
+        persistFollowing(trackSession.following.value)
+        return loaded
+    }
+
+    /** Called on every fix: a value that did not change is not written again. */
+    private fun persistFollowing(following: Following?) = prefs.edit().apply {
+        if (following == null) remove(PREF_FOLLOWED_TRACK_ID) else putString(PREF_FOLLOWED_TRACK_ID, following.trackId.orEmpty())
+        val reversed = following?.reversed
+        if (reversed == null) remove(PREF_FOLLOW_REVERSED) else putBoolean(PREF_FOLLOW_REVERSED, reversed)
+        val limit = following?.pointLimit
+        if (limit == null) remove(PREF_FOLLOW_POINT_LIMIT) else putInt(PREF_FOLLOW_POINT_LIMIT, limit)
+        val position = following?.run { readout?.furthest ?: resumeAt }
+        if (position == null) {
+            remove(PREF_FOLLOW_POSITION)
+        } else {
+            putInt(PREF_FOLLOW_POSITION, (position / SAVED_POSITION_STEP_METERS).roundToInt() * SAVED_POSITION_STEP_METERS)
+        }
+    }.apply()
 
     /** One listing at a time, so the last one published is the newest. */
     private suspend fun refreshTracks() = trackListing.withLock {
@@ -628,6 +730,46 @@ internal class TalusViewModel @JvmOverloads constructor(
             }
         }
     }
+
+    /** Follows a saved track and puts it on the map. */
+    fun followTrack(track: SavedTrack) {
+        if (track.problem != null) return
+        showJob?.cancel()
+        showJob = viewModelScope.launch {
+            attempt("Couldn't open that track. Try again.") {
+                val loaded = current.value.displayedTrack?.takeIf { it.track.id == track.id }
+                    ?: withContext(Dispatchers.IO) { trackSession.loadTrack(track) }
+                startFollowing(track.name, track.id, loaded.segments)
+                persistDisplayedTrackId(track.id)
+                current.update { it.copy(displayedTrack = loaded) }
+            }
+        }
+    }
+
+    /** Follows the live recording back to its start, as far as it goes now. The recording continues. */
+    fun followBack() {
+        viewModelScope.launch {
+            val points = withContext(Dispatchers.Default) { trackSession.recordingPoints() }
+            if (points.isNotEmpty()) startFollowing("Your recording", null, listOf(points), points.size, reversed = true)
+        }
+    }
+
+    private suspend fun startFollowing(
+        name: String,
+        trackId: String?,
+        segments: List<List<TrackPoint>>,
+        pointLimit: Int? = null,
+        reversed: Boolean? = null,
+    ) {
+        val line = withContext(Dispatchers.Default) { FollowLine(segments) }
+        persistActiveWaypointId(null)
+        current.update { it.copy(activeWaypoint = null) }
+        trackSession.follow(Following(line, name, trackId, pointLimit, reversed))
+    }
+
+    fun reverseFollowing() = trackSession.reverseFollowing()
+
+    fun stopFollowing() = trackSession.stopFollowing()
 
     private data class StartupSnapshot(
         val active: InstalledPack?,
@@ -1010,6 +1152,70 @@ internal class TalusViewModel @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Reads a GPX file for the person to check. A save is finished first. An earlier file that is still being read is
+     * given up, because the app that hands it over may never finish.
+     */
+    fun openGpx(uri: Uri) {
+        importReading?.cancel()
+        importReading = viewModelScope.launch {
+            importSaving?.join()
+            current.update { it.copy(readingGpx = true, gpxImport = null, importError = null, error = null, errorAction = null) }
+            attempt("Couldn't open that file. Choose it again, or share it to Talus from the app that has it.") {
+                val resolver = getApplication<Application>().contentResolver
+                val listed = current.value.savedTracks.takeUnless { current.value.loadingTracks }
+                val import = withContext(Dispatchers.IO) {
+                    val takenNames = (listed ?: trackSession.listSavedTracks()).mapTo(HashSet()) { it.name }
+                    readImport(
+                        fileName = displayName(resolver, uri),
+                        copy = File.createTempFile("import", ".gpx", getApplication<Application>().cacheDir),
+                        takenNames = takenNames,
+                        waypointRoom = MAX_WAYPOINTS - waypointStore.list().size,
+                    ) { resolver.openInputStream(uri) }
+                }
+                current.update { it.copy(gpxImport = import) }
+            }
+            current.update { it.copy(readingGpx = false) }
+        }
+    }
+
+    fun dismissGpxImport() = current.update { it.copy(gpxImport = null, importError = null) }
+
+    /** Saves the file that was read, then shows its first track. */
+    fun saveGpxImport(onSaved: (List<SavedTrack>) -> Unit = {}) {
+        val import = current.value.gpxImport ?: return
+        if (current.value.savingImport) return
+        current.update { it.copy(savingImport = true, importError = null) }
+        importSaving = viewModelScope.launch {
+            try {
+                val (saved, pins) = withContext(Dispatchers.IO) {
+                    trackSession.saveImport(import, waypointStore) to waypointStore.list()
+                }
+                current.update { it.copy(waypoints = pins, gpxImport = null) }
+                saved.firstOrNull()?.let(::toggleSavedTrackDisplay)
+                onSaved(saved)
+                changeTracks { tracks -> (saved + tracks).distinctBy { it.id }.sortedByDescending { it.id } }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                proofLogW("error ${error.message}")
+                val message = friendlyError(error, "Couldn't save that file. Nothing was imported. Try again.")
+                // The sheet may have been swiped away during the save.
+                if (current.value.gpxImport == null) reportError(message) else current.update { it.copy(importError = message) }
+                // A listing under way may have seen tracks that are gone again.
+                changeTracks { it }
+            } finally {
+                current.update { it.copy(savingImport = false) }
+            }
+        }
+    }
+
+    private fun displayName(resolver: ContentResolver, uri: Uri): String = runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    }.getOrNull().orEmpty()
+
     fun addWaypoint(
         name: String,
         latitude: Double,
@@ -1034,11 +1240,13 @@ internal class TalusViewModel @JvmOverloads constructor(
                     )
                     wp to waypointStore.list()
                 }
-                persistActiveWaypointId(created.id)
+                // A pin dropped on the way must not end the line that is being followed.
+                val target = created.takeIf { trackSession.following.value == null }
+                persistActiveWaypointId(target?.id)
                 current.update {
                     it.copy(
                         waypoints = all,
-                        activeWaypoint = created,
+                        activeWaypoint = target,
                         selected = null,
                         savingWaypoint = false,
                     )
@@ -1066,6 +1274,7 @@ internal class TalusViewModel @JvmOverloads constructor(
             current.value.activeWaypoint?.id == waypoint.id -> null
             else -> waypoint
         }
+        if (next != null) trackSession.stopFollowing()
         persistActiveWaypointId(next?.id)
         current.update {
             it.copy(
@@ -1190,6 +1399,8 @@ internal class TalusViewModel @JvmOverloads constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
+            // Work that was given up may still fail later, and nobody waits for it any more.
+            currentCoroutineContext().ensureActive()
             proofLogW("error ${error.message}")
             reportError(friendlyError(error, fallback))
         }
@@ -1268,6 +1479,8 @@ internal fun TalusCockpitScreen(
     onConsumeAutoDownload: () -> Unit = {},
     initialSearchOverride: String = "",
     onConsumeInitialSearch: () -> Unit = {},
+    gpxOverride: String = "",
+    onConsumeGpx: () -> Unit = {},
     model: TalusViewModel = viewModel(),
     map: CockpitMap = { pack, state, attempt, events -> FullBleedOfflineMap(pack, state, attempt, events, model::activeTrackPoints) },
 ) {
@@ -1305,6 +1518,16 @@ internal fun TalusCockpitScreen(
             pendingLocationAction = action
             permissionLauncher.launch(missing)
         }
+    }
+
+    // The map keeps to the person too, and Android asks for location if it has to.
+    val follow: (start: () -> Unit) -> Unit = { start ->
+        start()
+        requestLocation(LocationAction.FOLLOW)
+    }
+
+    val gpxPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) model.openGpx(uri)
     }
 
     LifecycleStartEffect(model) {
@@ -1370,6 +1593,12 @@ internal fun TalusCockpitScreen(
             if (state.pack != null) activeDrawerTab = DrawerTab.RIG_SYNC
             onConsumeManifestOverride()
         }
+    }
+
+    LaunchedEffect(gpxOverride) {
+        if (gpxOverride.isEmpty()) return@LaunchedEffect
+        model.openGpx(Uri.parse(gpxOverride))
+        onConsumeGpx()
     }
 
     LaunchedEffect(initialSearchOverride, state.pack?.id) {
@@ -1482,8 +1711,19 @@ internal fun TalusCockpitScreen(
                 isRecording = state.isRecordingTrack,
                 activePointCount = state.activeTrackPointCount,
                 activeDistanceMeters = state.activeTrackDistanceMeters,
+                onImportGpx = {
+                    // Any type, because many file apps do not know what a GPX file is.
+                    runCatching { gpxPicker.launch(arrayOf("*/*")) }
+                        .onFailure { model.reportError("This device has no app for choosing files. Share the GPX file to Talus instead.") }
+                },
                 onStartRecording = { requestLocation(LocationAction.RECORD) },
                 onStopRecording = model::stopAndSaveTrackRecording,
+                followedTrackId = state.following?.trackId,
+                onFollowTrack = { track ->
+                    activeDrawerTab = null
+                    follow { model.followTrack(track) }
+                },
+                onStopFollowing = model::stopFollowing,
                 onToggleTrackDisplay = { track ->
                     model.toggleSavedTrackDisplay(track)
                     activeDrawerTab = null
@@ -1525,6 +1765,23 @@ internal fun TalusCockpitScreen(
                 },
             )
         }
+    }
+
+    state.gpxImport?.let { import ->
+        LaunchedEffect(import) { activeDrawerTab = null }
+        GpxImportSheet(
+            import = import,
+            hasPack = state.pack != null,
+            saving = state.savingImport,
+            error = state.importError,
+            palette = palette,
+            onSave = {
+                model.saveGpxImport { saved ->
+                    if (saved.isEmpty() && state.pack != null) activeDrawerTab = DrawerTab.WAYPOINTS
+                }
+            },
+            onDismiss = model::dismissGpxImport,
+        )
     }
 
     Box(
@@ -1639,6 +1896,8 @@ internal fun TalusCockpitScreen(
                     onDismiss = { model.dismissRecoveredTrack(recovered) },
                 )
             }
+
+            if (state.readingGpx) MessageBanner(message = "Reading the GPX file…", palette = palette, isError = false)
 
             if (activePack != null && mapFailed) {
                 MessageBanner(
@@ -1790,7 +2049,19 @@ internal fun TalusCockpitScreen(
                 onClearActiveWaypoint = { model.toggleActiveWaypoint(null) },
                 onResetOverview = model::showOverview,
                 modifier = Modifier.align(Alignment.BottomCenter),
-            )
+                following = state.following,
+            ) {
+                val following = state.following
+                val shown = state.displayedTrack?.track
+                if (following != null) {
+                    FollowPanel(following, state.isRecordingTrack, palette, onReverse = model::reverseFollowing, onStop = model::stopFollowing)
+                } else {
+                    if (state.isRecordingTrack && state.activeTrackPointCount > 1) {
+                        FollowOffer("Recording this track", "Follow back", palette) { follow(model::followBack) }
+                    }
+                    if (shown != null) FollowOffer(shown.name, "Follow", palette) { follow { model.followTrack(shown) } }
+                }
+            }
         }
     }
 }
@@ -2417,6 +2688,8 @@ internal fun AppleBottomGrabberBar(
     onClearActiveWaypoint: () -> Unit,
     onResetOverview: () -> Unit,
     modifier: Modifier = Modifier,
+    following: Following? = null,
+    followContent: @Composable () -> Unit = {},
 ) {
     Surface(
         color = palette.bottomBarGlass,
@@ -2588,6 +2861,10 @@ internal fun AppleBottomGrabberBar(
                 color = palette.separator,
             )
 
+            followContent()
+            // The follow panel needs the room on a small phone.
+            if (following != null) return@Column
+
             // Full-width tabular telemetry strip (zero truncation)
             Row(
                 modifier = Modifier
@@ -2724,8 +3001,12 @@ internal fun AppleFieldDrawerContent(
     isRecording: Boolean,
     activePointCount: Int,
     activeDistanceMeters: Double,
+    onImportGpx: () -> Unit,
     onStartRecording: () -> Unit,
     onStopRecording: () -> Unit,
+    followedTrackId: String?,
+    onFollowTrack: (SavedTrack) -> Unit,
+    onStopFollowing: () -> Unit,
     onToggleTrackDisplay: (SavedTrack) -> Unit,
     onShareTrack: (SavedTrack) -> Unit,
     onDeleteTrack: (String) -> Unit,
@@ -3132,6 +3413,15 @@ internal fun AppleFieldDrawerContent(
                         ),
                         modifier = Modifier.weight(1f),
                     )
+                    Text(
+                        text = "Import GPX",
+                        color = palette.blue,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clickable(role = Role.Button, onClick = onImportGpx)
+                            .padding(end = 16.dp),
+                    )
                     if (!isRecording) {
                         Text(
                             text = "New Track",
@@ -3175,18 +3465,13 @@ internal fun AppleFieldDrawerContent(
                                 )
                             }
                             val isShown = track.id == displayedTrackId
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(if (isShown) palette.blueTint else Color.Transparent)
-                                    .padding(horizontal = 16.dp, vertical = 13.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
                             ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
                                         text = track.name,
                                         color = palette.label,
@@ -3206,11 +3491,18 @@ internal fun AppleFieldDrawerContent(
                                         ),
                                     )
                                 }
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(start = 10.dp),
-                                ) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                                    val isFollowed = track.id == followedTrackId
+                                    if (track.problem == null) Text(
+                                        text = if (isFollowed) "Stop following" else "Follow",
+                                        color = palette.blue,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clickable(role = Role.Button) { if (isFollowed) onStopFollowing() else onFollowTrack(track) }
+                                            .padding(vertical = 14.dp)
+                                            .semantics { contentDescription = "${if (isFollowed) "Stop following" else "Follow"} track ${track.name}" },
+                                    )
                                     if (track.problem == null) Text(
                                         text = if (isShown) "Showing" else "Show",
                                         color = palette.blue,
@@ -3218,7 +3510,7 @@ internal fun AppleFieldDrawerContent(
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier
                                             .clickable(role = Role.Button) { onToggleTrackDisplay(track) }
-                                            .padding(vertical = 4.dp)
+                                            .padding(vertical = 14.dp)
                                             .semantics { contentDescription = "${if (isShown) "Hide" else "Show"} track ${track.name}" },
                                     )
                                     Text(
@@ -3228,7 +3520,7 @@ internal fun AppleFieldDrawerContent(
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier
                                             .clickable(role = Role.Button) { onShareTrack(track) }
-                                            .padding(vertical = 4.dp)
+                                            .padding(vertical = 14.dp)
                                             .semantics { contentDescription = "Share GPX track ${track.name}" },
                                     )
                                     Text(
@@ -3238,7 +3530,7 @@ internal fun AppleFieldDrawerContent(
                                         fontWeight = FontWeight.Medium,
                                         modifier = Modifier
                                             .clickable(role = Role.Button) { pendingDelete = DELETE_TRACK + track.id }
-                                            .padding(vertical = 4.dp)
+                                            .padding(vertical = 14.dp)
                                             .semantics { contentDescription = "Delete track ${track.name}" },
                                     )
                                 }
@@ -4195,12 +4487,15 @@ private fun FullBleedOfflineMap(
         styleRevision,
         state.activeTrackRevision.takeIf { showLive },
     ) { revision -> trackGeoJson(if (revision == null) emptyList() else listOf(activeTrackPoints())) }
+    // The live recording draws itself, so only a saved line that is not shown already is added.
+    val followed = state.following?.takeIf { it.trackId != null && it.trackId != displayedTrack?.track?.id }?.line
+    val savedLines = remember(displayedTrack, followed) { listOfNotNull(displayedTrack?.segments, followed?.segments) }
     GeoJsonSourceUpdates(
         view,
         SAVED_TRACK_SOURCE,
         styleRevision,
-        if (showLive) displayedTrack?.segments.orEmpty() else emptyList(),
-    ) { trackGeoJson(it) }
+        if (showLive) savedLines else emptyList(),
+    ) { tracksGeoJson(it) }
     GeoJsonSourceUpdates(
         view,
         WAYPOINTS_SOURCE,
@@ -4354,10 +4649,10 @@ private fun RigSyncIcon(color: Color) {
 }
 
 /** [name], or the first of `name (2)`, `name (3)`… that is not in [taken]. */
-private fun unusedName(name: String, taken: Set<String>): String =
+internal fun unusedName(name: String, taken: Set<String>): String =
     if (name !in taken) name else generateSequence(2) { it + 1 }.map { "$name ($it)" }.first { it !in taken }
 
-private fun formatCompactDistance(meters: Double): String =
+internal fun formatCompactDistance(meters: Double): String =
     if (meters >= 1_000.0) {
         String.format(Locale.US, "%.2f km", meters / 1_000.0)
     } else {
@@ -4405,6 +4700,8 @@ private fun shareGpxFile(context: Context, file: File, title: String) {
     }
     val chooser = Intent.createChooser(send, title).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Talus takes GPX files too, but sharing its own track to itself only makes a copy.
+        putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, MainActivity::class.java)))
     }
     context.startActivity(chooser)
 }

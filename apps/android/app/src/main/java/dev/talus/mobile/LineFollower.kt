@@ -1,0 +1,195 @@
+package dev.talus.mobile
+
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+
+private const val LEAVE_LINE_METERS = 50.0
+private const val REJOIN_LINE_METERS = 40.0
+private const val MAX_ACCURACY_ALLOWANCE_METERS = 50.0
+private const val ARRIVAL_METERS = 30.0
+private const val STILL_ARRIVED_METERS = 100.0
+
+private const val SEARCH_BEHIND_METERS = 200.0
+private const val SEARCH_AHEAD_METERS = 1_000.0
+private const val SEARCH_WIDTH_METERS = 200.0
+
+/** Where two passes of the line lie side by side, a metre back along it counts as much as three ahead. */
+private const val BACKWARD_COST = 0.3
+private const val FORWARD_COST = 0.1
+private const val MAX_BACKTRACK_METERS = 100.0
+private const val SAME_PLACE_METERS = 10.0
+private const val SAME_PASS_METERS = 300.0
+private const val CLEARLY_NEARER_METERS = 0.01
+
+internal enum class FollowState { ON_LINE, OFF_LINE, ARRIVED }
+
+/** [furthest] counts meters from the first point, whichever way the line is followed. Gaps have no length. */
+internal data class FollowReadout(
+    val state: FollowState,
+    val metersLeft: Double,
+    val metersToLine: Double,
+    val bearingToLine: Double,
+    /** The most advanced recent position. It tells the way back from the way out when both are close. */
+    val furthest: Double,
+    /** How far poor accuracy widened the line at the fix that showed the person off it. */
+    val allowance: Double,
+) {
+    /** Where the line begins again the other way. At the end of a loop that is the place just reached. */
+    fun turnedRound(): FollowReadout = if (state == FollowState.ARRIVED) copy(state = FollowState.ON_LINE) else this
+}
+
+/** A line prepared for [follow]: the lengths are measured once, not on each fix. */
+internal class FollowLine(val segments: List<List<TrackPoint>>) {
+    private val points = segments.flatten()
+    private val latitudes = DoubleArray(points.size) { points[it].latitude }
+    private val longitudes = DoubleArray(points.size) { points[it].longitude }
+    private val positions = DoubleArray(points.size)
+    /** The point each edge ends at. The last point of a segment is an edge to itself. */
+    private val ends = IntArray(points.size) { it }
+
+    init {
+        require(points.isNotEmpty()) { "This line has no points." }
+        var index = 0
+        for (segment in segments) {
+            for (offset in segment.indices) {
+                if (offset > 0) ends[index - 1] = index
+                positions[index] = when {
+                    index == 0 -> 0.0
+                    offset == 0 -> positions[index - 1]
+                    else -> positions[index - 1] + haversineMeters(
+                        latitudes[index - 1], longitudes[index - 1], latitudes[index], longitudes[index],
+                    )
+                }
+                index++
+            }
+        }
+    }
+
+    private val lengthMeters: Double get() = positions.last()
+
+    /** Whether the end of the line is nearer than its start. */
+    fun startsNearerItsEnd(fix: GpsFix): Boolean = metersTo(fix, points.lastIndex) < metersTo(fix, 0)
+
+    /** [resumeAt] is the [FollowReadout.furthest] from before a restart, when there is no [previous] readout. */
+    fun follow(fix: GpsFix, reversed: Boolean, previous: FollowReadout?, resumeAt: Double? = null): FollowReadout {
+        val accuracy = (fix.accuracyMeters?.toDouble() ?: 0.0).coerceIn(0.0, MAX_ACCURACY_ALLOWANCE_METERS)
+        val wasOff = previous?.takeIf { it.state == FollowState.OFF_LINE }
+        // A poor fix can keep a person on the line, but it is no proof that they are back on it.
+        val limit = if (wasOff != null) REJOIN_LINE_METERS + minOf(accuracy, wasOff.allowance) else LEAVE_LINE_METERS + accuracy
+        val progress = previous?.furthest ?: resumeAt
+        val close = previous?.let { nearPrevious(fix, reversed, it.furthest) }
+        val near = if (close != null && close.meters <= limit) {
+            close
+        } else {
+            val other = likelyPass(fix, reversed, SAME_PLACE_METERS + accuracy, progress)
+            if (close != null && other.meters > limit) close else other
+        }
+        val left = if (reversed) near.position else lengthMeters - near.position
+        val goal = if (reversed) 0 else points.lastIndex
+        val state = when {
+            previous?.state == FollowState.ARRIVED && metersTo(fix, goal) <= STILL_ARRIVED_METERS -> FollowState.ARRIVED
+            near.meters > limit -> FollowState.OFF_LINE
+            left <= ARRIVAL_METERS -> FollowState.ARRIVED
+            else -> FollowState.ON_LINE
+        }
+        val recent = progress ?: near.position
+        return FollowReadout(
+            state = state,
+            metersLeft = left,
+            metersToLine = near.meters,
+            bearingToLine = initialBearingDegrees(fix.latitude, fix.longitude, near.latitude, near.longitude),
+            furthest = if (reversed) {
+                recent.coerceIn(near.position - MAX_BACKTRACK_METERS, near.position)
+            } else {
+                recent.coerceIn(near.position, near.position + MAX_BACKTRACK_METERS)
+            },
+            allowance = wasOff?.allowance ?: accuracy,
+        )
+    }
+
+    private class Nearest(val edge: Int, val meters: Double, val position: Double, val latitude: Double, val longitude: Double)
+
+    /** The part of the line just behind and ahead of the last position, or `null` when it is not close. */
+    private fun nearPrevious(fix: GpsFix, reversed: Boolean, from: Double): Nearest? {
+        val low = from - if (reversed) SEARCH_AHEAD_METERS else SEARCH_BEHIND_METERS
+        val high = from + if (reversed) SEARCH_BEHIND_METERS else SEARCH_AHEAD_METERS
+        var best: Nearest? = null
+        var bestCost = Double.MAX_VALUE
+        var edge = positions.binarySearch(low).let { if (it < 0) (-it - 2).coerceAtLeast(0) else it }
+        while (edge < points.size && positions[edge] <= high) {
+            val near = nearestOn(edge, fix)
+            val ahead = if (reversed) from - near.position else near.position - from
+            val cost = near.meters + abs(ahead) * if (ahead < 0) BACKWARD_COST else FORWARD_COST
+            if (cost < bestCost) {
+                best = near
+                bestCost = cost
+            }
+            edge++
+        }
+        return best?.let { settle(it, fix) }?.takeIf { it.meters <= SEARCH_WIDTH_METERS }
+    }
+
+    /**
+     * Of the passes about as near as the nearest one, the closest to [progress] along the line. Without any progress,
+     * the first that a person going this way reaches.
+     */
+    private fun likelyPass(fix: GpsFix, reversed: Boolean, tolerance: Double, progress: Double?): Nearest {
+        val meters = DoubleArray(points.size) { nearestOn(it, fix).meters }
+        val limit = meters.min() + tolerance
+        val edge = when {
+            progress != null -> points.indices.filter { meters[it] <= limit }.minBy { abs(nearestOn(it, fix).position - progress) }
+            reversed -> meters.indexOfLast { it <= limit }
+            else -> meters.indexOfFirst { it <= limit }
+        }
+        return settle(nearestOn(edge, fix), fix)
+    }
+
+    /** Walks to the nearest point of this pass, which cost and tolerance may have stopped short of. */
+    private fun settle(start: Nearest, fix: GpsFix): Nearest {
+        var best = start
+        for (step in intArrayOf(-1, 1)) {
+            var last = start
+            while (true) {
+                val next = last.edge + step
+                if (next !in points.indices || ends[minOf(next, last.edge)] == minOf(next, last.edge)) break
+                val near = nearestOn(next, fix)
+                if (near.meters > last.meters || abs(near.position - start.position) > SAME_PASS_METERS) break
+                if (near.meters < best.meters - CLEARLY_NEARER_METERS) best = near
+                last = near
+            }
+        }
+        return best
+    }
+
+    /** Flat-earth projection around the fix: exact enough at the distances where the answer matters. */
+    private fun nearestOn(edge: Int, fix: GpsFix): Nearest {
+        val end = ends[edge]
+        val metersPerDegree = Math.toRadians(1.0) * EARTH_RADIUS_METERS
+        val shrink = cos(Math.toRadians(fix.latitude))
+        val startLongitude = shortestTurn(longitudes[edge] - fix.longitude)
+        val x = startLongitude * shrink
+        val y = latitudes[edge] - fix.latitude
+        val dx = shortestTurn(longitudes[end] - longitudes[edge]) * shrink
+        val dy = latitudes[end] - latitudes[edge]
+        val square = dx * dx + dy * dy
+        val part = if (square == 0.0) 0.0 else (-(x * dx + y * dy) / square).coerceIn(0.0, 1.0)
+        return Nearest(
+            edge = edge,
+            meters = hypot(x + part * dx, y + part * dy) * metersPerDegree,
+            position = positions[edge] + part * (positions[end] - positions[edge]),
+            latitude = latitudes[edge] + part * dy,
+            longitude = shortestTurn(longitudes[edge] + part * shortestTurn(longitudes[end] - longitudes[edge])),
+        )
+    }
+
+    private fun metersTo(fix: GpsFix, point: Int): Double =
+        haversineMeters(fix.latitude, fix.longitude, latitudes[point], longitudes[point])
+}
+
+/** The same angle between -180 and 180, so that a line across the antimeridian stays short. */
+private fun shortestTurn(degrees: Double): Double = when {
+    degrees > 180.0 -> degrees - 360.0
+    degrees < -180.0 -> degrees + 360.0
+    else -> degrees
+}

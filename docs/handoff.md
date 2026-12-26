@@ -263,13 +263,6 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - **Verification**: `bash scripts/check-local.sh --only ios-contracts` PASS (66 Swift 6 files audited, 23 bun tests pass, 5 skip, 0 fail) and `repo-hygiene` PASS. `swift` is not installed on this Linux host, so `cd apps/ios && swift test` and `TalusUITests` remain gated on macOS / Xcode 27+.
    - **Remaining work**: macOS `swift test` + `xcodebuild test` run (including `apple-ui` / `apple-companion` CI on PR) and PR targeting `main`.
 
-## Follow a line
-
-- **Web deletes and missing tests** (branch `feat/follow-line-3-web-deletes`, `aca731a` and the commits after it): `ConfirmDelete.tsx` is the one delete control for archives, packs, waypoints, tracks, advisories and manuals. It asks in the row, sends one request even when a token form asks for the same delete, and decides where the keyboard focus goes. No HTTP API change.
-  - New proof: `web-client.e2e.test.ts` deletes one of each kind at 390 px with real key events. `planning.e2e.test.ts` covers custom regions and routes with stops. `collection_test.go` checks how many bytes a resumed copy sends.
-  - Checked on 2026-12-25 with Go 1.27.4 and Bun 1.4.5, on synthetic fixtures: 41 e2e tests, 106 web unit tests and every `check-local.sh` gate. Twenty-one deliberate breaks in a scratch copy each failed a test. A double press is stopped twice, by the row and by the shared request, so removing only the first goes unnoticed.
-  - Not run: a real Valhalla server and `prepare-region.sh` with live downloads. Stubs stand in for both.
-
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):
@@ -286,5 +279,15 @@ Plan: [`docs/plans/2026-12-25-1930-feat-follow-a-line-plan.md`](plans/2026-12-25
 - **Android recording** (PR #59: `68cf8ad`, `7a36639`, `0ee281f` and the fixes after it): `GpxReader.kt` replaces the DOM parser, `RecordingJournal.kt` holds the live recording, and `TrackRecorder` writes the GPX once. This closes the 16 MiB gap in entry 36. Journals and GPX files from 0.2.0 are still read. Listing and saving run outside the lock that location updates take. Points that a full disk refuses are written later, and a recovery that fails is reported and retried after a delete.
   - Per-fix time on this machine: about 10 µs at 1,000 points and 3 µs at 100,000.
   - Checked on 2026-12-25: the JVM unit tests on Linux. Eighteen deliberate breaks of the recorder, journal and reader in a scratch copy each failed a test. The Compose tests and the emulator proof run only in the hosted jobs; PR #59 names the run and commit.
-- **Remaining**: Android import and following, web deletes and missing tests (waits for PR #58), iOS.
+- **Android import and following** (PR #60, branch `feat/follow-line-2-android-follow`): `GpxImport.kt` reads a file from another app and saves it whole or not at all. `LineFollower.kt` says where a person is on a line; its cases are in `tests/fixtures/follow-cases.json`, which the iOS follower in PR #63 runs too. `TrackSession` owns the followed line, so it goes on without the screen, and a restart takes it up again.
+  - `apps/android/scripts/journeys.ts` drives the installed app on the CI emulator after the offline proof: download and pin, recording with the screen off, recovery after a kill, an imported line and a way back in airplane mode. Its files are in the `android-offline-proof` artifact.
+  - Checked on 2026-12-25: all five journeys pass on the emulator; PR #60 names the run and commit. With one fault for each in a scratch PR (#61, closed), all five failed at the step the fault affects.
+  - The code review changed four things in the follower: progress survives straying off the line and a restart, a poor fix no longer ends being off the line, a crossing to another leg is noticed, and a loop can be turned round at its end. Each has a shared case that failed before.
+  - Following gets no fixes while Talus is not on screen, unless a track records. The panel says so. An import that Android ends between two tracks leaves the first ones saved.
+  - Not run: a real phone outdoors, a vibration that a person feels, and an OEM build that stops background apps.
+- **Web deletes and missing tests** (PR #62: `aca731a` and the commits after it): `ConfirmDelete.tsx` is the one delete control for archives, packs, waypoints, tracks, advisories and manuals. It asks in the row, sends one request even when a token form asks for the same delete, and decides where the keyboard focus goes. No HTTP API change.
+  - New proof: `web-client.e2e.test.ts` deletes one of each kind at 390 px with real key events. `planning.e2e.test.ts` covers custom regions and routes with stops. `collection_test.go` checks how many bytes a resumed copy sends.
+  - Checked on 2026-12-25 with Go 1.27.4 and Bun 1.4.5, on synthetic fixtures: 41 e2e tests, 106 web unit tests and every `check-local.sh` gate. Twenty-one deliberate breaks in a scratch copy each failed a test. A double press is stopped twice, by the row and by the shared request, so removing only the first goes unnoticed.
+  - Not run: a real Valhalla server and `prepare-region.sh` with live downloads. Stubs stand in for both.
+- **Remaining**: iOS (PR #63, waits for the owner because its merge starts a TestFlight build).
 - No Android SDK or Mac is installed on the build machine. The hosted jobs in `native.yaml` are the proof for the Compose tests, the emulator and Apple.

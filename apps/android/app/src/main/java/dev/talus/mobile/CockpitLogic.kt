@@ -1,7 +1,6 @@
 package dev.talus.mobile
 
 import org.json.JSONException
-import java.io.IOException
 
 /** Turns a failure into something a driver can act on; Talus's own messages pass through. */
 internal fun friendlyError(error: Throwable, fallback: String): String {
@@ -9,8 +8,7 @@ internal fun friendlyError(error: Throwable, fallback: String): String {
     return when {
         message.isBlank() -> fallback
         error is IllegalArgumentException || error is IllegalStateException -> message
-        // networkFailure() already worded these for people.
-        error is IOException && error.cause is IOException -> message
+        error is RigConnectionException -> message
         "ENOSPC" in message || "No space left" in message ->
             "This device is out of storage. Free up some space, then try again."
         error is JSONException -> "That address didn't return a Talus trip pack. Check the rig address."

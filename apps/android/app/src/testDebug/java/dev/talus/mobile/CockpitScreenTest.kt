@@ -3,7 +3,9 @@ package dev.talus.mobile
 import android.Manifest
 import android.content.Intent
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Looper
+import android.os.Vibrator
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
@@ -18,9 +20,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -28,8 +32,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.core.app.ActivityOptionsCompat
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CompletableDeferred
@@ -50,6 +56,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -59,6 +67,16 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.system.measureNanoTime
+
+private const val ROUTE_GPX = """<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="Talus">
+  <wpt lat="39.250000" lon="-106.290000"><name>Start</name></wpt>
+  <wpt lat="39.270000" lon="-106.290000"><name>Destination</name></wpt>
+  <trk><name>To the lake</name><trkseg>
+    <trkpt lat="39.250000" lon="-106.290000"></trkpt>
+    <trkpt lat="39.260000" lon="-106.290000"></trkpt>
+    <trkpt lat="39.270000" lon="-106.290000"></trkpt>
+  </trkseg></trk>
+</gpx>"""
 
 /** Drives the whole cockpit over real storage and a real HTTP rig; only the native map is replaced. */
 @RunWith(RobolectricTestRunner::class)
@@ -71,7 +89,7 @@ class CockpitScreenTest {
     private val town = Place("Leadville", "town", -106.29, 39.25)
 
     private var search = PlaceSearch { _, _, _ -> emptyList() }
-    private val model by lazy { TalusViewModel(app) { pack, query, bounds -> search.find(pack, query, bounds) } }
+    private val model by lazy { TalusViewModel(app, app.trackSession) { pack, query, bounds -> search.find(pack, query, bounds) } }
     private var map: MapEvents? = null
     private var mapAttempt = -1
     private var rig: HttpServer? = null
@@ -102,21 +120,28 @@ class CockpitScreenTest {
         }
     }
 
-    private fun showCockpit(prompt: ActivityResultRegistryOwner? = null, manifestOverride: String = "") {
+    private fun showCockpit(
+        prompt: ActivityResultRegistryOwner? = null,
+        manifestOverride: String = "",
+        gpxOverride: String = "",
+    ) {
         compose.setContent {
             CompositionLocalProvider(
                 LocalActivityResultRegistryOwner provides (prompt ?: compose.activity),
-            ) { Cockpit(manifestOverride) }
+            ) { Cockpit(manifestOverride, gpxOverride) }
         }
     }
 
     @Composable
-    private fun Cockpit(manifestOverride: String) {
+    private fun Cockpit(manifestOverride: String, gpxOverride: String) {
         // Consumed once, as MainActivity does.
         var pendingLink by remember { mutableStateOf(manifestOverride) }
+        var pendingGpx by remember { mutableStateOf(gpxOverride) }
         TalusCockpitScreen(
             manifestOverride = pendingLink,
             onConsumeManifestOverride = { pendingLink = "" },
+            gpxOverride = pendingGpx,
+            onConsumeGpx = { pendingGpx = "" },
             model = model,
             map = { _, _, attempt, events ->
                 mapAttempt = attempt
@@ -384,7 +409,7 @@ class CockpitScreenTest {
     @Test
     fun aTrackSavedDuringTheStartupListingIsListedWithTheOthers() {
         val tracks = File(app.filesDir, "tracks")
-        TrackRecorder(tracks).saveTrack("Long", List(200_000) { TrackPoint(10 + it / 25_000.0, 20.0) })
+        TrackRecorder(tracks).saveTrack("Long", listOf(List(200_000) { TrackPoint(10 + it / 25_000.0, 20.0) }))
         installTestPack(app.filesDir, "Leadville")
         shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
         showCockpit()
@@ -439,7 +464,7 @@ class CockpitScreenTest {
         installTestPack(app.filesDir, "Leadville")
         val tracks = File(app.filesDir, "tracks")
         TrackRecorder(tracks).apply {
-            saveTrack("Old", listOf(TrackPoint(39.25, -106.29)))
+            saveTrack("Old", listOf(listOf(TrackPoint(39.25, -106.29))))
             start("Cut off")
             recordFix(GpsFix(39.25, -106.29))
         }
@@ -516,6 +541,358 @@ class CockpitScreenTest {
         compose.onNode(hasText("Delete") and SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription))
             .performClick()
         waitUntil { !file.exists() && model.state.value.savedTracks.isEmpty() }
+    }
+
+    private val savedTrackFiles get() = File(app.filesDir, "tracks").listFiles().orEmpty().filter { it.name.endsWith(".gpx") }
+
+    @Test
+    fun aFileFromAnotherAppIsSavedOnlyAfterTheTapAndThenShown() {
+        installTestPack(app.filesDir, "Leadville")
+        showCockpit(gpxOverride = shareGpx(ROUTE_GPX))
+        waitForText("1 track and 2 waypoints")
+        compose.onNodeWithText("To the lake").assertIsDisplayed()
+        assertTrue(savedTrackFiles.isEmpty() && model.state.value.waypoints.isEmpty())
+        assertFalse(File(app.cacheDir, "import.gpx").exists())
+
+        compose.onNodeWithText("Save import").performClick()
+        waitUntil { model.state.value.displayedTrack?.track?.name == "To the lake" }
+        waitUntil { model.state.value.savedTracks.map { it.name } == listOf("To the lake") }
+        assertEquals(setOf("Start", "Destination"), model.state.value.waypoints.map { it.name }.toSet())
+        compose.onNodeWithText("Import GPX").assertDoesNotExist()
+        assertEquals(1, savedTrackFiles.size)
+    }
+
+    @Test
+    fun cancellingAnImportSavesNothing() {
+        installTestPack(app.filesDir, "Leadville")
+        showCockpit(gpxOverride = shareGpx(ROUTE_GPX))
+        waitForText("Save import")
+        compose.onNodeWithText("Cancel").performClick()
+        waitUntil { compose.onAllNodesWithText("Save import").fetchSemanticsNodes().isEmpty() }
+        assertNull(model.state.value.gpxImport)
+        assertTrue(savedTrackFiles.isEmpty() && model.state.value.waypoints.isEmpty())
+    }
+
+    @Test
+    fun aFileThatCannotBeImportedSaysWhy() {
+        installTestPack(app.filesDir, "Leadville")
+        showCockpit(gpxOverride = shareGpx("<gpx><trk><trkseg>"))
+        waitForText("This file is damaged or is not a GPX file.")
+        compose.runOnUiThread { model.openGpx(Uri.parse("content://dev.talus.test/gone.gpx")) }
+        waitForText("Couldn't open that file.")
+        assertNull(model.state.value.gpxImport)
+        assertFalse(model.state.value.readingGpx)
+        assertTrue(savedTrackFiles.isEmpty())
+    }
+
+    @Test
+    fun aFileThatNeverArrivesDoesNotBlockTheNextOne() {
+        installTestPack(app.filesDir, "Leadville")
+        val stalled = CountDownLatch(1)
+        val asked = CountDownLatch(1)
+        val slow = Uri.parse("content://dev.talus.test/slow.gpx")
+        shadowOf(app.contentResolver).registerInputStreamSupplier(slow) {
+            asked.countDown()
+            stalled.await()
+            "".byteInputStream()
+        }
+        showCockpit(gpxOverride = slow.toString())
+        waitUntil { asked.count == 0L }
+        val next = Uri.parse(shareGpx(ROUTE_GPX))
+        compose.runOnUiThread { model.openGpx(next) }
+        waitForText("Save import")
+        stalled.countDown()
+        waitUntil { app.cacheDir.listFiles().orEmpty().none { it.name.startsWith("import") } }
+        compose.onNodeWithText("Save import").assertExists()
+        assertNull(model.state.value.error)
+    }
+
+    @Test
+    fun aFileOpenedAtLaunchDoesNotRepeatASavedName() {
+        installTestPack(app.filesDir, "Leadville")
+        saveLine("Once")
+        val xml = """<gpx><trk><name>Once</name><trkseg><trkpt lat="39.25" lon="-106.29"/></trkseg></trk></gpx>"""
+        showCockpit(gpxOverride = shareGpx(xml))
+        waitUntil { model.state.value.gpxImport != null }
+        assertEquals("Once (2)", model.state.value.gpxImport!!.lines.single().name)
+    }
+
+    @Test
+    fun aFailedImportKeepsNothingAndCanBeTriedAgain() {
+        installTestPack(app.filesDir, "Leadville")
+        val blocker = File(app.filesDir, "waypoints/waypoints.json.staging/x").apply { mkdirs() }
+        showCockpit(gpxOverride = shareGpx(ROUTE_GPX))
+        waitForText("Save import")
+        compose.onNodeWithText("Save import").performClick()
+        waitForText("Nothing was imported")
+        assertTrue(savedTrackFiles.isEmpty())
+
+        assertTrue(blocker.delete() && blocker.parentFile!!.delete())
+        compose.onNodeWithText("Save import").performClick()
+        waitUntil { model.state.value.waypoints.size == 2 && savedTrackFiles.size == 1 }
+    }
+
+    @Test
+    fun aFileWithOnlyWaypointsOpensThePins() {
+        installTestPack(app.filesDir, "Leadville")
+        showCockpit(gpxOverride = shareGpx("""<gpx><wpt lat="39.25" lon="-106.29"><name>Spring</name></wpt></gpx>"""))
+        waitForText("1 waypoint")
+        compose.onNodeWithText("Save import").performClick()
+        waitForText("Pins (1)")
+        compose.onNodeWithText("Spring").assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp", fontScale = 2f)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE) // Measures text as a phone does.
+    fun theLargestTextOnASmallPhoneLeavesTheButtonsInReach() {
+        installTestPack(app.filesDir, "Leadville")
+        val names = listOf("🏔️ مسار البحيرة الطويل ".repeat(8), "Ein sehr langer Name ohne Ende ".repeat(8)) + List(10) { "Track $it" }
+        val point = """<trkpt lat="39.25" lon="-106.29"/><trkpt lat="39.27" lon="-106.29"/>"""
+        showCockpit(gpxOverride = shareGpx(names.joinToString("", "<gpx>", "</gpx>") { "<trk><name>$it</name><trkseg>$point</trkseg></trk>" }))
+        waitForText("12 tracks")
+        compose.onNodeWithText("Cancel").assertIsDisplayed()
+        compose.onNodeWithText("Save import").assertIsDisplayed().performClick()
+        waitUntil { model.state.value.displayedTrack?.track?.name == names[0].trim() }
+
+        waitForText("Follow")
+        compose.onNodeWithText("Follow").assertIsDisplayed().performClick()
+        arriveAt(39.26)
+        waitForText("On the line")
+        compose.onNodeWithText("Reverse").assertIsDisplayed()
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText("Stop following", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertFalse("The Stop button loses a word", layouts.single().hasVisualOverflow)
+        assertTrue("The Stop button splits a word", layouts.single().lineCount <= 2)
+        compose.onNodeWithText("Stop following").assertIsDisplayed().performClick()
+        waitUntil { model.state.value.following == null }
+    }
+
+    /** A straight line north, about 2.2 km long, saved and listed. */
+    private fun saveLine(name: String = "To the lake"): SavedTrack =
+        TrackRecorder(File(app.filesDir, "tracks")).saveTrack(name, listOf(List(21) { TrackPoint(39.25 + it / 1_000.0, -106.29) }))
+
+    private fun arriveAt(latitude: Double, longitude: Double = -106.29) =
+        compose.runOnUiThread { app.trackSession.onFix(GpsFix(latitude, longitude, accuracyMeters = 5f)) }
+
+    private fun followFromTheList(name: String = "To the lake") {
+        waitUntil { model.state.value.savedTracks.isNotEmpty() }
+        compose.onNodeWithContentDescription("Tracks (1)").performClick()
+        compose.onNodeWithContentDescription("Follow track $name").performClick()
+        waitUntil { model.state.value.following != null }
+    }
+
+    @Test
+    fun followingALineShowsWhereThePersonIs() {
+        installTestPack(app.filesDir, "Leadville")
+        saveLine()
+        showCockpit(PermissionPrompt(grant = true))
+        followFromTheList()
+        waitForText("Waiting for GPS")
+        compose.onNodeWithText(FOLLOW_WARNING).assertIsDisplayed()
+        compose.onNodeWithText(FOLLOW_NEEDS_SCREEN).assertIsDisplayed()
+        compose.onNodeWithText("Reverse").assertIsNotEnabled()
+        assertEquals("To the lake", model.state.value.displayedTrack?.track?.name)
+
+        val vibrator = shadowOf(app.getSystemService(Vibrator::class.java))
+        arriveAt(39.25)
+        waitForText("On the line")
+        waitForText("2.22 km (1.38 mi) left")
+        compose.onNodeWithText("To the end · To the lake").assertIsDisplayed()
+        assertFalse(vibrator.isVibrating)
+
+        arriveAt(39.255, -106.288)
+        waitForText("Off the line")
+        waitForText("Line is 172 m W")
+        assertTrue(vibrator.isVibrating)
+        compose.runOnUiThread { app.getSystemService(Vibrator::class.java).cancel() }
+        arriveAt(39.2555, -106.288)
+        waitForText("Off the line")
+        assertFalse(vibrator.isVibrating)
+        arriveAt(39.256)
+        waitForText("On the line")
+
+        compose.onNodeWithText("Reverse").performClick()
+        waitForText("To the start · To the lake")
+        waitForText("667 m (0.41 mi) left")
+        compose.onNodeWithText("Reverse").performClick()
+        arriveAt(39.2699)
+        waitForText("You have arrived")
+        compose.onNodeWithText(FOLLOW_WARNING).assertIsDisplayed()
+
+        compose.onNodeWithText("Stop following").performClick()
+        waitUntil { model.state.value.following == null }
+        compose.onNodeWithText("Follow").assertIsDisplayed()
+    }
+
+    @Test
+    fun onlyTheStateIsAnnounced() {
+        installTestPack(app.filesDir, "Leadville")
+        saveLine()
+        showCockpit(PermissionPrompt(grant = true))
+        followFromTheList()
+        arriveAt(39.251)
+        waitForText("On the line")
+        val live = SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)
+        val before = compose.onAllNodes(live).fetchSemanticsNodes().map { it.id to it.config[SemanticsProperties.Text] }
+        arriveAt(39.253)
+        waitForText("1.89 km")
+        assertEquals(before, compose.onAllNodes(live).fetchSemanticsNodes().map { it.id to it.config[SemanticsProperties.Text] })
+    }
+
+    @Test
+    fun followingBackLeadsToTheStartWhileTheRecordingGoesOn() {
+        installTestPack(app.filesDir, "Leadville")
+        showCockpit(PermissionPrompt(grant = true))
+        waitForText("Search Leadville…")
+        compose.onNodeWithContentDescription("Record track").performClick()
+        for (step in 0..10) arriveAt(39.25 + step / 1_000.0)
+        waitForText("Follow back")
+        compose.onNodeWithText("Follow back").performClick()
+        waitForText("To the start · Your recording")
+        waitForText("1.11 km")
+        compose.onNodeWithText(FOLLOW_NEEDS_SCREEN).assertDoesNotExist()
+        for (step in 9 downTo 5) arriveAt(39.25 + step / 1_000.0)
+        waitForText("556 m")
+        assertTrue(model.state.value.isRecordingTrack)
+        assertEquals(16, model.state.value.activeTrackPointCount)
+        assertEquals(11, model.state.value.following!!.line.segments.single().size)
+
+        compose.runOnUiThread { model.stopAndSaveTrackRecording() }
+        waitUntil { model.state.value.savedTracks.size == 1 }
+        waitUntil { model.state.value.following?.trackId == model.state.value.savedTracks.single().id }
+        arriveAt(39.2501)
+        waitForText("You have arrived")
+    }
+
+    @Test
+    fun aFollowedLineSurvivesARestart() {
+        installTestPack(app.filesDir, "Leadville")
+        val saved = saveLine()
+        showCockpit(PermissionPrompt(grant = true))
+        followFromTheList()
+        arriveAt(39.26)
+        waitUntil { model.state.value.following?.reversed != null }
+        compose.onNodeWithText("Reverse").performClick()
+        val direction = model.state.value.following!!.reversed
+        // The process ends: what it held in memory is gone, what it stored stays.
+        val session = TrackSession(app, TrackRecorder(File(app.filesDir, "tracks")))
+        val next = TalusViewModel(app, session)
+        waitUntil { next.state.value.following != null }
+        assertEquals(saved.id, next.state.value.following?.trackId)
+        assertEquals(direction, next.state.value.following?.reversed)
+        assertNull(next.state.value.following?.readout)
+    }
+
+    @Test
+    fun aRestartOnTheWayBackKeepsTheProgress() {
+        installTestPack(app.filesDir, "Leadville")
+        val out = List(21) { TrackPoint(39.25 + it / 1_000.0, -106.29) }
+        TrackRecorder(File(app.filesDir, "tracks")).saveTrack("There and back", listOf(out + out.reversed()))
+        showCockpit(PermissionPrompt(grant = true))
+        followFromTheList("There and back")
+        for (step in 0..20 step 5) arriveAt(39.25 + step / 1_000.0)
+        for (step in 15 downTo 10 step 5) arriveAt(39.25 + step / 1_000.0)
+        waitForText("1.11 km")
+
+        val session = TrackSession(app, TrackRecorder(File(app.filesDir, "tracks")))
+        val next = TalusViewModel(app, session)
+        waitUntil { next.state.value.following != null }
+        compose.runOnUiThread { session.onFix(GpsFix(39.256, -106.29, accuracyMeters = 5f)) }
+        waitUntil { next.state.value.following?.readout != null }
+        assertEquals(667.0, next.state.value.following!!.readout!!.metersLeft, 5.0)
+    }
+
+    @Test
+    fun turningRoundAtTheEndOfALoopStartsItAgain() {
+        installTestPack(app.filesDir, "Leadville")
+        val corners = listOf(39.25 to -106.29, 39.254 to -106.29, 39.254 to -106.285, 39.25 to -106.285, 39.25 to -106.29)
+        TrackRecorder(File(app.filesDir, "tracks")).saveTrack("Loop", listOf(corners.map { TrackPoint(it.first, it.second) }))
+        showCockpit(PermissionPrompt(grant = true))
+        followFromTheList("Loop")
+        for ((latitude, longitude) in corners) arriveAt(latitude, longitude)
+        waitForText("You have arrived")
+        compose.onNodeWithText("Reverse").performClick()
+        waitForText("On the line")
+    }
+
+    @Test
+    fun aWaypointChosenDuringARestartReplacesTheLine() {
+        installTestPack(app.filesDir, "Leadville")
+        saveLine()
+        val camp = WaypointStore(File(app.filesDir, "waypoints")).add("Camp", 39.25, -106.29)
+        showCockpit(PermissionPrompt(grant = true))
+        followFromTheList()
+
+        val session = TrackSession(app, TrackRecorder(File(app.filesDir, "tracks")))
+        val next = TalusViewModel(app, session)
+        compose.runOnUiThread { next.toggleActiveWaypoint(camp) }
+        waitUntil { !next.state.value.loadingTracks && next.state.value.displayedTrack != null }
+        compose.waitForIdle()
+        assertEquals("Camp", next.state.value.activeWaypoint?.name)
+        assertNull(next.state.value.following)
+    }
+
+    @Test
+    fun aRecordingThatWasFollowedBackIsStillFollowedAfterACrash() {
+        installTestPack(app.filesDir, "Leadville")
+        showCockpit(PermissionPrompt(grant = true))
+        waitForText("Search Leadville…")
+        compose.onNodeWithContentDescription("Record track").performClick()
+        for (step in 0..10) arriveAt(39.25 + step / 1_000.0)
+        waitForText("Follow back")
+        compose.onNodeWithText("Follow back").performClick()
+        waitForText("To the start · Your recording")
+        arriveAt(39.259)
+
+        val session = TrackSession(app, TrackRecorder(File(app.filesDir, "tracks")))
+        val next = TalusViewModel(app, session)
+        waitUntil { next.state.value.following != null }
+        val recovered = next.state.value.recoveredTracks.single().track
+        assertEquals(12, recovered.pointCount)
+        assertEquals(recovered.id, next.state.value.following?.trackId)
+        assertEquals(11, next.state.value.following!!.line.segments.single().size)
+        assertEquals(true, next.state.value.following?.reversed)
+    }
+
+    @Test
+    fun deletingTheFollowedTrackStopsFollowing() {
+        installTestPack(app.filesDir, "Leadville")
+        val saved = saveLine()
+        showCockpit(PermissionPrompt(grant = true))
+        followFromTheList()
+        compose.runOnUiThread { model.deleteSavedTrack(saved.id) }
+        waitUntil { model.state.value.following == null && model.state.value.savedTracks.isEmpty() }
+        compose.onNodeWithText("Stop following").assertDoesNotExist()
+    }
+
+    @Test
+    fun aLineAndATargetWaypointReplaceEachOther() {
+        installTestPack(app.filesDir, "Leadville")
+        val track = saveLine()
+        val camp = WaypointStore(File(app.filesDir, "waypoints")).add("Camp", 39.25, -106.29)
+        showCockpit(PermissionPrompt(grant = true))
+        waitUntil { model.state.value.savedTracks.isNotEmpty() && model.state.value.waypoints.isNotEmpty() }
+        compose.runOnUiThread { model.toggleActiveWaypoint(camp) }
+        compose.runOnUiThread { model.followTrack(track) }
+        waitUntil { model.state.value.following != null }
+        assertNull(model.state.value.activeWaypoint)
+
+        compose.runOnUiThread { model.addWaypoint("Gate", 39.26, -106.29, WaypointCategory.OTHER, "") }
+        waitUntil { model.state.value.waypoints.size == 2 }
+        assertNull(model.state.value.activeWaypoint)
+        assertTrue(model.state.value.following != null)
+
+        compose.runOnUiThread { model.toggleActiveWaypoint(camp) }
+        waitUntil { model.state.value.following == null }
+        assertEquals("Camp", model.state.value.activeWaypoint?.name)
+    }
+
+    private fun shareGpx(xml: String): String {
+        val uri = "content://dev.talus.test/trip.gpx"
+        shadowOf(app.contentResolver).registerInputStreamSupplier(Uri.parse(uri)) { xml.byteInputStream() }
+        return uri
     }
 
     @Test

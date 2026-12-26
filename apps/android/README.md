@@ -18,6 +18,8 @@ Native Android field cartography client for Talus offline overlanding trip packs
    - The live recording is `files/tracks/.recording-<id>.jsonl` (`RecordingJournal`): one line per point at least 2 m from the last, synced every 30 seconds. The GPX is written once, when the recording stops. If the app was killed, the next start saves the journal as `<name> (recovered)` and says when it stopped.
    - `GpxReader` streams GPX files. The list keeps only name, point count and distance. Points load when a track is shown, up to 250,000.
 6. **Inset-grouped layer toggles & Daylight / Night Cabin themes (`MapStyleBuilder`)**: iOS-styled inset-grouped **Map layers & cockpit theme** sheet with segmented **Daylight** / **Night Cabin** switching and `#34C759` Apple Green switches for basemap visibility, GPS/GPX trails & pins, and optional local regional overlays (`hillshade.pmtiles`, `aerial.pmtiles`, `blm.*`, `mvum.*`, `contours.*`).
+7. **GPX import (`GpxImport`, `GpxImportSheet`)**: Opens a GPX file from the picker (**Tracks → Import GPX**), or one another app opens in or shares to Talus. A sheet shows the names, distances and waypoint count, and nothing is saved until **Save import**. Each `<trk>` and `<rte>` becomes a track with its segments kept apart, and each `<wpt>` becomes a pin. Files that are damaged, empty, over 64 MB, over 250,000 points, over 500 tracks and routes or over the 5,000-pin limit are refused with the reason. If any part of a save fails, all of it is undone.
+8. **Following a line (`LineFollower`, `FollowPanel`)**: Follows a saved track in either direction, or the live recording back to its start (**Follow back**) while it goes on. The panel shows on or off the line, the distance left, and the way back to it. It reads off the line beyond 50 m plus the GPS accuracy (at most 50 m more), and on it again within 40 m plus the same or, if less, the accuracy at which the person left it. The phone buzzes once on leaving. It reads arrived with 30 m or less of the line left, and until the person is 100 m from its end. The line and the progress along it survive a restart. Without a recording, following stops while Talus is not on screen, and the panel says so. Talus does not check closures, legal access or vehicle limits, and the panel says so. The cases in `tests/fixtures/follow-cases.json` define the behavior.
 
 ## Build and unit tests
 
@@ -56,6 +58,18 @@ bash "$REPO_ROOT/apps/android/scripts/build-aab.sh" --require-signed
 ```
 
 See [STORE.md](STORE.md) for the complete Play Console Data Safety / zero-telemetry offline declaration, upload keystore generation, R8 `mapping.txt` symbolication, and release checklist.
+
+## Journeys on an emulator
+
+`bun apps/android/scripts/journeys.ts` boots a headless AVD and drives the debug app over `adb` against a real `talus serve`. It needs KVM, `ANDROID_HOME`, an AVD called `talus` and the Leadville pack from `scripts/leadville-trip-pack.sh`. CI runs it after the offline proof. `--only "<name>"` runs one journey:
+
+- `download, search and pin`
+- `record with the screen off`
+- `recover a killed recording`
+- `follow an imported line offline`
+- `follow a recording back offline`
+
+A screenshot, screen dump and log of each journey go to `--output`. `scripts/lib/emulator.sh` starts and stops the emulator for both this and the offline proof.
 
 ## Reproducible headless KVM emulator offline verification
 

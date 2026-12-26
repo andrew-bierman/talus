@@ -114,6 +114,26 @@ internal class WaypointStore(private val directory: File) {
         waypoint
     }
 
+    /** Adds every waypoint in one write, or none. A name or note that is too long is cut. */
+    fun addAll(imported: List<GpxWaypoint>, now: Instant = Instant.now()) = synchronized(lock) {
+        val all = readAll().toMutableList()
+        check(all.size + imported.size <= MAX_WAYPOINTS) { "Waypoint limit of $MAX_WAYPOINTS reached." }
+        for (item in imported) {
+            val category = WaypointCategory.fromText(item.type)
+            all += Waypoint(
+                id = UUID.randomUUID().toString(),
+                name = item.name.take(MAX_WAYPOINT_NAME).trim().ifEmpty { defaultName(category, all) },
+                latitude = item.point.latitude,
+                longitude = item.point.longitude,
+                category = category,
+                note = item.note.take(MAX_WAYPOINT_NOTE).trim(),
+                elevationMeters = item.point.elevationMeters,
+                createdAtIso = now.toString(),
+            )
+        }
+        writeAll(all)
+    }
+
     fun delete(id: String): Boolean = synchronized(lock) {
         val existing = readAll()
         val remaining = existing.filterNot { it.id == id }

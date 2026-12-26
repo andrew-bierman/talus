@@ -1,13 +1,18 @@
 package dev.talus.mobile
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.json.JSONException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.net.ConnectException
 import java.net.URI
@@ -30,6 +35,11 @@ class CockpitLogicTest {
         )
         val refused = networkFailure(URI("http://talus.local:8090"), ConnectException("failed to connect to /10.0.0.2"))
         assertEquals(refused.message, friendlyError(refused, fallback))
+        // With assertions on, coroutines rethrow a copy that has the original as its cause.
+        val fromDisk = assertThrows(FileNotFoundException::class.java) {
+            runBlocking { withContext(Dispatchers.IO) { throw FileNotFoundException("/data/waypoints.json (Is a directory)") } }
+        }
+        assertEquals(fallback, friendlyError(fromDisk, fallback))
         assertEquals("Trip pack title is required.", friendlyError(IllegalArgumentException("Trip pack title is required."), fallback))
         assertEquals(fallback, friendlyError(RuntimeException("Error code: 26, message: file is not a database"), fallback))
         assertEquals(fallback, friendlyError(IllegalStateException(), fallback))
