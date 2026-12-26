@@ -33,6 +33,7 @@ Options:
 Environment variables:
   DEVELOPMENT_TEAM          Required Apple Developer 10-character Team ID (never committed)
   MARKETING_VERSION         Optional version override (default: $(project_setting MARKETING_VERSION) from project.yml)
+  EXPECTED_VERSION          Stop before the export unless the archive holds this version
   CURRENT_PROJECT_VERSION   Optional build number override (default: $(project_setting CURRENT_PROJECT_VERSION) from project.yml)
   ENABLE_CARPLAY            1 builds the CarPlay scene and entitlement into TalusIOS (default: 0).
                             Apple must first grant com.apple.developer.carplay-driving-task
@@ -234,6 +235,16 @@ run_platform_archive() {
     DEVELOPMENT_TEAM="${TEAM_ID}" \
     ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} \
     "${signing_args[@]}"
+
+  if [[ -n "${EXPECTED_VERSION:-}" ]]; then
+    local archived
+    archived="$(plutil -extract ApplicationProperties.CFBundleShortVersionString raw -o - "${archive_out}/Info.plist")"
+    if [[ "${archived}" != "${EXPECTED_VERSION}" ]]; then
+      echo "ERROR: The archive says ${archived}, but the expected version is ${EXPECTED_VERSION}." >&2
+      exit 1
+    fi
+    echo "==> Archived ${scheme} ${archived} (${CURRENT_PROJECT_VERSION:-$(project_setting CURRENT_PROJECT_VERSION)})"
+  fi
 
   if [[ "${ARCHIVE_ONLY}" -eq 1 ]]; then
     echo "==> Done (archive-only). Release archive: ${archive_out}"

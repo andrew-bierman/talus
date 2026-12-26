@@ -91,7 +91,7 @@ describe("archive-testflight.sh", () => {
   writeFileSync(join(bin, "xcodebuild"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$CALLS"\n', { mode: 0o755 });
   const generated = join(scratch, "xcodegen.log");
   writeFileSync(join(bin, "xcodegen"), '#!/bin/bash\nprintf "%s" "${ENABLE_CARPLAY-unset}" > "$GENERATED"\n', { mode: 0o755 });
-  writeFileSync(join(bin, "plutil"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(bin, "plutil"), '#!/bin/bash\n[ "$1" = -extract ] && echo "$ARCHIVED"\nexit 0\n', { mode: 0o755 });
   writeFileSync(key, "not a real key\n");
 
   function archive(args: string[], env: Record<string, string> = {}): { code: number; stdout: string; stderr: string; calls: string[] } {
@@ -138,6 +138,16 @@ describe("archive-testflight.sh", () => {
     expect(run.calls[1]).toContain("-exportArchive");
     expect(run.calls[1]).toContain(`-allowProvisioningUpdates -authenticationKeyPath ${key}`);
     expect(readFileSync(join(scratch, "out/ExportOptions.plist"), "utf8")).toContain("<string>upload</string>");
+  });
+
+  test("stops before the export when the archive holds another version", () => {
+    const wrong = archive([], { EXPECTED_VERSION: "0.2.1", ARCHIVED: "0.0.0" });
+    expect(wrong.code).not.toBe(0);
+    expect(wrong.stderr).toContain("The archive says 0.0.0, but the expected version is 0.2.1");
+    expect(wrong.calls).toHaveLength(1);
+    const right = archive([], { EXPECTED_VERSION: "0.2.1", ARCHIVED: "0.2.1" });
+    expect(right.code).toBe(0);
+    expect(right.calls).toHaveLength(2);
   });
 
   test("archives both platforms with the same build number", () => {
