@@ -255,3 +255,10 @@ Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field
 2. **GitHub-hosted Actions CI (`talus-00`)**: Active on the public repository. `native.yaml` now includes the Android emulator offline playback proof (entry 29). On pull requests, `apple-ui` runs only when its `changes` job finds a change to something it reads; pushes to `main` always run it. `bun run check` remains the local gate.
 3. **Physical iPhone / iPad airplane-mode device gate and TestFlight (`FL-10`, `talus-10b`, Issue #5)**: `swift test`, an earlier iOS Simulator build, signed `.ipa`, and native macOS (`TalusMac`) builds + 6.9" screenshots are verified on macOS. The 2026-12-20 interrupted-resume simulator run exited 1 in the staged-map wait and has not been re-run (entry 32). Physical iPhone/iPad airplane-mode trip-pack playback remains open, and TestFlight upload is blocked until the App record for `com.biermancollective.talus.app` is created in the App Store Connect web UI.
 4. **Physical two-host WAN-disconnected Leadville field acceptance (`talus-12`, Issues #2 & #3)** (single-host multi-process simulation verified via `bun run test:field-sim`) and **parked vehicle Wi-Fi / CarPlay / Android Auto trials (`talus-10c`, Issue #5)**.
+
+## Follow a line
+
+Plan: [`docs/plans/2026-12-25-1930-feat-follow-a-line-plan.md`](plans/2026-12-25-1930-feat-follow-a-line-plan.md). Four PRs: Android recording, Android import and following, web deletes and missing tests, iOS.
+
+- **Android recording**: `GpxReader.kt` replaces the DOM parser, `RecordingJournal.kt` holds the live recording, and `TrackRecorder` writes the GPX once. Journals and GPX files from 0.2.0 are still read. Listing and saving run outside the lock that location updates take.
+- No Android SDK or Mac is installed on the build machine. The hosted jobs in `native.yaml` are the proof for the Compose tests, the emulator and Apple.
