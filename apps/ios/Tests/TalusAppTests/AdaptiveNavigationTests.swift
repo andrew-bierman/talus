@@ -157,7 +157,10 @@ struct AdaptiveSwiftUILayoutTests {
         #expect(TalusSplitColumnVisibility.all.navigationSplitViewVisibility == .all)
         #expect(TalusSplitColumnVisibility(NavigationSplitViewVisibility.detailOnly) == .detailOnly)
         #expect(TalusSplitColumnVisibility(NavigationSplitViewVisibility.doubleColumn) == .all)
-        #expect(TalusSplitColumnVisibility(NavigationSplitViewVisibility.automatic) == .automatic)
+        // SwiftUI's `NavigationSplitViewVisibility.automatic` compares equal to `.all` on macOS,
+        // so the bridged value is `.automatic` or `.all` depending on the host SDK (never `.detailOnly`).
+        let automaticVisibility = TalusSplitColumnVisibility(NavigationSplitViewVisibility.automatic)
+        #expect(automaticVisibility == .automatic || automaticVisibility == .all)
         _ = TalusCompactColumn.sidebar.navigationSplitViewColumn
         _ = TalusCompactColumn.detail.navigationSplitViewColumn
 
