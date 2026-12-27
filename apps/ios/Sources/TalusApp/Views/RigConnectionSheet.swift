@@ -90,11 +90,12 @@ public struct RigConnectionSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done", systemImage: "checkmark") { dismiss() }
                         .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("sheet.close")
                 }
             }
+            .talusToolbarVerticalBehaviorDisabled()
             .onAppear {
                 model.rigBrowser.startBonjourDiscovery()
             }

@@ -266,6 +266,21 @@ extension View {
     public func talusAdaptiveSheetSizing(_ policy: TalusAdaptiveLayoutPolicy) -> some View {
         talusPresentationSizing(policy)
     }
+
+    /// Disables adaptive vertical toolbar relocation on single-button or search-bar sheets on iOS 27.1+
+    /// while remaining dual-SDK compatible with Xcode 26.x and older OS versions.
+    @ViewBuilder
+    public func talusToolbarVerticalBehaviorDisabled() -> some View {
+        #if os(iOS) && compiler(>=6.4)
+        if #available(iOS 27.1, *) {
+            toolbarVerticalBehavior(.disabled)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
 }
 
 /// Layout value key allowing cards in `TalusTwoColumnReflowLayout` to pin to column 0 or 1,

@@ -227,11 +227,12 @@ public struct PlaceSearchSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
+                    Button("Close", systemImage: "xmark") { dismiss() }
                         .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("sheet.close")
                 }
             }
+            .talusToolbarVerticalBehaviorDisabled()
             .onAppear {
                 selectedCategoryChip = Self.chipID(matching: model.searchQuery)
             }

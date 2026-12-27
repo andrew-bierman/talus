@@ -156,11 +156,12 @@ public struct FieldNavigationSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done", systemImage: "checkmark") { dismiss() }
                         .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("sheet.close")
                 }
             }
+            .talusToolbarVerticalBehaviorDisabled()
             .onAppear {
                 if !didSeedInitialDraft {
                     didSeedInitialDraft = true
