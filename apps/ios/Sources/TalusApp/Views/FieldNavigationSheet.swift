@@ -47,21 +47,24 @@ public struct FieldNavigationSheet: View {
         self.prefersTwoColumnsOverride = prefersTwoColumns
     }
 
-    private var layoutPolicy: TalusSheetLayoutPolicy {
-        let hasSaved = !model.waypoints.isEmpty || !model.savedTracks.isEmpty
+    private var layoutPolicy: TalusAdaptiveLayoutPolicy {
         #if os(iOS)
-        return TalusSheetLayoutPolicy(
+        return TalusAdaptiveLayoutPolicy(
             horizontalSizeClass: TalusLayoutSizeClass(horizontalSizeClass),
-            dynamicTypeIsAccessibility: dynamicTypeSize.isAccessibilitySize,
-            hasSavedNavigationItems: hasSaved
+            verticalSizeClass: .regular,
+            dynamicTypeIsAccessibility: dynamicTypeSize.isAccessibilitySize
         )
         #else
-        return TalusSheetLayoutPolicy(
+        return TalusAdaptiveLayoutPolicy(
             horizontalSizeClass: .regular,
-            dynamicTypeIsAccessibility: dynamicTypeSize.isAccessibilitySize,
-            hasSavedNavigationItems: hasSaved
+            verticalSizeClass: .regular,
+            dynamicTypeIsAccessibility: dynamicTypeSize.isAccessibilitySize
         )
         #endif
+    }
+
+    private var hasSavedNavigationItems: Bool {
+        !model.waypoints.isEmpty || !model.savedTracks.isEmpty
     }
 
     private var usesTwoColumnGrid: Bool {
@@ -73,9 +76,13 @@ public struct FieldNavigationSheet: View {
 
     private var usesTwoPaneSplit: Bool {
         if let prefersTwoColumnsOverride {
-            return prefersTwoColumnsOverride && (!model.waypoints.isEmpty || !model.savedTracks.isEmpty)
+            return prefersTwoColumnsOverride && hasSavedNavigationItems
         }
-        return layoutPolicy.usesTwoPaneNavigationArrangement
+        return layoutPolicy.usesTwoColumnReflow && hasSavedNavigationItems
+    }
+
+    private var readableSheetMaxWidth: Double? {
+        layoutPolicy.usesTwoColumnReflow ? 1040 : nil
     }
 
     private var cardGridColumns: [GridItem] {
@@ -149,11 +156,12 @@ public struct FieldNavigationSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done", systemImage: "checkmark") { dismiss() }
                         .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("sheet.close")
                 }
             }
+            .talusToolbarVerticalBehaviorDisabled()
             .onAppear {
                 if !didSeedInitialDraft {
                     didSeedInitialDraft = true
@@ -234,7 +242,7 @@ public struct FieldNavigationSheet: View {
                 }
             }
             .frame(
-                maxWidth: activeFoldGutter > 0 ? .infinity : (layoutPolicy.readableSheetMaxWidth ?? .infinity),
+                maxWidth: activeFoldGutter > 0 ? .infinity : (readableSheetMaxWidth ?? .infinity),
                 alignment: .leading
             )
             .frame(maxWidth: .infinity)

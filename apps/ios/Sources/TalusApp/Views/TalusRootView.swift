@@ -44,7 +44,10 @@ public struct TalusRootView: View {
     }
 
     public var body: some View {
-        TalusAdaptiveSplitContainer(selection: $selectedSidebarTab) {
+        TalusAdaptiveSplitContainer(
+            selection: $selectedSidebarTab,
+            hasInstalledPack: model.installedPack != nil
+        ) {
             sidebarContent
         } detail: {
             detailNavigationStack
@@ -53,17 +56,19 @@ public struct TalusRootView: View {
             switch destination {
             case .rigConnection:
                 RigConnectionSheet(model: model, prefersTwoColumns: usesTwoColumnGrid)
-                    .presentationSizing(.page)
+                    .talusPresentationSizing(layoutPolicy)
             case .placeSearch:
                 PlaceSearchSheet(model: model)
+                    .talusPresentationSizing(layoutPolicy)
             case .packIntegrity:
                 PackStatusSheet(model: model, prefersTwoColumns: usesTwoColumnGrid)
-                    .presentationSizing(.page)
+                    .talusPresentationSizing(layoutPolicy)
             case .fieldNavigation:
                 FieldNavigationSheet(model: model, prefersTwoColumns: usesTwoColumnGrid)
-                    .presentationSizing(.page)
+                    .talusPresentationSizing(layoutPolicy)
             case .gpxImport:
                 GPXImportSheet(model: model)
+                    .talusPresentationSizing(layoutPolicy)
             }
         }
         .onOpenURL { url in
@@ -578,4 +583,5 @@ public struct TalusRootView: View {
         .contentShape(Capsule())
     }
 }
+
 #endif

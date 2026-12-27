@@ -25,7 +25,7 @@ The Swift package targets the repository's **Swift 6 / SwiftUI / iOS 18+** basel
 
 - **Split Navigation & Compact Fallback (`AdaptiveNavigation.swift`, `TalusRootView.swift`):** `TalusAdaptiveSplitContainer` wraps `NavigationSplitView` (preserving `.detail` as `preferredCompactColumn` on compact iPhone so the map stays primary) and `TalusSidebarAdaptableTabView` provides `.sidebarAdaptable` tab/sidebar presentation.
 - **Two-Column Reflow & Safe Areas:** `TalusAdaptiveLayoutPolicy` and `TalusTwoColumnReflowLayout` switch card grids between single-column (compact width or accessibility Dynamic Type) and two-column reflow (regular width, with optional vertical fold gutter), cap floating overlay widths (`640 pt`), and use `safeAreaInset` (`talusSafeAreaBar`) rather than double-applying `GeometryProxy.safeAreaInsets`.
-- **Sheets & Map Canvas:** Detail sheets (`RigConnectionSheet`, `PackStatusSheet`, `FieldNavigationSheet`) use `.presentationSizing(.page)` and two-column regular-width grids while preserving compact iPhone single-column scrolling.
+- **Sheets & Map Canvas:** Modal and form sheets (`RigConnectionSheet`, `PackStatusSheet`, `FieldNavigationSheet`, `PlaceSearchSheet`, `GPXImportSheet`) use `.presentationSizing(.form)` on regular width through `TalusAdaptiveLayoutPolicy` (`talusPresentationSizing(_:)`) and two-column regular-width grids where content benefits, while preserving compact iPhone default detents and single-column scrolling.
 
 ## Contract & Store-Hygiene Verification (Linux & macOS)
 

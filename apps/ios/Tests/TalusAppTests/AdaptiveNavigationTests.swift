@@ -63,6 +63,50 @@ struct AdaptiveNavigationTests {
         #expect(policy.preferredCompactColumn(hasInstalledPack: true) == .detail)
         #expect(policy.preferredCompactColumn(hasInstalledPack: false) == .sidebar)
     }
+
+    @Test("Form sheet sizing follows regular horizontal width and leaves compact width automatic")
+    func formSheetSizingPolicy() {
+        let compact = TalusAdaptiveLayoutPolicy(horizontalSizeClass: .compact)
+        #expect(compact.modalSheetPresentationSizing == .automatic)
+        #expect(compact.sheetPresentationSizing == .automatic)
+        #expect(!compact.usesFormSheetPresentation)
+
+        let largeDisplay = TalusAdaptiveLayoutPolicy(
+            horizontalSizeClass: .regular,
+            verticalSizeClass: .regular
+        )
+        #expect(largeDisplay.modalSheetPresentationSizing == .form)
+        #expect(largeDisplay.usesFormSheetPresentation)
+
+        // Landscape phones share regular horizontal width, so they use the same form sheet branch.
+        let landscapePhone = TalusAdaptiveLayoutPolicy(
+            horizontalSizeClass: .regular,
+            verticalSizeClass: .compact
+        )
+        #expect(landscapePhone.modalSheetPresentationSizing == .form)
+        #expect(landscapePhone.usesFormSheetPresentation)
+
+        // Accessibility Dynamic Type keeps form sizing on large displays; form sheets scroll.
+        let largeAccessibility = TalusAdaptiveLayoutPolicy(
+            horizontalSizeClass: .regular,
+            verticalSizeClass: .regular,
+            dynamicTypeIsAccessibility: true
+        )
+        #expect(largeAccessibility.modalSheetPresentationSizing == .form)
+    }
+
+    @Test("Split column visibility restores the sidebar on expand and collapses cleanly")
+    func splitColumnVisibilityPolicy() {
+        let policy = TalusAdaptiveLayoutPolicy(horizontalSizeClass: .regular)
+        #expect(policy.splitColumnVisibility(isRegularWidth: true) == .all)
+        #expect(policy.splitColumnVisibility(isRegularWidth: false) == .automatic)
+
+        #expect(policy.resolvedSplitColumnVisibility(.automatic, isRegularWidth: true) == .all)
+        #expect(policy.resolvedSplitColumnVisibility(.detailOnly, isRegularWidth: true) == .all)
+        #expect(policy.resolvedSplitColumnVisibility(.all, isRegularWidth: false) == .automatic)
+        #expect(policy.resolvedSplitColumnVisibility(.automatic, isRegularWidth: false) == .automatic)
+        #expect(policy.resolvedSplitColumnVisibility(.detailOnly, isRegularWidth: false) == .detailOnly)
+    }
 }
 
 #if canImport(SwiftUI)
@@ -92,12 +136,42 @@ struct AdaptiveSwiftUILayoutTests {
         } detail: {
             Text("Detail")
         }
+        let onboardingSplit = TalusAdaptiveSplitContainer(
+            selection: .constant(nil),
+            hasInstalledPack: false
+        ) {
+            Text("Sidebar")
+        } detail: {
+            Text("Onboarding")
+        }
         let tabs = TalusSidebarAdaptableTabView(selection: .constant(.map)) {
             Tab("Map", systemImage: "map", value: TalusAdaptiveTab.map) {
                 Text("Map")
             }
         }
-        _ = (root, split, tabs)
+        _ = (root, split, onboardingSplit, tabs)
+    }
+
+    @Test("SwiftUI bridges map policy enums and apply form sizing conditionally")
+    func swiftUIBridges() {
+        #expect(TalusSplitColumnVisibility.all.navigationSplitViewVisibility == .all)
+        #expect(TalusSplitColumnVisibility(NavigationSplitViewVisibility.detailOnly) == .detailOnly)
+        #expect(TalusSplitColumnVisibility(NavigationSplitViewVisibility.doubleColumn) == .all)
+        // SwiftUI's `NavigationSplitViewVisibility.automatic` compares equal to `.all` on macOS,
+        // so the bridged value is `.automatic` or `.all` depending on the host SDK (never `.detailOnly`).
+        let automaticVisibility = TalusSplitColumnVisibility(NavigationSplitViewVisibility.automatic)
+        #expect(automaticVisibility == .automatic || automaticVisibility == .all)
+        _ = TalusCompactColumn.sidebar.navigationSplitViewColumn
+        _ = TalusCompactColumn.detail.navigationSplitViewColumn
+
+        let formSized = Text("Sheet").talusPresentationSizing(
+            TalusAdaptiveLayoutPolicy(horizontalSizeClass: .regular, verticalSizeClass: .regular)
+        )
+        let compactSized = Text("Sheet").talusPresentationSizing(
+            TalusAdaptiveLayoutPolicy(horizontalSizeClass: .compact)
+        )
+        let pageSized = Text("Sheet").talusPresentationSizing(TalusSheetPresentationSizing.page)
+        _ = (formSized, compactSized, pageSized)
     }
 }
 #endif

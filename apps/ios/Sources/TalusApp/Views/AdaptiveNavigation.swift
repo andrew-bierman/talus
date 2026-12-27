@@ -66,6 +66,23 @@ public enum TalusCompactColumn: String, Sendable, Equatable {
     case detail
 }
 
+/// Which `NavigationSplitView` columns should be visible for the current width.
+public enum TalusSplitColumnVisibility: String, Sendable, Equatable {
+    case automatic
+    case all
+    case detailOnly
+}
+
+/// Modal/form sheet sizing choice for the current display size.
+public enum TalusSheetPresentationSizing: String, Sendable, Equatable {
+    /// Compact iPhone: leave the system's default sheet presentation alone.
+    case automatic
+    /// Large display: use a centered, width- and height-constrained form sheet.
+    case form
+    /// Optional wide page-sized sheet for content that needs the full canvas.
+    case page
+}
+
 /// Pure-Swift layout and navigation policy driven by SwiftUI size classes and Dynamic Type,
 /// avoiding device-model, orientation, or `UIScreen.main` assumptions.
 public struct TalusAdaptiveLayoutPolicy: Sendable, Equatable {
@@ -136,6 +153,42 @@ public struct TalusAdaptiveLayoutPolicy: Sendable, Equatable {
     public func preferredCompactColumn(hasInstalledPack: Bool) -> TalusCompactColumn {
         hasInstalledPack ? .detail : .sidebar
     }
+
+    /// Modal/form sheets use `.form` on regular-width displays (Duo inner display, iPad, macOS,
+    /// landscape phones) and the system default on compact-width iPhones. This follows the same
+    /// horizontal size-class branch as `usesSplitNavigation`; Dynamic Type does not change it
+    /// because form sheets scroll and keep a readable width.
+    public var modalSheetPresentationSizing: TalusSheetPresentationSizing {
+        usesSplitNavigation ? .form : .automatic
+    }
+
+    /// Alias for the sheet sizing policy used by adaptive sheet containers.
+    public var sheetPresentationSizing: TalusSheetPresentationSizing {
+        modalSheetPresentationSizing
+    }
+
+    /// Convenience mirror of `modalSheetPresentationSizing == .form` for view and test call sites.
+    public var usesFormSheetPresentation: Bool {
+        modalSheetPresentationSizing == .form
+    }
+
+    /// Columns to show when the split container first appears.
+    public func splitColumnVisibility(isRegularWidth: Bool) -> TalusSplitColumnVisibility {
+        isRegularWidth ? .all : .automatic
+    }
+
+    /// Keeps `NavigationSplitView` column visibility coherent across compact <-> regular transitions:
+    /// widening always restores the sidebar, while narrowing collapses to automatic unless the
+    /// caller explicitly hid the sidebar already.
+    public func resolvedSplitColumnVisibility(
+        _ current: TalusSplitColumnVisibility,
+        isRegularWidth: Bool
+    ) -> TalusSplitColumnVisibility {
+        if isRegularWidth {
+            return .all
+        }
+        return current == .all ? .automatic : current
+    }
 }
 
 #if canImport(SwiftUI)
@@ -144,6 +197,89 @@ import SwiftUI
 extension TalusLayoutSizeClass {
     public init(_ sizeClass: UserInterfaceSizeClass?) {
         self = sizeClass == .regular ? .regular : .compact
+    }
+}
+
+extension TalusCompactColumn {
+    /// Maps the policy's compact-column choice onto `NavigationSplitView`'s column type.
+    public var navigationSplitViewColumn: NavigationSplitViewColumn {
+        switch self {
+        case .sidebar: .sidebar
+        case .detail: .detail
+        }
+    }
+}
+
+extension TalusSplitColumnVisibility {
+    public init(_ visibility: NavigationSplitViewVisibility) {
+        if visibility == .all || visibility == .doubleColumn {
+            self = .all
+        } else if visibility == .detailOnly {
+            self = .detailOnly
+        } else {
+            self = .automatic
+        }
+    }
+
+    public var navigationSplitViewVisibility: NavigationSplitViewVisibility {
+        switch self {
+        case .automatic: .automatic
+        case .all: .all
+        case .detailOnly: .detailOnly
+        }
+    }
+}
+
+extension TalusSheetPresentationSizing {
+    /// Applies the policy's sheet sizing without changing compact-width presentation.
+    /// - Parameter content: The sheet content to size.
+    @ViewBuilder
+    public func apply<Content: View>(to content: Content) -> some View {
+        switch self {
+        case .form:
+            content.presentationSizing(.form)
+        case .page:
+            content.presentationSizing(.page)
+        case .automatic:
+            content
+        }
+    }
+}
+
+extension View {
+    /// Applies `.presentationSizing(.form)` only when the layout policy asks for a form sheet.
+    public func talusPresentationSizing(_ sizing: TalusSheetPresentationSizing) -> some View {
+        sizing.apply(to: self)
+    }
+
+    /// Applies form-sheet presentation sizing from the current adaptive layout policy.
+    public func talusPresentationSizing(_ policy: TalusAdaptiveLayoutPolicy) -> some View {
+        talusPresentationSizing(policy.modalSheetPresentationSizing)
+    }
+
+    /// Backwards-compatible alias for `talusPresentationSizing`.
+    public func talusAdaptiveSheetSizing(_ sizing: TalusSheetPresentationSizing) -> some View {
+        talusPresentationSizing(sizing)
+    }
+
+    /// Backwards-compatible alias for `talusPresentationSizing`.
+    public func talusAdaptiveSheetSizing(_ policy: TalusAdaptiveLayoutPolicy) -> some View {
+        talusPresentationSizing(policy)
+    }
+
+    /// Disables adaptive vertical toolbar relocation on single-button or search-bar sheets on iOS 27.1+
+    /// while remaining dual-SDK compatible with Xcode 26.x and older OS versions.
+    @ViewBuilder
+    public func talusToolbarVerticalBehaviorDisabled() -> some View {
+        #if os(iOS) && compiler(>=6.4)
+        if #available(iOS 27.1, *) {
+            toolbarVerticalBehavior(.disabled)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
     }
 }
 
@@ -260,15 +396,18 @@ public struct TalusAdaptiveSplitContainer<Sidebar: View, Detail: View>: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
+    private let hasInstalledPack: Bool
     private let sidebar: () -> Sidebar
     private let detail: () -> Detail
 
     public init(
         selection: Binding<TalusAdaptiveTab?>,
+        hasInstalledPack: Bool = true,
         @ViewBuilder sidebar: @escaping () -> Sidebar,
         @ViewBuilder detail: @escaping () -> Detail
     ) {
         _selection = selection
+        self.hasInstalledPack = hasInstalledPack
         self.sidebar = sidebar
         self.detail = detail
     }
@@ -293,13 +432,27 @@ public struct TalusAdaptiveSplitContainer<Sidebar: View, Detail: View>: View {
             detail()
         }
         .navigationSplitViewStyle(.balanced)
+        .onAppear { syncColumns(isRegularWidth: isRegularWidth) }
         #if os(iOS)
-        .onChange(of: horizontalSizeClass) { _, newValue in
-            let regular = newValue == .regular
-            let policy = TalusAdaptiveLayoutPolicy(horizontalSizeClass: regular ? .regular : .compact)
-            selection = policy.effectiveSplitSelection(selection, isRegularWidth: regular)
+        .onChange(of: horizontalSizeClass) { _, _ in
+            syncColumns(isRegularWidth: isRegularWidth)
         }
         #endif
+        .onChange(of: hasInstalledPack) { _, _ in
+            syncColumns(isRegularWidth: isRegularWidth)
+        }
+    }
+
+    private func syncColumns(isRegularWidth regular: Bool) {
+        let policy = TalusAdaptiveLayoutPolicy(horizontalSizeClass: regular ? .regular : .compact)
+        selection = policy.effectiveSplitSelection(selection, isRegularWidth: regular)
+        let currentVisibility = TalusSplitColumnVisibility(columnVisibility)
+        columnVisibility = policy.resolvedSplitColumnVisibility(
+            currentVisibility,
+            isRegularWidth: regular
+        ).navigationSplitViewVisibility
+        preferredCompactColumn = policy.preferredCompactColumn(hasInstalledPack: hasInstalledPack)
+            .navigationSplitViewColumn
     }
 }
 

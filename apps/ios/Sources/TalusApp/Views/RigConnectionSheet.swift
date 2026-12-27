@@ -44,15 +44,17 @@ public struct RigConnectionSheet: View {
         self.prefersTwoColumnsOverride = prefersTwoColumns
     }
 
-    private var layoutPolicy: TalusSheetLayoutPolicy {
+    private var layoutPolicy: TalusAdaptiveLayoutPolicy {
         #if os(iOS)
-        TalusSheetLayoutPolicy(
+        TalusAdaptiveLayoutPolicy(
             horizontalSizeClass: TalusLayoutSizeClass(horizontalSizeClass),
+            verticalSizeClass: .regular,
             dynamicTypeIsAccessibility: dynamicTypeSize.isAccessibilitySize
         )
         #else
-        TalusSheetLayoutPolicy(
+        TalusAdaptiveLayoutPolicy(
             horizontalSizeClass: .regular,
+            verticalSizeClass: .regular,
             dynamicTypeIsAccessibility: dynamicTypeSize.isAccessibilitySize
         )
         #endif
@@ -88,11 +90,12 @@ public struct RigConnectionSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done", systemImage: "checkmark") { dismiss() }
                         .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("sheet.close")
                 }
             }
+            .talusToolbarVerticalBehaviorDisabled()
             .onAppear {
                 model.rigBrowser.startBonjourDiscovery()
             }
