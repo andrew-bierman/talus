@@ -45,8 +45,9 @@ android {
         applicationId = "com.biermancollective.talus.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.2.0"
+        // Both are set in the version tag. maxOf keeps the code valid on main, where the tag has not set it.
+        versionCode = maxOf(1, 0)
+        versionName = "0.0.0"
     }
 
     signingConfigs {

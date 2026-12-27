@@ -281,7 +281,7 @@ gate_bun_workspace() {
   bun run --cwd apps/web test
   bun run build
   bun test packages/web-assets/glyphs.test.ts
-  bun test ./scripts/bump-version.test.ts ./scripts/visual-qa-web.test.ts
+  bun test ./scripts/visual-qa-web.test.ts
   bun run test:dev
   bash scripts/check-local.test.sh
   sh scripts/demo.test.sh

@@ -61,6 +61,6 @@ packages/
 tests/
   integration/          Portless dev proxy and headless browser integration tests
   e2e/                  WAN-blocked headless Chromium end-to-end journeys
-scripts/                Region builder, local check gates, fault drills, version bumper, visual QA
+scripts/                Region builder, local check gates, fault drills, visual QA
 docs/                   Architecture, trip-pack spec, regional prep, field deployment, release checklist
 ```

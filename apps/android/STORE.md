@@ -7,8 +7,8 @@ This document covers Google Play Console configuration, Data Safety declarations
 | Property | Value | Notes |
 | --- | --- | --- |
 | `applicationId` | `com.biermancollective.talus.app` | Stable Play Store package identifier (aligned with iOS bundle ID; Kotlin `namespace` remains `dev.talus.mobile`) |
-| `versionName` | `0.2.0` | User-visible semantic version |
-| `versionCode` | `1` | Monotonically increasing integer per Play upload |
+| `versionName` | Set in the version tag | User-visible semantic version |
+| `versionCode` | Set in the version tag: `major*1000000 + minor*1000 + patch` | Monotonically increasing integer per Play upload |
 | `minSdk` | `26` (Android 8.0) | Adaptive vector launcher icons + `java.time` |
 | `targetSdk` | `36` | Meets Google Play target API level policy |
 | `compileSdk` | `37.1` | Built with AGP `9.3.1` and Kotlin `2.4.21` |
@@ -102,7 +102,7 @@ Upload `app-release.aab` to **Play Console → Testing → Internal testing** (o
 
 ## 5. Release Cut Checklist
 
-- [ ] Increment `versionCode` (integer `+1`) in `apps/android/app/build.gradle.kts`, and set the shared version with `bun run bump <version>` (updates `versionName`).
+- [ ] Check out the version tag (`git checkout vX.Y.Z`). It holds `versionName` and `versionCode`; on `main` they read `0.0.0` and `1`.
 - [ ] Run `bash apps/android/scripts/build-aab.sh --require-signed` and confirm unit tests pass, R8 minification + resource shrinking succeed, and `jarsigner -verify` reports `jar verified`.
 - [ ] Archive `app/build/outputs/mapping/release/mapping.txt` alongside the tagged release artifact.
 - [ ] Verify offline Airplane Mode trip-pack playback, multi-pack switching, SQLite FTS5 + R-Tree search, and GPX 1.1 track recording on a clean device or KVM emulator.
