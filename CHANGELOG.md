@@ -11,7 +11,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Android, follow a line**: open a GPX file in Talus or share one to it, check what it holds, save it and follow it in either direction with every radio off. While recording, **Follow back** leads to the start. The panel shows the distance left and, off the line, the way back to it.
 - **iPhone, iPad and Mac, follow a line**: the same import, following and **Follow Back to the Start** as on Android. On iPhone and iPad a recording goes on while the screen is locked or another app is open. A recording that was cut off becomes a track at the next launch.
 - **App Store screenshots**: `apps/ios/scripts/app_store_screenshots.sh` captures the iPhone and iPad apps and adds device frames and captions. `bun run readme:frames` frames the README web screenshots.
-- **Apple CI**: a macOS job runs the new iOS UI tests and builds the Mac app. A TestFlight workflow uploads the iOS app from `main` once signing secrets exist and the native tests pass.
+- **Apple CI**: a macOS job runs the new iOS UI tests and builds the Mac app. A TestFlight workflow uploads the iOS app from a version tag once signing secrets exist and the native tests pass.
 - `GET /trip-pack/manifest.json.sig` serves a signed pack's detached signature. `talus pack fetch` saves it, so `talus pack verify -pubkey` works on the fetched copy.
 - The elevation profile and radio groups work from the keyboard, and failures are announced to screen readers.
 

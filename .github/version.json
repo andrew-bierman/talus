@@ -1,0 +1,46 @@
+{
+  "kind": "app",
+  "start": "0.2.1",
+  "files": [
+    {
+      "file": "package.json",
+      "match": "^  \"version\": \"([^\"]+)\""
+    },
+    {
+      "file": "internal/server/version.go",
+      "match": "^var Version = \"([^\"]+)\""
+    },
+    {
+      "file": "apps/ios/project.yml",
+      "match": "^    MARKETING_VERSION: \"([^\"]+)\""
+    },
+    {
+      "file": "apps/android/app/build.gradle.kts",
+      "match": "^        versionName = \"([^\"]+)\""
+    },
+    {
+      "file": "apps/android/app/build.gradle.kts",
+      "match": "^        versionCode = maxOf\\(1, (\\d+)\\)",
+      "as": "android-code"
+    }
+  ],
+  "ships": [
+    "apps/ios/*/**",
+    "apps/ios/*.yml",
+    "apps/ios/Package.swift",
+    "apps/ios/ExportOptions.plist.example",
+    ".github/workflows/testflight.yaml"
+  ],
+  "dispatch": [
+    {
+      "workflow": "testflight.yaml",
+      "paths": [
+        "apps/ios/*/**",
+        "apps/ios/*.yml",
+        "apps/ios/Package.swift",
+        "apps/ios/ExportOptions.plist.example",
+        ".github/workflows/testflight.yaml"
+      ]
+    }
+  ]
+}

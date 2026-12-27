@@ -217,7 +217,7 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - `apps/ios/UITests/` holds the `TalusUITests` XCUITest target. A loopback fixture rig inside the test process serves a generated pack. `TALUS_UI_TEST_SESSION` gives each test its own storage and is compiled out of Release builds. The `apple-ui` job in `native.yaml` runs it and builds `TalusMac`.
    - `TalusMac` now has the App Sandbox entitlement, so it no longer sees packs an unsandboxed build downloaded.
    - Android: storage and recording recovery fixes, a foreground service for recording, and the first Compose UI tests (Robolectric, `src/testDebug`). Play Console needs a location foreground-service declaration (`apps/android/STORE.md`). `auto_download` works in debug builds only.
-   - `.github/workflows/testflight.yaml` uploads iOS builds from `main` as `<project build>.<run>.<attempt>` after Native Clients passes on the same commit. It skips until `APPLE_TEAM_ID`, `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_KEY_P8` exist. No upload has run.
+   - `.github/workflows/testflight.yaml` uploads iOS builds from a version tag as `<project build>.<run>.<attempt>` after Native Clients passes on the same commit. It skips until `APPLE_TEAM_ID`, `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_KEY_P8` exist. No upload has run.
    - `scripts/leadville-trip-pack.sh` retries failed connections. Native Clients run 50684458571 on `main` failed on one refused Geofabrik connection.
    - `apps/ios/scripts/app_store_screenshots.sh` is ported from Cirque and frames simulator captures with captions into `~/.cache/talus-ios-screenshots/framed/`. Framing is tested with generated images. The capture step needs a Mac and has not been run. `bun run readme:frames` writes `docs/assets/framed/`.
    - Known gaps: iOS stops recording in the background, every GPS fix rewrites the whole iOS GPX file, and Android hides GPX tracks over 16 MiB.
@@ -262,6 +262,11 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - **UI smoke test & docs (`317f3e1`)**: Added `testAdaptiveLayoutSurvivesPortraitAndLandscapeRotation` in `apps/ios/UITests/TalusUITests.swift` and documented adaptive Duo/large-display layout behavior and validation steps in `apps/ios/README.md`.
    - **Verification**: `bash scripts/check-local.sh --only ios-contracts` PASS (66 Swift 6 files audited, 23 bun tests pass, 5 skip, 0 fail) and `repo-hygiene` PASS. `swift` is not installed on this Linux host, so `cd apps/ios && swift test` and `TalusUITests` remain gated on macOS / Xcode 27+.
    - **Remaining work**: macOS `swift test` + `xcodebuild test` run (including `apple-ui` / `apple-companion` CI on PR) and PR targeting `main`.
+
+41. **Versions on merge (PR #73, branch `feat-version-on-merge`)**:
+   - Every version field reads `0.0.0` on `main`, and `version.yml` tags the next version on merge. `testflight.yaml` runs on that tag. `release.yml` is started by hand on it. `auto-release.yml` and `bun run bump` are gone. The steps are in `docs/release-checklist.md`.
+   - Checked on 2026-12-26 on Linux: the TestFlight script tests, including an archive with another version and an upload of `0.0.0`, both refused; and in a scratch copy stamped `0.2.1`, the CLI tests, `verify-contracts.ts` and the changed-files check from `release.yml`.
+   - Not run: `testflight.yaml` past its first step, because the App Store Connect secrets are missing, and `release.yml` on an automatic tag.
 
 ## Remaining verification & field gates
 

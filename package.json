@@ -1,6 +1,6 @@
 {
   "name": "talus",
-  "version": "0.2.0",
+  "version": "0.0.0",
   "private": true,
   "packageManager": "bun@1.4.5",
   "workspaces": [
@@ -10,7 +10,6 @@
   "scripts": {
     "assets": "turbo run assets",
     "build": "turbo run compile",
-    "bump": "bun scripts/bump-version.ts",
     "check": "bash scripts/check-local.sh",
     "compile": "CGO_ENABLED=0 go build -trimpath -o talus .",
     "dev": "turbo run serve:dev",
