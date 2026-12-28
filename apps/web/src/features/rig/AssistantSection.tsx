@@ -49,6 +49,112 @@ export function buildAssistantAsk(topic: AssistantTopic, question: string, packI
   };
 }
 
+function AssistantScopePicker({
+  busy,
+  onPackChange,
+  onTrackChange,
+  packId,
+  packs,
+  topic,
+  trackId,
+  tracks,
+}: {
+  busy: boolean;
+  onPackChange: (value: string) => void;
+  onTrackChange: (value: string) => void;
+  packId: string;
+  packs: Array<{ id: string; name: string }>;
+  topic: AssistantTopic;
+  trackId: string;
+  tracks: Array<{ id: string; name: string }>;
+}) {
+  if (topic === "gpx") {
+    return (
+      <div className="flex flex-col gap-1">
+        <label htmlFor="assistant-track" className="text-[12px] font-medium text-fg-2">Track</label>
+        <select
+          id="assistant-track"
+          className="field-input"
+          value={trackId}
+          disabled={busy}
+          onChange={event => onTrackChange(event.currentTarget.value)}
+        >
+          <option value="">All recent tracks</option>
+          {tracks.map(track => <option key={track.id} value={track.id}>{track.name}</option>)}
+        </select>
+      </div>
+    );
+  }
+  if (topic === "places" && packs.length > 0) {
+    return (
+      <div className="flex flex-col gap-1">
+        <label htmlFor="assistant-pack" className="text-[12px] font-medium text-fg-2">Pack</label>
+        <select
+          id="assistant-pack"
+          className="field-input"
+          value={packId}
+          disabled={busy}
+          onChange={event => onPackChange(event.currentTarget.value)}
+        >
+          <option value="">Default trip pack</option>
+          {packs.map(pack => <option key={pack.id} value={pack.id}>{pack.name}</option>)}
+        </select>
+      </div>
+    );
+  }
+  return null;
+}
+
+function AssistantResultRegion({
+  answer,
+  busy,
+  error,
+  fallbackDisclaimer,
+  question,
+}: {
+  answer: AssistantAnswer | undefined;
+  busy: boolean;
+  error: string;
+  fallbackDisclaimer?: string | undefined;
+  question: string;
+}) {
+  return (
+    <div id="assistant-result" aria-live="polite" className="empty:-mt-3">
+      {busy && (
+        <p id="assistant-pending" className="m-0 text-[12.5px] leading-snug text-fg-2">
+          Working on it. A local model can take a minute or more on a small rig.
+        </p>
+      )}
+      {error && (
+        <p id="assistant-error" data-error="true" className="m-0 text-[12.5px] leading-snug text-danger-fg">{error}</p>
+      )}
+      {answer && (
+        <AssistantAnswerCard
+          question={question}
+          result={answer}
+          fallbackDisclaimer={fallbackDisclaimer}
+        />
+      )}
+    </div>
+  );
+}
+
+function formatAssistantError(missingQuestion: boolean, askError: unknown): string {
+  if (missingQuestion) return "Enter a question.";
+  if (!askError) return "";
+  return askError instanceof APIError ? askError.message : "Could not reach the rig.";
+}
+
+function buildKeyedSources(sources: AssistantSource[]) {
+  const seen = new Map<string, number>();
+  return sources.map(source => {
+    const base = `${source.kind}:${source.id ?? source.title}:${source.latitude ?? ""}:${source.longitude ?? ""}`;
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    return { key: count === 1 ? base : `${base}#${count}`, source };
+  });
+}
+
 export function AssistantSection({ capability }: { capability: Capability }) {
   const ask = useAskAssistantMutation();
   const tracks = useTracksQuery().data ?? [];
@@ -64,10 +170,7 @@ export function AssistantSection({ capability }: { capability: Capability }) {
   const packId = packs.some(pack => pack.id === pickedPack) ? pickedPack : "";
   const busy = ask.isPending;
   const model = capability.profiles?.[0];
-
-  let error = "";
-  if (missingQuestion) error = "Enter a question.";
-  else if (ask.error) error = ask.error instanceof APIError ? ask.error.message : "Could not reach the rig.";
+  const error = formatAssistantError(missingQuestion, ask.error);
 
   // An answer belongs to the scope it was asked in, so changing scope clears it.
   function clearAnswer() {
@@ -115,43 +218,22 @@ export function AssistantSection({ capability }: { capability: Capability }) {
             }}
           />
 
-          {topic === "gpx" && (
-            <div className="flex flex-col gap-1">
-              <label htmlFor="assistant-track" className="text-[12px] font-medium text-fg-2">Track</label>
-              <select
-                id="assistant-track"
-                className="field-input"
-                value={trackId}
-                disabled={busy}
-                onChange={event => {
-                  setPickedTrack(event.currentTarget.value);
-                  clearAnswer();
-                }}
-              >
-                <option value="">All recent tracks</option>
-                {tracks.map(track => <option key={track.id} value={track.id}>{track.name}</option>)}
-              </select>
-            </div>
-          )}
-
-          {topic === "places" && packs.length > 0 && (
-            <div className="flex flex-col gap-1">
-              <label htmlFor="assistant-pack" className="text-[12px] font-medium text-fg-2">Pack</label>
-              <select
-                id="assistant-pack"
-                className="field-input"
-                value={packId}
-                disabled={busy}
-                onChange={event => {
-                  setPickedPack(event.currentTarget.value);
-                  clearAnswer();
-                }}
-              >
-                <option value="">Default trip pack</option>
-                {packs.map(pack => <option key={pack.id} value={pack.id}>{pack.name}</option>)}
-              </select>
-            </div>
-          )}
+          <AssistantScopePicker
+            busy={busy}
+            onPackChange={value => {
+              setPickedPack(value);
+              clearAnswer();
+            }}
+            onTrackChange={value => {
+              setPickedTrack(value);
+              clearAnswer();
+            }}
+            packId={packId}
+            packs={packs}
+            topic={topic}
+            trackId={trackId}
+            tracks={tracks}
+          />
 
           <div className="flex flex-col gap-1">
             <div className="flex items-baseline justify-between gap-2">
@@ -186,23 +268,13 @@ export function AssistantSection({ capability }: { capability: Capability }) {
         </form>
 
         {/* Always mounted, so screen readers announce what appears inside it. */}
-        <div id="assistant-result" aria-live="polite" className="empty:-mt-3">
-          {busy && (
-            <p id="assistant-pending" className="m-0 text-[12.5px] leading-snug text-fg-2">
-              Working on it. A local model can take a minute or more on a small rig.
-            </p>
-          )}
-          {error && (
-            <p id="assistant-error" data-error="true" className="m-0 text-[12.5px] leading-snug text-danger-fg">{error}</p>
-          )}
-          {ask.data && !missingQuestion && (
-            <AssistantAnswerCard
-              question={ask.variables?.question ?? ""}
-              result={ask.data}
-              fallbackDisclaimer={capability.disclaimer}
-            />
-          )}
-        </div>
+        <AssistantResultRegion
+          answer={missingQuestion ? undefined : ask.data}
+          busy={busy}
+          error={error}
+          fallbackDisclaimer={capability.disclaimer}
+          question={ask.variables?.question ?? ""}
+        />
       </div>
     </div>
   );
@@ -214,7 +286,7 @@ export function AssistantAnswerCard({ question, result, fallbackDisclaimer }: {
   result: AssistantAnswer;
   fallbackDisclaimer?: string | undefined;
 }) {
-  const sources = result.sources ?? [];
+  const keyedSources = buildKeyedSources(result.sources ?? []);
   return (
     <div id="assistant-answer" className="flex flex-col gap-2.5 rounded-[10px] bg-panel-2 p-3">
       <p className="m-0 break-words text-[12px] font-medium leading-snug text-fg-3">{question}</p>
@@ -231,12 +303,12 @@ export function AssistantAnswerCard({ question, result, fallbackDisclaimer }: {
         </p>
       )}
 
-      {sources.length > 0 && (
+      {keyedSources.length > 0 && (
         <div>
           <h4 className="m-0 text-[12px] font-semibold text-fg-2">Sources</h4>
           <ul id="assistant-sources" className="m-0 mt-1 flex list-none flex-col gap-1 p-0">
-            {sources.map((source, index) => (
-              <li key={`${source.kind}-${source.id ?? index}-${index}`} className="text-[12px] leading-snug text-fg-2">
+            {keyedSources.map(({ key, source }) => (
+              <li key={key} className="text-[12px] leading-snug text-fg-2">
                 <span className="text-fg-3">{SOURCE_LABELS[source.kind] ?? source.kind}</span>{" "}
                 <span className="break-words font-medium text-fg">{source.title}</span>
                 {source.latitude !== undefined && source.longitude !== undefined && (

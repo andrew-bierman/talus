@@ -760,9 +760,9 @@ export interface E2EPage {
   externalRequests: string[];
   pageErrors: string[];
   consoleErrors: string[];
-  call(method: string, params?: Record<string, unknown>): Promise<any>;
-  evaluate<T = any>(expression: string): Promise<T>;
-  until<T = any>(expression: string, description?: string, timeoutMs?: number): Promise<T>;
+  call(method: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
+  evaluate<T = unknown>(expression: string): Promise<T>;
+  until<T = unknown>(expression: string, description?: string, timeoutMs?: number): Promise<T>;
   goto(url: string): Promise<void>;
   /** Bypasses the HTTP cache and the service worker unless `soft`, which is what a person's reload does. */
   reload(opts?: { soft?: boolean }): Promise<void>;
@@ -969,7 +969,7 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
       let nextID = 0;
       const pending = new Map<
         number,
-        { resolve: (v: any) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
+        { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
       >();
       const requests: string[] = [];
       const externalRequests: string[] = [];
@@ -995,8 +995,8 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
           const desc = details?.exception?.description || details?.text || "Uncaught exception";
           pageErrors.push(String(desc));
         } else if (msg.method === "Runtime.consoleAPICalled" && msg.params?.type === "error") {
-          const text = (msg.params?.args ?? [])
-            .map((a: any) => a?.value ?? a?.description ?? "")
+          const text = ((msg.params?.args ?? []) as Array<{ value?: unknown; description?: unknown }>)
+            .map(a => a?.value ?? a?.description ?? "")
             .join(" ")
             .trim();
           consoleErrors.push(text || "console.error");
@@ -1010,7 +1010,7 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
         else entry.resolve(msg.result);
       });
 
-      function call(method: string, params: Record<string, unknown> = {}, timeoutMs = 15000): Promise<any> {
+      function call(method: string, params: Record<string, unknown> = {}, timeoutMs = 15000): Promise<Record<string, unknown>> {
         const id = ++nextID;
         return new Promise((resolveCall, rejectCall) => {
           const timer = setTimeout(() => {
@@ -1022,19 +1022,22 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
         });
       }
 
-      async function evaluate<T = any>(expression: string): Promise<T> {
-        const res = await call("Runtime.evaluate", {
+      async function evaluate<T = unknown>(expression: string): Promise<T> {
+        const res = (await call("Runtime.evaluate", {
           expression,
           awaitPromise: true,
           returnByValue: true,
-        });
+        })) as {
+          exceptionDetails?: { exception?: { description?: string } };
+          result?: { value?: T };
+        };
         if (res.exceptionDetails) {
           throw new Error(res.exceptionDetails.exception?.description ?? `Evaluation failed: ${expression}`);
         }
         return res.result?.value as T;
       }
 
-      async function until<T = any>(
+      async function until<T = unknown>(
         expression: string,
         description = expression,
         timeoutMs = 20000,
@@ -1061,7 +1064,9 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
         if (!process.env.TALUS_E2E_ARTIFACTS) return;
         try {
           const shot = await call("Page.captureScreenshot", { format: "png" });
-          saveArtifact(`timeout-${Date.now()}-${tab.id}.png`, Buffer.from(shot.data, "base64"));
+          if (typeof shot.data === "string") {
+            saveArtifact(`timeout-${Date.now()}-${tab.id}.png`, Buffer.from(shot.data, "base64"));
+          }
         } catch {
           // The timeout error matters more than its screenshot.
         }
@@ -1199,7 +1204,7 @@ export async function startHeadlessBrowser(): Promise<HeadlessBrowserCluster> {
           } catch (err) {
             const diagnostics = await collectMapDiagnostics();
             const message = err instanceof Error ? err.message : String(err);
-            throw new Error(`${message}\nMap readiness diagnostics: ${diagnostics}`);
+            throw new Error(`${message}\nMap readiness diagnostics: ${diagnostics}`, { cause: err });
           }
         },
         async click(selector: string) {

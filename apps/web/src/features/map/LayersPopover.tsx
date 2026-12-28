@@ -1,5 +1,5 @@
 import { ChevronRight, Crosshair, Layers, MapPin, Moon, Navigation, Ruler, Sun, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { Bounds, LibraryEntry } from "@/lib/api";
 import type { Theme } from "@/lib/cartography";
 import { intersectsBounds, type QuickRegion } from "@/lib/geo";
@@ -351,17 +351,19 @@ function RegionJumpPopover({ open, regions, activeRegionID, onClose, onSelect }:
   const panelRef = useRef<HTMLDivElement>(null);
   useReturnFocus(panelRef, open);
 
+  const handleEscapeClose = useEffectEvent(onClose);
+
   // Runs ahead of the workspace Escape handler, which does not know about this popover.
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
-      onClose();
+      handleEscapeClose();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, onClose]);
+  }, [open]);
 
   return (
     <div

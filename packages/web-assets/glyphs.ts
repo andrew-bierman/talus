@@ -107,7 +107,7 @@ function edt1d(
   }
   let k = 0;
   for (let q = 1; q < length; q++) {
-    let s = 0;
+    let s: number;
     do {
       const r = v[k] ?? 0;
       const fq = f[q] ?? 0;

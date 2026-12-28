@@ -135,7 +135,17 @@ export function useMapEngineLifecycle({
       },
       drawBBox: onDrawBBox,
     };
-  });
+  }, [
+    reportMapError,
+    onDrawBBox,
+    measureActive,
+    pickMode,
+    onCloseSheetsForInspect,
+    onMeasurePoint,
+    onPickRouteCoord,
+    setPickMode,
+    onPickWaypointCoord,
+  ]);
 
   useEffect(() => {
     const container = mapContainer.current;
