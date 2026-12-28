@@ -112,8 +112,13 @@ jobs:
       - run: docker build -t talus-check .
 
   e2e:
+    name: e2e (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.1.0
@@ -153,19 +158,28 @@ jobs:
           fi
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run build
-      - name: Run synthetic E2E suite (T4)
+      - name: Run synthetic E2E suite shard ${{ matrix.shard }}/3 (T4)
         env:
           TALUS_E2E_SYNTHETIC: '1'
           TALUS_E2E_ARTIFACTS: ${{ runner.temp }}/talus-e2e-artifacts
           TMPDIR: ${{ runner.temp }}/talus-e2e
+          SHARD: ${{ matrix.shard }}
         run: |
+          set -euo pipefail
           mkdir -p "$TMPDIR"
-          bun run test:e2e
+          mapfile -t files < <(find tests/e2e -maxdepth 1 -name '*.e2e.test.ts' | sort | awk -v s="$SHARD" -v t=3 '(NR - 1) % t == (s - 1)')
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::No E2E files selected for shard ${SHARD}/3"
+            exit 1
+          fi
+          printf 'Running E2E shard %s/3:\n' "$SHARD"
+          printf '  %s\n' "${files[@]}"
+          bun test "${files[@]}"
       - name: Upload timeout screenshots and server logs
         if: failure()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: e2e-failure
+          name: e2e-failure-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/talus-e2e-artifacts
           if-no-files-found: ignore
 
