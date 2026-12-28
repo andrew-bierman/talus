@@ -423,31 +423,61 @@ func TestCollectionStagingWriteFailureLeavesActiveIntact(t *testing.T) {
 		}
 	}
 
-	fieldRoot := t.TempDir()
-	stateDir := filepath.Join(t.TempDir(), "state")
-	if _, err := stageCollection(fieldRoot, stateDir, bundleV1, "cli"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := activateCollection(fieldRoot, stateDir, "leadville@1.0.0", "cli"); err != nil {
-		t.Fatal(err)
-	}
+	for _, tc := range []struct {
+		name         string
+		breakStaging func(t *testing.T, stagingDir string)
+	}{
+		{
+			// Write exhaustion or a read-only remount mid-deployment.
+			name: "read-only staging directory",
+			breakStaging: func(t *testing.T, stagingDir string) {
+				if os.Geteuid() == 0 {
+					t.Skip("root ignores directory permissions")
+				}
+				if err := os.Chmod(stagingDir, 0500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(stagingDir, 0755) })
+			},
+		},
+		{
+			// A file left where the staging directory belongs, as a failed copy
+			// or a backup tool can leave it. No user, root included, can stage
+			// through it, so this covers the invariant on every host.
+			name: "staging path is a file",
+			breakStaging: func(t *testing.T, stagingDir string) {
+				if err := os.RemoveAll(stagingDir); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(stagingDir, []byte("not a directory"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fieldRoot := t.TempDir()
+			stateDir := filepath.Join(t.TempDir(), "state")
+			if _, err := stageCollection(fieldRoot, stateDir, bundleV1, "cli"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := activateCollection(fieldRoot, stateDir, "leadville@1.0.0", "cli"); err != nil {
+				t.Fatal(err)
+			}
 
-	// Make staging directory read-only to simulate write exhaustion / read-only remount mid-deployment.
-	stagingDir := filepath.Join(fieldRoot, "staging")
-	if err := os.Chmod(stagingDir, 0500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(stagingDir, 0755) })
+			tc.breakStaging(t, filepath.Join(fieldRoot, stagingDirName))
 
-	if _, err := stageCollection(fieldRoot, stateDir, bundleV2, "cli"); err == nil {
-		t.Fatal("staging succeeded into read-only staging directory")
-	}
+			if _, err := stageCollection(fieldRoot, stateDir, bundleV2, "cli"); err == nil {
+				t.Fatal("staging succeeded although the staging directory was unusable")
+			}
 
-	// Active collection must continue serving v1 across restart.
-	rec := httptest.NewRecorder()
-	handler(fieldRoot, "", nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/library", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), basemapV1.ID) {
-		t.Fatalf("active collection degraded after staging write failure: %d %s", rec.Code, rec.Body.String())
+			// Active collection must continue serving v1 across restart.
+			rec := httptest.NewRecorder()
+			handler(fieldRoot, "", nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/library", nil))
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), basemapV1.ID) {
+				t.Fatalf("active collection degraded after staging write failure: %d %s", rec.Code, rec.Body.String())
+			}
+		})
 	}
 }
 
