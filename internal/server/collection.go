@@ -400,6 +400,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 	case "stage":
 		src := flags.String("src", "", "source collection directory")
 		pubkey := checkFlag(flags, "pubkey", "optional trusted Ed25519 public key `file` (.pub)")
+		volumeMarker := flags.String("volume-marker", os.Getenv("TALUS_VOLUME_MARKER"), "optional required volume marker file (absolute or relative to library root)")
 		activate := flags.Bool("activate", false, "immediately activate after staging passes verification")
 		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
@@ -414,7 +415,11 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 			return usageError("supply one source collection directory\nRun 'talus collection stage -h' for usage.")
 		}
 		stateDir := resolveStateDir(*root, *state)
-		summary, err := stageCollectionWithKey(*root, stateDir, sourceDir, *pubkey, "cli")
+		summary, err := stageCollectionWithOptions(*root, stateDir, sourceDir, collectionTransferOptions{
+			PubKeyPath:   *pubkey,
+			VolumeMarker: *volumeMarker,
+			Trigger:      "cli",
+		})
 		if err != nil {
 			return err
 		}
@@ -431,6 +436,7 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 	case "sync":
 		method := flags.String("method", "auto", "transfer method: auto, rsync, or copy")
 		pubkey := checkFlag(flags, "pubkey", "optional trusted Ed25519 public key `file` (.pub)")
+		volumeMarker := flags.String("volume-marker", os.Getenv("TALUS_VOLUME_MARKER"), "optional required volume marker file (absolute or relative to library root)")
 		activate := flags.Bool("activate", false, "immediately activate after sync passes verification")
 		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
@@ -439,7 +445,12 @@ func runCollection(ctx context.Context, inheritedRoot string, args []string) err
 			return usageError("supply one source collection directory\nRun 'talus collection sync -h' for usage.")
 		}
 		stateDir := resolveStateDir(*root, *state)
-		summary, err := syncCollectionWithKey(ctx, *root, stateDir, flags.Arg(0), *method, *pubkey, "cli")
+		summary, err := syncCollectionWithOptions(ctx, *root, stateDir, flags.Arg(0), collectionTransferOptions{
+			Method:       *method,
+			PubKeyPath:   *pubkey,
+			VolumeMarker: *volumeMarker,
+			Trigger:      "cli",
+		})
 		if err != nil {
 			return err
 		}
@@ -1122,11 +1133,131 @@ func writeCollectionManifestFile(dir string, manifest CollectionManifest) error 
 	return syncDirectory(dir)
 }
 
+type collectionTransferOptions struct {
+	Method       string
+	PubKeyPath   string
+	VolumeMarker string
+	Trigger      string
+}
+
+var availableDiskBytes = defaultAvailableDiskBytes
+
+func defaultAvailableDiskBytes(dir string) (uint64, error) {
+	var st unix.Statfs_t
+	if err := unix.Statfs(dir, &st); err != nil {
+		return 0, err
+	}
+	if st.Bsize <= 0 {
+		return 0, errors.New("invalid filesystem block size")
+	}
+	return uint64(st.Bavail) * uint64(st.Bsize), nil
+}
+
+func resolveVolumeMarkerPath(root, marker string) string {
+	marker = strings.TrimSpace(marker)
+	if marker == "" {
+		return ""
+	}
+	if filepath.IsAbs(marker) {
+		return filepath.Clean(marker)
+	}
+	return filepath.Join(filepath.Clean(root), marker)
+}
+
+func verifyVolumeMarker(root, marker string) error {
+	path := resolveVolumeMarkerPath(root, marker)
+	if path == "" {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return fmt.Errorf("storage volume marker missing (%s): refusing to use unmounted library path", path)
+	}
+	return nil
+}
+
+func scanLibraryWithMarker(root, marker string) (inventory, error) {
+	if err := verifyVolumeMarker(root, marker); err != nil {
+		return inventory{}, err
+	}
+	return scan(root)
+}
+
+func remainingTransferBytes(sourceDir string, manifest CollectionManifest, existingPartialDir string) int64 {
+	var needed int64
+	seen := make(map[string]struct{}, len(manifest.Artifacts)+len(manifest.Dependencies)+2)
+	addRemaining := func(rel string, total int64) {
+		if total <= 0 {
+			return
+		}
+		rem := total
+		if existingPartialDir != "" {
+			if info, err := os.Lstat(filepath.Join(existingPartialDir, rel)); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+				if info.Size() >= rem {
+					rem = 0
+				} else {
+					rem -= info.Size()
+				}
+			}
+		}
+		needed += rem
+	}
+	for _, art := range manifest.Artifacts {
+		seen[art.Path] = struct{}{}
+		if art.Optional {
+			if _, err := os.Lstat(filepath.Join(sourceDir, art.Path)); os.IsNotExist(err) {
+				continue
+			}
+		}
+		addRemaining(art.Path, art.Bytes)
+	}
+	for _, dep := range manifest.Dependencies {
+		if dep.Kind != "artifact" || dep.ArtifactPath == "" {
+			continue
+		}
+		if _, ok := seen[dep.ArtifactPath]; ok {
+			continue
+		}
+		seen[dep.ArtifactPath] = struct{}{}
+		if info, err := os.Lstat(filepath.Join(sourceDir, dep.ArtifactPath)); err == nil && info.Mode().IsRegular() {
+			addRemaining(dep.ArtifactPath, info.Size())
+		}
+	}
+	for _, name := range []string{collectionManifestName, collectionSigName} {
+		if info, err := os.Lstat(filepath.Join(sourceDir, name)); err == nil && info.Mode().IsRegular() {
+			addRemaining(name, info.Size())
+		}
+	}
+	return needed
+}
+
+func checkStagingDiskSpace(stagingRoot, sourceDir string, manifest CollectionManifest, existingPartialDir string) error {
+	required := remainingTransferBytes(sourceDir, manifest, existingPartialDir)
+	if required <= 0 {
+		return nil
+	}
+	avail, err := availableDiskBytes(stagingRoot)
+	if err != nil {
+		return nil
+	}
+	if avail < uint64(required) {
+		return fmt.Errorf("insufficient disk space in %s: need %d bytes, available %d bytes", stagingRoot, required, avail)
+	}
+	return nil
+}
+
 func stageCollection(root, stateDir, sourceDir, trigger string) (CollectionSummary, error) {
 	return stageCollectionWithKey(root, stateDir, sourceDir, "", trigger)
 }
 
 func stageCollectionWithKey(root, stateDir, sourceDir, pubKeyPath, trigger string) (CollectionSummary, error) {
+	return stageCollectionWithOptions(root, stateDir, sourceDir, collectionTransferOptions{
+		PubKeyPath: pubKeyPath,
+		Trigger:    trigger,
+	})
+}
+
+func stageCollectionWithOptions(root, stateDir, sourceDir string, opts collectionTransferOptions) (CollectionSummary, error) {
 	var summary CollectionSummary
 	manifestHint, _ := readCollectionManifest(sourceDir)
 	target := sourceDir
@@ -1134,9 +1265,12 @@ func stageCollectionWithKey(root, stateDir, sourceDir, pubKeyPath, trigger strin
 		target = collectionKey(manifestHint.ID, manifestHint.Version)
 	}
 
-	err := runRecordedJobWithID(stateDir, "stage", target, trigger, func(jobID string) (int64, string, error) {
-		if strings.TrimSpace(pubKeyPath) != "" {
-			if _, err := verifyManifestSignature(sourceDir, collectionManifestName, pubKeyPath); err != nil {
+	err := runRecordedJobWithID(stateDir, "stage", target, opts.Trigger, func(jobID string) (int64, string, error) {
+		if err := verifyVolumeMarker(root, opts.VolumeMarker); err != nil {
+			return 0, "", err
+		}
+		if strings.TrimSpace(opts.PubKeyPath) != "" {
+			if _, err := verifyManifestSignature(sourceDir, collectionManifestName, opts.PubKeyPath); err != nil {
 				return 0, "", err
 			}
 		}
@@ -1153,11 +1287,14 @@ func stageCollectionWithKey(root, stateDir, sourceDir, pubKeyPath, trigger strin
 		if err := reconcileStaleCLIJobs(stateDir, key, jobID, includeSync, time.Now().UTC()); err != nil {
 			return 0, "", fmt.Errorf("reconcile stale jobs: %w", err)
 		}
-		workDir, err := os.MkdirTemp(stagingRoot, ".stage-"+key+"-")
+		if err := checkStagingDiskSpace(stagingRoot, sourceDir, manifest, ""); err != nil {
+			return 0, "", err
+		}
+		workDir, discardWorkDir, err := makeLockedStaging(stagingRoot, ".stage-"+key+"-")
 		if err != nil {
 			return 0, "", err
 		}
-		defer os.RemoveAll(workDir)
+		defer discardWorkDir()
 
 		var copiedBytes int64
 		for _, art := range manifest.Artifacts {
@@ -1215,8 +1352,8 @@ func stageCollectionWithKey(root, stateDir, sourceDir, pubKeyPath, trigger strin
 		if err := syncDirectory(workDir); err != nil {
 			return 0, "", err
 		}
-		if strings.TrimSpace(pubKeyPath) != "" {
-			if _, err := verifyManifestSignature(workDir, collectionManifestName, pubKeyPath); err != nil {
+		if strings.TrimSpace(opts.PubKeyPath) != "" {
+			if _, err := verifyManifestSignature(workDir, collectionManifestName, opts.PubKeyPath); err != nil {
 				return 0, "", err
 			}
 		}
@@ -1247,6 +1384,14 @@ func syncCollection(ctx context.Context, root, stateDir, sourceDir, method, trig
 }
 
 func syncCollectionWithKey(ctx context.Context, root, stateDir, sourceDir, method, pubKeyPath, trigger string) (CollectionSummary, error) {
+	return syncCollectionWithOptions(ctx, root, stateDir, sourceDir, collectionTransferOptions{
+		Method:     method,
+		PubKeyPath: pubKeyPath,
+		Trigger:    trigger,
+	})
+}
+
+func syncCollectionWithOptions(ctx context.Context, root, stateDir, sourceDir string, opts collectionTransferOptions) (CollectionSummary, error) {
 	var summary CollectionSummary
 	manifestHint, _ := readCollectionManifest(sourceDir)
 	target := sourceDir
@@ -1254,16 +1399,19 @@ func syncCollectionWithKey(ctx context.Context, root, stateDir, sourceDir, metho
 		target = collectionKey(manifestHint.ID, manifestHint.Version)
 	}
 
-	err := runRecordedJobWithID(stateDir, "sync", target, trigger, func(jobID string) (int64, string, error) {
-		method = strings.ToLower(strings.TrimSpace(method))
+	err := runRecordedJobWithID(stateDir, "sync", target, opts.Trigger, func(jobID string) (int64, string, error) {
+		if err := verifyVolumeMarker(root, opts.VolumeMarker); err != nil {
+			return 0, "", err
+		}
+		method := strings.ToLower(strings.TrimSpace(opts.Method))
 		if method == "" {
 			method = "auto"
 		}
 		if method != "auto" && method != "rsync" && method != "copy" {
 			return 0, "", fmt.Errorf("unsupported sync method %q (want auto, rsync, or copy)", method)
 		}
-		if strings.TrimSpace(pubKeyPath) != "" {
-			if _, err := verifyManifestSignature(sourceDir, collectionManifestName, pubKeyPath); err != nil {
+		if strings.TrimSpace(opts.PubKeyPath) != "" {
+			if _, err := verifyManifestSignature(sourceDir, collectionManifestName, opts.PubKeyPath); err != nil {
 				return 0, "", err
 			}
 		}
@@ -1290,6 +1438,9 @@ func syncCollectionWithKey(ctx context.Context, root, stateDir, sourceDir, metho
 		}
 		if err := reconcileStaleCLIJobs(stateDir, key, jobID, true, time.Now().UTC()); err != nil {
 			return 0, "", fmt.Errorf("reconcile stale jobs: %w", err)
+		}
+		if err := checkStagingDiskSpace(stagingRoot, sourceDir, manifest, partialDir); err != nil {
+			return 0, "", err
 		}
 
 		// Ensure partial workspace isn't mixing two incompatible manifests.
@@ -1343,8 +1494,8 @@ func syncCollectionWithKey(ctx context.Context, root, stateDir, sourceDir, metho
 			}
 		}
 
-		if strings.TrimSpace(pubKeyPath) != "" {
-			if _, err := verifyManifestSignature(partialDir, collectionManifestName, pubKeyPath); err != nil {
+		if strings.TrimSpace(opts.PubKeyPath) != "" {
+			if _, err := verifyManifestSignature(partialDir, collectionManifestName, opts.PubKeyPath); err != nil {
 				return 0, "", err
 			}
 		}

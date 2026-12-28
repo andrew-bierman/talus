@@ -23,8 +23,8 @@ var (
 
 // recoverInterruptedSwaps puts back live directories a crash left set aside and
 // removes the server's abandoned staging. The caller must hold the state lock.
-// Staging that a running CLI command still holds (.import-, .slice-) stays, and
-// so does .stage-, which does not record whether its command is still running.
+// Staging that a running CLI command still holds (.import-, .slice-, .stage-)
+// stays locked and untouched; unlocked leftovers from crashed runs are removed.
 func recoverInterruptedSwaps(root, stateDir string) error {
 	packsRoot := filepath.Join(stateDir, packsSubdirName)
 	routingRoot := filepath.Join(stateDir, "routing")
@@ -39,6 +39,7 @@ func recoverInterruptedSwaps(root, stateDir string) error {
 		removeStaging(filepath.Join(stateDir, "tmp"), "tpr."),
 		removeUnlockedStaging(packsRoot, ".slice-"),
 		removeUnlockedStaging(root, ".import-"),
+		removeUnlockedStaging(filepath.Join(root, stagingDirName), ".stage-"),
 	)
 	// Older releases staged inside the active collection. Resolve it last: its
 	// link may point at a restored collection.

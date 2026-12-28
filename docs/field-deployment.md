@@ -97,6 +97,8 @@ Before transferring or staging a release, confirm `/mnt/talus-ssd` is actually m
 mountpoint -q /mnt/talus-ssd && test -f /mnt/talus-ssd/.talus-volume && df -h /mnt/talus-ssd
 ```
 
+You can also enforce the volume marker directly inside `talus` via `-volume-marker` (or `TALUS_VOLUME_MARKER=/mnt/talus-ssd/.talus-volume`): `collection stage` and `collection sync` refuse to create staging directories or copy bytes when the marker file is absent, and perform a preflight filesystem free-space check (`statfs`, subtracting already-transferred bytes in `.partial` on resume) before writing. Passing `-volume-marker` (or `TALUS_VOLUME_MARKER`) to `talus serve` also ensures `/health`, `/api/library`, `/api/collections`, `/archives/*`, and `/api/operator/services/health` return `503` / `unavailable` even if an unmounted mountpoint leaves an empty directory on the root disk.
+
 If syncing from a home workstation over SSH first, copy the release bundle into a non-live inbox on the SSD with resumable `rsync`, then stage with signature verification:
 
 ```bash
@@ -108,18 +110,20 @@ rsync -a --partial --inplace --progress \
 Stage directly into `/mnt/talus-ssd/library/staging/` using `talus collection sync` (defaults to `rsync --partial --inplace --no-links` when `rsync` is installed, with automatic fallback to resumable Go copy) or `talus collection stage`:
 
 ```bash
-# Resumable rsync-backed staging with Ed25519 signature verification
+# Resumable rsync-backed staging with Ed25519 signature and volume-marker verification
 talus collection sync \
   -library /mnt/talus-ssd/library \
   -state /mnt/talus-ssd/state \
+  -volume-marker /mnt/talus-ssd/.talus-volume \
   -method rsync \
   -pubkey /etc/talus/publisher.pub \
   /mnt/talus-ssd/inbox/leadville@2026.11.29
 
-# Equivalent single-pass copy staging (no partial resume workspace)
+# Equivalent single-pass copy staging (lock-protected .stage-* temp workspace reclaimed on restart after crashes)
 talus collection stage \
   -library /mnt/talus-ssd/library \
   -state /mnt/talus-ssd/state \
+  -volume-marker /mnt/talus-ssd/.talus-volume \
   -pubkey /etc/talus/publisher.pub \
   /mnt/talus-ssd/inbox/leadville@2026.11.29
 ```
@@ -160,6 +164,7 @@ Start the field server with `TALUS_OPERATOR_TOKEN` set (operator mutation and di
 
 ```bash
 export TALUS_OPERATOR_TOKEN="$(openssl rand -hex 24)"
+export TALUS_VOLUME_MARKER="/mnt/talus-ssd/.talus-volume"
 talus serve \
   -library /mnt/talus-ssd/library \
   -state /mnt/talus-ssd/state \
