@@ -3,7 +3,7 @@
 // controls in the accessibility tree, taps them and moves the emulator's GPS. Every wait is for a state.
 //
 //   bun apps/android/scripts/journeys.ts [--avd talus] [--boot-timeout 180] [--output <dir>] [--only <name>]
-//                                        [--pack <dir>] [--library <dir>] [--apk <file>]
+//                                        [--shard <index>/<total>] [--pack <dir>] [--library <dir>] [--apk <file>]
 //
 // Needs ANDROID_HOME, KVM, a debug APK and the Leadville trip pack (scripts/leadville-trip-pack.sh).
 import assert from "node:assert/strict";
@@ -26,6 +26,7 @@ const { values: options } = parseArgs({
     "boot-timeout": { type: "string", default: "180" },
     output: { type: "string", default: join(homedir(), ".cache/talus-android-journeys") },
     only: { type: "string" },
+    shard: { type: "string" },
     pack: { type: "string", default: join(REPO_ROOT, "reference-data/pilot/leadville-trip") },
     library: { type: "string", default: join(REPO_ROOT, "reference-data/pilot/library") },
     apk: { type: "string", default: join(REPO_ROOT, "apps/android/app/build/outputs/apk/debug/app-debug.apk") },
@@ -412,8 +413,17 @@ async function main(): Promise<number> {
   assert.ok(existsSync(adbPath), "Set ANDROID_HOME to an Android SDK with platform-tools and the emulator.");
   assert.ok(existsSync(options.apk), `No debug APK at ${options.apk}. Run ./gradlew :app:assembleDebug.`);
   assert.ok(existsSync(join(options.pack, "manifest.json")), `No trip pack at ${options.pack}.`);
-  const chosen = Object.entries(journeys).filter(([name]) => !options.only || name === options.only);
+  let chosen = Object.entries(journeys).filter(([name]) => !options.only || name === options.only);
   assert.ok(chosen.length > 0, `No journey is called "${options.only}". Choose from: ${Object.keys(journeys).join(", ")}.`);
+  if (options.shard) {
+    const match = /^(\d+)\/(\d+)$/.exec(options.shard);
+    assert.ok(match, `Invalid --shard "${options.shard}" (expected <index>/<total>, e.g. 1/3).`);
+    const index = Number(match[1]);
+    const total = Number(match[2]);
+    assert.ok(total >= 1 && index >= 1 && index <= total, `Invalid --shard "${options.shard}" (index must be 1..total).`);
+    chosen = chosen.filter((_, i) => i % total === index - 1);
+    assert.ok(chosen.length > 0, `Shard ${options.shard} selected no journeys.`);
+  }
   mkdirSync(output, { recursive: true });
 
   const port = (await run(["bash", EMULATOR_SH, "free-port"])).trim();

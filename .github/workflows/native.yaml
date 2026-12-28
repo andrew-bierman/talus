@@ -289,8 +289,13 @@ jobs:
           if-no-files-found: warn
 
   android-emulator-offline-proof:
+    name: android-emulator (${{ matrix.suite }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [playback, journeys-1, journeys-2, journeys-3]
     env:
       AVD_API: '35'
       AVD_IMAGE: 'system-images;android-35;google_apis;x86_64'
@@ -351,9 +356,9 @@ jobs:
         timeout-minutes: 25
         run: bash scripts/leadville-trip-pack.sh reference-data/pilot
       # Saved here, not at the end of the job, so an emulator failure still
-      # leaves the extracts for the next run.
+      # leaves the extracts for the next run (only on playback to avoid parallel cache races).
       - name: Save Leadville source extracts
-        if: steps.pack-cache.outputs.cache-hit != 'true'
+        if: steps.pack-cache.outputs.cache-hit != 'true' && matrix.suite == 'playback'
         uses: actions/cache/save@v6.1.0
         with:
           path: *leadville-sources
@@ -396,22 +401,32 @@ jobs:
           grep -qx talus "$RUNNER_TEMP/avds.txt"
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list_installed
       - name: Run Android offline playback proof on the emulator
+        if: matrix.suite == 'playback'
         run: |
           bash apps/android/scripts/verify-offline-playback.sh \
             --avd talus \
             --boot-timeout 600 \
             --wait-seconds 240 \
             --output "$PROOF_OUTPUT"
-      - name: Run the Android journeys on the emulator
+      - name: Assemble Android debug APK for journeys
+        if: startsWith(matrix.suite, 'journeys-')
+        working-directory: apps/android
+        run: ./gradlew --no-daemon :app:assembleDebug
+      - name: Run Android journeys shard on the emulator
+        if: startsWith(matrix.suite, 'journeys-')
+        env:
+          SUITE: ${{ matrix.suite }}
         run: |
+          SHARD="${SUITE#journeys-}/3"
           bun apps/android/scripts/journeys.ts \
             --avd talus \
             --boot-timeout 600 \
+            --shard "$SHARD" \
             --output "$PROOF_OUTPUT/journeys"
       - name: Upload screenshots and device report
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: android-offline-proof
+          name: android-offline-proof-${{ matrix.suite }}
           path: ${{ env.PROOF_OUTPUT }}
           if-no-files-found: warn
