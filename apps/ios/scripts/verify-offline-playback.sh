@@ -144,12 +144,77 @@ capture_partial_map() {
   set -e
 }
 
+proof_field_from() {
+  # Prints one field of a proof report JSON file, or nothing when missing.
+  python3 - "$1" "$2" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    report = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    raise SystemExit(0)
+value = report.get(sys.argv[2])
+if sys.argv[2] == "renderedFeatureCount":
+    value = sum((report.get("renderedFeaturesByLayer") or {}).values())
+if value is not None:
+    print(str(value).lower() if isinstance(value, bool) else value)
+PY
+}
+
+resume_evidence_valid() {
+  local interrupt_ok="$1"
+  local active_pack="$2"
+  local interrupted_bytes="$3"
+  local resume_start_bytes="$4"
+  local proxy_log="$5"
+  local range_line=""
+  [ "$interrupt_ok" -eq 1 ] || return 1
+  [ -n "$active_pack" ] || return 1
+  [ -n "$resume_start_bytes" ] || return 1
+  [ "$resume_start_bytes" -ge "$interrupted_bytes" ] 2>/dev/null || return 1
+  [ -f "$proxy_log" ] || return 1
+  range_line="$(grep -E "GET /trip-pack/map\.pmtiles status=206 range=bytes=${resume_start_bytes}-$" "$proxy_log" | head -n 1 || true)"
+  [ -n "$range_line" ]
+}
+
+offline_report_valid() {
+  local report_path="$1"
+  local previous_launch_id="$2"
+  local expected_pack_id="$3"
+  local require_render="${4:-0}"
+  local launch_id active_pack integrity integrity_error transfer_error search_count search_top rendered_count
+  [ -f "$report_path" ] || return 1
+  launch_id="$(proof_field_from "$report_path" launchID)"
+  active_pack="$(proof_field_from "$report_path" activePackID)"
+  integrity="$(proof_field_from "$report_path" integrityVerified)"
+  integrity_error="$(proof_field_from "$report_path" integrityError)"
+  transfer_error="$(proof_field_from "$report_path" transferError)"
+  search_count="$(proof_field_from "$report_path" searchResultCount)"
+  search_top="$(proof_field_from "$report_path" searchTopResult)"
+  rendered_count="$(proof_field_from "$report_path" renderedFeatureCount)"
+  [ -n "$launch_id" ] && [ "$launch_id" != "$previous_launch_id" ] || return 1
+  [ -n "$expected_pack_id" ] && [ "$active_pack" = "$expected_pack_id" ] || return 1
+  [ "$integrity" = "true" ] || return 1
+  [ -z "$integrity_error" ] && [ -z "$transfer_error" ] || return 1
+  [ -n "$search_count" ] && [ "$search_count" -gt 0 ] 2>/dev/null || return 1
+  case "$search_top" in
+    *Leadville*|*leadville*) ;;
+    *) return 1 ;;
+  esac
+  if [ "$require_render" = "1" ]; then
+    [ -n "$rendered_count" ] && [ "$rendered_count" -gt 0 ] 2>/dev/null || return 1
+  fi
+  return 0
+}
+
 run_partial_map_self_test() {
   local root="$CACHE_ROOT/lookup-self-test"
   local many="$root/many"
   local n=0
   local listed=""
   local want=""
+  local proxy_log="$root/proxy.log"
+  local report_ok="$root/report-ok.json"
+  local report_bad="$root/report-bad.json"
   rm -rf "$root"
   mkdir -p "$root/only.partial" "$root/empty-packs" "$many"
   printf 'pmtiles' > "$root/only.partial/map.pmtiles"
@@ -194,8 +259,76 @@ EOF
     exit 1
   fi
 
+  printf 'GET /trip-pack/map.pmtiles status=206 range=bytes=524288-\n' > "$proxy_log"
+  if ! resume_evidence_valid 1 "abc123" 524288 524288 "$proxy_log"; then
+    echo "valid resume evidence was rejected" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+  if resume_evidence_valid 1 "abc123" 524288 262144 "$proxy_log"; then
+    echo "short resume offset was accepted" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+  if resume_evidence_valid 1 "abc123" 524288 524288 "$root/missing.log"; then
+    echo "missing proxy log was accepted" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+
+  cat > "$report_ok" <<'JSON'
+{"activePackID":"pack-sha","integrityVerified":true,"launchID":"launch-2","renderedFeaturesByLayer":{"roads":4},"searchQuery":"Leadville","searchResultCount":3,"searchTopResult":"Leadville","transferCompleted":false}
+JSON
+  if ! offline_report_valid "$report_ok" "launch-1" "pack-sha" 1; then
+    echo "valid offline proof report was rejected" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+  if offline_report_valid "$report_ok" "launch-2" "pack-sha" 1; then
+    echo "stale launchID was accepted" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+  if offline_report_valid "$report_ok" "launch-1" "other-pack" 1; then
+    echo "mismatched activePackID was accepted" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+
+  cat > "$report_bad" <<'JSON'
+{"activePackID":"pack-sha","integrityVerified":true,"launchID":"launch-2","renderedFeaturesByLayer":{"roads":0},"searchQuery":"Leadville","searchResultCount":1,"searchTopResult":"Leadville","transferCompleted":false}
+JSON
+  if offline_report_valid "$report_bad" "launch-1" "pack-sha" 1; then
+    echo "zero rendered features was accepted when render required" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+  if ! offline_report_valid "$report_bad" "launch-1" "pack-sha" 0; then
+    echo "search sheet report without render requirement was rejected" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+
+  cat > "$report_bad" <<'JSON'
+{"activePackID":"pack-sha","integrityVerified":true,"launchID":"launch-2","renderedFeaturesByLayer":{"roads":2},"searchQuery":"Leadville","searchResultCount":1,"searchTopResult":"Twin Lakes","transferCompleted":false}
+JSON
+  if offline_report_valid "$report_bad" "launch-1" "pack-sha" 1; then
+    echo "non-Leadville search result was accepted" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+
+  cat > "$report_bad" <<'JSON'
+{"activePackID":"pack-sha","integrityError":"checksum mismatch","integrityVerified":true,"launchID":"launch-2","renderedFeaturesByLayer":{"roads":2},"searchQuery":"Leadville","searchResultCount":1,"searchTopResult":"Leadville","transferCompleted":false}
+JSON
+  if offline_report_valid "$report_bad" "launch-1" "pack-sha" 1; then
+    echo "report with integrityError was accepted" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+
   rm -rf "$root"
-  echo "partial map lookup self-test passed"
+  echo "iOS offline proof self-test passed"
 }
 
 if [ "$SELF_TEST" -eq 1 ]; then
@@ -493,19 +626,7 @@ launch_app() {
 }
 
 proof_field() {
-  # Prints one field of the current proof report, or nothing when it is missing.
-  python3 - "$PROOF_REPORT" "$1" <<'PY' 2>/dev/null || true
-import json, sys
-try:
-    report = json.load(open(sys.argv[1]))
-except (OSError, ValueError):
-    raise SystemExit(0)
-value = report.get(sys.argv[2])
-if sys.argv[2] == "renderedFeatureCount":
-    value = sum((report.get("renderedFeaturesByLayer") or {}).values())
-if value is not None:
-    print(str(value).lower() if isinstance(value, bool) else value)
-PY
+  proof_field_from "$PROOF_REPORT" "$1"
 }
 
 DATA_CONTAINER="$(xcrun simctl get_app_container "$SIMULATOR_UDID" "$BUNDLE_ID" data)"
@@ -562,13 +683,16 @@ while [ "$waited" -lt "$WAIT_SECONDS" ]; do
 done
 cp "$PROOF_REPORT" "$OUTPUT_DIR/proof-resume.json" 2>/dev/null || true
 RESUME_START_BYTES="$(proof_field transferStartBytes)"
-RESUME_RANGE_LINE="$(grep -E "GET /trip-pack/map.pmtiles status=206 range=bytes=${RESUME_START_BYTES:-x}-$" "$PROXY_LOG" | head -n 1 || true)"
+RESUME_RANGE_LINE="$(grep -E "GET /trip-pack/map\.pmtiles status=206 range=bytes=${RESUME_START_BYTES:-x}-$" "$PROXY_LOG" | head -n 1 || true)"
 RESUME_OK=0
-if [ "$INTERRUPT_OK" -eq 1 ] && [ -n "$ACTIVE_PACK_BEFORE" ] && [ -n "$RESUME_START_BYTES" ] \
-   && [ "$RESUME_START_BYTES" -ge "$INTERRUPTED_MAP_BYTES" ] && [ -n "$RESUME_RANGE_LINE" ]; then
+if resume_evidence_valid "$INTERRUPT_OK" "$ACTIVE_PACK_BEFORE" "$INTERRUPTED_MAP_BYTES" "$RESUME_START_BYTES" "$PROXY_LOG"; then
   RESUME_OK=1
 fi
-echo "    resumed from byte ${RESUME_START_BYTES:-<none>}; relay saw: ${RESUME_RANGE_LINE:-<no matching 206 Range request>}"
+PARTIAL_CLEAN_OK=0
+if [ -z "$(first_partial_map "$PACKS_ROOT")" ]; then
+  PARTIAL_CLEAN_OK=1
+fi
+echo "    resumed from byte ${RESUME_START_BYTES:-<none>}; relay saw: ${RESUME_RANGE_LINE:-<no matching 206 Range request>}; partial cleaned: $PARTIAL_CLEAN_OK"
 
 VERIFICATION_OK=0
 if [ -n "$ACTIVE_PACK_BEFORE" ] && python3 - "$SERVED_MANIFEST" "$PACKS_ROOT/$ACTIVE_PACK_BEFORE" "$ACTIVE_PACK_BEFORE" <<'PY'
@@ -616,13 +740,13 @@ done
 
 # wait_for_offline_proof <label>: polls this launch's report until search, integrity and render all succeed.
 wait_for_offline_proof() {
+  local require_render=0
+  if [ "${1:-}" = "render" ]; then
+    require_render=1
+  fi
   waited=0
   while [ "$waited" -lt "$WAIT_SECONDS" ]; do
-    if [ "$(proof_field launchID)" != "$PREVIOUS_LAUNCH_ID" ] \
-       && [ "${1:-}" != "render" -o "$(proof_field renderedFeatureCount)" != "0" ] \
-       && [ -n "$(proof_field renderedFeatureCount)" ] \
-       && [ "$(proof_field integrityVerified)" = "true" ] \
-       && [ "$(proof_field searchResultCount)" -gt 0 ] 2>/dev/null; then
+    if offline_report_valid "$PROOF_REPORT" "$PREVIOUS_LAUNCH_ID" "$ACTIVE_PACK_BEFORE" "$require_render"; then
       return 0
     fi
     sleep 1
@@ -687,7 +811,7 @@ REPORT_PATH="$OUTPUT_DIR/device-report.txt"
   echo "Relay Range Log:    ${RESUME_RANGE_LINE:-<none>}"
   echo "Active Pack Before: ${ACTIVE_PACK_BEFORE:-<none>}"
   echo "Active Pack After:  ${ACTIVE_PACK_AFTER:-<none>}"
-  echo "Assets Verified:    $VERIFICATION_OK"
+  echo "Assets Verified:    $VERIFICATION_OK (partial cleaned: $PARTIAL_CLEAN_OK)"
   echo "Rig Offline:        $RIG_OFFLINE (talus serve and relay stopped before relaunch)"
   echo "Pack Persisted:     $PERSISTED_OK"
   echo "Offline Integrity:  ${INTEGRITY:-<none>}"
@@ -700,9 +824,9 @@ REPORT_PATH="$OUTPUT_DIR/device-report.txt"
 
 cat "$REPORT_PATH"
 
-if [ "$VERIFICATION_OK" -ne 1 ] || [ "$INTERRUPT_OK" -ne 1 ] || [ "$RESUME_OK" -ne 1 ] \
-   || [ "$RIG_OFFLINE" -ne 1 ] || [ "$PERSISTED_OK" -ne 1 ] || [ "$OFFLINE_PROOF_OK" -ne 1 ] \
-   || [ "$SEARCH_SHEET_OK" -ne 1 ]; then
+if [ "$VERIFICATION_OK" -ne 1 ] || [ "$PARTIAL_CLEAN_OK" -ne 1 ] || [ "$INTERRUPT_OK" -ne 1 ] \
+   || [ "$RESUME_OK" -ne 1 ] || [ "$RIG_OFFLINE" -ne 1 ] || [ "$PERSISTED_OK" -ne 1 ] \
+   || [ "$OFFLINE_PROOF_OK" -ne 1 ] || [ "$SEARCH_SHEET_OK" -ne 1 ]; then
   echo "ERROR: iOS offline playback proof assertions failed (see $REPORT_PATH)." >&2
   exit 1
 fi

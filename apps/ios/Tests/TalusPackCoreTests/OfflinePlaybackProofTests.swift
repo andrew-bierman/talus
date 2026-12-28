@@ -241,6 +241,101 @@ struct OfflinePlaybackProofTests {
         #expect(finalOfflineTransport.requestCount() == 0)
     }
 
+    @Test("Resuming when a proxy ignores Range falls back to a full verified download instead of stranding .partial")
+    func resumingWhenProxyIgnoresRangeFallsBackToFullVerifiedDownload() async throws {
+        let tempDir = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let storeRoot = tempDir.appendingPathComponent("packs-range-fallback", isDirectory: true)
+        let mapBytes = Self.makeLeadvillePMTilesArchive()
+        let searchBytes = try Self.makeLeadvilleSearchDatabaseBytes(in: tempDir)
+        let manifestAddress = "http://talus.local:8090/trip-pack/manifest.json"
+
+        let transport = OfflineProofRigTransport(
+            mapPayload: mapBytes,
+            searchPayload: searchBytes,
+            interruptFirstMapAtByte: 64,
+            ignoreRangeWithFullResponse: true
+        )
+        let store = PackStore(rootDirectoryURL: storeRoot, transport: transport)
+
+        await #expect(throws: URLError.self) {
+            _ = try await store.fetchAndActivate(manifestAddress: manifestAddress)
+        }
+
+        let installed = try await store.fetchAndActivate(manifestAddress: manifestAddress)
+        #expect(transport.recordedMapRangeHeaders() == [nil, "bytes=64-"])
+        #expect(try Data(contentsOf: installed.mapFileURL) == mapBytes)
+
+        let offlineStore = PackStore(rootDirectoryURL: storeRoot, transport: AlwaysOfflineTransport())
+        let restored = try #require(try await offlineStore.installedPack(verifyDigests: true))
+        #expect(restored == installed)
+        let report = try PackVerifier.verifyDeep(directoryURL: restored.directoryURL)
+        #expect(report.sqliteQuickCheckOK)
+        let hits = try await offlineStore.search(in: restored, query: "Leadville")
+        #expect(hits.contains { $0.name == "Leadville" && $0.category == "town" })
+    }
+
+    @Test("Malformed 206 Content-Range during resume is rejected and preserves an already active verified pack")
+    func resumingRejectsMismatchedContentRangeAndPreservesActivePack() async throws {
+        let tempDir = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let storeRoot = tempDir.appendingPathComponent("packs-bad-range", isDirectory: true)
+        let v1Map = Self.makeLeadvillePMTilesArchive(maxZoom: 14)
+        let v2Map = Self.makeLeadvillePMTilesArchive(maxZoom: 15)
+        let searchBytes = try Self.makeLeadvilleSearchDatabaseBytes(in: tempDir)
+        let manifestAddress = "http://talus.local:8090/trip-pack/manifest.json"
+
+        let v1Store = PackStore(
+            rootDirectoryURL: storeRoot,
+            transport: OfflineProofRigTransport(mapPayload: v1Map, searchPayload: searchBytes)
+        )
+        let activeV1 = try await v1Store.fetchAndActivate(manifestAddress: manifestAddress)
+
+        let badRangeTransport = OfflineProofRigTransport(
+            title: "Leadville Bad Range",
+            mapPayload: v2Map,
+            searchPayload: searchBytes,
+            interruptFirstMapAtByte: 64,
+            overrideContentRange: "bytes 0-\(v2Map.count - 1)/\(v2Map.count)"
+        )
+        let v2Store = PackStore(rootDirectoryURL: storeRoot, transport: badRangeTransport)
+        await #expect(throws: URLError.self) {
+            _ = try await v2Store.fetchAndActivate(manifestAddress: manifestAddress)
+        }
+        await #expect(throws: PackError.self) {
+            _ = try await v2Store.fetchAndActivate(manifestAddress: manifestAddress)
+        }
+
+        let offlineStore = PackStore(rootDirectoryURL: storeRoot, transport: AlwaysOfflineTransport())
+        #expect(try await offlineStore.installedPack(verifyDigests: true) == activeV1)
+    }
+
+    @Test("Deep offline verification catches a corrupted search.sqlite and tampered map archive")
+    func verifyDeepRejectsCorruptedSQLiteAndBoundsMismatchOffline() async throws {
+        let tempDir = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let storeRoot = tempDir.appendingPathComponent("packs-deep-corrupt", isDirectory: true)
+        let mapBytes = Self.makeLeadvillePMTilesArchive()
+        let searchBytes = try Self.makeLeadvilleSearchDatabaseBytes(in: tempDir)
+        let store = PackStore(
+            rootDirectoryURL: storeRoot,
+            transport: OfflineProofRigTransport(mapPayload: mapBytes, searchPayload: searchBytes)
+        )
+        let installed = try await store.fetchAndActivate(
+            manifestAddress: "http://talus.local:8090/trip-pack/manifest.json"
+        )
+
+        var damagedSQLite = searchBytes
+        damagedSQLite[0] ^= 0xFF
+        try damagedSQLite.write(to: installed.searchDatabaseURL)
+        #expect(throws: PackError.self) {
+            _ = try PackVerifier.verifyDeep(directoryURL: installed.directoryURL)
+        }
+    }
+
     private func makeTemporaryDirectory() throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("talus-ios-offline-proof-\(UUID().uuidString)", isDirectory: true)
@@ -363,6 +458,8 @@ private final class OfflineProofRigTransport: HTTPTransport, @unchecked Sendable
         var searchPayload: Data
         var overrideServedMapBytes: Data?
         var interruptFirstMapAtByte: Int?
+        var ignoreRangeWithFullResponse: Bool
+        var overrideContentRange: String?
         var didInterrupt = false
         var mapRangeHeaders: [String?] = []
     }
@@ -374,7 +471,9 @@ private final class OfflineProofRigTransport: HTTPTransport, @unchecked Sendable
         mapPayload: Data,
         searchPayload: Data,
         overrideServedMapBytes: Data? = nil,
-        interruptFirstMapAtByte: Int? = nil
+        interruptFirstMapAtByte: Int? = nil,
+        ignoreRangeWithFullResponse: Bool = false,
+        overrideContentRange: String? = nil
     ) {
         self.state = LockedBox(
             State(
@@ -382,7 +481,9 @@ private final class OfflineProofRigTransport: HTTPTransport, @unchecked Sendable
                 mapPayload: mapPayload,
                 searchPayload: searchPayload,
                 overrideServedMapBytes: overrideServedMapBytes,
-                interruptFirstMapAtByte: interruptFirstMapAtByte
+                interruptFirstMapAtByte: interruptFirstMapAtByte,
+                ignoreRangeWithFullResponse: ignoreRangeWithFullResponse,
+                overrideContentRange: overrideContentRange
             )
         )
     }
@@ -424,7 +525,7 @@ private final class OfflineProofRigTransport: HTTPTransport, @unchecked Sendable
             try onChunk(body)
 
         case "/trip-pack/map.pmtiles":
-            let action = state.withLock { current -> (expectedHash: String, served: Data, range: String?, interruptAt: Int?) in
+            let action = state.withLock { current -> (expectedHash: String, served: Data, range: String?, interruptAt: Int?, ignoreRange: Bool, overrideRange: String?) in
                 let range = request.headers["Range"]
                 current.mapRangeHeaders.append(range)
                 let expectedHash = SHA256Digest.hex(for: current.mapPayload)
@@ -436,13 +537,22 @@ private final class OfflineProofRigTransport: HTTPTransport, @unchecked Sendable
                 } else {
                     interruptAt = nil
                 }
-                return (expectedHash, served, range, interruptAt)
+                return (
+                    expectedHash,
+                    served,
+                    range,
+                    interruptAt,
+                    current.ignoreRangeWithFullResponse,
+                    current.overrideContentRange
+                )
             }
             try serveAsset(
                 expectedHash: action.expectedHash,
                 payload: action.served,
                 rangeHeader: action.range,
                 interruptAt: action.interruptAt,
+                ignoreRangeWithFullResponse: action.ignoreRange,
+                overrideContentRange: action.overrideRange,
                 onResponse: onResponse,
                 onChunk: onChunk
             )
@@ -456,6 +566,8 @@ private final class OfflineProofRigTransport: HTTPTransport, @unchecked Sendable
                 payload: payload,
                 rangeHeader: request.headers["Range"],
                 interruptAt: nil,
+                ignoreRangeWithFullResponse: false,
+                overrideContentRange: nil,
                 onResponse: onResponse,
                 onChunk: onChunk
             )
@@ -470,26 +582,30 @@ private final class OfflineProofRigTransport: HTTPTransport, @unchecked Sendable
         payload: Data,
         rangeHeader: String?,
         interruptAt: Int?,
+        ignoreRangeWithFullResponse: Bool,
+        overrideContentRange: String?,
         onResponse: @Sendable (HTTPResponseMeta) throws -> Void,
         onChunk: @Sendable (Data) throws -> Void
     ) throws {
-        let startOffset: Int
+        let requestedStartOffset: Int
         if let rangeHeader,
            rangeHeader.hasPrefix("bytes="),
            rangeHeader.hasSuffix("-"),
            let parsed = Int(rangeHeader.dropFirst("bytes=".count).dropLast())
         {
-            startOffset = parsed
+            requestedStartOffset = parsed
         } else {
-            startOffset = 0
+            requestedStartOffset = 0
         }
 
+        let startOffset = ignoreRangeWithFullResponse ? 0 : requestedStartOffset
         let remaining = payload.count - startOffset
         var headers: [String: String] = ["ETag": "\"\(expectedHash)\""]
         let statusCode: Int
-        if startOffset > 0 {
+        if requestedStartOffset > 0 && !ignoreRangeWithFullResponse {
             statusCode = 206
-            headers["Content-Range"] = "bytes \(startOffset)-\(payload.count - 1)/\(payload.count)"
+            headers["Content-Range"] = overrideContentRange
+                ?? "bytes \(startOffset)-\(payload.count - 1)/\(payload.count)"
         } else {
             statusCode = 200
         }
