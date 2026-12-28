@@ -54,28 +54,18 @@ jobs:
       actions: read
       contents: read
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
       # CI runs on main. The tag's commit is that commit plus the version, so check its parent.
+      # If rapid main pushes cancelled that commit's Native Clients run, accept a newer passing
+      # main run strictly ahead of it only when apps/ios/ did not change between them.
       - name: Wait for Native Clients to pass on the tagged commit
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          merged="$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq '.parents[0].sha')"
-          run_id=''
-          for _ in $(seq 30); do
-            run_id="$(gh run list --workflow native.yaml --branch main --event push --commit "$merged" --limit 1 --json databaseId --jq '.[].databaseId')"
-            [ -n "$run_id" ] && break
-            sleep 10
-          done
-          if [ -z "$run_id" ]; then
-            echo "::error::No Native Clients run found for $merged."
-            exit 1
-          fi
-          gh run watch "$run_id" --interval 30 --exit-status >/dev/null || {
-            echo "::error::Native Clients did not pass, so nothing was uploaded. Re-run it, then re-run this workflow."
-            exit 1
-          }
+        run: python3 -B scripts/wait-native-clients.py --repo "$GH_REPO" --tag-sha "$GITHUB_SHA"
 
   upload:
     needs: [preflight, tests]
