@@ -11,10 +11,10 @@
     "demo_account_required": false
   },
   "metadata": {
-    "subtitle": "Offline Field Maps & Packs",
-    "promotional_text": "Download offline regional map packs, search places without cell service, and record field tracks on iPhone and iPad.",
-    "keywords": "offline,maps,GPS,navigation,trail,field,topo,PMTiles,GPX,backcountry",
-    "description": "Talus Field Maps is an offline-first geographic field companion for iPhone and iPad.\n\n- Offline vector and terrain map packs stored locally on device.\n- Fast on-device place search, elevation profiles, and route navigation without cell coverage.\n- Track recording with background location support while navigating in the field.\n- Sync trip packs directly from your local Talus appliance over Wi-Fi with zero cloud accounts or tracking.",
+    "subtitle": "Offline Trail & Field Maps",
+    "promotional_text": "Explore offline topographic maps, search places without cell service, and record GPS tracks across backcountry routes on iPhone and iPad.",
+    "keywords": "offline,maps,GPS,navigation,trail,backcountry,topo,hiking,overland,GPX,tracks,elevation,compass",
+    "description": "Talus Field Maps is an offline-first navigation companion for backcountry travel, hiking, and overlanding on iPhone and iPad.\n\n- Offline Topographic & 3D Terrain Maps: Download regional map packs right to your device for crisp contours, hillshade, and trails anywhere—zero signal needed.\n- Offline Search & Routing: Find trails, peaks, campsites, and landmarks, inspect elevation profiles, and plan multi-stop routes without cell coverage.\n- GPS Track Recording: Record your route in the background while navigating, save waypoints and field notes, and export standard GPX tracks.\n- Private Local Sync: Transfer regional trip packs over local Wi-Fi from your own Talus server with no cloud accounts, no subscriptions, and no tracking.",
     "copyright": "© 2026 Bierman Collective LLC",
     "privacy_url": "https://biermancollective.com/privacy-policy",
     "support_url": "https://github.com/andrew-bierman/talus/issues"

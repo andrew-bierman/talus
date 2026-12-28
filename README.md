@@ -3,7 +3,7 @@
 [![Latest release](https://img.shields.io/github/v/release/andrew-bierman/talus)](https://github.com/andrew-bierman/talus/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache_2.0-334155)](LICENSE)
 
-Talus serves offline maps for overlanding. One Go binary serves vector maps, 3D terrain, place search, and routing over your rig's Wi-Fi. Open it in any browser as an offline web app, or sync a trip pack to the iOS, macOS, or Android app before you lose signal.
+Talus delivers fast offline topographic maps, 3D terrain, place search, and backcountry routing for overlanding and field travel—no cell service or cloud accounts required. Run a single self-hosted server on your rig's Wi-Fi, open the web app in any browser, or sync offline trip packs directly to the native iPhone, iPad, Mac, and Android apps before heading off-grid.
 
 ![Talus map view](docs/assets/framed/impeccable-daylight-map.png)
 
