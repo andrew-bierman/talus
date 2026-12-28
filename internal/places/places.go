@@ -95,11 +95,22 @@ func Build(ctx context.Context, source, output string, bounds [4]float64) (int, 
 		return 0, errors.New("expected a GeoJSON FeatureCollection")
 	}
 
+	// A file this call created is removed again on any failure, so a reader
+	// that probes the output path never opens a half-built index. A file that
+	// already existed belongs to the caller and is left exactly as it was.
+	_, statErr := os.Stat(output)
+	created := os.IsNotExist(statErr)
 	db, err := open(output, "rwc")
 	if err != nil {
 		return 0, err
 	}
-	defer db.Close()
+	committed := false
+	defer func() {
+		db.Close()
+		if created && !committed {
+			os.Remove(output)
+		}
+	}()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -155,6 +166,7 @@ func Build(ctx context.Context, source, output string, bounds [4]float64) (int, 
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+	committed = true
 	return count, db.Close()
 }
 
@@ -225,5 +237,11 @@ func FindLimit(ctx context.Context, path, query string, bounds *[4]float64, limi
 		}
 		results = append(results, item)
 	}
-	return results, rows.Err()
+	// A scan that failed midway must not hand back the rows it did read: every
+	// caller here treats a non-nil error as "no answer", and a truncated list
+	// would pass for a complete one.
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return results, nil
 }
