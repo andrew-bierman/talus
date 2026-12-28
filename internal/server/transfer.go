@@ -174,7 +174,7 @@ func fetchPack(ctx context.Context, manifestAddress, out string) error {
 		return err
 	}
 	resp.Body.Close()
-	signature, err := fetchPackSignature(ctx, client, manifestURL.ResolveReference(&url.URL{Path: packSigFilename}).String())
+	signature, err := fetchPackSignature(ctx, client, packSiblingURL(manifestURL, packSigFilename).String())
 	if err != nil {
 		return fmt.Errorf("%s: %w", packSigFilename, err)
 	}
@@ -221,7 +221,7 @@ func fetchPack(ctx context.Context, manifestAddress, out string) error {
 	}
 
 	for _, file := range manifest.Files {
-		assetURL := manifestURL.ResolveReference(&url.URL{Path: file.Name})
+		assetURL := packSiblingURL(manifestURL, file.Name)
 		if err = fetchPackFile(ctx, client, assetURL.String(), stage, file); err != nil {
 			return fmt.Errorf("%s: %w", file.Name, err)
 		}
@@ -239,6 +239,15 @@ func fetchPack(ctx context.Context, manifestAddress, out string) error {
 		return err
 	}
 	return syncDirectory(filepath.Dir(out))
+}
+
+// packSiblingURL resolves a sibling pack file while preserving the manifest
+// URL's query string, which static hosts may require on every path.
+func packSiblingURL(manifestURL *url.URL, name string) *url.URL {
+	resolved := manifestURL.ResolveReference(&url.URL{Path: name})
+	resolved.RawQuery = manifestURL.RawQuery
+	resolved.ForceQuery = manifestURL.ForceQuery
+	return resolved
 }
 
 // fetchPackSignature returns the pack's detached signature, or nil when the
