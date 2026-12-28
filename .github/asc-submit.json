@@ -1,9 +1,24 @@
 {
-  "$comment": "Store copy, URLs and App Store screenshots are not in the repository yet; see apps/ios/STORE.md.",
   "bundle_id": "com.biermancollective.talus.app",
   "version": "apps/ios/project.yml",
   "primary_category": "NAVIGATION",
   "secondary_category": "REFERENCE",
+  "free_pricing": true,
+  "age_rating": {
+    "preset": "4+"
+  },
+  "review": {
+    "demo_account_required": false
+  },
+  "metadata": {
+    "subtitle": "Offline Field Maps & Packs",
+    "promotional_text": "Download offline regional map packs, search places without cell service, and record field tracks on iPhone and iPad.",
+    "keywords": "offline,maps,GPS,navigation,trail,field,topo,PMTiles,GPX,backcountry",
+    "description": "Talus Field Maps is an offline-first geographic field companion for iPhone and iPad.\n\n- Offline vector and terrain map packs stored locally on device.\n- Fast on-device place search, elevation profiles, and route navigation without cell coverage.\n- Track recording with background location support while navigating in the field.\n- Sync trip packs directly from your local Talus appliance over Wi-Fi with zero cloud accounts or tracking.",
+    "copyright": "© 2026 Bierman Collective LLC",
+    "privacy_url": "https://biermancollective.com/privacy-policy",
+    "support_url": "https://github.com/andrew-bierman/talus/issues"
+  },
   "screenshots_dir": "docs/app-store/screenshots",
   "platforms": {
     "ios": {
