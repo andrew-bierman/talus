@@ -7,10 +7,11 @@ on:
 permissions:
   contents: read
 
-# A new push to a PR or main cancels stale pending runs for the same ref.
+# A new push to a PR cancels stale pending PR runs, while main push runs finish so
+# tagged releases (release.yml) do not fail on cancelled main checks.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   qa-lint:
@@ -19,9 +20,9 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Validate ASC config and AppIcon catalogs
+      - name: Validate ASC config, release gates, and AppIcon catalogs
         run: |
-          python3 -B -m unittest discover -s scripts -p 'test_validate_release_config.py' -v
+          python3 -B -m unittest discover -s scripts -p 'test_*.py' -v
           python3 -B scripts/validate-release-config.py
 
   verify:
