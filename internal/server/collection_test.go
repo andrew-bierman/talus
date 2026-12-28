@@ -1317,6 +1317,51 @@ func TestVolumeMarkerGuardsStageSyncAndServe(t *testing.T) {
 	}
 }
 
+// The preflight reads the disk-space probe from whichever request goroutine is
+// staging, while a test may be replacing it. Both sides must go through the
+// lock, or the detector reports a data race on a plain function variable.
+func TestDiskSpaceProbeSwapDoesNotRaceStagingPreflight(t *testing.T) {
+	staging := mustMkdir(t, filepath.Join(t.TempDir(), stagingDirName))
+	manifest := CollectionManifest{Artifacts: []CollectionArtifact{{Path: "basemap.pmtiles", Bytes: 4096}}}
+	restore := setAvailableDiskBytes(func(string) (uint64, error) { return 1 << 40, nil })
+	t.Cleanup(func() { setAvailableDiskBytes(restore) })
+
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	decisions := make(chan error, 100)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := range 100 {
+			setAvailableDiskBytes(func(string) (uint64, error) { return uint64(i), nil })
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		for range 100 {
+			decisions <- checkStagingDiskSpace(staging, "", manifest, "")
+		}
+	}()
+	close(start)
+	wg.Wait()
+	close(decisions)
+	if len(decisions) != 100 {
+		t.Fatalf("preflight ran %d times, want 100", len(decisions))
+	}
+
+	// Outside the race, whichever probe is installed decides the answer.
+	setAvailableDiskBytes(func(string) (uint64, error) { return 4095, nil })
+	if err := checkStagingDiskSpace(staging, "", manifest, ""); err == nil || !strings.Contains(err.Error(), "insufficient disk space") {
+		t.Errorf("preflight with 4095 free bytes = %v, want insufficient disk space", err)
+	}
+	setAvailableDiskBytes(func(string) (uint64, error) { return 4096, nil })
+	if err := checkStagingDiskSpace(staging, "", manifest, ""); err != nil {
+		t.Errorf("preflight with 4096 free bytes = %v, want none", err)
+	}
+}
+
 func TestStagingAndSyncDiskSpacePreflight(t *testing.T) {
 	source, basemap, _ := createTestFlatLibrary(t, "Tight Disk", -1061_000_000)
 	bundle := buildTestCollection(t, source, "1.0.0")
@@ -1329,11 +1374,10 @@ func TestStagingAndSyncDiskSpacePreflight(t *testing.T) {
 		t.Fatalf("unexpectedly small test bundle: %d bytes", fullNeed)
 	}
 
-	origAvail := availableDiskBytes
-	t.Cleanup(func() { availableDiskBytes = origAvail })
+	origAvail := setAvailableDiskBytes(func(string) (uint64, error) { return uint64(fullNeed - 1), nil })
+	t.Cleanup(func() { setAvailableDiskBytes(origAvail) })
 
 	// 1. Tight disk rejects both stage and fresh sync before copying files and records failed jobs.
-	availableDiskBytes = func(string) (uint64, error) { return uint64(fullNeed - 1), nil }
 	root, state := t.TempDir(), t.TempDir()
 	if _, err := stageCollection(root, state, bundle, "cli"); err == nil || !strings.Contains(err.Error(), "insufficient disk space") {
 		t.Fatalf("stage with tight disk = %v, want insufficient disk space", err)
@@ -1362,7 +1406,7 @@ func TestStagingAndSyncDiskSpacePreflight(t *testing.T) {
 	if resumedNeed >= fullNeed {
 		t.Fatalf("expected resumed need (%d) < full need (%d)", resumedNeed, fullNeed)
 	}
-	availableDiskBytes = func(string) (uint64, error) { return uint64(resumedNeed + 4096), nil }
+	setAvailableDiskBytes(func(string) (uint64, error) { return uint64(resumedNeed + 4096), nil })
 	if _, err := syncCollection(t.Context(), root, state, bundle, "copy", "cli"); err != nil {
 		t.Fatalf("resumed sync with sufficient remaining space failed: %v", err)
 	}

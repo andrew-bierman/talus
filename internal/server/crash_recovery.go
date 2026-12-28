@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"os"
@@ -95,8 +96,31 @@ func removeStaging(parent, prefix string) error {
 // makeLockedStaging creates a staging directory that stays locked until discard
 // removes it. The kernel drops the lock if the process dies, which is how
 // removeUnlockedStaging recognizes an abandoned one.
-func makeLockedStaging(parent, prefix string) (dir string, discard func(), err error) {
-	dir, err = os.MkdirTemp(parent, prefix)
+func makeLockedStaging(parent, prefix string) (string, func(), error) {
+	// Creating a directory and locking it take two steps, so a recovery pass in
+	// another process can find it unlocked and remove it. Locking a directory
+	// that was unlinked still succeeds, so start over when the name no longer
+	// refers to what was locked.
+	for range 3 {
+		staged, lock, createErr := newStagingDir(parent, prefix)
+		if createErr != nil {
+			return "", nil, createErr
+		}
+		if lockStagingDir(staged, lock) {
+			return staged, func() {
+				_ = os.RemoveAll(staged)
+				lock.Close()
+			}, nil
+		}
+		_ = os.RemoveAll(staged)
+		lock.Close()
+	}
+	return "", nil, fmt.Errorf("staging directory in %s kept disappearing before it could be locked", parent)
+}
+
+// newStagingDir creates an empty staging directory and opens it for locking.
+func newStagingDir(parent, prefix string) (string, *os.File, error) {
+	dir, err := os.MkdirTemp(parent, prefix)
 	if err != nil {
 		return "", nil, err
 	}
@@ -104,12 +128,21 @@ func makeLockedStaging(parent, prefix string) (dir string, discard func(), err e
 	if err != nil {
 		return "", nil, errors.Join(err, os.RemoveAll(dir))
 	}
+	return dir, lock, nil
+}
+
+// lockStagingDir locks dir and reports whether dir still names the locked
+// directory. A directory that recovery removed in the meantime cannot hold
+// staged files even though its lock is still available.
+func lockStagingDir(dir string, lock *os.File) bool {
 	// Where directories cannot be locked, recovery cannot lock this one either and leaves it.
 	_ = unix.Flock(int(lock.Fd()), unix.LOCK_EX)
-	return dir, func() {
-		_ = os.RemoveAll(dir)
-		lock.Close()
-	}, nil
+	locked, err := lock.Stat()
+	if err != nil {
+		return false
+	}
+	named, err := os.Lstat(dir)
+	return err == nil && os.SameFile(locked, named)
 }
 
 func removeUnlockedStaging(parent, prefix string) error {
@@ -118,18 +151,28 @@ func removeUnlockedStaging(parent, prefix string) error {
 		if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
 			continue
 		}
-		dir := filepath.Join(parent, e.Name())
-		lock, openErr := os.Open(dir)
-		if openErr != nil {
-			err = errors.Join(err, openErr)
-			continue
-		}
-		if unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil {
-			err = errors.Join(err, os.RemoveAll(dir))
-		}
-		lock.Close()
+		_, removeErr := removeUnlockedStagingDir(filepath.Join(parent, e.Name()))
+		err = errors.Join(err, removeErr)
 	}
 	return err
+}
+
+// removeUnlockedStagingDir removes dir unless a running command still holds its
+// lock, and reports whether it removed anything. A directory that disappeared
+// after the parent was listed is already clean, not a failure.
+func removeUnlockedStagingDir(dir string) (bool, error) {
+	lock, err := os.Open(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer lock.Close()
+	if unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+		return false, nil // A running command holds it, or locking is unavailable here.
+	}
+	return true, os.RemoveAll(dir)
 }
 
 func readDirIfPresent(dir string) ([]fs.DirEntry, error) {

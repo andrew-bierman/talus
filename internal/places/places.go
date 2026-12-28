@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -39,9 +40,31 @@ const schema = `
  CREATE VIRTUAL TABLE place_bounds USING rtree(id, west, east, south, north);
 `
 
+// checkBounds rejects a box no query can honor. Every comparison against NaN
+// is false, so a NaN box would quietly keep every point in Build and drop every
+// hit in FindLimit, and an inverted box would answer with nothing at all.
+func checkBounds(bounds [4]float64) error {
+	west, south, east, north := bounds[0], bounds[1], bounds[2], bounds[3]
+	if math.IsNaN(west) || math.IsNaN(south) || math.IsNaN(east) || math.IsNaN(north) {
+		return errors.New("search bounds must be finite numbers")
+	}
+	if west < -180 || west > 180 || east < -180 || east > 180 || south < -90 || south > 90 || north < -90 || north > 90 {
+		return errors.New("search bounds must lie within WGS84 (-180..180 longitude, -90..90 latitude)")
+	}
+	if west > east || south > north {
+		return errors.New("search bounds must run west to east and south to north")
+	}
+	return nil
+}
+
 // Build indexes named points within the archive bounds. The caller supplies a
 // fresh output path inside a staged directory.
 func Build(ctx context.Context, source, output string, bounds [4]float64) (int, error) {
+	// Check before touching the filesystem: a rejected build must not leave a
+	// half-written index behind.
+	if err := checkBounds(bounds); err != nil {
+		return 0, err
+	}
 	file, err := os.Open(source)
 	if err != nil {
 		return 0, err
@@ -145,14 +168,22 @@ func open(path, mode string) (*sql.DB, error) {
 }
 
 // Find performs a token-prefix search and optionally limits results to a bbox.
+// A bbox that is not a finite, ordered WGS84 box is an error, never an empty
+// answer.
 func Find(ctx context.Context, path, query string, bounds *[4]float64) ([]Place, error) {
 	return FindLimit(ctx, path, query, bounds, 20)
 }
 
-// FindLimit performs a token-prefix search with an explicit result limit (1..50).
+// FindLimit performs a token-prefix search with an explicit result limit (1..50)
+// and the same bbox rules as Find.
 func FindLimit(ctx context.Context, path, query string, bounds *[4]float64, limit int) ([]Place, error) {
 	if limit <= 0 || limit > 50 {
 		return nil, errors.New("search limit must be between 1 and 50")
+	}
+	if bounds != nil {
+		if err := checkBounds(*bounds); err != nil {
+			return nil, err
+		}
 	}
 	words := strings.FieldsFunc(query, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r)

@@ -3,6 +3,7 @@ package places
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,5 +69,81 @@ func TestNameMatchOutranksCategoryMatches(t *testing.T) {
 	results, err := Find(ctx, path, "park", nil)
 	if err != nil || len(results) != 20 || results[0].Name != "Park" {
 		t.Fatalf("park search = %v, %v", results, err)
+	}
+}
+
+const twoLeadvillePoints = `{"type":"FeatureCollection","features":[
+ {"type":"Feature","geometry":{"type":"Point","coordinates":[-106.3,39.2]},"properties":{"name":"Café Leadville","amenity":"cafe"}},
+ {"type":"Feature","geometry":{"type":"Point","coordinates":[-106.4,39.2]},"properties":{"name":"Leadville Campground","tourism":"camp_site"}}
+ ]}`
+
+// A box no query can honor must be an error. Comparisons against NaN are all
+// false, so an unchecked NaN box keeps every point in Build and drops every hit
+// in FindLimit, and an inverted box answers with nothing at all.
+func TestUnusableBoundsAreRejected(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	source := filepath.Join(dir, "points.geojson")
+	if err := os.WriteFile(source, []byte(twoLeadvillePoints), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "search.sqlite")
+	if _, err := Build(ctx, source, path, [4]float64{-107, 39, -106, 40}); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, bounds := range map[string][4]float64{
+		"nan west":               {math.NaN(), 39, -106, 40},
+		"nan north":              {-107, 39, -106, math.NaN()},
+		"infinite east":          {-107, 39, math.Inf(1), 40},
+		"negative infinity":      {math.Inf(-1), 39, -106, 40},
+		"longitude inverted":     {-106, 39, -107, 40},
+		"latitude inverted":      {-107, 40, -106, 39},
+		"longitude out of WGS84": {-181, 39, -106, 40},
+		"latitude out of WGS84":  {-107, 39, -106, 91},
+	} {
+		t.Run(name, func(t *testing.T) {
+			results, err := Find(ctx, path, "Leadville", &bounds)
+			if err == nil || len(results) != 0 {
+				t.Errorf("Find = %v, %v; want an error and no results", results, err)
+			}
+			out := filepath.Join(t.TempDir(), "search.sqlite")
+			count, err := Build(ctx, source, out, bounds)
+			if err == nil || count != 0 {
+				t.Errorf("Build = %d, %v; want an error", count, err)
+			}
+			if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+				t.Errorf("a rejected build left %s behind (%v)", out, statErr)
+			}
+		})
+	}
+}
+
+// The rejection must not narrow what a legitimate box does: a box whose edges
+// touch is still an ordered box, and the whole world is still the whole world.
+func TestOrderedBoundsStillFilter(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	source := filepath.Join(dir, "points.geojson")
+	if err := os.WriteFile(source, []byte(twoLeadvillePoints), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "search.sqlite")
+	if _, err := Build(ctx, source, path, [4]float64{-180, -90, 180, 90}); err != nil {
+		t.Fatal(err)
+	}
+	results, err := Find(ctx, path, "Leadville", nil)
+	if err != nil || len(results) != 2 {
+		t.Fatalf("world search = %v, %v", results, err)
+	}
+	pinpoint := [4]float64{-106.3, 39.2, -106.3, 39.2}
+	results, err = Find(ctx, path, "Leadville", &pinpoint)
+	if err != nil || len(results) != 1 || results[0].Name != "Café Leadville" {
+		t.Fatalf("pinpoint search = %v, %v", results, err)
+	}
+	degenerate := filepath.Join(dir, "degenerate.sqlite")
+	count, err := Build(ctx, source, degenerate, pinpoint)
+	if err != nil || count != 1 {
+		t.Fatalf("pinpoint build = %d, %v", count, err)
 	}
 }
