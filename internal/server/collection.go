@@ -20,6 +20,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -1140,7 +1141,29 @@ type collectionTransferOptions struct {
 	Trigger      string
 }
 
-var availableDiskBytes = defaultAvailableDiskBytes
+// availableDiskBytes reports the free bytes on the filesystem holding dir. Tests
+// replace it, and staging requests read it while they run, so every access goes
+// through diskBytesMu.
+var (
+	diskBytesMu        sync.Mutex
+	availableDiskBytes = defaultAvailableDiskBytes
+)
+
+// setAvailableDiskBytes replaces the disk-space probe and returns the one it
+// replaced, so a caller can put the original back.
+func setAvailableDiskBytes(probe func(string) (uint64, error)) func(string) (uint64, error) {
+	diskBytesMu.Lock()
+	defer diskBytesMu.Unlock()
+	previous := availableDiskBytes
+	availableDiskBytes = probe
+	return previous
+}
+
+func currentAvailableDiskBytes() func(string) (uint64, error) {
+	diskBytesMu.Lock()
+	defer diskBytesMu.Unlock()
+	return availableDiskBytes
+}
 
 func defaultAvailableDiskBytes(dir string) (uint64, error) {
 	var st unix.Statfs_t
@@ -1236,7 +1259,7 @@ func checkStagingDiskSpace(stagingRoot, sourceDir string, manifest CollectionMan
 	if required <= 0 {
 		return nil
 	}
-	avail, err := availableDiskBytes(stagingRoot)
+	avail, err := currentAvailableDiskBytes()(stagingRoot)
 	if err != nil {
 		return nil
 	}
