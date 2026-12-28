@@ -297,6 +297,14 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - **Scratch copy, with the tests left as written**: removing the bounds checks failed `TestUnusableBoundsAreRejected` (`Build = 2, <nil>` for the NaN boxes); accepting a removed directory failed `TestStagingIsRebuiltWhenRecoveryRemovesItBeforeItIsLocked`; reporting a vanished directory as an error failed `TestRecoveryTellsLiveVanishedAndAbandonedStagingApart`; reading the probe without the lock failed `TestDiskSpaceProbeSwapDoesNotRaceStagingPreflight` under the race detector.
    - **Not run**: the read-only staging case, which needs a non-root user, and every suite outside Go.
 
+46. **Search index boundary and failure handling (branch `test-talus-places-edge-tests`)**:
+   - **A rejected build left an index behind (`internal/places/places.go`)**: only a rejected bbox was checked before the output file was opened. Every later rejection — short or null coordinates, a non-WGS84 point, no named point inside the coverage — returned an error with an empty SQLite file still at the output path, so anything that probes the path (for example `probePackSearch`) opened a half-built index instead of reporting a missing one. `Build` now removes an output file it created when it fails; a file that already existed belongs to the caller and is left readable and untouched.
+   - **A failed scan returned the rows it had read**: `FindLimit` returned its partial list alongside `rows.Err()`. Every caller treats a non-nil error as "no answer", so a truncated list could pass for a complete one; it now returns no results with the error.
+   - **Tests** in `internal/places/places_test.go`: `TestFailedBuildLeavesNoIndexBehind` (four post-open rejections), `TestRejectedRebuildKeepsExistingIndex`, `TestLimitAndQueryEdges` (limits 1 and 50 accepted, 0 and 51 rejected; 12 words and 256 bytes accepted, 13 words and 257 bytes rejected; a canceled context yields an error and no results), and `TestConcurrentSearchesShareOneIndex` (16 concurrent bounded and unbounded searches under the race detector).
+   - **Checked on 2026-12-28 as root on Linux, Go 1.27.4**: `GOMAXPROCS=2 nice -n 10 go test -count=1 -p 2 -parallel 2 -race ./internal/places/...` passed (`talus/internal/places` 1.409 s), `GOMAXPROCS=2 nice -n 10 go vet ./...` and `git diff --check` are clean.
+   - **Scratch copy, with the tests left as written**: removing the cleanup from `Build` failed all four cases of `TestFailedBuildLeavesNoIndexBehind` while `TestRejectedRebuildKeepsExistingIndex` kept passing.
+   - **Not run**: `internal/server`, which calls `places.Build` from the slicer and the pack importer, and every suite outside Go. The slicer already removes the output path after the "no named points" error, so the new cleanup only makes that removal a no-op.
+
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):
