@@ -233,8 +233,9 @@ public struct PackDownloader: Sendable {
             )
         )
 
-        let expectedRemaining = expected.bytes - startOffset
-        let receivedBox = LockedBox<Int64>(0)
+        let transferState = LockedBox<(startOffset: Int64, expectedRemaining: Int64, received: Int64)>(
+            (startOffset: startOffset, expectedRemaining: expected.bytes - startOffset, received: 0)
+        )
         let handleBox = UncheckedSendableFileHandle(handle)
 
         try await transport.downloadStream(
@@ -255,11 +256,32 @@ public struct PackDownloader: Sendable {
                         "\(expected.name): asset version mismatch (HTTP \(meta.statusCode))"
                     )
                 }
+                if let encoding = meta.value(forHeader: "Content-Encoding"),
+                   !encoding.isEmpty,
+                   encoding.caseInsensitiveCompare("identity") != .orderedSame
+                {
+                    throw PackError.transferFailed("\(expected.name): unexpected content encoding '\(encoding)'")
+                }
+
+                let activeStartOffset: Int64
+                let activeExpectedRemaining: Int64
                 if startOffset > 0 {
-                    let expectedRange = "bytes \(startOffset)-\(expected.bytes - 1)/\(expected.bytes)"
-                    guard meta.statusCode == 206,
-                          meta.value(forHeader: "Content-Range") == expectedRange
-                    else {
+                    if meta.statusCode == 206 {
+                        let expectedRange = "bytes \(startOffset)-\(expected.bytes - 1)/\(expected.bytes)"
+                        guard meta.value(forHeader: "Content-Range") == expectedRange else {
+                            throw PackError.transferFailed(
+                                "\(expected.name): server did not return the requested byte range"
+                            )
+                        }
+                        activeStartOffset = startOffset
+                        activeExpectedRemaining = expected.bytes - startOffset
+                    } else if meta.statusCode == 200 {
+                        // A server or proxy may ignore Range and send the whole file: rewind instead of stranding .partial.
+                        try handleBox.handle.truncate(atOffset: 0)
+                        try handleBox.handle.seek(toOffset: 0)
+                        activeStartOffset = 0
+                        activeExpectedRemaining = expected.bytes
+                    } else {
                         throw PackError.transferFailed(
                             "\(expected.name): server did not return the requested byte range"
                         )
@@ -270,30 +292,30 @@ public struct PackDownloader: Sendable {
                             "\(expected.name): asset request failed (HTTP \(meta.statusCode))"
                         )
                     }
+                    activeStartOffset = 0
+                    activeExpectedRemaining = expected.bytes
                 }
 
-                if let encoding = meta.value(forHeader: "Content-Encoding"),
-                   !encoding.isEmpty,
-                   encoding.caseInsensitiveCompare("identity") != .orderedSame
-                {
-                    throw PackError.transferFailed("\(expected.name): unexpected content encoding '\(encoding)'")
-                }
-
-                if meta.expectedContentLength >= 0, meta.expectedContentLength != expectedRemaining {
+                if meta.expectedContentLength >= 0, meta.expectedContentLength != activeExpectedRemaining {
                     throw PackError.transferFailed("\(expected.name): unexpected content length")
+                }
+                transferState.withLock { state in
+                    state.startOffset = activeStartOffset
+                    state.expectedRemaining = activeExpectedRemaining
+                    state.received = 0
                 }
             },
             onChunk: { chunk in
-                let totalForFile = try receivedBox.withLock { received -> Int64 in
-                    let updated = received + Int64(chunk.count)
-                    if updated > expectedRemaining {
+                let totalForFile = try transferState.withLock { state -> Int64 in
+                    let updated = state.received + Int64(chunk.count)
+                    if updated > state.expectedRemaining {
                         throw PackError.transferFailed(
                             "\(expected.name): asset response exceeded expected byte length"
                         )
                     }
                     try handleBox.handle.write(contentsOf: chunk)
-                    received = updated
-                    return startOffset + updated
+                    state.received = updated
+                    return state.startOffset + updated
                 }
                 onProgress(
                     TransferProgress(
@@ -305,10 +327,10 @@ public struct PackDownloader: Sendable {
             }
         )
 
-        let finalReceived = receivedBox.withLock { $0 }
-        guard finalReceived == expectedRemaining else {
+        let finalState = transferState.withLock { $0 }
+        guard finalState.received == finalState.expectedRemaining else {
             throw PackError.transferFailed(
-                "\(expected.name): incomplete response (\(startOffset + finalReceived)/\(expected.bytes) bytes)"
+                "\(expected.name): incomplete response (\(finalState.startOffset + finalState.received)/\(expected.bytes) bytes)"
             )
         }
         try handle.synchronize()
