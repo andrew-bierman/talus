@@ -39,3 +39,15 @@ BLM ownership and management fields describe land context. Consult agency travel
 The host built and ran the Compose stack. The isolated Chrome profile loaded the basemap, local MapLibre worker and both overlays while non-loopback HTTP traffic was blocked. The zoom and overlay controls were exercised. Martin exposed the Leadville source and TileJSON and returned a 20,473-byte vector tile. Valhalla returned a 32.297 km auto route from Leadville toward Twin Lakes. A first graph build with container networking disabled produced a 1.6 MB indexed graph with 11 tiles. An rsync copy of the three installed map artifacts passed verification in independent storage.
 
 Terrain hillshade and aerial orthoimagery (`scripts/terrain.sh`, [terrain.md](terrain.md)), offline regional place search (`talus pack` + `/api/search`, [trip-pack.md](trip-pack.md)), reproducible hardware benchmarks (`scripts/benchmark.sh`, [benchmarks.md](benchmarks.md)), operator-managed collection staging/activation/rollback (`talus collection`, `/api/operator/*`), and an automated two-node WAN-blocked 6-service simulation (`scripts/field-acceptance.sh`, [field-acceptance-sim.md](field-acceptance-sim.md)) are now implemented and verified locally. The remaining hardware acceptance gate is running the full transfer and WAN-disconnected field verification across two physical hosts over local Wi-Fi with an uncached client device.
+
+## Second-device LAN verification
+
+To complete the physical second-device gate on [issue #2](https://github.com/andrew-bierman/talus/issues/2), bind the Leadville rig to its LAN IP (and point `TALUS_KIWIX_URL` / `TALUS_MARTIN_URL` at the same LAN IP rather than `127.0.0.1`), disconnect the LAN router from WAN, and run `scripts/lan-client-verify.sh` from the second physical device:
+
+```sh
+scripts/lan-client-verify.sh \
+  --url http://<rig-lan-ip>:8090 \
+  --output ~/.cache/talus-lan-receipt.json
+```
+
+The verifier probes `/health`, `/api/discovery`, `/api/capabilities` (`9/9` ready), `/api/library` plus HTTP `206` `PMTiles v3` header reads for basemap, terrain, and imagery, `/api/search` (cold + warm median latency), `/api/route` (distance, steps, elevation profile, and MVUM disclaimer), advertised Kiwix and Martin endpoints (rejecting accidental loopback URLs on remote LAN targets), and WAN disconnection. It prints a Markdown receipt ready to attach to the issue and writes the full JSON receipt when `--output` is supplied. Pass `--allow-wan` only for a connected dry-run.

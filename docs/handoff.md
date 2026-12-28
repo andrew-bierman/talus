@@ -274,6 +274,11 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - Checked on 2026-12-26 on Linux: the TestFlight script tests, including an archive with another version and an upload of `0.0.0`, both refused; and in a scratch copy stamped `0.2.1`, the CLI tests, `verify-contracts.ts` and the changed-files check from `release.yml`.
    - Not run: `testflight.yaml` past its first step, because the App Store Connect secrets are missing, and `release.yml` on an automatic tag.
 
+42. **Second-device LAN verifier for the Leadville pilot (Issue #2, branch `feat/colorado-pilot`)**:
+   - Added `scripts/lan-client-verify.sh` and `scripts/lan-client-verify.test.sh` plus the second-device runbook in `docs/leadville-pilot.md`.
+   - Verifies `/health`, `/api/discovery`, `9/9` `/api/capabilities`, `/api/library` + HTTP `206` `PMTiles v3` header reads for basemap/terrain/imagery, `/api/search` (cold/warm median), `/api/route` (distance, steps, elevation profile, MVUM disclaimer), advertised Kiwix + Martin reachability (rejecting leaked loopback URLs on remote targets), and WAN disconnection, emitting Markdown or JSON receipts.
+   - Verified locally via `bash -n scripts/lan-client-verify.sh`, `bash scripts/lan-client-verify.test.sh` (including 4 deliberate fault injections + WAN-isolation & loopback-leak assertions), and `scripts/check-local.sh --only repo-hygiene`. Physical two-device WAN-disconnected Wi-Fi sign-off on `#2` still requires running the script on a second physical machine.
+
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):
