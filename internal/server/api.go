@@ -40,7 +40,7 @@ func registerAPIWithOptions(router *chi.Mux, root string, services map[string]st
 	cfg.engines = engines
 
 	huma.Get(api, "/api/library", func(_ context.Context, _ *struct{}) (*libraryResponse, error) {
-		data, err := scan(root)
+		data, err := scanLibraryWithMarker(root, opts.VolumeMarker)
 		if err != nil {
 			return nil, huma.Error503ServiceUnavailable("Library unavailable")
 		}
@@ -52,7 +52,7 @@ func registerAPIWithOptions(router *chi.Mux, root string, services map[string]st
 		operation.Errors = []int{http.StatusServiceUnavailable}
 	})
 	huma.Get(api, "/health", func(_ context.Context, _ *struct{}) (*healthResponse, error) {
-		if _, err := scan(root); err != nil {
+		if _, err := scanLibraryWithMarker(root, opts.VolumeMarker); err != nil {
 			return nil, huma.Error503ServiceUnavailable("Library unavailable")
 		}
 		response := &healthResponse{CacheControl: "no-store"}

@@ -57,9 +57,14 @@ func TestRestartRestoresDirectoriesACrashSetAside(t *testing.T) {
 		mustMkdir(t, filepath.Join(state, "tmp", "tpr.abc")),
 		mustMkdir(t, filepath.Join(packs, ".slice-1")),
 		mustMkdir(t, filepath.Join(library, ".import-1")),
+		mustMkdir(t, filepath.Join(library, stagingDirName, ".stage-1")),
 		mustMkdir(t, filepath.Join(library, versionsDirName, ".replaced-leadville@1.0.0-0a1b2c3d", ".acquire-archive-1")),
 	}
-	cliOwned := mustMkdir(t, filepath.Join(library, stagingDirName, ".stage-1"))
+	cliOwned, discardCLIOwned, err := makeLockedStaging(filepath.Join(library, stagingDirName), ".stage-active-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(discardCLIOwned)
 
 	// startServeProcess waits for /health, which is 503 while the active collection is missing.
 	server := startServeProcess(t, buildTestBinary(t, ""), library, state)

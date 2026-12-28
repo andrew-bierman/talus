@@ -153,9 +153,10 @@ FIELD_VOL="$WORK_DIR/usb-ssd"
 MOUNT_LINK="$WORK_DIR/mountpoint"
 STATE_DIR="$WORK_DIR/state"
 mkdir -p "$FIELD_VOL" "$STATE_DIR"
+printf 'talus-field-volume\n' > "$FIELD_VOL/.talus-volume"
 ln -s "$FIELD_VOL" "$MOUNT_LINK"
 
-"$TALUS_BIN" collection sync -library "$MOUNT_LINK" -state "$STATE_DIR" -activate "$BUNDLE_V1" >/dev/null
+"$TALUS_BIN" collection sync -library "$MOUNT_LINK" -state "$STATE_DIR" -volume-marker .talus-volume -activate "$BUNDLE_V1" >/dev/null
 
 # -----------------------------------------------------------------------------
 # Drill 1: Constrained low-power appliance profile under concurrent load
@@ -170,7 +171,7 @@ fi
 PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
 OPERATOR_TOKEN="drill-operator-secret"
 
-GOMAXPROCS=2 GOMEMLIMIT=128MiB TALUS_OPERATOR_TOKEN="$OPERATOR_TOKEN" \
+GOMAXPROCS=2 GOMEMLIMIT=128MiB TALUS_OPERATOR_TOKEN="$OPERATOR_TOKEN" TALUS_VOLUME_MARKER=".talus-volume" \
   "${LAUNCH_PREFIX[@]}" "$TALUS_BIN" serve \
   -library "$MOUNT_LINK" -state "$STATE_DIR" -pack "$PACK_DIR" -listen "127.0.0.1:$PORT" >/dev/null 2>&1 &
 WRAPPER_PID=$!
@@ -255,6 +256,28 @@ ln -s "$FIELD_VOL" "$MOUNT_LINK"
 HTTP_AFTER_REATTACH="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/health")"
 if [ "$HTTP_AFTER_REATTACH" != "200" ]; then
   echo "FAIL: Expected immediate 200 recovery on storage re-attach, got $HTTP_AFTER_REATTACH" >&2
+  exit 1
+fi
+
+# Drill 2b: Missing volume marker on an existing mountpoint directory -> 503 + refuses sync/stage
+rm "$FIELD_VOL/.talus-volume"
+HTTP_WITHOUT_MARKER="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/health")"
+if [ "$HTTP_WITHOUT_MARKER" != "503" ]; then
+  echo "FAIL: Expected 503 when .talus-volume marker is absent, got $HTTP_WITHOUT_MARKER" >&2
+  exit 1
+fi
+set +e
+MARKER_OUT="$("$TALUS_BIN" collection sync -library "$MOUNT_LINK" -state "$STATE_DIR" -volume-marker .talus-volume "$BUNDLE_V2" 2>&1)"
+MARKER_RC=$?
+set -e
+if [ "$MARKER_RC" -eq 0 ] || ! printf '%s' "$MARKER_OUT" | grep -qi 'volume marker missing'; then
+  echo "FAIL: Expected volume-marker guard to reject sync without marker (rc=$MARKER_RC): $MARKER_OUT" >&2
+  exit 1
+fi
+printf 'talus-field-volume\n' > "$FIELD_VOL/.talus-volume"
+HTTP_AFTER_MARKER="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/health")"
+if [ "$HTTP_AFTER_MARKER" != "200" ]; then
+  echo "FAIL: Expected immediate 200 recovery after volume marker restored, got $HTTP_AFTER_MARKER" >&2
   exit 1
 fi
 
@@ -561,6 +584,7 @@ report = {
     "concurrentLoad": conc,
     "faultDrills": {
         "storageDisconnect503AndLiveReattach200": "PASS",
+        "volumeMarkerGuardBlocksUnmountedSyncAndServe": "PASS",
         "writeExhaustionMidStageKeepsActiveIntact": "PASS",
         "digestMismatchRejectedKeepsActiveIntact": "PASS",
         "sigkillMidSyncAndServeColdRestartRecovery": "PASS",

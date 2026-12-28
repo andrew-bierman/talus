@@ -1197,3 +1197,143 @@ func TestResumableCopyOnlySendsWhatIsMissing(t *testing.T) {
 		})
 	}
 }
+
+func TestVolumeMarkerGuardsStageSyncAndServe(t *testing.T) {
+	source, basemap, _ := createTestFlatLibrary(t, "Marker Guard", -1061_000_000)
+	bundle := buildTestCollection(t, source, "1.0.0")
+	mountRoot := t.TempDir()
+	libraryRoot := filepath.Join(mountRoot, "library")
+	stateDir := t.TempDir()
+	absMarker := filepath.Join(mountRoot, ".talus-volume")
+
+	// Missing marker must reject stage & sync before creating staging/ on an unmounted root.
+	if err := run([]string{"collection", "stage", "-library", libraryRoot, "-state", stateDir, "-volume-marker", absMarker, bundle}); err == nil || !strings.Contains(err.Error(), "volume marker missing") {
+		t.Fatalf("stage without volume marker = %v, want volume marker missing", err)
+	}
+	if _, err := os.Stat(filepath.Join(libraryRoot, stagingDirName)); !os.IsNotExist(err) {
+		t.Fatalf("stage created staging dir despite missing volume marker: %v", err)
+	}
+	if err := run([]string{"collection", "sync", "-library", libraryRoot, "-state", stateDir, "-volume-marker", ".talus-volume", "-method", "copy", bundle}); err == nil || !strings.Contains(err.Error(), "volume marker missing") {
+		t.Fatalf("sync without relative volume marker = %v, want volume marker missing", err)
+	}
+
+	// A directory masquerading as the marker must also be rejected.
+	if err := os.MkdirAll(absMarker, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyVolumeMarker(libraryRoot, absMarker); err == nil {
+		t.Fatal("verifyVolumeMarker accepted a directory instead of a regular file")
+	}
+	if err := os.Remove(absMarker); err != nil {
+		t.Fatal(err)
+	}
+
+	// Creating the regular marker allows sync + activation and live serving.
+	if err := os.WriteFile(absMarker, []byte("ssd-mounted\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"collection", "sync", "-library", libraryRoot, "-state", stateDir, "-volume-marker", absMarker, "-method", "copy", "-activate", bundle}); err != nil {
+		t.Fatalf("sync with marker failed: %v", err)
+	}
+
+	const token = "marker-op-token"
+	srv := handlerWithOptions(libraryRoot, "", nil, serveOptions{
+		StateDir:      stateDir,
+		OperatorToken: token,
+		VolumeMarker:  absMarker,
+	})
+	for _, path := range []string{"/health", "/api/library", "/api/collections", "/archives/" + basemap.ID} {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s with marker = %d, want 200", path, rec.Code)
+		}
+	}
+
+	// Removing the marker while the directory still exists simulates an unmounted Linux mountpoint.
+	if err := os.Remove(absMarker); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/health", "/api/library", "/api/collections", "/archives/" + basemap.ID} {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s without marker = %d, want 503", path, rec.Code)
+		}
+	}
+	healthReq := httptest.NewRequest(http.MethodGet, "/api/operator/services/health", nil)
+	healthReq.Header.Set("Authorization", "Bearer "+token)
+	healthRec := httptest.NewRecorder()
+	srv.ServeHTTP(healthRec, healthReq)
+	if healthRec.Code != http.StatusOK {
+		t.Fatalf("services/health = %d %s", healthRec.Code, healthRec.Body.String())
+	}
+	var opHealth struct {
+		Status       string `json:"status"`
+		LibraryReady bool   `json:"libraryReady"`
+	}
+	if err := json.Unmarshal(healthRec.Body.Bytes(), &opHealth); err != nil || opHealth.Status != "unavailable" || opHealth.LibraryReady {
+		t.Fatalf("services/health without marker = %+v (%v), want unavailable/false", opHealth, err)
+	}
+
+	// Restoring the marker restores 200 immediately without restarting the server.
+	if err := os.WriteFile(absMarker, []byte("ssd-mounted\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/health after marker restored = %d, want 200", rec.Code)
+	}
+}
+
+func TestStagingAndSyncDiskSpacePreflight(t *testing.T) {
+	source, basemap, _ := createTestFlatLibrary(t, "Tight Disk", -1061_000_000)
+	bundle := buildTestCollection(t, source, "1.0.0")
+	manifest, err := readCollectionManifest(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullNeed := remainingTransferBytes(bundle, manifest, "")
+	if fullNeed <= 1024 {
+		t.Fatalf("unexpectedly small test bundle: %d bytes", fullNeed)
+	}
+
+	origAvail := availableDiskBytes
+	t.Cleanup(func() { availableDiskBytes = origAvail })
+
+	// 1. Tight disk rejects both stage and fresh sync before copying files and records failed jobs.
+	availableDiskBytes = func(string) (uint64, error) { return uint64(fullNeed - 1), nil }
+	root, state := t.TempDir(), t.TempDir()
+	if _, err := stageCollection(root, state, bundle, "cli"); err == nil || !strings.Contains(err.Error(), "insufficient disk space") {
+		t.Fatalf("stage with tight disk = %v, want insufficient disk space", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, stagingDirName, "leadville@1.0.0")); !os.IsNotExist(err) {
+		t.Fatalf("failed stage left staged collection behind: %v", err)
+	}
+	if _, err := syncCollection(t.Context(), root, state, bundle, "copy", "cli"); err == nil || !strings.Contains(err.Error(), "insufficient disk space") {
+		t.Fatalf("sync with tight disk = %v, want insufficient disk space", err)
+	}
+	jobs, err := readJobRecords(state)
+	if err != nil || len(jobs) < 2 || jobs[len(jobs)-1].Status != "failed" || !strings.Contains(jobs[len(jobs)-1].Error, "insufficient disk space") {
+		t.Fatalf("expected failed disk-space jobs in ledger, got %+v (%v)", jobs, err)
+	}
+
+	// 2. Resuming a partial sync subtracts already-present partial bytes from the headroom check.
+	archiveRel := filepath.Join(basemap.ID, basemap.filename())
+	srcBytes, err := os.ReadFile(filepath.Join(bundle, archiveRel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	partialDir := filepath.Join(root, stagingDirName, "leadville@1.0.0.partial")
+	partialLen := len(srcBytes) - 16
+	mustWrite(t, filepath.Join(partialDir, archiveRel), string(srcBytes[:partialLen]))
+	resumedNeed := remainingTransferBytes(bundle, manifest, partialDir)
+	if resumedNeed >= fullNeed {
+		t.Fatalf("expected resumed need (%d) < full need (%d)", resumedNeed, fullNeed)
+	}
+	availableDiskBytes = func(string) (uint64, error) { return uint64(resumedNeed + 4096), nil }
+	if _, err := syncCollection(t.Context(), root, state, bundle, "copy", "cli"); err != nil {
+		t.Fatalf("resumed sync with sufficient remaining space failed: %v", err)
+	}
+}

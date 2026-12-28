@@ -24,6 +24,7 @@ type serveOptions struct {
 	ListenAddr     string
 	StateDir       string
 	OperatorToken  string
+	VolumeMarker   string
 	AcquireScript  string
 	Acquirer       *regionAcquirer
 	MDNSEnabled    bool
@@ -37,6 +38,7 @@ func defaultServeOptions(root string) serveOptions {
 		ListenAddr:    "127.0.0.1:8090",
 		StateDir:      resolveStateDir(root, ""),
 		OperatorToken: os.Getenv("TALUS_OPERATOR_TOKEN"),
+		VolumeMarker:  os.Getenv("TALUS_VOLUME_MARKER"),
 		MDNSEnabled:   envMDNSEnabled(),
 	}
 }
@@ -229,6 +231,9 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 	var mutationMu sync.Mutex
 
 	huma.Get(api, "/api/collections", func(_ context.Context, _ *struct{}) (*collectionsInventoryResponse, error) {
+		if err := verifyVolumeMarker(root, opts.VolumeMarker); err != nil {
+			return nil, huma.Error503ServiceUnavailable("Library unavailable")
+		}
 		items, err := listCollections(root, liveServices())
 		if err != nil {
 			return nil, huma.Error503ServiceUnavailable("Library unavailable")
@@ -263,6 +268,9 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 		if err := authorizeOperator(opts.OperatorToken, input.Authorization, input.OperatorToken); err != nil {
 			return nil, err
 		}
+		if err := verifyVolumeMarker(root, opts.VolumeMarker); err != nil {
+			return nil, huma.Error503ServiceUnavailable(err.Error())
+		}
 		mutationMu.Lock()
 		defer mutationMu.Unlock()
 
@@ -293,6 +301,9 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 	huma.Post(api, "/api/operator/collections/rollback", func(_ context.Context, input *operatorAuthInput) (*collectionActionResponse, error) {
 		if err := authorizeOperator(opts.OperatorToken, input.Authorization, input.OperatorToken); err != nil {
 			return nil, err
+		}
+		if err := verifyVolumeMarker(root, opts.VolumeMarker); err != nil {
+			return nil, huma.Error503ServiceUnavailable(err.Error())
 		}
 		mutationMu.Lock()
 		defer mutationMu.Unlock()
@@ -354,7 +365,7 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 			return nil, err
 		}
 		resp := &operatorServicesHealthResponse{CacheControl: "no-store"}
-		inv, scanErr := scan(root)
+		inv, scanErr := scanLibraryWithMarker(root, opts.VolumeMarker)
 		resp.Body.LibraryReady = scanErr == nil
 		if scanErr == nil {
 			resp.Body.ArchiveCount = len(inv.Entries)

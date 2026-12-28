@@ -174,6 +174,7 @@ func run(args []string) error {
 		web := flags.String("web", "", "override the bundled UI with a local directory")
 		pack := flags.String("pack", os.Getenv("TALUS_PACK"), "verified trip pack directory to share")
 		state := flags.String("state", os.Getenv("TALUS_STATE_DIR"), "state directory for operator job ledger")
+		volumeMarker := flags.String("volume-marker", os.Getenv("TALUS_VOLUME_MARKER"), "optional required volume marker file (absolute or relative to library root)")
 		mdns := flags.Bool("mdns", envMDNSEnabled(), "advertise talus.local over local mDNS")
 		if err := parseCommandFlags(flags, args[1:]); err != nil {
 			return err
@@ -209,6 +210,7 @@ func run(args []string) error {
 		opts := defaultServeOptions(*root)
 		opts.ListenAddr = *addr
 		opts.StateDir = resolveStateDir(*root, *state)
+		opts.VolumeMarker = *volumeMarker
 		opts.MDNSEnabled = *mdns
 		opts.Acquirer = newRegionAcquirer(*root, opts.StateDir, opts.AcquireScript)
 		if err := opts.Acquirer.recoverInterruptedJobs(); err != nil {
@@ -556,6 +558,10 @@ func handlerWithOptions(root, web string, services map[string]string, opts serve
 		id := r.PathValue("id")
 		if !digest.MatchString(id) {
 			http.NotFound(w, r)
+			return
+		}
+		if err := verifyVolumeMarker(root, opts.VolumeMarker); err != nil {
+			http.Error(w, "Library unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		activeRoot, err := resolveActiveLibrary(root)
