@@ -99,6 +99,68 @@ func TestRestartRestoresDirectoriesACrashSetAside(t *testing.T) {
 	}
 }
 
+// A recovery pass in another process can look at a staging directory between
+// its creation and its lock. The owner must notice that the name is gone and
+// start over, not write gigabytes into a directory nothing can reach.
+func TestStagingIsRebuiltWhenRecoveryRemovesItBeforeItIsLocked(t *testing.T) {
+	parent := t.TempDir()
+	dir, lock, err := newStagingDir(parent, ".stage-leadville@1.0.0-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := removeUnlockedStaging(parent, ".stage-"); err != nil {
+		t.Fatalf("recovery pass over an unlocked staging directory: %v", err)
+	}
+	if lockStagingDir(dir, lock) {
+		_ = lock.Close()
+		t.Fatal("accepted a staging directory that recovery had already removed")
+	}
+	_ = lock.Close()
+
+	staged, discard, err := makeLockedStaging(parent, ".stage-leadville@1.0.0-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer discard()
+	if err := os.WriteFile(filepath.Join(staged, "archive.pmtiles"), []byte("payload"), 0600); err != nil {
+		t.Fatalf("staging after a lost race: %v", err)
+	}
+	if err := removeUnlockedStaging(parent, ".stage-"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(staged, "archive.pmtiles")); err != nil {
+		t.Fatalf("recovery removed a locked staging directory: %v", err)
+	}
+}
+
+// Staging that vanished between listing a directory and opening it is already
+// clean. Reporting it as a failure would turn a harmless race into a startup
+// warning and, for a caller that stops on error, into a refused restart.
+func TestRecoveryTellsLiveVanishedAndAbandonedStagingApart(t *testing.T) {
+	parent := t.TempDir()
+	if removed, err := removeUnlockedStagingDir(filepath.Join(parent, ".import-1")); err != nil || removed {
+		t.Fatalf("missing staging = %v, %v; want not removed and no error", removed, err)
+	}
+	live, discard, err := makeLockedStaging(parent, ".import-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer discard()
+	if removed, err := removeUnlockedStagingDir(live); err != nil || removed {
+		t.Fatalf("locked staging = %v, %v; want not removed and no error", removed, err)
+	}
+	if _, err := os.Stat(live); err != nil {
+		t.Fatalf("a live staging directory was removed: %v", err)
+	}
+	abandoned := mustMkdir(t, filepath.Join(parent, ".import-abandoned"))
+	if removed, err := removeUnlockedStagingDir(abandoned); err != nil || !removed {
+		t.Fatalf("abandoned staging = %v, %v; want removed and no error", removed, err)
+	}
+	if _, err := os.Stat(abandoned); !os.IsNotExist(err) {
+		t.Fatalf("abandoned staging survived: %v", err)
+	}
+}
+
 func TestRestartKeepsRunningSliceStagingAndRemovesItOnceKilled(t *testing.T) {
 	library, _, basemap := setupPilotStyleLibraryAndPack(t)
 	state, tools, bin := t.TempDir(), t.TempDir(), buildTestBinary(t, "")
