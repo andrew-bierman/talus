@@ -17,10 +17,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -667,34 +669,79 @@ func verifyCollectionDir(dir string) (CollectionManifest, int64, error) {
 	return verifyCollectionDirWith(dir, hashRegularFile)
 }
 
+// parallelIndex runs fn(0..count-1) across a bounded worker pool and returns
+// the first error in slice order so diagnostics stay deterministic.
+func parallelIndex(count int, fn func(int) error) error {
+	if count <= 1 {
+		for i := 0; i < count; i++ {
+			if err := fn(i); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	workers := min(count, max(1, min(4, runtime.GOMAXPROCS(0))))
+	errs := make([]error, count)
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for {
+				idx := int(next.Add(1) - 1)
+				if idx >= count {
+					return
+				}
+				errs[idx] = fn(idx)
+			}
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func verifyCollectionDirWith(dir string, hashFile fileHasher) (CollectionManifest, int64, error) {
 	manifest, err := readCollectionManifest(dir)
 	if err != nil {
 		return CollectionManifest{}, 0, err
 	}
-	var installedBytes int64
-	for _, art := range manifest.Artifacts {
+	artifactSizes := make([]int64, len(manifest.Artifacts))
+	if err := parallelIndex(len(manifest.Artifacts), func(i int) error {
+		art := manifest.Artifacts[i]
 		full := filepath.Join(dir, art.Path)
 		info, statErr := os.Lstat(full)
 		if os.IsNotExist(statErr) {
 			if art.Optional {
-				continue
+				return nil
 			}
-			return manifest, 0, fmt.Errorf("required artifact missing: %s", art.Path)
+			return fmt.Errorf("required artifact missing: %s", art.Path)
 		}
 		if statErr != nil {
-			return manifest, 0, statErr
+			return statErr
 		}
 		if !info.Mode().IsRegular() {
-			return manifest, 0, fmt.Errorf("artifact %s must be a regular file", art.Path)
+			return fmt.Errorf("artifact %s must be a regular file", art.Path)
 		}
 		size, sum, err := hashFile(full)
 		if err != nil {
-			return manifest, 0, err
+			return err
 		}
 		if size != art.Bytes || sum != art.SHA256 {
-			return manifest, 0, fmt.Errorf("checksum or size mismatch for %s", art.Path)
+			return fmt.Errorf("checksum or size mismatch for %s", art.Path)
 		}
+		artifactSizes[i] = size
+		return nil
+	}); err != nil {
+		return manifest, 0, err
+	}
+	var installedBytes int64
+	for _, size := range artifactSizes {
 		installedBytes += size
 	}
 
@@ -704,17 +751,24 @@ func verifyCollectionDirWith(dir string, hashFile fileHasher) (CollectionManifes
 	if err != nil {
 		return manifest, 0, err
 	}
+	var archiveIDs []string
 	for _, entryDir := range entries {
-		if !entryDir.IsDir() || !digest.MatchString(entryDir.Name()) {
-			continue
+		if entryDir.IsDir() && digest.MatchString(entryDir.Name()) {
+			archiveIDs = append(archiveIDs, entryDir.Name())
 		}
-		item, err := readFlatEntry(dir, entryDir.Name())
+	}
+	if err := parallelIndex(len(archiveIDs), func(i int) error {
+		id := archiveIDs[i]
+		item, err := readFlatEntry(dir, id)
 		if err != nil {
-			return manifest, 0, fmt.Errorf("archive %s: %w", entryDir.Name(), err)
+			return fmt.Errorf("archive %s: %w", id, err)
 		}
 		if err := verifyFlatArchiveWith(dir, item, hashFile); err != nil {
-			return manifest, 0, fmt.Errorf("archive %s: %w", entryDir.Name(), err)
+			return fmt.Errorf("archive %s: %w", id, err)
 		}
+		return nil
+	}); err != nil {
+		return manifest, 0, err
 	}
 	return manifest, installedBytes, nil
 }
@@ -1319,24 +1373,32 @@ func stageCollectionWithOptions(root, stateDir, sourceDir string, opts collectio
 		}
 		defer discardWorkDir()
 
-		var copiedBytes int64
-		for _, art := range manifest.Artifacts {
+		copiedSizes := make([]int64, len(manifest.Artifacts))
+		if err := parallelIndex(len(manifest.Artifacts), func(i int) error {
+			art := manifest.Artifacts[i]
 			srcPath := filepath.Join(sourceDir, art.Path)
 			_, statErr := os.Lstat(srcPath)
 			if os.IsNotExist(statErr) && art.Optional {
-				continue
+				return nil
 			}
 			if statErr != nil {
-				return 0, "", fmt.Errorf("artifact %s: %w", art.Path, statErr)
+				return fmt.Errorf("artifact %s: %w", art.Path, statErr)
 			}
 			dstPath := filepath.Join(workDir, art.Path)
 			n, sum, err := copyAndSyncFile(srcPath, dstPath)
 			if err != nil {
-				return 0, "", fmt.Errorf("copy %s: %w", art.Path, err)
+				return fmt.Errorf("copy %s: %w", art.Path, err)
 			}
 			if n != art.Bytes || sum != art.SHA256 {
-				return 0, "", fmt.Errorf("checksum or size mismatch while staging %s", art.Path)
+				return fmt.Errorf("checksum or size mismatch while staging %s", art.Path)
 			}
+			copiedSizes[i] = n
+			return nil
+		}); err != nil {
+			return 0, "", err
+		}
+		var copiedBytes int64
+		for _, n := range copiedSizes {
 			copiedBytes += n
 		}
 		// Copy any declared optional dependency artifacts that exist in sourceDir.
