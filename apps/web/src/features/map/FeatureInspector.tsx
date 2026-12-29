@@ -3,7 +3,7 @@ import type { LngLat } from "@/lib/api";
 import { formatLngLat, type Units } from "@/lib/geo";
 import type { FeatureInspection } from "@/lib/inspector";
 import { LiquidSheet } from "@/components/liquid";
-import { CloseButton, cx } from "@/components/ui/primitives";
+import { CloseButton, CopyChip, cx } from "@/components/ui/primitives";
 
 const KIND_LABEL: Record<FeatureInspection["kind"], string> = {
   land: "Public Land",
@@ -52,6 +52,7 @@ function FeatureInspectorBody({ inspection, units, onClose, onRouteTo, onSaveWay
   const displayTitle = inspection.kind === "contour" && inspection.elevation
     ? formatElevationUnits(inspection.elevation, units)
     : inspection.title;
+  const coordsText = formatLngLat(inspection.lngLat, 5);
 
   return (
     <LiquidSheet
@@ -116,9 +117,12 @@ function FeatureInspectorBody({ inspection, units, onClose, onRouteTo, onSaveWay
             </div>
           );
         })}
-        <div className="flex items-baseline justify-between gap-3 py-1.5">
+        <div className="flex items-center justify-between gap-3 py-1.5">
           <dt className="shrink-0 text-[12px] text-fg-3">Coordinates</dt>
-          <dd id="feature-coords" className="num m-0 text-right text-[11.5px] text-fg-2">{formatLngLat(inspection.lngLat, 5)}</dd>
+          <dd className="m-0 flex min-w-0 items-center justify-end gap-1.5">
+            <span id="feature-coords" className="num min-w-0 truncate text-right text-[11.5px] text-fg-2">{coordsText}</span>
+            <CopyChip text={coordsText} label="Copy coordinates" shortLabel="Copy" className="shrink-0" />
+          </dd>
         </div>
       </dl>
 
