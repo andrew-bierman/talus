@@ -349,6 +349,11 @@ describe("CoverageMiniMap across all four hemispheres", () => {
     );
     expect(tripsHtml).toContain('data-delete-pack="queenstown-slice"');
     expect(tripsHtml).not.toContain('data-delete-pack="default"');
+    expect(tripsHtml).toContain('id="pack-filter"');
+    expect(tripsHtml).toContain('id="pack-sort"');
+    expect(tripsHtml).toContain('id="saved-packs-summary"');
+    expect(tripsHtml).toContain("2 packs");
+    expect(tripsHtml).toContain("410 places");
   });
 
   test("validates offline PWA manifest and zero-external-URL service worker", () => {

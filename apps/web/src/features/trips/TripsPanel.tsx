@@ -1,10 +1,19 @@
 import { useAtom } from "jotai";
-import { Download, Scissors } from "lucide-react";
+import { ChevronDown, Download, Scissors, Search, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, APIError, readOperatorToken, type Bounds, type LngLat, type Pack, type Track, type Waypoint, type WaypointCategory, type WaypointPatch } from "@/lib/api";
 import { operatorTokenAtom } from "@/lib/atoms";
 import { boundsMetrics, formatAreaKm2, formatBounds, formatBytes } from "@/lib/geo";
 import { LiquidSheet } from "@/components/liquid";
+import {
+  filterAndSortPacks,
+  PACK_SORT_OPTIONS,
+  packCountLabel,
+  packDisplayName,
+  packPlacesLabel,
+  packTotals,
+  type PackSort,
+} from "./packList";
 import { WaypointForm, WaypointListBody } from "./WaypointParts";
 import {
   ConfirmDelete,
@@ -219,6 +228,8 @@ function SavedPacks(props: SlicerProps) {
   const [pendingTokenPack, setPendingTokenPack] = useState<Pack | null>(null);
   const [tokenDraft, setTokenDraft] = useState<string>(() => readOperatorToken() || operatorToken);
   const [deleteStatus, setDeleteStatus] = useState<{ text: string; error: boolean }>({ text: "", error: false });
+  const [filterQuery, setFilterQuery] = useState("");
+  const [sort, setSort] = useState<PackSort>("recent");
   const [authorizing, setAuthorizing] = useState(false);
   const authorizingRef = useRef(false);
   const tokenInputRef = useRef<HTMLInputElement>(null);
@@ -267,6 +278,11 @@ function SavedPacks(props: SlicerProps) {
     authorizingRef.current = false;
     setAuthorizing(false);
   }
+
+  const packs = props.packs ?? [];
+  const visiblePacks = filterAndSortPacks(packs, filterQuery, sort);
+  const totals = packTotals(visiblePacks);
+  const hasFilter = filterQuery.trim().length > 0;
 
   return (
     <section aria-label="Saved packs">
@@ -320,18 +336,85 @@ function SavedPacks(props: SlicerProps) {
         ) : props.packs.length === 0 ? (
           <p className="m-0 px-1 text-[12.5px] text-fg-3">No packs yet. Slice a map view or GPX corridor above.</p>
         ) : (
-          <ul id="sliced-pack-list" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
-            {props.packs.map(pack => (
-              <SavedPackRow
-                key={pack.id}
-                pack={pack}
-                canDelete={Boolean(props.onDeletePack && pack.id !== "default")}
-                onShow={() => props.onShowPack(pack)}
-                onShowQR={manifest => props.onShowPackQR(pack, manifest)}
-                onDelete={() => runDelete(pack)}
-              />
-            ))}
-          </ul>
+          <>
+            {props.packs.length > 1 && (
+              <div className="mb-2 flex items-center gap-1.5">
+                <div className="relative min-w-0 flex-1">
+                  <Search
+                    size={13}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-3"
+                  />
+                  <input
+                    id="pack-filter"
+                    type="search"
+                    value={filterQuery}
+                    onChange={event => setFilterQuery(event.currentTarget.value)}
+                    placeholder="Filter by name or id"
+                    aria-label="Filter saved packs"
+                    autoComplete="off"
+                    className="field-input h-8 py-0 pl-8 pr-7 text-[12px]"
+                  />
+                  {filterQuery && (
+                    <button
+                      type="button"
+                      aria-label="Clear pack filter"
+                      onClick={() => setFilterQuery("")}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-fg-3 transition-colors hover:text-fg"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+                <div className="relative w-[7.5rem] shrink-0">
+                  <select
+                    id="pack-sort"
+                    value={sort}
+                    onChange={event => setSort(event.currentTarget.value as PackSort)}
+                    aria-label="Sort saved packs"
+                    className="field-input h-8 w-full appearance-none py-0 pl-2 pr-6 text-[12px]"
+                  >
+                    {PACK_SORT_OPTIONS.map(option => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
+                  <ChevronDown
+                    size={12}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-fg-3"
+                  />
+                </div>
+              </div>
+            )}
+            <div
+              id="saved-packs-summary"
+              className="num mb-1.5 flex items-center justify-between gap-2 px-1 text-[11px] text-fg-3"
+            >
+              <span>
+                {hasFilter ? `${visiblePacks.length} of ${packCountLabel(props.packs.length)}` : packCountLabel(props.packs.length)}
+              </span>
+              <span>{formatBytes(totals.bytes)} · {packPlacesLabel(totals.places)}</span>
+            </div>
+            {visiblePacks.length === 0 ? (
+              <div id="pack-filter-empty" className="inset-group flex items-center justify-between gap-2 px-3.5 py-3 text-[12.5px] text-fg-3">
+                <span className="min-w-0 truncate">No packs match “{filterQuery.trim()}”.</span>
+                <button type="button" className="btn btn-sm shrink-0 px-2.5" onClick={() => setFilterQuery("")}>Clear</button>
+              </div>
+            ) : (
+              <ul id="sliced-pack-list" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
+                {visiblePacks.map(pack => (
+                  <SavedPackRow
+                    key={pack.id}
+                    pack={pack}
+                    canDelete={Boolean(props.onDeletePack && pack.id !== "default")}
+                    onShow={() => props.onShowPack(pack)}
+                    onShowQR={manifest => props.onShowPackQR(pack, manifest)}
+                    onDelete={() => runDelete(pack)}
+                  />
+                ))}
+              </ul>
+            )}
+          </>
         )}
       </div>
     </section>
@@ -353,7 +436,7 @@ function SavedPackRow({
 }) {
   const baseOrigin = typeof location !== "undefined" ? location.origin : "http://talus.local";
   const manifest = new URL(pack.manifestUrl || `/packs/${encodeURIComponent(pack.id)}/manifest.json`, baseOrigin).href;
-  const displayName = pack.name || pack.id;
+  const displayName = packDisplayName(pack);
 
   return (
     <li data-pack-id={pack.id} className="pack-item group/row flex flex-col gap-1.5 px-3.5 py-2.5">
