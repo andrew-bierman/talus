@@ -267,10 +267,20 @@ jobs:
             SDKMANAGER="$(command -v sdkmanager)"
           fi
           { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null
-          { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
-            "platform-tools" \
-            "build-tools;37.0.0" \
-            "platforms;android-37.1"
+          for attempt in 1 2 3; do
+            if { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
+              "platform-tools" \
+              "build-tools;37.0.0" \
+              "platforms;android-37.1"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "sdkmanager --install failed (attempt $attempt/3); retrying in 10s..." >&2
+            rm -rf "$SDK_ROOT/.temp" "$SDK_ROOT/.downloadIntermediates"
+            sleep 10
+          done
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           java -version
@@ -383,12 +393,22 @@ jobs:
             SDKMANAGER="$(command -v sdkmanager)"
           fi
           { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null
-          { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
-            "platform-tools" \
-            "build-tools;37.0.0" \
-            "platforms;android-37.1" \
-            "emulator" \
-            "$AVD_IMAGE" >/dev/null
+          for attempt in 1 2 3; do
+            if { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
+              "platform-tools" \
+              "build-tools;37.0.0" \
+              "platforms;android-37.1" \
+              "emulator" \
+              "$AVD_IMAGE" >/dev/null; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "sdkmanager --install failed (attempt $attempt/3); retrying in 10s..." >&2
+            rm -rf "$SDK_ROOT/.temp" "$SDK_ROOT/.downloadIntermediates"
+            sleep 10
+          done
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           export ANDROID_AVD_HOME="$HOME/.android/avd"
