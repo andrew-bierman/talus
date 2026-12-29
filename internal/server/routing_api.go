@@ -61,7 +61,7 @@ type routeBody struct {
 	ProfileNote      string           `json:"profileNote"`
 	Waypoints        []routeWaypoint  `json:"waypoints"`
 	Geometry         routeGeometry    `json:"geometry"`
-	Bounds           [4]float64       `json:"bounds"`
+	Bounds           [4]float64       `json:"bounds" doc:"Bounding box as west, south, east and north longitude and latitude. Longitudes follow the route continuously, so a route that crosses the antimeridian keeps a tight box and its east or west value can pass 180 or -180"`
 	DistanceKm       float64          `json:"distanceKm"`
 	DistanceMeters   float64          `json:"distanceMeters"`
 	DurationSeconds  float64          `json:"durationSeconds"`
@@ -416,12 +416,51 @@ func decodePolyline6(encoded string) ([][2]float64, error) {
 	return coords, nil
 }
 
+// jsRound rounds like JavaScript's Math.round, which breaks ties towards
+// positive infinity. The web client unwraps route longitudes with Math.round,
+// so the server has to agree with it exactly or the two frames drift apart.
+func jsRound(x float64) float64 {
+	floor := math.Floor(x)
+	if x-floor >= 0.5 {
+		return floor + 1
+	}
+	return floor
+}
+
+// unwrapLongitudes keeps a route's longitudes in one continuous frame by
+// choosing, for every point, the world copy of its longitude nearest the
+// previous point. It mirrors the web client's unwrapPath so the bounds the
+// server reports frame the line the client draws.
+func unwrapLongitudes(lons []float64) []float64 {
+	unwrapped := make([]float64, len(lons))
+	previous := 0.0
+	for i, lon := range lons {
+		if i > 0 {
+			lon -= jsRound((lon-previous)/360) * 360
+		}
+		unwrapped[i] = lon
+		previous = lon
+	}
+	return unwrapped
+}
+
+// coordinatesBounds returns the bounding box of a route in the continuous
+// longitude frame the route is drawn in, so a route crossing the antimeridian
+// keeps a tight box instead of one that spans the whole world.
 func coordinatesBounds(coords [][2]float64) [4]float64 {
-	bounds := [4]float64{180, 90, -180, -90}
-	for _, pt := range coords {
-		bounds[0] = min(bounds[0], pt[0])
+	if len(coords) == 0 {
+		return [4]float64{180, 90, -180, -90}
+	}
+	lons := make([]float64, len(coords))
+	for i, pt := range coords {
+		lons[i] = pt[0]
+	}
+	unwrapped := unwrapLongitudes(lons)
+	bounds := [4]float64{unwrapped[0], coords[0][1], unwrapped[0], coords[0][1]}
+	for i, pt := range coords {
+		bounds[0] = min(bounds[0], unwrapped[i])
 		bounds[1] = min(bounds[1], pt[1])
-		bounds[2] = max(bounds[2], pt[0])
+		bounds[2] = max(bounds[2], unwrapped[i])
 		bounds[3] = max(bounds[3], pt[1])
 	}
 	return bounds
