@@ -78,32 +78,30 @@ public final class URLSessionHTTPTransport: HTTPTransport, @unchecked Sendable {
 
     public func downloadStream(
         for request: HTTPRequest,
-        onResponse: @Sendable @escaping (HTTPResponseMeta) throws -> Void,
-        onChunk: @Sendable @escaping (Data) throws -> Void
+        onResponse: @Sendable (HTTPResponseMeta) throws -> Void,
+        onChunk: @Sendable (Data) throws -> Void
     ) async throws {
         try Task.checkCancellation()
         let urlRequest = makeURLRequest(from: request)
-        let taskBox = LockedBox<URLSessionDataTask?>(nil)
+        let (stream, continuation) = AsyncThrowingStream<SessionStreamDelegate.Event, any Error>.makeStream()
+        let task = session.dataTask(with: urlRequest)
+        delegate.register(taskID: task.taskIdentifier, continuation: continuation)
+        continuation.onTermination = { [weak task] _ in
+            task?.cancel()
+        }
+        task.resume()
         do {
-            try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                    let task = session.dataTask(with: urlRequest)
-                    delegate.register(
-                        taskID: task.taskIdentifier,
-                        onResponse: onResponse,
-                        onChunk: onChunk,
-                        continuation: continuation
-                    )
-                    taskBox.withLock { $0 = task }
-                    task.resume()
-                    if Task.isCancelled {
-                        task.cancel()
-                    }
+            for try await event in stream {
+                try Task.checkCancellation()
+                switch event {
+                case .response(let meta):
+                    try onResponse(meta)
+                case .chunk(let data):
+                    try onChunk(data)
                 }
-            } onCancel: {
-                taskBox.withLock { $0 }?.cancel()
             }
         } catch {
+            task.cancel()
             throw Self.normalizedCancellation(error)
         }
     }
@@ -185,37 +183,31 @@ public final class URLSessionHTTPTransport: HTTPTransport, @unchecked Sendable {
 }
 
 private final class SessionStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private struct Handler {
-        let onResponse: @Sendable (HTTPResponseMeta) throws -> Void
-        let onChunk: @Sendable (Data) throws -> Void
-        let continuation: CheckedContinuation<Void, any Error>
+    enum Event: Sendable {
+        case response(HTTPResponseMeta)
+        case chunk(Data)
     }
 
     private let lock = NSLock()
-    private var handlers: [Int: Handler] = [:]
+    private var continuations: [Int: AsyncThrowingStream<Event, any Error>.Continuation] = [:]
 
-    func register(
-        taskID: Int,
-        onResponse: @Sendable @escaping (HTTPResponseMeta) throws -> Void,
-        onChunk: @Sendable @escaping (Data) throws -> Void,
-        continuation: CheckedContinuation<Void, any Error>
-    ) {
+    func register(taskID: Int, continuation: AsyncThrowingStream<Event, any Error>.Continuation) {
         lock.lock()
-        handlers[taskID] = Handler(onResponse: onResponse, onChunk: onChunk, continuation: continuation)
+        continuations[taskID] = continuation
         lock.unlock()
     }
 
-    private func handler(for taskID: Int) -> Handler? {
+    private func continuation(for taskID: Int) -> AsyncThrowingStream<Event, any Error>.Continuation? {
         lock.lock()
         defer { lock.unlock() }
-        return handlers[taskID]
+        return continuations[taskID]
     }
 
-    private func finish(taskID: Int, result: Result<Void, any Error>) {
+    private func finish(taskID: Int, throwing error: (any Error)? = nil) {
         lock.lock()
-        let handler = handlers.removeValue(forKey: taskID)
+        let continuation = continuations.removeValue(forKey: taskID)
         lock.unlock()
-        handler?.continuation.resume(with: result)
+        continuation?.finish(throwing: error)
     }
 
     #if canImport(Darwin)
@@ -263,36 +255,29 @@ private final class SessionStreamDelegate: NSObject, URLSessionDataDelegate, @un
         response: URLResponse,
         completionHandler: (URLSession.ResponseDisposition) -> Void
     ) {
-        guard let handler = handler(for: dataTask.taskIdentifier) else {
+        guard let continuation = continuation(for: dataTask.taskIdentifier) else {
             completionHandler(.allow)
             return
         }
         do {
             let meta = try URLSessionHTTPTransport.makeResponseMeta(from: response)
-            try handler.onResponse(meta)
+            continuation.yield(.response(meta))
             completionHandler(.allow)
         } catch {
             completionHandler(.cancel)
-            finish(taskID: dataTask.taskIdentifier, result: .failure(error))
+            finish(taskID: dataTask.taskIdentifier, throwing: error)
         }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard let handler = handler(for: dataTask.taskIdentifier) else { return }
-        do {
-            try handler.onChunk(data)
-        } catch {
-            dataTask.cancel()
-            finish(taskID: dataTask.taskIdentifier, result: .failure(error))
+        guard let continuation = continuation(for: dataTask.taskIdentifier) else { return }
+        if !data.isEmpty {
+            continuation.yield(.chunk(data))
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        if let error {
-            finish(taskID: task.taskIdentifier, result: .failure(error))
-        } else {
-            finish(taskID: task.taskIdentifier, result: .success(()))
-        }
+        finish(taskID: task.taskIdentifier, throwing: error)
     }
 }
 
