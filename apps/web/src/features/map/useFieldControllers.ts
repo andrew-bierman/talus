@@ -46,6 +46,7 @@ import {
   useUpdateWaypointMutation,
 } from "@/lib/queries";
 import { createSingleFlight } from "@/lib/singleFlight";
+import { createValueStore, type ValueStore } from "@/lib/store";
 import { normalizeWaypointCategory } from "@/lib/waypointMeta";
 import type { DeleteOutcome } from "@/components/ui/ConfirmDelete";
 
@@ -100,7 +101,7 @@ export function useRouteController(
   const [costing, setCosting] = useState<Costing>("auto");
   const [stops, setStops] = useState<RouteStopDraft[]>(INITIAL_STOPS);
   const [route, setRoute] = useState<RouteResponse | null>(null);
-  const [scrubPoint, setScrubPoint] = useState<LngLat | null>(null);
+  const [scrubPointStore] = useState(() => createValueStore<LngLat | null>(null));
   const [routeStatus, setRouteStatus] = useState<Status | null>(null);
   const [routeBusy, setRouteBusy] = useState(false);
   const routeVersion = useRef(0);
@@ -161,7 +162,7 @@ export function useRouteController(
     }
     const version = ++routeVersion.current;
     setRouteBusy(true);
-    setScrubPoint(null);
+    scrubPointStore.set(null);
     setRouteStatus({ text: "Calculating local route…", error: false });
     try {
       const body = await api.route({ costing, waypoints });
@@ -176,7 +177,7 @@ export function useRouteController(
     } finally {
       if (version === routeVersion.current) setRouteBusy(false);
     }
-  }, [costing, engineRef, route, stops]);
+  }, [costing, engineRef, route, scrubPointStore, stops]);
 
   const exportRouteGPX = useCallback((): string => {
     if (!route) return "";
@@ -207,10 +208,10 @@ export function useRouteController(
   const clearRoute = useCallback(() => {
     routeVersion.current++;
     setRoute(null);
-    setScrubPoint(null);
+    scrubPointStore.set(null);
     setRouteBusy(false);
     setRouteStatus(NO_STATUS);
-  }, []);
+  }, [scrubPointStore]);
 
   const routeIdle: Status = routing && !routing.available
     ? {
@@ -233,8 +234,8 @@ export function useRouteController(
     moveStop,
     setPickedCoord,
     route,
-    scrubPoint,
-    setScrubPoint,
+    scrubPointStore,
+    setScrubPoint: scrubPointStore.set,
     routeBusy,
     setRouteStatus,
     effectiveStatus: routeStatus ?? routeIdle,
@@ -623,7 +624,7 @@ export function useMapFieldSync({
   inspection,
   route,
   routeStops,
-  scrubPoint,
+  scrubPointStore,
   measurePoints,
   recorded,
   waypoints,
@@ -644,7 +645,7 @@ export function useMapFieldSync({
   inspection: FeatureInspection | null;
   route: RouteResponse | null;
   routeStops: RouteStopDraft[];
-  scrubPoint: LngLat | null;
+  scrubPointStore: ValueStore<LngLat | null>;
   measurePoints: LngLat[];
   recorded: LngLat[];
   waypoints: Waypoint[] | null;
@@ -720,11 +721,15 @@ export function useMapFieldSync({
   }, [engineRef, parsedRouteStops]);
 
   useLayoutEffect(() => {
-    engineRef.current?.setField(
-      "field-route-scrub",
-      scrubPoint ? featureCollection([feature("Point", scrubPoint)]) : featureCollection(),
-    );
-  }, [engineRef, scrubPoint]);
+    const apply = (point: LngLat | null) => {
+      engineRef.current?.setField(
+        "field-route-scrub",
+        point ? featureCollection([feature("Point", point)]) : featureCollection(),
+      );
+    };
+    apply(scrubPointStore.get());
+    return scrubPointStore.subscribe(() => apply(scrubPointStore.get()));
+  }, [engineRef, scrubPointStore]);
 
   useLayoutEffect(() => {
     engineRef.current?.setField(

@@ -24,6 +24,7 @@ import { bearingDeg, boundsMetrics, contains, formatBearing, formatBoxSummary, f
 import type { FeatureInspection } from "@/lib/inspector";
 import { cx } from "@/components/ui/primitives";
 import { LoadBoundary } from "@/components/ui/LoadBoundary";
+import type { ValueStore } from "@/lib/store";
 
 type BoundsMetrics = ReturnType<typeof boundsMetrics>;
 
@@ -451,7 +452,7 @@ export function MapChromeStage({
   lib,
   basemapID,
   viewState,
-  cursor,
+  cursorStore,
   bannerMessage,
   measureCtrl,
   onToggleMeasure,
@@ -499,7 +500,7 @@ export function MapChromeStage({
   lib: ReturnType<typeof useClassifiedLibrary>;
   basemapID: string | null;
   viewState: ViewState | null;
-  cursor: LngLat | null;
+  cursorStore: ValueStore<LngLat | null>;
   bannerMessage: string;
   measureCtrl: ReturnType<typeof useMeasureController>;
   onToggleMeasure(): void;
@@ -661,7 +662,8 @@ export function MapChromeStage({
         <FieldHud
           hidden={view === "trips"}
           shifted={view === "trips"}
-          coords={cursor ?? viewState?.center ?? null}
+          cursorStore={cursorStore}
+          fallbackCoords={viewState?.center ?? null}
           zoom={viewState?.zoom ?? null}
           units={units}
           onUnits={onUnits}

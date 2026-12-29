@@ -379,9 +379,13 @@ function InteractiveElevationProfile({
     forRoute: null,
     ratio: null,
   });
-  // The panel can close mid-scrub, which would strand the marker on the map.
+  // The panel can close mid-scrub, or a replacement route can arrive, which
+  // would strand the marker on the map.
   const releaseScrub = useEffectEvent(() => onScrubPoint?.(null));
-  useEffect(() => () => releaseScrub(), []);
+  useEffect(() => {
+    releaseScrub();
+    return () => releaseScrub();
+  }, [route]);
 
   const profile = elevationSparkline(route.elevationProfile);
   if (!profile) return <div id="route-elevation" hidden />;
@@ -443,6 +447,7 @@ function InteractiveElevationProfile({
         preserveAspectRatio="none"
         role="slider"
         tabIndex={0}
+        aria-orientation="horizontal"
         aria-label="Route elevation profile (hover, drag, or use arrow keys to scrub along route)"
         aria-valuemin={0}
         aria-valuemax={100}
