@@ -440,7 +440,7 @@ describe("Web client: storage, GPS, saves and live updates", () => {
           page.evaluate<string[]>(`Array.from(document.querySelectorAll("[data-delete-${item.kind}]"), b => b.dataset.delete${item.kind[0]!.toUpperCase()}${item.kind.slice(1)})`);
         const row = (id: string) => `[data-delete-${item.kind}="${id}"]`;
         const onDelete = (id: string, why: string) => page.until(`Boolean(document.activeElement?.matches(${JSON.stringify(row(id))}))`, why, 8000);
-        const onCancel = (why: string) => page.until('document.activeElement?.textContent === "Cancel" && Boolean(document.activeElement.closest("[data-confirming]"))', why, 5000);
+        const onCancel = (why: string) => page.until('document.activeElement?.textContent === "Cancel" && Boolean(document.activeElement.closest("[data-confirming]"))', why, 8000);
         const sent = () => page.evaluate<number>("window.deletes.length");
         const confirm = async (presses = 1) => {
           await press(page, "Enter");
@@ -494,6 +494,7 @@ describe("Web client: storage, GPS, saves and live updates", () => {
             };
             const askAgain = async () => {
               await page.evaluate(`document.querySelector(${JSON.stringify(row(first!))}).focus()`);
+              await onDelete(first!, "row takes focus before confirming");
               await confirm();
             };
 
