@@ -15,11 +15,11 @@ struct RecordingJournalTests {
         try Data("ignore".utf8).write(to: dir.appendingPathComponent("other.gpx"))
 
         let started = Date(timeIntervalSince1970: 1_700_000_000)
-        let track = GPXTrack(id: "track-42", name: "Ridge Loop", points: [], startedAt: started)
+        let track = try GPXTrack(id: "track-42", name: "Ridge Loop", startedAt: started)
         let journal = RecordingJournal(directoryURL: dir, track: track)
 
-        let p1 = GPXTrackPoint(latitude: 39.25, longitude: -106.29, elevationMeters: 3100, timestamp: started.addingTimeInterval(5))
-        let p2 = GPXTrackPoint(latitude: 39.26, longitude: -106.30, elevationMeters: 3150, timestamp: started.addingTimeInterval(12))
+        let p1 = try GPXTrackPoint(latitude: 39.25, longitude: -106.29, elevationMeters: 3100, timestamp: started.addingTimeInterval(5))
+        let p2 = try GPXTrackPoint(latitude: 39.26, longitude: -106.30, elevationMeters: 3150, timestamp: started.addingTimeInterval(12))
         try journal.append(p1)
         try journal.append(p2)
 
