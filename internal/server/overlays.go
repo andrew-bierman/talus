@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 )
 
 const overlayLimit = 32 << 20
@@ -60,7 +59,7 @@ func overlayBounds(file io.ReaderAt, size int64) ([4]float64, error) {
 func extendBounds(bounds *[4]float64, coordinates json.RawMessage, depth int) error {
 	if depth == 0 {
 		var point []*float64
-		if err := json.Unmarshal(coordinates, &point); err != nil || len(point) < 2 || point[0] == nil || point[1] == nil || math.Abs(*point[0]) > 180 || math.Abs(*point[1]) > 90 {
+		if err := json.Unmarshal(coordinates, &point); err != nil || len(point) < 2 || point[0] == nil || point[1] == nil || !(*point[0] >= -180 && *point[0] <= 180 && *point[1] >= -90 && *point[1] <= 90) {
 			return errors.New("invalid WGS84 GeoJSON position")
 		}
 		bounds[0] = min(bounds[0], *point[0])

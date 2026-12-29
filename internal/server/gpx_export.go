@@ -20,13 +20,13 @@ import (
 const gpxExportNamespace = "http://www.topografix.com/GPX/1/1"
 
 type gpxInPoint struct {
-	Lat  float64  `xml:"lat,attr"`
-	Lon  float64  `xml:"lon,attr"`
-	Ele  string   `xml:"ele"`
-	Time string   `xml:"time"`
-	Name string   `xml:"name"`
-	Desc string   `xml:"desc"`
-	Type string   `xml:"type"`
+	Lat  float64 `xml:"lat,attr"`
+	Lon  float64 `xml:"lon,attr"`
+	Ele  string  `xml:"ele"`
+	Time string  `xml:"time"`
+	Name string  `xml:"name"`
+	Desc string  `xml:"desc"`
+	Type string  `xml:"type"`
 }
 
 // elevation returns nil when <ele> is missing or not a finite number. Some
@@ -82,11 +82,11 @@ type gpxOutTrack struct {
 }
 
 type gpxOutDoc struct {
-	XMLName   xml.Name `xml:"gpx"`
-	Xmlns     string   `xml:"xmlns,attr"`
-	Version   string   `xml:"version,attr"`
-	Creator   string   `xml:"creator,attr"`
-	Metadata  struct {
+	XMLName  xml.Name `xml:"gpx"`
+	Xmlns    string   `xml:"xmlns,attr"`
+	Version  string   `xml:"version,attr"`
+	Creator  string   `xml:"creator,attr"`
+	Metadata struct {
 		Name string `xml:"name"`
 		Time string `xml:"time"`
 	} `xml:"metadata"`
@@ -96,6 +96,16 @@ type gpxOutDoc struct {
 }
 
 func gpxCoord(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+
+// sanitizeXMLCommentText ensures text placed inside an XML 1.0 comment never
+// contains "--" or ends with "-", which would break XML well-formedness.
+func sanitizeXMLCommentText(raw string) string {
+	s := strings.NewReplacer("\r", " ", "\n", " ").Replace(strings.TrimSpace(raw))
+	for strings.Contains(s, "--") {
+		s = strings.ReplaceAll(s, "--", "-")
+	}
+	return strings.TrimRight(s, "-")
+}
 
 // gpxTime keeps only valid dateTime values. GPX times are UTC, so one without
 // an offset, which some devices write, is read as UTC.
@@ -119,6 +129,9 @@ func toGPXOutPoint(p gpxInPoint) gpxOutPoint {
 func toGPXOutPoints(in []gpxInPoint) []gpxOutPoint {
 	out := make([]gpxOutPoint, 0, len(in))
 	for _, p := range in {
+		if !validWGS84Point(p.Lat, p.Lon) {
+			continue
+		}
 		out = append(out, toGPXOutPoint(p))
 	}
 	return out
@@ -135,6 +148,9 @@ func buildGPXExport(waypoints []UserWaypoint, tracks []UserTrack, now time.Time)
 	doc.Routes = []gpxOutRoute{}
 	doc.Tracks = []gpxOutTrack{}
 	for _, w := range waypoints {
+		if !validWGS84Point(w.Lat, w.Lon) {
+			continue
+		}
 		doc.Waypoints = append(doc.Waypoints, gpxOutPoint{
 			Lat: gpxCoord(w.Lat), Lon: gpxCoord(w.Lon), Time: gpxTime(w.CreatedAt), Name: w.Name, Desc: w.Notes, Type: w.Category,
 		})
@@ -195,7 +211,11 @@ func registerGPXExportRoute(api huma.API, store *userStore, now func() time.Time
 		body := []byte(xml.Header)
 		body = append(body, payload...)
 		for _, id := range skipped {
-			body = append(body, []byte(fmt.Sprintf("\n<!-- skipped unreadable track %s -->", id))...)
+			safeID := sanitizeXMLCommentText(id)
+			if safeID == "" {
+				safeID = "unknown"
+			}
+			body = append(body, []byte(fmt.Sprintf("\n<!-- skipped unreadable track %s -->", safeID))...)
 		}
 		body = append(body, '\n')
 		return &huma.StreamResponse{
@@ -206,7 +226,9 @@ func registerGPXExportRoute(api huma.API, store *userStore, now func() time.Time
 				hctx.SetHeader("X-Content-Type-Options", "nosniff")
 				hctx.SetHeader("Cache-Control", "no-store")
 				hctx.SetStatus(http.StatusOK)
-				_, _ = hctx.BodyWriter().Write(body)
+				if hctx.Method() != http.MethodHead {
+					_, _ = hctx.BodyWriter().Write(body)
+				}
 			},
 		}, nil
 	}, func(op *huma.Operation) {

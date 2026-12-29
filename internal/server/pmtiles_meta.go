@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const (
@@ -140,11 +141,20 @@ func extractDateOrVintage(value string) string {
 	if value == "" {
 		return ""
 	}
-	if match := isoDatePattern.FindStringSubmatch(value); len(match) == 2 {
-		return match[1]
+	for _, match := range isoDatePattern.FindAllStringSubmatch(value, -1) {
+		if len(match) == 2 {
+			if _, err := time.Parse("2006-01-02", match[1]); err == nil {
+				return match[1]
+			}
+		}
 	}
-	if match := compactDatePattern.FindStringSubmatch(value); len(match) == 4 {
-		return match[1] + "-" + match[2] + "-" + match[3]
+	for _, match := range compactDatePattern.FindAllStringSubmatch(value, -1) {
+		if len(match) == 4 {
+			candidate := match[1] + "-" + match[2] + "-" + match[3]
+			if _, err := time.Parse("2006-01-02", candidate); err == nil {
+				return candidate
+			}
+		}
 	}
 	return ""
 }
