@@ -98,6 +98,8 @@ jobs:
     if: needs.preflight.outputs.skip_upload != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    outputs:
+      skip_upload: ${{ steps.gate.outputs.skip_upload }}
     permissions:
       actions: read
       contents: read
@@ -108,16 +110,19 @@ jobs:
           persist-credentials: false
       # CI runs on main. The tag's commit is that commit plus the version, so check its parent.
       # If rapid main pushes cancelled that commit's Native Clients run, accept a newer passing
-      # main run strictly ahead of it only when apps/ios/ did not change between them.
+      # main run strictly ahead of it when apps/ios/ did not change, or skip upload cleanly
+      # when a newer main commit already superseded apps/ios/ (unless force_upload is true).
       - name: Wait for Native Clients to pass on the tagged commit
+        id: gate
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: python3 -B scripts/wait-native-clients.py --repo "$GH_REPO" --tag-sha "$GITHUB_SHA"
+          FORCE_UPLOAD: ${{ inputs.force_upload == true }}
+        run: python3 -B scripts/wait-native-clients.py --repo "$GH_REPO" --tag-sha "$GITHUB_SHA" --github-output "$GITHUB_OUTPUT" --force-upload "$FORCE_UPLOAD"
 
   upload:
     needs: [preflight, tests]
-    if: needs.preflight.outputs.skip_upload != 'true'
+    if: needs.preflight.outputs.skip_upload != 'true' && needs.tests.outputs.skip_upload != 'true'
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
