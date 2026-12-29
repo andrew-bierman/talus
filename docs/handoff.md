@@ -305,6 +305,12 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - **Scratch copy, with the tests left as written**: removing the cleanup from `Build` failed all four cases of `TestFailedBuildLeavesNoIndexBehind` while `TestRejectedRebuildKeepsExistingIndex` kept passing.
    - **Not run**: `internal/server`, which calls `places.Build` from the slicer and the pack importer, and every suite outside Go. The slicer already removes the output path after the "no named points" error, so the new cleanup only makes that removal a no-op.
 
+47. **Web route drawing across the antimeridian (`602d4ac`)**:
+   - **Route geometry (`apps/web/src/features/map/useFieldControllers.ts`)**: `field-route` now draws `routeLineData(route)` using `unwrapPath(route.geometry.coordinates)`, matching GPX, measure and recorded tracks so a route crossing ±180° takes the short way instead of wrapping the globe. Route stops, metrics and elevation profile are unchanged.
+   - **Regression test (`apps/web/src/features/map/fieldControllers.test.tsx`)**: Coordinates `179.9 → -179.9` render a route `LineString` with longitude span `< 1`. In a scratch copy under `~/.cache/talus-web-unwrap-route-proof/scratch`, replacing `unwrapPath` with raw coordinates made the test fail with a span of `359.8`.
+   - **Verification (2026-12-28 as root on Linux)**: `nice -n 10 sh -c 'cd apps/web && bun test src && bun run typecheck'` passed `107` tests with `0` failures and a clean typecheck; `nice -n 10 bun run doctor` found no issues in `75` files; `nice -n 10 bun run build` rebuilt the committed bundle (`ui/app.js`, `ui/sw.js`, `ui/chunks/main-zp551zqx.js`, `ui/chunks/LibraryView-yverhgar.js`, `ui/chunks/ReferenceView-xnp654k3.js`, `ui/style.css`). The scratch build binary was removed and no generated data was committed outside `ui/`.
+   - **Remaining work**: none for this slice.
+
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):

@@ -602,6 +602,12 @@ export function usePackSlicerController({
   };
 }
 
+export function routeLineData(route: RouteResponse | null) {
+  return route
+    ? featureCollection([feature("LineString", unwrapPath(route.geometry.coordinates))])
+    : featureCollection();
+}
+
 export function useMapFieldSync({
   engineRef,
   demsRef,
@@ -693,10 +699,7 @@ export function useMapFieldSync({
   }, [engineRef, inspection]);
 
   useLayoutEffect(() => {
-    engineRef.current?.setField(
-      "field-route",
-      route ? featureCollection([feature("LineString", route.geometry.coordinates)]) : featureCollection(),
-    );
+    engineRef.current?.setField("field-route", routeLineData(route));
   }, [engineRef, route]);
 
   const parsedRouteStops = useMemo(() => {
