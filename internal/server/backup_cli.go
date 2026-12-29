@@ -413,6 +413,13 @@ func restoreRigBackup(ctx context.Context, stateDir, path string, withLedger, dr
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Extracting a large database takes a while, and a server that starts in the
+	// meantime does not wait for the lock. Look again before moving its files.
+	if open, err := userDatabaseOpenElsewhere(filepath.Join(stateDir, userDBFilename)); err != nil {
+		return err
+	} else if open {
+		return errStateInUse(stateDir)
+	}
 	if err := applyRestore(moves); err != nil {
 		return err
 	}
@@ -426,11 +433,15 @@ func restoreRigBackup(ctx context.Context, stateDir, path string, withLedger, dr
 	return nil
 }
 
+func errStateInUse(stateDir string) error {
+	return fmt.Errorf("%s is in use; stop talus serve and run the restore again", stateDir)
+}
+
 // claimStateForRestore holds the lock that marks a running server and refuses
 // when anything still has the user database open. With create unset it leaves no
 // lock file behind.
 func claimStateForRestore(stateDir string, create bool) (func(), error) {
-	inUse := fmt.Errorf("%s is in use; stop talus serve and run the restore again", stateDir)
+	inUse := errStateInUse(stateDir)
 	openFlags := os.O_RDWR | unix.O_NOFOLLOW
 	if create {
 		openFlags |= os.O_CREATE
