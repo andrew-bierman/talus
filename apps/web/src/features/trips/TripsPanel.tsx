@@ -15,6 +15,7 @@ import {
   type PackSort,
 } from "./packList";
 import { WaypointForm, WaypointListBody } from "./WaypointParts";
+import type { WaypointCategoryFilter } from "./waypointFilter";
 import {
   ConfirmDelete,
   deleteButtonOf,
@@ -49,6 +50,11 @@ export interface SlicerProps {
 
 export interface WaypointProps {
   waypoints: Waypoint[] | null;
+  filterQuery: string;
+  filterCategory: WaypointCategoryFilter;
+  onFilterQuery(next: string): void;
+  onFilterCategory(next: WaypointCategoryFilter): void;
+  onClearFilter(): void;
   picked: LngLat | null;
   picking: boolean;
   onPick(): void;
@@ -467,7 +473,6 @@ function SavedPackRow({
 function Waypoints(props: WaypointProps) {
   const [open, setOpen] = useState(true);
   const [formOpen, setFormOpen] = useState(false);
-  const [filterQuery, setFilterQuery] = useState("");
   const [category, setCategory] = useState<WaypointCategory | "">("");
 
   const hasMapPick = Boolean(props.picked) || props.picking;
@@ -546,8 +551,11 @@ function Waypoints(props: WaypointProps) {
         <Message id="waypoint-status" text={props.status.text} error={props.status.error} className="mb-1.5 px-1" />
         <WaypointListBody
           waypoints={props.waypoints}
-          filterQuery={filterQuery}
-          onFilterQuery={setFilterQuery}
+          filterQuery={props.filterQuery}
+          filterCategory={props.filterCategory}
+          onFilterQuery={props.onFilterQuery}
+          onFilterCategory={props.onFilterCategory}
+          onClearFilter={props.onClearFilter}
           onFly={props.onFly}
           onRouteTo={props.onRouteTo}
           onUpdate={props.onUpdate}

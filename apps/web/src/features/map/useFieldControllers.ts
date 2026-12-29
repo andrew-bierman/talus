@@ -5,6 +5,7 @@ import type { MapEngine, ViewState } from "./engine";
 import type { RecorderView } from "./FieldHud";
 import { MAX_ROUTE_STOPS, type RouteStopDraft } from "./RouteBuilderParts";
 import { requestRouteComparison } from "./routeCompare";
+import { DEFAULT_WAYPOINT_FILTER, waypointFilterActive, type WaypointCategoryFilter } from "@/features/trips/waypointFilter";
 import type { useGeolocation } from "./useGeolocation";
 import {
   api,
@@ -473,6 +474,12 @@ export function useWaypointAndRecorderController({
   const deleteWaypointMutation = useDeleteWaypointMutation();
   const [waypointStatus, setWaypointStatus] = useState<Status>(NO_STATUS);
   const [pickedWaypoint, setPickedWaypoint] = useState<LngLat | null>(null);
+  const [waypointFilterQuery, setWaypointFilterQuery] = useState("");
+  const [waypointFilterCategory, setWaypointFilterCategory] = useState<WaypointCategoryFilter>(DEFAULT_WAYPOINT_FILTER);
+  const clearWaypointFilter = useCallback(() => {
+    setWaypointFilterQuery("");
+    setWaypointFilterCategory(DEFAULT_WAYPOINT_FILTER);
+  }, []);
   const [recordName, setRecordName] = useState("");
   const [recordNote, setRecordNote] = useState<Status | null>(null);
   const [once] = useState(createSingleFlight);
@@ -606,6 +613,12 @@ export function useWaypointAndRecorderController({
   return {
     waypointStatus,
     setWaypointStatus,
+    waypointFilterQuery,
+    setWaypointFilterQuery,
+    waypointFilterCategory,
+    setWaypointFilterCategory,
+    waypointFilterActive: waypointFilterActive(waypointFilterQuery, waypointFilterCategory),
+    clearWaypointFilter,
     pickedWaypoint,
     setPickedWaypoint,
     createWaypoint,
