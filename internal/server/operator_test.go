@@ -721,7 +721,7 @@ func TestOperatorStorageDeleteLibraryArchiveAndPack(t *testing.T) {
 }
 
 func TestOperatorRoutesEnforceAuthBeforeBodyValidation(t *testing.T) {
-	root := setupCollectionTestRoot(t)
+	root := t.TempDir()
 	stateDir := filepath.Join(t.TempDir(), "state")
 
 	routes := []struct {
@@ -735,8 +735,8 @@ func TestOperatorRoutesEnforceAuthBeforeBodyValidation(t *testing.T) {
 		{http.MethodPut, "/api/operator/engines/martin", `{"mode":"invalid"}`},
 		{http.MethodPost, "/api/operator/engines/martin/verify", `{`},
 		{http.MethodPost, "/api/operator/engines/martin/verify", `{"mode":"invalid"}`},
-		{http.MethodPost, "/api/operator/packs/slice", `{`},
-		{http.MethodPost, "/api/operator/packs/slice", `{}`},
+		{http.MethodPost, "/api/operator/catalog/any/acquire", `{`},
+		{http.MethodPost, "/api/operator/backup", `{`},
 	}
 
 	disabledSrv := handlerWithOptions(root, "", nil, serveOptions{
