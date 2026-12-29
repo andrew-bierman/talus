@@ -46,8 +46,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // Both are set in the version tag. maxOf keeps the code valid on main, where the tag has not set it.
-        versionCode = maxOf(1, 0)
-        versionName = "0.0.0"
+        versionCode = maxOf(1, 7009)
+        versionName = "0.7.9"
     }
 
     signingConfigs {
