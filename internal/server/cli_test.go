@@ -109,7 +109,7 @@ func TestCLIBinaryHelpVersionAndExitCodes(t *testing.T) {
 	bin := buildTestBinary(t, "")
 
 	t.Run("root help flags and command", func(t *testing.T) {
-		required := []string{"import", "verify", "serve", "openapi", "pack", "collection", "keygen", "version", "help"}
+		required := []string{"import", "verify", "serve", "openapi", "pack", "collection", "backup", "keygen", "version", "help"}
 		for _, flagArg := range []string{"--help", "-h", "-help", "help"} {
 			code, stdout, stderr := runCLI(t, bin, flagArg)
 			if code != 0 {
@@ -144,7 +144,7 @@ func TestCLIBinaryHelpVersionAndExitCodes(t *testing.T) {
 	})
 
 	t.Run("subcommand -h and --help exit 0 with Usage of <cmd>", func(t *testing.T) {
-		topLevel := []string{"import", "verify", "serve", "openapi", "pack", "collection", "keygen", "version"}
+		topLevel := []string{"import", "verify", "serve", "openapi", "pack", "collection", "backup", "keygen", "version"}
 		for _, cmdName := range topLevel {
 			for _, helpFlag := range []string{"-h", "--help"} {
 				code, stdout, stderr := runCLI(t, bin, cmdName, helpFlag)
@@ -176,6 +176,10 @@ func TestCLIBinaryHelpVersionAndExitCodes(t *testing.T) {
 			{"collection", "sync"},
 			{"collection", "activate"},
 			{"collection", "rollback"},
+			{"backup", "create"},
+			{"backup", "list"},
+			{"backup", "verify"},
+			{"backup", "restore"},
 		}
 		for _, parts := range nested {
 			args := append(append([]string{}, parts...), "-h")
@@ -209,6 +213,10 @@ func TestCLIBinaryHelpVersionAndExitCodes(t *testing.T) {
 			{[]string{"collection", "help", "-h"}, "Usage of collection"},
 			{[]string{"collection", "help", "list"}, "Usage of collection list"},
 			{[]string{"collection", "-library", "/nonexistent", "--help"}, "Usage of collection"},
+			{[]string{"help", "backup"}, "Usage of backup"},
+			{[]string{"help", "backup", "restore"}, "Usage of backup restore"},
+			{[]string{"backup", "help"}, "Usage of backup"},
+			{[]string{"backup", "help", "verify"}, "Usage of backup verify"},
 		} {
 			code, stdout, stderr := runCLI(t, bin, tc.args...)
 			if code != 0 {
@@ -232,10 +240,12 @@ func TestCLIBinaryHelpVersionAndExitCodes(t *testing.T) {
 		for _, badArgs := range [][]string{
 			{"pack", "bogus"},
 			{"collection", "bogus"},
+			{"backup", "bogus"},
 			{"help", "bogus"},
 			{"help", "serve", "extra"},
 			{"help", "pack", "bogus"},
 			{"help", "collection", "bogus"},
+			{"help", "backup", "bogus"},
 		} {
 			c, _, se := runCLI(t, bin, badArgs...)
 			if c != 2 {
@@ -252,6 +262,7 @@ func TestCLIBinaryHelpVersionAndExitCodes(t *testing.T) {
 		}{
 			{[]string{"pack"}, "Usage of pack"},
 			{[]string{"collection"}, "Usage of collection"},
+			{[]string{"backup"}, "Usage of backup"},
 			{[]string{"--version", "extra"}, "version takes no arguments"},
 			{[]string{"version", "extra"}, "version takes no arguments"},
 			{[]string{"openapi", "extra"}, "openapi takes no arguments"},
@@ -260,6 +271,10 @@ func TestCLIBinaryHelpVersionAndExitCodes(t *testing.T) {
 			{[]string{"serve", "extra"}, "talus serve -h"},
 			{[]string{"keygen"}, "talus keygen -h"},
 			{[]string{"pack", "slice"}, "talus pack slice -h"},
+			{[]string{"backup", "create", "extra"}, "talus backup create -h"},
+			{[]string{"backup", "verify"}, "talus backup verify -h"},
+			{[]string{"backup", "restore"}, "talus backup restore -h"},
+			{[]string{"backup", "restore", "rig.tar.gz", "-dry-run"}, "talus backup restore -h"},
 		} {
 			c, _, se := runCLI(t, bin, tc.args...)
 			if c != 2 {
