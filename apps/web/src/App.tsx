@@ -174,7 +174,7 @@ export function App() {
   useMapFieldSync({
     engineRef, demsRef, terrain3dRef, theme, units, dems: engine.lib.dems, terrain3d, activeDraw,
     gpx: gpxCtrl.gpx, geoPosition: geo.position, searchPin, inspection: engine.inspection,
-    route: routeCtrl.route, routeStops: routeCtrl.stops, scrubPointStore: routeCtrl.scrubPointStore,
+    route: routeCtrl.route, compareRoute: routeCtrl.compareOverlayRoute, routeStops: routeCtrl.stops, scrubPointStore: routeCtrl.scrubPointStore,
     measurePoints: measureCtrl.points, recorded: wpCtrl.recorded, waypoints: data.waypoints,
     preview: effectivePreview, drawnBounds: slicerCtrl.drawnBounds,
   });

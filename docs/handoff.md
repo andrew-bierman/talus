@@ -343,6 +343,15 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - **Checked on 2026-12-29 as root on Linux, Bun 1.4.5**: `bun run --cwd apps/web typecheck` clean, `bun run tsc -p tests` clean, `bun run --cwd apps/web test --max-concurrency=2` passed 116 tests in 19 files, and `bun run --cwd apps/web build` rebuilt `ui/`.
    - **Not run**: headless Chromium integration/e2e suites on this host.
 
+52. **Web route profile comparison (branch `feat/web-route-compare`)**
+   - **Comparison panel (`apps/web/src/features/map/RouteBuilderParts.tsx`, `Cockpit.tsx`)**: the Directions panel gains a `Compare` toggle (`#route-compare-toggle`) that expands `Profile comparison` (`#route-compare`) for the same stops. Each profile row shows distance, duration, climb, `Current` / `Fastest` / `Shortest` / `Least climb` badges, deltas against the active route (fastest fallback), and `Preview` / `Use` actions; `Use` switches the active costing, route, and map framing to that profile.
+   - **Routing helpers (`apps/web/src/features/map/routeCompare.ts`)**: `ROUTE_COSTING_OPTIONS`, `routeCostingLabel`, `routeClimb`, `routeStats`, `compareRouteEntries`, `requestRouteComparison`, and delta formatters. `requestRouteComparison` keeps the active route response, requests the remaining costings in parallel through `api.route`, and reports per-profile failures without discarding successful profiles. `useRouteController` clears comparison state and overlay preview whenever stops or the active costing change.
+   - **Map overlay (`apps/web/src/lib/cartography.ts`, `useFieldControllers.ts`, `MapFloatingChrome.tsx`)**: `Preview` draws the compared route from a separate `field-route-compare` source using dashed indigo `route-compare-outline` / `route-compare-line` layers, leaving the active route line untouched.
+   - **Regression coverage (`apps/web/src/features/map/routeCompare.test.ts`, `lib/nav.test.tsx`, `lib/explorer.test.ts`)**: tests cover climb fallback, badge ranking, delta baseline fallback, duplicate costing handling, delta formatting, request reuse and failure reporting, field layer registration, and rendered comparison markup/actions.
+   - **Bundle**: `ui/` rebuilt with Bun 1.4.5 (`ui/app.js`, `ui/sw.js`, `ui/style.css`, and new hashed chunks); all assets remain below the 512 KiB per-file ceiling.
+   - **Checked on 2026-12-29 as root on Linux, Bun 1.4.5**: `bun run --cwd apps/web typecheck` clean, `bun run tsc -p tests` clean, `bun run --cwd apps/web test --max-concurrency=2` passed 123 tests in 20 files, `bun run --cwd apps/web build` rebuilt `ui/`, and `git diff --check` is clean.
+   - **Not run**: headless Chromium integration/e2e suites on this host.
+
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):

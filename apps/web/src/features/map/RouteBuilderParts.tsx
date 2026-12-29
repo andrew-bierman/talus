@@ -1,9 +1,8 @@
 import { ArrowDown, ArrowUp, ArrowUpDown, Crosshair, Plus, X } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import type { LngLat, RouteLeg, RouteResponse } from "@/lib/api";
+import type { Costing, LngLat, RouteLeg, RouteResponse } from "@/lib/api";
 import {
   elevationAtKm,
-  elevationClimb,
   elevationGradeAtKm,
   elevationSparkline,
   formatDistance,
@@ -12,7 +11,15 @@ import {
   pointAlongPath,
   type Units,
 } from "@/lib/geo";
-import { cx } from "@/components/ui/primitives";
+import { Badge, cx, Message } from "@/components/ui/primitives";
+import {
+  compareRouteEntries,
+  formatClimbDelta,
+  formatDistanceDelta,
+  formatDurationDelta,
+  ROUTE_BADGE_LABELS,
+  routeClimb,
+} from "./routeCompare";
 
 export type PickMode = "" | "start" | "end" | `via:${string}` | "waypoint";
 
@@ -257,14 +264,6 @@ function RouteStopRow({
   );
 }
 
-function resolveRouteClimb(route: RouteResponse): { ascentM: number; descentM: number; visible: boolean } {
-  const derived = elevationClimb(route.elevationProfile);
-  const ascentM = typeof route.ascentMeters === "number" ? route.ascentMeters : derived.ascentM;
-  const descentM = typeof route.descentMeters === "number" ? route.descentMeters : derived.descentM;
-  const hasProfile = Boolean(route.elevationProfile && route.elevationProfile.length >= 2);
-  return { ascentM, descentM, visible: ascentM > 0 || descentM > 0 || hasProfile };
-}
-
 export function RouteSummaryBlock({
   route,
   units,
@@ -298,6 +297,101 @@ export function RouteSummaryBlock({
   );
 }
 
+export function RouteComparisonSection({
+  routes,
+  activeCosting,
+  units,
+  busy,
+  status,
+  overlayCosting,
+  onToggleOverlay,
+  onUse,
+}: {
+  routes: RouteResponse[];
+  activeCosting: Costing;
+  units: Units;
+  busy: boolean;
+  status: { text: string; error: boolean };
+  overlayCosting: Costing | null;
+  onToggleOverlay(costing: Costing): void;
+  onUse(route: RouteResponse): void;
+}) {
+  const entries = compareRouteEntries(routes, activeCosting);
+
+  return (
+    <div id="route-compare" className="flex flex-col gap-2 rounded-[12px] bg-panel-2 p-2.5">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-[11.5px] font-medium text-fg-2">Profile comparison</span>
+        <span className="num text-[10.5px] text-fg-3">
+          {busy ? "Comparing…" : `${entries.length} profile${entries.length === 1 ? "" : "s"}`}
+        </span>
+      </div>
+      <Message id="route-compare-status" text={status.text} error={status.error} />
+      {entries.length > 0 && (
+        <ul id="route-compare-list" className="m-0 flex list-none flex-col gap-1.5 p-0">
+          {entries.map(entry => {
+            const previewing = overlayCosting === entry.costing;
+            const showClimbDelta = entry.stats.climbVisible || Math.abs(entry.deltas.ascentM) >= 5;
+            return (
+              <li
+                key={entry.costing}
+                data-compare-costing={entry.costing}
+                data-compare-active={String(entry.active)}
+                data-compare-preview={String(previewing)}
+                className={cx(
+                  "route-compare-row flex flex-col gap-1 rounded-[9px] border px-2 py-1.5",
+                  previewing ? "border-accent bg-accent-soft/60" : "border-line bg-panel",
+                )}
+              >
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="text-[12px] font-semibold text-fg">{entry.label}</span>
+                  {entry.active && <Badge tone="accent">Current</Badge>}
+                  {entry.badges.map(badge => (
+                    <Badge key={badge} tone={badge === "fastest" ? "ok" : badge === "shortest" ? "accent" : "warn"}>
+                      {ROUTE_BADGE_LABELS[badge]}
+                    </Badge>
+                  ))}
+                </div>
+                <div className="num flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-fg-2">
+                  <span className="font-medium text-fg">{formatDistance(entry.stats.distanceKm, units)}</span>
+                  <span>~{formatDuration(entry.stats.durationSeconds)}</span>
+                  {entry.stats.climbVisible && <span>↑ {formatElevation(entry.stats.ascentM, units)}</span>}
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="num min-w-0 truncate text-[10.5px] text-fg-3">
+                    {entry.active
+                      ? "Shown on map"
+                      : `${formatDurationDelta(entry.deltas.durationSeconds)} · ${formatDistanceDelta(entry.deltas.distanceKm, units)}${showClimbDelta ? ` · ${formatClimbDelta(entry.deltas.ascentM, units)} climb` : ""}`}
+                  </span>
+                  {!entry.active && (
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        aria-pressed={previewing}
+                        className={cx("btn btn-sm h-6 px-2 text-[10.5px]", previewing && "btn-primary")}
+                        onClick={() => onToggleOverlay(entry.costing)}
+                      >
+                        {previewing ? "Hide" : "Preview"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm h-6 px-2 text-[10.5px]"
+                        onClick={() => onUse(entry.route)}
+                      >
+                        Use
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function RouteMetricsHeader({
   route,
   units,
@@ -309,7 +403,7 @@ function RouteMetricsHeader({
 }) {
   const miles = (route.distanceKm * 0.621371).toFixed(1);
   const km = route.distanceKm.toFixed(1);
-  const climb = resolveRouteClimb(route);
+  const climb = routeClimb(route);
   const primary = units === "imperial" ? `${miles} mi` : `${km} km`;
   const secondary = units === "imperial" ? `${km} km` : `${miles} mi`;
 

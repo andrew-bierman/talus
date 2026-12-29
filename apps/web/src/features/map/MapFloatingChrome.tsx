@@ -61,6 +61,14 @@ export function MapTopLeftOverlay({
   routeBusy,
   routeStatus,
   route,
+  compareOpen,
+  compareRoutes,
+  compareBusy,
+  compareStatus,
+  compareOverlayCosting,
+  onToggleCompare,
+  onToggleCompareOverlay,
+  onUseComparedRoute,
   disclaimer,
 }: {
   searchCapability: Capability | undefined;
@@ -95,6 +103,14 @@ export function MapTopLeftOverlay({
   routeBusy: boolean;
   routeStatus: Status;
   route: RouteResponse | null;
+  compareOpen: boolean;
+  compareRoutes: RouteResponse[];
+  compareBusy: boolean;
+  compareStatus: Status;
+  compareOverlayCosting: Costing | null;
+  onToggleCompare(): void;
+  onToggleCompareOverlay(costing: Costing): void;
+  onUseComparedRoute(route: RouteResponse): void;
   disclaimer: string;
 }) {
   return (
@@ -135,6 +151,14 @@ export function MapTopLeftOverlay({
           busy={routeBusy}
           status={routeStatus}
           route={route}
+          compareOpen={compareOpen}
+          compareRoutes={compareRoutes}
+          compareBusy={compareBusy}
+          compareStatus={compareStatus}
+          compareOverlayCosting={compareOverlayCosting}
+          onToggleCompare={onToggleCompare}
+          onToggleCompareOverlay={onToggleCompareOverlay}
+          onUseComparedRoute={onUseComparedRoute}
           disclaimer={disclaimer}
         />
       )}
@@ -595,6 +619,14 @@ export function MapChromeStage({
           routeBusy={routeCtrl.routeBusy}
           routeStatus={routeCtrl.effectiveStatus}
           route={routeCtrl.route}
+          compareOpen={routeCtrl.compareOpen}
+          compareRoutes={routeCtrl.compareRoutes}
+          compareBusy={routeCtrl.compareBusy}
+          compareStatus={routeCtrl.compareStatus}
+          compareOverlayCosting={routeCtrl.compareOverlayCosting}
+          onToggleCompare={routeCtrl.toggleCompare}
+          onToggleCompareOverlay={routeCtrl.toggleCompareOverlay}
+          onUseComparedRoute={routeCtrl.useComparedRoute}
           disclaimer={routeCtrl.disclaimer}
         />
       )}
