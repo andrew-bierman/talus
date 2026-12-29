@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -38,7 +39,10 @@ const (
 	maxPackNameBytes  = 160
 )
 
-var packIDSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,79}$`)
+var (
+	packIDSlugPattern        = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,79}$`)
+	packSummaryManifestCache fileCache[packManifest]
+)
 
 const sliceSearchSchema = `
 PRAGMA user_version = 1;
@@ -383,36 +387,64 @@ func extractOrClipPMTilesSlice(ctx context.Context, srcPath, dstPath string, bas
 	}
 
 	if !extracted {
-		// Fallback copy: preserve PMTiles archive payload and stamp clipped WGS84 bounds in the 127-byte header.
+		// Single-pass fallback copy: stamp clipped WGS84 bounds into the 127-byte
+		// PMTiles v3 header in memory and hash the output stream while writing it,
+		// avoiding a second full-file read of dstPath.
 		in, err := os.Open(srcPath)
 		if err != nil {
 			return entry{}, err
 		}
 		defer in.Close()
-		out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0644)
+		out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 		if err != nil {
 			return entry{}, err
 		}
-		if _, err := copyContext(ctx, out, in); err != nil {
-			out.Close()
-			return entry{}, err
+		committed := false
+		defer func() {
+			if !committed {
+				_ = out.Close()
+				_ = os.Remove(dstPath)
+			}
+		}()
+
+		var header [127]byte
+		if _, err := io.ReadFull(in, header[:]); err != nil {
+			return entry{}, fmt.Errorf("read PMTiles header: %w", err)
 		}
-		var rawBounds [16]byte
 		for i, deg := range targetBounds {
 			e7 := int32(math.Round(deg * 1e7))
-			binary.LittleEndian.PutUint32(rawBounds[i*4:], uint32(e7))
+			binary.LittleEndian.PutUint32(header[102+i*4:], uint32(e7))
 		}
-		if _, err := out.WriteAt(rawBounds[:], 102); err != nil {
-			out.Close()
+
+		h := sha256.New()
+		dst := io.MultiWriter(out, h)
+		if _, err := dst.Write(header[:]); err != nil {
+			return entry{}, err
+		}
+		copied, err := copyContext(ctx, dst, in)
+		if err != nil {
+			return entry{}, err
+		}
+		size := int64(len(header)) + copied
+		observedBounds, err := archiveBounds(bytes.NewReader(header[:]), size)
+		if err != nil {
 			return entry{}, err
 		}
 		if err := out.Sync(); err != nil {
-			out.Close()
 			return entry{}, err
 		}
 		if err := out.Close(); err != nil {
 			return entry{}, err
 		}
+		committed = true
+
+		sumHex := fmt.Sprintf("%x", h.Sum(nil))
+		sliced := base
+		sliced.ID = sumHex
+		sliced.SHA256 = sumHex
+		sliced.Bytes = size
+		sliced.Bounds = observedBounds
+		return sliced, nil
 	}
 
 	f, err := os.Open(dstPath)
@@ -509,15 +541,19 @@ func buildSlicedSearchIndex(
 	return n, sourceURL, license, attribution, buildErr
 }
 
-// subsetSearchSQLite queries an existing search.sqlite via its R-Tree
-// place_bounds index and writes a fresh verified search.sqlite containing ONLY
-// places strictly inside bounds.
+// subsetSearchSQLite streams matching rows from an existing search.sqlite via
+// its R-Tree place_bounds index directly into a fresh verified search.sqlite
+// containing ONLY places strictly inside bounds.
 func subsetSearchSQLite(ctx context.Context, srcDBPath, dstDBPath string, bounds [4]float64) (int, error) {
 	absSrc, err := filepath.Abs(srcDBPath)
 	if err != nil {
 		return 0, err
 	}
-	srcURI := url.URL{Scheme: "file", Path: absSrc, RawQuery: "mode=ro"}
+	srcURI := url.URL{
+		Scheme:   "file",
+		Path:     absSrc,
+		RawQuery: "mode=ro&_pragma=query_only(1)&_pragma=temp_store(2)",
+	}
 	srcDB, err := sql.Open("sqlite", srcURI.String())
 	if err != nil {
 		return 0, err
@@ -541,70 +577,107 @@ func subsetSearchSQLite(ctx context.Context, srcDBPath, dstDBPath string, bounds
 	}
 	defer rows.Close()
 
-	var filtered []places.Place
-	for rows.Next() {
-		var item places.Place
-		if err := rows.Scan(&item.Name, &item.Category, &item.Longitude, &item.Latitude); err != nil {
+	return writePlacesSQLite(ctx, dstDBPath, func(insert *sql.Stmt) (int, error) {
+		count := 0
+		var name, category string
+		var lon, lat float64
+		for rows.Next() {
+			if err := rows.Scan(&name, &category, &lon, &lat); err != nil {
+				return 0, err
+			}
+			if _, err := insert.ExecContext(ctx, name, category, lon, lat); err != nil {
+				return 0, err
+			}
+			count++
+		}
+		if err := rows.Err(); err != nil {
 			return 0, err
 		}
-		filtered = append(filtered, item)
-	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-
-	if err := writeFilteredPlacesSQLite(ctx, filtered, dstDBPath); err != nil {
-		return 0, err
-	}
-	return len(filtered), nil
+		return count, nil
+	})
 }
 
 func writeFilteredPlacesSQLite(ctx context.Context, items []places.Place, dstDBPath string) error {
+	_, err := writePlacesSQLite(ctx, dstDBPath, func(insert *sql.Stmt) (int, error) {
+		for _, p := range items {
+			if _, err := insert.ExecContext(ctx, p.Name, p.Category, p.Longitude, p.Latitude); err != nil {
+				return 0, err
+			}
+		}
+		return len(items), nil
+	})
+	return err
+}
+
+func writePlacesSQLite(ctx context.Context, dstDBPath string, writeRows func(insert *sql.Stmt) (int, error)) (int, error) {
 	absDst, err := filepath.Abs(dstDBPath)
 	if err != nil {
-		return err
+		return 0, err
 	}
+	_, statErr := os.Stat(absDst)
+	created := os.IsNotExist(statErr)
+
 	dstURI := url.URL{Scheme: "file", Path: absDst, RawQuery: "mode=rwc"}
 	db, err := sql.Open("sqlite", dstURI.String())
 	if err != nil {
-		return err
+		return 0, err
 	}
-	defer db.Close()
+	committed := false
+	defer func() {
+		_ = db.Close()
+		if created && !committed {
+			_ = os.Remove(absDst)
+		}
+	}()
+
+	if created {
+		// Fresh staged index: keep the rollback journal in memory during bulk
+		// writes and skip redundant VACUUM on a brand-new database; buildSlicedPack
+		// fsyncs staged files before atomic rename.
+		if _, err := db.ExecContext(ctx, `
+			PRAGMA journal_mode = MEMORY;
+			PRAGMA synchronous = OFF;
+			PRAGMA temp_store = MEMORY;
+		`); err != nil {
+			return 0, err
+		}
+	}
 
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback()
 
 	if _, err := tx.ExecContext(ctx, sliceSearchSchema); err != nil {
-		return err
+		return 0, err
 	}
-	if len(items) > 0 {
-		stmt, err := tx.PrepareContext(ctx, `INSERT INTO places(name, category, longitude, latitude) VALUES (?, ?, ?, ?)`)
-		if err != nil {
-			return err
-		}
-		defer stmt.Close()
-		for _, p := range items {
-			if _, err := stmt.ExecContext(ctx, p.Name, p.Category, p.Longitude, p.Latitude); err != nil {
-				return err
-			}
-		}
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO places(name, category, longitude, latitude) VALUES (?, ?, ?, ?)`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+
+	count, err := writeRows(stmt)
+	if err != nil {
+		return 0, err
+	}
+	if count > 0 {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO place_search(place_search) VALUES ('rebuild');
 			INSERT INTO place_bounds SELECT id, longitude, longitude, latitude, latitude FROM places;
 		`); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return 0, err
 	}
-	if _, err := db.ExecContext(ctx, `VACUUM;`); err != nil {
-		return err
+	if err := db.Close(); err != nil {
+		return 0, err
 	}
-	return db.Close()
+	committed = true
+	return count, nil
 }
 
 func slugifyPackID(name string) string {
@@ -640,7 +713,9 @@ func packSummaryFromDir(id, dir, manifestURL string) (PackSummary, error) {
 	if err != nil {
 		return PackSummary{}, err
 	}
-	manifest, err := readPackManifest(dir)
+	manifest, err := packSummaryManifestCache.get(manifestPath, func() (packManifest, error) {
+		return readPackManifest(dir)
+	})
 	if err != nil {
 		return PackSummary{}, err
 	}
