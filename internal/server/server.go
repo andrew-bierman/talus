@@ -651,11 +651,11 @@ func handlerWithOptions(root, web string, services map[string]string, opts serve
 	router.Use(middleware.GetHead)
 	registerAPIWithOptions(router, root, services, opts, srvOpts...)
 	router.NotFound(mux.ServeHTTP)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return gzipResponses(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
 		router.ServeHTTP(w, r)
-	})
+	}))
 }
 
 // archiveOpenError answers 404 only for an archive that is not there. A client
