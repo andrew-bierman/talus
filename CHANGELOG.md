@@ -55,7 +55,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Region downloads**: a script that dies, or whose server was killed, no longer leaves processes running (the second case on Linux only). Progress meters no longer fill the job log, and unfinished jobs stay listed.
 - **`talus.local`**: works without a default route, on every network link, and after an address change. A second server on a busy port no longer withdraws the first one's records.
 - **Deleting**: the trip pack being shared cannot be deleted, nor can an archive while the active collection's manifest is unreadable.
-- **Routing**: heights sit at their real distance along winding routes, and a route through the gap between two installed regions shows the coverage warning.
+- **Routing**: heights sit at their real distance along winding routes, a route through the gap between two installed regions shows the coverage warning, and the bounding box of a route that crosses the antimeridian follows the route the short way round instead of spanning the whole world.
 - **Web**: a GPS recording survives a reload and no longer starts at an old position. Editing a waypoint sends only what changed. New downloads stay in the job list, layers installed while the map is open are drawn, tracks across the antimeridian are drawn the short way, and the app opens when the browser blocks site data.
 
 ## [0.2.0] - 2026-12-15

@@ -1671,6 +1671,7 @@
                         "type": "number"
                     },
                     "bounds": {
+                        "description": "Bounding box as west, south, east and north longitude and latitude. Longitudes follow the route continuously, so a route that crosses the antimeridian keeps a tight box and its east or west value can pass 180 or -180",
                         "items": {
                             "format": "double",
                             "type": "number"
