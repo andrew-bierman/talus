@@ -22,33 +22,49 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Decide whether this pull request can affect the job
+        id: scope
+        run: bash scripts/ci-scope.sh ios-contracts
       - uses: actions/setup-go@v7.1.0
+        if: steps.scope.outputs.run == 'true'
         with:
           go-version: '1.27.4'
           cache: false
       - uses: oven-sh/setup-bun@v2
+        if: steps.scope.outputs.run == 'true'
         with:
           bun-version: '1.4.5'
       - name: Install workspace dependencies
+        if: steps.scope.outputs.run == 'true'
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Build offline web assets
+        if: steps.scope.outputs.run == 'true'
         run: bun run assets
       - name: Verify iOS OpenAPI, Swift 6 hygiene & pack contracts
+        if: steps.scope.outputs.run == 'true'
         run: bun apps/ios/scripts/verify-contracts.ts
       - name: Syntax-check native offline playback scripts
+        if: steps.scope.outputs.run == 'true'
         run: |
           for s in apps/ios/scripts/verify-offline-playback.sh apps/android/scripts/verify-offline-playback.sh; do
             sh -n "$s" && bash -n "$s"
           done
       - name: Check iOS partial-map lookup
+        if: steps.scope.outputs.run == 'true'
         run: bash apps/ios/scripts/verify-offline-playback.sh --self-test
       - name: Check Android offline proof guards
+        if: steps.scope.outputs.run == 'true'
         run: bash apps/android/scripts/verify-offline-playback.sh --self-test
       - name: Install Pillow for screenshot framing
+        if: steps.scope.outputs.run == 'true'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil
       - name: Test Apple release, simulator and screenshot scripts
+        if: steps.scope.outputs.run == 'true'
         run: bun test ./apps/ios/scripts/
       - name: Check Leadville trip pack cache freshness and download retries
+        if: steps.scope.outputs.run == 'true'
         run: bash scripts/leadville-trip-pack.sh --self-test
 
   ios-swift:
@@ -58,12 +74,19 @@ jobs:
       image: swift:6.0-noble
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Decide whether this pull request can affect the job
+        id: scope
+        run: bash scripts/ci-scope.sh ios-swift
       - name: Install SQLite3 headers and capture Swift toolchain version
+        if: steps.scope.outputs.run == 'true'
         run: |
           apt-get update -qq
           apt-get install -y -qq libsqlite3-dev pkg-config
           swift --version
       - name: Run Swift 6 TalusPackCoreTests
+        if: steps.scope.outputs.run == 'true'
         working-directory: apps/ios
         run: swift test
 
@@ -249,7 +272,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Decide whether this pull request can affect the job
+        id: scope
+        run: bash scripts/ci-scope.sh android
       - uses: actions/setup-java@v6.3.0
+        if: steps.scope.outputs.run == 'true'
         with:
           distribution: temurin
           java-version: '21'
@@ -260,6 +289,7 @@ jobs:
             apps/android/gradle/libs.versions.toml
             apps/android/gradle/wrapper/gradle-wrapper.properties
       - name: Install Android SDK 37.1 & Build-Tools 37.0.0
+        if: steps.scope.outputs.run == 'true'
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
@@ -286,10 +316,11 @@ jobs:
           java -version
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list_installed
       - name: Run Android unit tests and assemble debug APK
+        if: steps.scope.outputs.run == 'true'
         working-directory: apps/android
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug
       - name: Upload Android unit test reports
-        if: failure()
+        if: failure() && steps.scope.outputs.run == 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: android-unit-reports
@@ -313,14 +344,22 @@ jobs:
       PROOF_OUTPUT: ${{ github.workspace }}/android-offline-proof
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Decide whether this pull request can affect the job
+        id: scope
+        run: bash scripts/ci-scope.sh android
       - uses: actions/setup-go@v7.1.0
+        if: steps.scope.outputs.run == 'true'
         with:
           go-version: '1.27.4'
           cache: false
       - uses: oven-sh/setup-bun@v2
+        if: steps.scope.outputs.run == 'true'
         with:
           bun-version: '1.4.5'
       - uses: actions/setup-java@v6.3.0
+        if: steps.scope.outputs.run == 'true'
         with:
           distribution: temurin
           java-version: '21'
@@ -331,11 +370,13 @@ jobs:
             apps/android/gradle/libs.versions.toml
             apps/android/gradle/wrapper/gradle-wrapper.properties
       - name: Build talus with embedded web assets
+        if: steps.scope.outputs.run == 'true'
         run: |
           bun install --frozen-lockfile --ignore-scripts
           bun run build
           ./talus version
       - name: Restore Leadville source extracts
+        if: steps.scope.outputs.run == 'true'
         id: pack-cache
         uses: actions/cache/restore@v6.1.0
         with:
@@ -352,7 +393,7 @@ jobs:
           key: leadville-sources-v1-${{ hashFiles('scripts/leadville-trip-pack.sh') }}
           restore-keys: leadville-sources-v1-
       - name: Install pmtiles and osmium for source extraction
-        if: steps.pack-cache.outputs.cache-hit != 'true'
+        if: steps.pack-cache.outputs.cache-hit != 'true' && steps.scope.outputs.run == 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq osmium-tool
@@ -363,29 +404,33 @@ jobs:
           tar -xzf "$RUNNER_TEMP/go-pmtiles.tar.gz" -C "$HOME/.local/bin" pmtiles
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Build Leadville trip pack with this commit's talus
+        if: steps.scope.outputs.run == 'true'
         timeout-minutes: 25
         run: bash scripts/leadville-trip-pack.sh reference-data/pilot
       # Saved here, not at the end of the job, so an emulator failure still
       # leaves the extracts for the next run (only on playback to avoid parallel cache races).
       - name: Save Leadville source extracts
-        if: steps.pack-cache.outputs.cache-hit != 'true' && matrix.suite == 'playback'
+        if: steps.pack-cache.outputs.cache-hit != 'true' && matrix.suite == 'playback' && steps.scope.outputs.run == 'true'
         uses: actions/cache/save@v6.1.0
         with:
           path: *leadville-sources
           key: ${{ steps.pack-cache.outputs.cache-primary-key }}
       - name: Verify trip pack and Leadville search on the host
+        if: steps.scope.outputs.run == 'true'
         run: |
           cat reference-data/pilot/basemap-source.txt
           ./talus pack verify reference-data/pilot/leadville-trip
           ./talus pack find reference-data/pilot/leadville-trip 'Leadville'
           ls -l reference-data/pilot/leadville-trip
       - name: Enable KVM for the emulator
+        if: steps.scope.outputs.run == 'true'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
       - name: Install Android SDK, emulator and API ${{ env.AVD_API }} system image
+        if: steps.scope.outputs.run == 'true'
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
@@ -421,7 +466,7 @@ jobs:
           grep -qx talus "$RUNNER_TEMP/avds.txt"
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list_installed
       - name: Run Android offline playback proof on the emulator
-        if: matrix.suite == 'playback'
+        if: matrix.suite == 'playback' && steps.scope.outputs.run == 'true'
         run: |
           bash apps/android/scripts/verify-offline-playback.sh \
             --avd talus \
@@ -429,11 +474,11 @@ jobs:
             --wait-seconds 240 \
             --output "$PROOF_OUTPUT"
       - name: Assemble Android debug APK for journeys
-        if: startsWith(matrix.suite, 'journeys-')
+        if: startsWith(matrix.suite, 'journeys-') && steps.scope.outputs.run == 'true'
         working-directory: apps/android
         run: ./gradlew --no-daemon :app:assembleDebug
       - name: Run Android journeys shard on the emulator
-        if: startsWith(matrix.suite, 'journeys-')
+        if: startsWith(matrix.suite, 'journeys-') && steps.scope.outputs.run == 'true'
         env:
           SUITE: ${{ matrix.suite }}
         run: |
@@ -444,7 +489,7 @@ jobs:
             --shard "$SHARD" \
             --output "$PROOF_OUTPUT/journeys"
       - name: Upload screenshots and device report
-        if: always()
+        if: always() && steps.scope.outputs.run == 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: android-offline-proof-${{ matrix.suite }}
