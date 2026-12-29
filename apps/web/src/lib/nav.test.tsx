@@ -7,7 +7,7 @@ import { RigBackupSection } from "@/features/rig/RigDiagnosticsSection";
 import { WaypointCategoryPicker } from "@/features/trips/WaypointParts";
 import { api } from "./api";
 import {
-  bearingDeg, elevationAtKm, elevationClimb, formatBearing, formatElevation, haversineKm, pathKm, pointAlongPath,
+  bearingDeg, elevationAtKm, elevationClimb, elevationGradeAtKm, formatBearing, formatElevation, haversineKm, pathKm, pointAlongPath,
 } from "./geo";
 import { createTalusQueryClient } from "./queries";
 import {
@@ -75,6 +75,23 @@ describe("elevation scrub geometry", () => {
     expect(elevationAtKm(profile, -1)).toBe(3000);
     expect(elevationAtKm(profile, 99)).toBe(3250);
     expect(elevationAtKm([], 1)).toBeNull();
+  });
+
+  test("derives grade percent from the active or nearest profile segment", () => {
+    const profile = [
+      { distanceKm: 0, elevationM: 3000 },
+      { distanceKm: 1, elevationM: 3100 },
+      { distanceKm: 2, elevationM: 3050 },
+      { distanceKm: 4, elevationM: 3250 },
+    ];
+    expect(elevationGradeAtKm(profile, 0.5)).toBeCloseTo(10, 6);
+    expect(elevationGradeAtKm(profile, 1.5)).toBeCloseTo(-5, 6);
+    expect(elevationGradeAtKm(profile, 3)).toBeCloseTo(10, 6);
+    expect(elevationGradeAtKm(profile, -1)).toBeCloseTo(10, 6);
+    expect(elevationGradeAtKm(profile, 99)).toBeCloseTo(10, 6);
+    expect(elevationGradeAtKm(profile.slice(0, 1), 1)).toBeNull();
+    expect(elevationGradeAtKm([{ distanceKm: 0, elevationM: 1 }, { distanceKm: 0, elevationM: 2 }], 0)).toBeNull();
+    expect(elevationGradeAtKm(undefined, 1)).toBeNull();
   });
 
   test("formats elevation in feet or meters by the selected units", () => {

@@ -398,6 +398,30 @@ export function elevationAtKm(profile: ElevationPoint[] | undefined, km: number)
   return last.elevationM;
 }
 
+// Grade in percent at a distance along the route, using the segment that
+// contains it. Clamped to the first or last segment outside the profile.
+export function elevationGradeAtKm(profile: ElevationPoint[] | undefined, km: number): number | null {
+  const points = (profile ?? []).filter(p => Number.isFinite(p.distanceKm) && Number.isFinite(p.elevationM));
+  if (points.length < 2) return null;
+  let from = points[0]!;
+  let to = points[1]!;
+  for (let i = 1; i < points.length; i++) {
+    const candidate = points[i]!;
+    if (km <= candidate.distanceKm) {
+      from = points[i - 1]!;
+      to = candidate;
+      break;
+    }
+    if (i === points.length - 1) {
+      from = points[i - 1]!;
+      to = candidate;
+    }
+  }
+  const distanceM = (to.distanceKm - from.distanceKm) * 1000;
+  if (!Number.isFinite(distanceM) || distanceM <= 0) return null;
+  return ((to.elevationM - from.elevationM) / distanceM) * 100;
+}
+
 // Projects an elevation profile into an SVG path for a width × height viewBox.
 export function elevationSparkline(profile: ElevationPoint[] | undefined, width = 320, height = 64): ElevationSummary | null {
   const points = (profile ?? []).filter(p => Number.isFinite(p.distanceKm) && Number.isFinite(p.elevationM));
