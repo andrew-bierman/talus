@@ -227,6 +227,9 @@ func (w *gzipResponseWriter) WriteHeader(status int) {
 func (w *gzipResponseWriter) startGzip() error {
 	header := w.Header()
 	header.Del("Content-Length")
+	// Range requests are answered with identity bytes, so this stream has no
+	// byte ranges to offer.
+	header.Del("Accept-Ranges")
 	header.Set("Content-Encoding", "gzip")
 	header.Add("Vary", "Accept-Encoding")
 	if etag := header.Get("ETag"); etag != "" {
