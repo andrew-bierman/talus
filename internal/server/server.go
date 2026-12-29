@@ -554,6 +554,7 @@ func handlerWithOptions(root, web string, services map[string]string, opts serve
 	if web == "" {
 		assets, _ = fs.Sub(bundledUIRoot(), "ui")
 	}
+	shell := &shellAssets{files: assets, cached: web == ""}
 	mux.HandleFunc("GET /archives/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if !digest.MatchString(id) {
@@ -597,31 +598,34 @@ func handlerWithOptions(root, web string, services map[string]string, opts serve
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		http.ServeContent(w, r, item.filename(), info.ModTime(), file)
 	})
-	for _, path := range []string{"index.html", "app.js", "style.css", "talus.svg", "vendor/maplibre-gl.mjs", "vendor/maplibre-gl-worker.mjs", "vendor/maplibre-gl.css", "vendor/pmtiles.js"} {
+	const (
+		scriptType = "text/javascript; charset=utf-8"
+		styleType  = "text/css; charset=utf-8"
+		pageType   = "text/html; charset=utf-8"
+	)
+	// These names stay the same across releases, so browsers must revalidate them.
+	for path, contentType := range map[string]string{
+		"app.js":                        scriptType,
+		"style.css":                     styleType,
+		"talus.svg":                     "image/svg+xml",
+		"vendor/maplibre-gl.mjs":        scriptType,
+		"vendor/maplibre-gl-worker.mjs": scriptType,
+		"vendor/maplibre-gl.css":        styleType,
+		"vendor/pmtiles.js":             scriptType,
+	} {
 		mux.HandleFunc("GET /"+path, func(w http.ResponseWriter, r *http.Request) {
-			http.ServeFileFS(w, r, assets, path)
+			serveShellAsset(w, r, shell, path, contentType, "no-cache")
 		})
 	}
+	mux.HandleFunc("GET /index.html", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, assets, "index.html") // Redirects to "/".
+	})
 	mux.HandleFunc("GET /manifest.webmanifest", func(w http.ResponseWriter, r *http.Request) {
-		data, err := fs.ReadFile(assets, "manifest.webmanifest")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=3600")
-		http.ServeContent(w, r, "manifest.webmanifest", time.Time{}, strings.NewReader(string(data)))
+		serveShellAsset(w, r, shell, "manifest.webmanifest", "application/manifest+json; charset=utf-8", "public, max-age=3600")
 	})
 	mux.HandleFunc("GET /sw.js", func(w http.ResponseWriter, r *http.Request) {
-		data, err := fs.ReadFile(assets, "sw.js")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Service-Worker-Allowed", "/")
-		http.ServeContent(w, r, "sw.js", time.Time{}, strings.NewReader(string(data)))
+		serveShellAsset(w, r, shell, "sw.js", scriptType, "no-cache")
 	})
 	mux.HandleFunc("GET /chunks/{file}", func(w http.ResponseWriter, r *http.Request) {
 		file := r.PathValue("file")
@@ -629,14 +633,7 @@ func handlerWithOptions(root, web string, services map[string]string, opts serve
 			http.NotFound(w, r)
 			return
 		}
-		data, err := fs.ReadFile(assets, "chunks/"+file)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		http.ServeContent(w, r, file, time.Time{}, strings.NewReader(string(data)))
+		serveShellAsset(w, r, shell, "chunks/"+file, scriptType, "public, max-age=31536000, immutable")
 	})
 	mux.HandleFunc("GET /vendor/glyphs/{fontstack}/{range}", func(w http.ResponseWriter, r *http.Request) {
 		serveVendorGlyph(w, r, assets)
@@ -645,10 +642,10 @@ func handlerWithOptions(root, web string, services map[string]string, opts serve
 		serveSlicedPackAsset(w, r, resolveStateDir(root, opts.StateDir))
 	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFileFS(w, r, assets, "index.html")
+		serveShellAsset(w, r, shell, "index.html", pageType, "no-cache")
 	})
 	mux.HandleFunc("GET /docs", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFileFS(w, r, assets, "api-docs.html")
+		serveShellAsset(w, r, shell, "api-docs.html", pageType, "no-cache")
 	})
 	router := chi.NewRouter()
 	router.Use(middleware.GetHead)
