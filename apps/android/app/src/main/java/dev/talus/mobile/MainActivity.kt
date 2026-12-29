@@ -623,22 +623,22 @@ internal class TalusViewModel @JvmOverloads constructor(
             }
             val savedWaypoints = waypointStore.list()
             problem = problem ?: waypointStore.loadIssue
-            val persistedWaypointId = prefs.getString(PREF_ACTIVE_WAYPOINT_ID, null)
             StartupSnapshot(
                 active = activePack?.copy(verified = isVerified),
                 verified = isVerified,
                 waypoints = savedWaypoints,
-                initialWaypoint = savedWaypoints.firstOrNull { it.id == persistedWaypointId },
             )
         }
         proofLogI("startup active=${snapshot.active?.id ?: "none"} sha256_verified=${snapshot.verified}")
+        // Read here, not with the files: a waypoint chosen while they were read must not be undone.
+        val activeWaypointId = prefs.getString(PREF_ACTIVE_WAYPOINT_ID, null)
         current.update {
             it.copy(
                 pack = snapshot.active,
                 packVerified = snapshot.verified,
                 installedPacks = listOfNotNull(snapshot.active),
                 waypoints = snapshot.waypoints,
-                activeWaypoint = snapshot.initialWaypoint,
+                activeWaypoint = snapshot.waypoints.firstOrNull { waypoint -> waypoint.id == activeWaypointId },
                 error = problem ?: it.error,
             )
         }
@@ -775,7 +775,6 @@ internal class TalusViewModel @JvmOverloads constructor(
         val active: InstalledPack?,
         val verified: Boolean,
         val waypoints: List<Waypoint>,
-        val initialWaypoint: Waypoint?,
     )
 
     fun dismissError() = current.update { it.copy(error = null, errorAction = null) }
