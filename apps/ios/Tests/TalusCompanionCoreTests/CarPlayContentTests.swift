@@ -24,7 +24,7 @@ struct CarPlayContentTests {
         #expect(idleRow.action == .startRecording)
 
         let active = makeSnapshot(recording: CompanionRecording(
-            id: "rec-1", name: "Ridge Loop", distanceMeters: 2_500, startedAt: baseDate
+            name: "Ridge Loop", startedAt: baseDate, distanceMeters: 2_500, pointCount: 12
         ))
         let activeRow = CarPlayContent.sections(for: active, from: nil, maximumItemCount: 5)[0].rows[0]
         #expect(activeRow.title == "Stop Recording")
