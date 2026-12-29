@@ -336,6 +336,13 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - **Checked on 2026-12-29 as root on Linux, Bun 1.4.5**: `bun run --cwd apps/web typecheck` clean, `bun run tsc -p tests` clean, `bun run --cwd apps/web test --max-concurrency=2` passed 112 tests in 18 files, and `bun run --cwd apps/web build` rebuilt `ui/`.
    - **Not run**: headless Chromium integration/e2e suites on this host.
 
+51. **Saved Pack search, sorting, and visible totals (`98c9768`, bundle `e6bf621`)**
+   - **Pack list controls (`apps/web/src/features/trips/TripsPanel.tsx`)**: when more than one pack is saved, Saved Packs now shows a name/id filter with a clear button, a `Recent` / `Name` / `Largest` / `Most places` sort selector, and a summary row with the visible pack count, total bytes, and total places. Filtering to zero shows a clearable empty state instead of hiding the list controls; single-pack rigs keep the compact list without controls.
+   - **Pure helpers (`apps/web/src/features/trips/packList.ts`)**: `filterPacks`, `sortPacks`, `filterAndSortPacks`, `packTotals`, `packDisplayName`, `packCountLabel`, and `packPlacesLabel` keep search and ordering deterministic, including undated packs sorted after dated ones. `apps/web/src/features/trips/packList.test.ts` covers filtering, all sort orders, totals, and labels; `CoverageMiniMap.test.ts` asserts the controls and summary render with existing pack delete controls.
+   - **Bundle (`e6bf621`)**: `ui/` rebuilt with Bun 1.4.5; `ui/app.js` is 425,614 bytes, below the 512 KiB per-asset ceiling.
+   - **Checked on 2026-12-29 as root on Linux, Bun 1.4.5**: `bun run --cwd apps/web typecheck` clean, `bun run tsc -p tests` clean, `bun run --cwd apps/web test --max-concurrency=2` passed 116 tests in 19 files, and `bun run --cwd apps/web build` rebuilt `ui/`.
+   - **Not run**: headless Chromium integration/e2e suites on this host.
+
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):
