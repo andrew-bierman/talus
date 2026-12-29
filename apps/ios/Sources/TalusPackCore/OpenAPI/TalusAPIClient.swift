@@ -51,7 +51,7 @@ public protocol HTTPTransport: Sendable {
 /// Production `URLSession` transport that disables automatic redirect following to match Talus `transfer.go`.
 public final class URLSessionHTTPTransport: HTTPTransport, @unchecked Sendable {
     private let session: URLSession
-    private let delegate: NoRedirectDelegate
+    private let delegate: SessionStreamDelegate
 
     public init(
         requestTimeout: TimeInterval = 30,
@@ -62,7 +62,7 @@ public final class URLSessionHTTPTransport: HTTPTransport, @unchecked Sendable {
         configuration.timeoutIntervalForResource = resourceTimeout
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil
-        let delegate = NoRedirectDelegate()
+        let delegate = SessionStreamDelegate()
         self.delegate = delegate
         self.session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
     }
@@ -81,41 +81,29 @@ public final class URLSessionHTTPTransport: HTTPTransport, @unchecked Sendable {
         onResponse: @Sendable (HTTPResponseMeta) throws -> Void,
         onChunk: @Sendable (Data) throws -> Void
     ) async throws {
+        try Task.checkCancellation()
         let urlRequest = makeURLRequest(from: request)
-        #if canImport(Darwin)
+        let (stream, continuation) = AsyncThrowingStream<SessionStreamDelegate.Event, any Error>.makeStream()
+        let task = session.dataTask(with: urlRequest)
+        delegate.register(taskID: task.taskIdentifier, continuation: continuation)
+        continuation.onTermination = { [weak task] _ in
+            task?.cancel()
+        }
+        task.resume()
         do {
-            let (asyncBytes, rawResponse) = try await session.bytes(for: urlRequest)
-            let meta = try Self.makeResponseMeta(from: rawResponse)
-            try onResponse(meta)
-
-            var chunk = Data()
-            chunk.reserveCapacity(64 * 1024)
-            for try await byte in asyncBytes {
+            for try await event in stream {
                 try Task.checkCancellation()
-                chunk.append(byte)
-                if chunk.count >= 64 * 1024 {
-                    try onChunk(chunk)
-                    chunk.removeAll(keepingCapacity: true)
+                switch event {
+                case .response(let meta):
+                    try onResponse(meta)
+                case .chunk(let data):
+                    try onChunk(data)
                 }
             }
-            if !chunk.isEmpty {
-                try onChunk(chunk)
-            }
         } catch {
+            task.cancel()
             throw Self.normalizedCancellation(error)
         }
-        #else
-        let (body, meta) = try await performDataTask(urlRequest)
-        try onResponse(meta)
-        var offset = 0
-        let step = 64 * 1024
-        while offset < body.count {
-            try Task.checkCancellation()
-            let end = min(offset + step, body.count)
-            try onChunk(body.subdata(in: offset..<end))
-            offset = end
-        }
-        #endif
     }
 
     private func makeURLRequest(from request: HTTPRequest) -> URLRequest {
@@ -172,7 +160,7 @@ public final class URLSessionHTTPTransport: HTTPTransport, @unchecked Sendable {
         return error
     }
 
-    private static func makeResponseMeta(from response: URLResponse) throws -> HTTPResponseMeta {
+    fileprivate static func makeResponseMeta(from response: URLResponse) throws -> HTTPResponseMeta {
         guard let http = response as? HTTPURLResponse else {
             throw TalusAPIError.invalidResponse("expected HTTPURLResponse")
         }
@@ -194,7 +182,34 @@ public final class URLSessionHTTPTransport: HTTPTransport, @unchecked Sendable {
     }
 }
 
-private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+private final class SessionStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    enum Event: Sendable {
+        case response(HTTPResponseMeta)
+        case chunk(Data)
+    }
+
+    private let lock = NSLock()
+    private var continuations: [Int: AsyncThrowingStream<Event, any Error>.Continuation] = [:]
+
+    func register(taskID: Int, continuation: AsyncThrowingStream<Event, any Error>.Continuation) {
+        lock.lock()
+        continuations[taskID] = continuation
+        lock.unlock()
+    }
+
+    private func continuation(for taskID: Int) -> AsyncThrowingStream<Event, any Error>.Continuation? {
+        lock.lock()
+        defer { lock.unlock() }
+        return continuations[taskID]
+    }
+
+    private func finish(taskID: Int, throwing error: (any Error)? = nil) {
+        lock.lock()
+        let continuation = continuations.removeValue(forKey: taskID)
+        lock.unlock()
+        continuation?.finish(throwing: error)
+    }
+
     #if canImport(Darwin)
     func urlSession(
         _ session: URLSession,
@@ -204,6 +219,15 @@ private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendab
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
         completionHandler(nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+    ) {
+        handleResponse(dataTask: dataTask, response: response, completionHandler: completionHandler)
     }
     #else
     func urlSession(
@@ -215,7 +239,46 @@ private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendab
     ) {
         completionHandler(nil)
     }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        handleResponse(dataTask: dataTask, response: response, completionHandler: completionHandler)
+    }
     #endif
+
+    private func handleResponse(
+        dataTask: URLSessionDataTask,
+        response: URLResponse,
+        completionHandler: (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let continuation = continuation(for: dataTask.taskIdentifier) else {
+            completionHandler(.allow)
+            return
+        }
+        do {
+            let meta = try URLSessionHTTPTransport.makeResponseMeta(from: response)
+            continuation.yield(.response(meta))
+            completionHandler(.allow)
+        } catch {
+            completionHandler(.cancel)
+            finish(taskID: dataTask.taskIdentifier, throwing: error)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard let continuation = continuation(for: dataTask.taskIdentifier) else { return }
+        if !data.isEmpty {
+            continuation.yield(.chunk(data))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        finish(taskID: task.taskIdentifier, throwing: error)
+    }
 }
 
 public enum TalusAPIError: Error, LocalizedError, Sendable, Equatable {
