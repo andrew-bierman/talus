@@ -128,6 +128,8 @@ merge_pr() { # branch; leaves HEAD on a merge commit like refs/pull/N/merge
 mkdir -p "$repo/scripts" "$repo/internal" "$repo/apps/ios" "$repo/docs"
 cp "$script_dir/ci-scope.sh" "$repo/scripts/"
 printf 'package internal\n\n// A file that a pull request moves.\n' > "$repo/internal/move.go"
+# Stays in internal/, so git does not read the move below as a directory rename.
+echo 'package internal' > "$repo/internal/keep.go"
 echo one > "$repo/apps/ios/App.swift"
 echo one > "$repo/docs/guide.txt"
 git init -q -b main "$repo"
