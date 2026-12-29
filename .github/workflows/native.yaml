@@ -68,7 +68,7 @@ jobs:
         run: swift test
 
   apple-ui:
-    if: github.event_name != 'pull_request'
+    # temporary: run apple-ui on this PR
     runs-on: xcode-27
     timeout-minutes: 60
     env:
