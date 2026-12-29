@@ -10,8 +10,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 
 	"talus/internal/places"
 )
@@ -293,13 +295,57 @@ func verifyPack(root string) error {
 }
 
 func verifyPackFiles(root string, manifest packManifest) error {
-	for _, expected := range manifest.Files {
-		observed, err := describePackFile(root, expected.Name)
+	if len(manifest.Files) <= 1 {
+		for _, expected := range manifest.Files {
+			observed, err := describePackFile(root, expected.Name)
+			if err != nil {
+				return err
+			}
+			if observed != expected {
+				return fmt.Errorf("checksum or file size mismatch: %s", expected.Name)
+			}
+		}
+		return nil
+	}
+
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(manifest.Files) {
+		workers = len(manifest.Files)
+	}
+
+	errs := make([]error, len(manifest.Files))
+	jobs := make(chan int, len(manifest.Files))
+	for i := range manifest.Files {
+		jobs <- i
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				expected := manifest.Files[idx]
+				observed, err := describePackFile(root, expected.Name)
+				if err != nil {
+					errs[idx] = err
+					continue
+				}
+				if observed != expected {
+					errs[idx] = fmt.Errorf("checksum or file size mismatch: %s", expected.Name)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	for _, err := range errs {
 		if err != nil {
 			return err
-		}
-		if observed != expected {
-			return fmt.Errorf("checksum or file size mismatch: %s", expected.Name)
 		}
 	}
 	return nil
