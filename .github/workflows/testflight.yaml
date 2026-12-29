@@ -4,6 +4,12 @@ name: TestFlight
 # tag when the iOS app changed. By hand: gh workflow run testflight.yaml --ref vX.Y.Z
 on:
   workflow_dispatch:
+    inputs:
+      force_upload:
+        description: Bypass 60m upload cooldown and already-uploaded guards
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,6 +25,8 @@ jobs:
     if: ${{ !github.event.repository.fork }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      skip_upload: ${{ steps.guard.outputs.skip_upload }}
     steps:
       - name: Require a version tag
         run: |
@@ -45,9 +53,49 @@ jobs:
             exit 1
           fi
           echo "TestFlight secrets are configured."
+      - name: Checkout shared upload guard
+        uses: actions/checkout@v4
+        with:
+          repository: andrew-bierman/.github
+          ref: main
+          path: _asc_shared
+          sparse-checkout: scripts/apple_upload_guard.py
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+      - name: Check ASC 60m cooldown and already-uploaded guard
+        id: guard
+        env:
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID || secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID || secrets.ASC_ISSUER_ID }}
+          ASC_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          FORCE_UPLOAD: ${{ inputs.force_upload == true }}
+        run: |
+          set -euo pipefail
+          umask 077
+          KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          if [ -n "${ASC_KEY_BASE64:-}" ]; then
+            printf '%s' "$ASC_KEY_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEY_PATH"
+          else
+            printf '%s\n' "$ASC_KEY_P8" > "$KEY_PATH"
+          fi
+          export ASC_KEY_PATH="$KEY_PATH"
+          trap 'rm -f "$KEY_PATH"' EXIT
+
+          uv run --no-project --with 'pyjwt>=2.9,<3' --with 'cryptography>=43' \
+            python3 _asc_shared/scripts/apple_upload_guard.py \
+            --bundle-id com.biermancollective.talus.app \
+            --platform ios \
+            --cooldown-minutes 60 \
+            --version "${GITHUB_REF_NAME#v}" \
+            --force "$FORCE_UPLOAD"
 
   tests:
     needs: preflight
+    if: needs.preflight.outputs.skip_upload != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -69,6 +117,7 @@ jobs:
 
   upload:
     needs: [preflight, tests]
+    if: needs.preflight.outputs.skip_upload != 'true'
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
