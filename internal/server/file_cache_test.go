@@ -81,3 +81,31 @@ func TestCollectionStatusNoticesDamageAfterACachedCheck(t *testing.T) {
 		t.Fatal("damaged collection still reported as verified")
 	}
 }
+
+func TestFileCacheDropsTheLeastRecentlyUsed(t *testing.T) {
+	dir := t.TempDir()
+	cache := fileCache[string]{limit: 2}
+	loads := map[string]int{}
+	read := func(name string) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if _, err := cache.get(path, func() (string, error) {
+			loads[name]++
+			return name, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"a", "b", "c"} {
+		mustWrite(t, filepath.Join(dir, name), name)
+	}
+	read("a")
+	read("b")
+	read("a") // b is now the oldest.
+	read("c")
+	read("a")
+	read("b")
+	if loads["a"] != 1 || loads["b"] != 2 || loads["c"] != 1 || len(cache.entries) != 2 {
+		t.Fatalf("loads = %v, %d entries", loads, len(cache.entries))
+	}
+}
