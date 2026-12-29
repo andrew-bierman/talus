@@ -105,26 +105,35 @@ Verification binds the canonical manifest filename, exact byte length, and SHA-2
 
 Talus separates **mutable operator/user state** (`state/user.sqlite` in WAL mode + `state/jobs.json`) from **immutable verified map collections** (`versions/<id>@<version>/`).
 
-1. **Consistent online snapshot of `user.sqlite`**: Because `user.sqlite` runs in WAL mode (`user.sqlite-wal`), use SQLite's online `VACUUM INTO` command rather than copying raw files mid-transaction:
+`talus backup` handles the first kind. The map collection is copied separately, because it can be large and can be rebuilt or fetched again. Run every command as the user that runs `talus serve`, or the server may not be able to open the files afterwards.
+
+1. **Back up user data**. This is safe while the server runs, and needs no `TALUS_OPERATOR_TOKEN`, so it can run from cron. The Backup Rig State button and `POST /api/operator/backup` write the same archive.
    ```bash
-   sqlite3 /srv/talus/state/user.sqlite "VACUUM INTO '/tmp/talus-backup/user.sqlite';"
+   ./talus backup create -state /srv/talus/state
+   ./talus backup list -state /srv/talus/state
    ```
-2. **Archive with `restic` or `tar` + `SHA256SUMS`**:
+   The archive is `/srv/talus/state/backups/talus-backup-<utc>.tar.gz`, with `manifest.json`, a `VACUUM INTO` snapshot of `user.sqlite`, and `jobs.json`. Earlier backups are never overwritten or deleted. `create` fails if the state directory has no `user.sqlite`, for example because a drive is not mounted.
+2. **Copy the archive and the active collection to another drive**, then check the copy. A backup on the rig's own SSD is lost with that SSD.
    ```bash
-   cp -a "$(realpath /srv/talus/library/active)" /tmp/talus-backup/collection
-   tar -C /tmp/talus-backup -czf talus-backup.tar.gz user.sqlite collection
-   sha256sum talus-backup.tar.gz > talus-backup.tar.gz.sha256
+   cp /srv/talus/state/backups/talus-backup-20261229T040506Z.tar.gz /mnt/backup/
+   cp -a "$(realpath /srv/talus/library/active)" /mnt/backup/collection
+   ./talus backup verify /mnt/backup/talus-backup-20261229T040506Z.tar.gz
    ```
-3. **Cold restore onto a replacement SSD or appliance**:
+   `verify` checks the size and SHA-256 of each file against the manifest and runs SQLite's `quick_check`. It extracts to a temporary directory, so set `TMPDIR` if `/tmp` is missing or too small.
+3. **Restore**. Stop `talus serve` first and keep it stopped until the command finishes. For a replacement SSD or appliance, the state directory does not have to exist yet.
    ```bash
-   sha256sum -c talus-backup.tar.gz.sha256
-   mkdir -p /srv/talus-restored/state /tmp/talus-restore
-   tar -C /tmp/talus-restore -xzf talus-backup.tar.gz
-   cp /tmp/talus-restore/user.sqlite /srv/talus-restored/state/user.sqlite
-   ./talus collection stage -library /srv/talus-restored/library \
-     -state /srv/talus-restored/state \
-     -pubkey keys/rig-publisher.pub -activate /tmp/talus-restore/collection
-   ./talus verify -library /srv/talus-restored/library
+   ./talus backup restore -dry-run -state /srv/talus/state /mnt/backup/talus-backup-20261229T040506Z.tar.gz
+   ./talus backup restore -state /srv/talus/state /mnt/backup/talus-backup-20261229T040506Z.tar.gz
+   ```
+   The command verifies the archive before it changes anything, and refuses to run while the state directory is in use. `-dry-run` extracts to a temporary directory as `verify` does, so it needs `TMPDIR` in the same cases. The current database is kept as `user.sqlite.pre-restore-<utc>`, with its `-wal` and `-shm` files if there are any. Delete those yourself once you no longer need them. The job history stays as it is unless you add `-with-ledger`, which keeps the current one as `jobs.json.pre-restore-<utc>`.
+4. **Restore the collection**, if the library was lost too, then start `talus serve` again.
+   ```bash
+   ./talus collection stage -library /srv/talus/library \
+     -state /srv/talus/state \
+     -pubkey keys/rig-publisher.pub -activate /mnt/backup/collection
+   ./talus verify -library /srv/talus/library
    ```
 
-Both `TestUserDataIsolatedAcrossCollectionRollbackAndBackupRestore` (`userdata_test.go`) and Stage 4 of `scripts/profile-prep.sh` execute this exact backup and cold-restore cycle automatically.
+`user.sqlite` runs in WAL mode, so never copy the raw file from a running rig: recent changes may exist only in `user.sqlite-wal`.
+
+`internal/server/backup_cli_test.go` covers these commands. `TestUserDataIsolatedAcrossCollectionRollbackAndBackupRestore` (`userdata_test.go`) and Stage 4 of `scripts/profile-prep.sh` cover a database snapshot restored together with a collection, without `talus backup`.
