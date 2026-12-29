@@ -1,20 +1,15 @@
-import { Crosshair, Download, Navigation, Route as RouteIcon, Scissors, Search, X } from "lucide-react";
+import { ArrowLeftRight, Crosshair, Download, Navigation, Route as RouteIcon, Scissors, Search, X } from "lucide-react";
 import { useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
 import { api, type Bounds, type Capability, type Costing, type LngLat, type Pack, type RouteResponse, type SearchMatch } from "@/lib/api";
 import { shortRegionLabel, type QuickRegion, type Units } from "@/lib/geo";
-import { keyManeuvers, RouteStopsList, RouteSummaryBlock, type PickMode, type RouteStopDraft } from "./RouteBuilderParts";
+import { keyManeuvers, RouteComparisonSection, RouteStopsList, RouteSummaryBlock, type PickMode, type RouteStopDraft } from "./RouteBuilderParts";
+import { ROUTE_COSTING_OPTIONS } from "./routeCompare";
 import { CloseButton, cx, Message, Segmented } from "@/components/ui/primitives";
 import { useReturnFocus } from "@/lib/a11y";
 
 export { type PickMode, type RouteStopDraft };
 
-const COSTINGS: { value: Costing; label: string }[] = [
-  { value: "auto", label: "Road" },
-  { value: "overland_4x4", label: "4×4" },
-  { value: "truck", label: "Rig" },
-  { value: "bicycle", label: "Bike" },
-  { value: "pedestrian", label: "Hike" },
-];
+const COSTINGS = ROUTE_COSTING_OPTIONS;
 
 const EMPTY_STATUS = { text: "", error: false };
 
@@ -406,6 +401,14 @@ export function RoutePanel({
   busy,
   status,
   route,
+  compareOpen,
+  compareRoutes,
+  compareBusy,
+  compareStatus,
+  compareOverlayCosting,
+  onToggleCompare,
+  onToggleCompareOverlay,
+  onUseComparedRoute,
   disclaimer,
   onClose,
 }: {
@@ -428,6 +431,14 @@ export function RoutePanel({
   busy: boolean;
   status: { text: string; error: boolean };
   route: RouteResponse | null;
+  compareOpen: boolean;
+  compareRoutes: RouteResponse[];
+  compareBusy: boolean;
+  compareStatus: { text: string; error: boolean };
+  compareOverlayCosting: Costing | null;
+  onToggleCompare(): void;
+  onToggleCompareOverlay(costing: Costing): void;
+  onUseComparedRoute(route: RouteResponse): void;
   disclaimer: string;
   onClose?(): void;
 }) {
@@ -506,6 +517,17 @@ export function RoutePanel({
             >
               <Download size={13} /> GPX
             </button>
+            <button
+              id="route-compare-toggle"
+              type="button"
+              aria-expanded={compareOpen}
+              aria-controls="route-compare"
+              className={cx("btn btn-sm", compareOpen && "btn-primary")}
+              onClick={onToggleCompare}
+              title="Compare routing profiles for the same stops"
+            >
+              <ArrowLeftRight size={13} /> {compareBusy ? "Comparing…" : "Compare"}
+            </button>
             <button id="route-clear" type="button" className="btn btn-sm btn-subtle" onClick={onClear}>
               Clear
             </button>
@@ -521,6 +543,19 @@ export function RoutePanel({
           units={units}
           keyedSteps={keyedSteps}
           onScrubPoint={onScrubPoint}
+        />
+      )}
+
+      {route && compareOpen && (
+        <RouteComparisonSection
+          routes={compareRoutes}
+          activeCosting={route.costing}
+          units={units}
+          busy={compareBusy}
+          status={compareStatus}
+          overlayCosting={compareOverlayCosting}
+          onToggleOverlay={onToggleCompareOverlay}
+          onUse={onUseComparedRoute}
         />
       )}
 

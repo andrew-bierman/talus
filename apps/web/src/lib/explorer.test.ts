@@ -168,6 +168,7 @@ describe("cartography", () => {
     expect(contours.layers.map(layer => layer.id)).toEqual(["overlay-abc123-line", "overlay-abc123-index", "overlay-abc123-label"]);
     expect(Object.keys(overlayOpacityPaint({ ...baseEntry, role: "mvum" }, 0.5))).toHaveLength(3);
     expect(fieldLayers().some(layer => layer.id === "recorded-line")).toBe(true);
+    expect(fieldLayers().some(layer => layer.id === "route-compare-line")).toBe(true);
   });
 });
 

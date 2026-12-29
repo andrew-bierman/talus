@@ -480,12 +480,12 @@ export function selectDemForView(
 }
 
 export type FieldSourceID =
-  | "field-preview" | "field-bbox" | "field-route" | "field-route-stops" | "field-route-scrub"
+  | "field-preview" | "field-bbox" | "field-route" | "field-route-compare" | "field-route-stops" | "field-route-scrub"
   | "field-measure" | "field-gpx" | "field-recorded"
   | "field-waypoints" | "field-search" | "field-inspect" | "field-location";
 
 export const FIELD_SOURCES: FieldSourceID[] = [
-  "field-preview", "field-bbox", "field-route", "field-route-stops", "field-route-scrub",
+  "field-preview", "field-bbox", "field-route", "field-route-compare", "field-route-stops", "field-route-scrub",
   "field-measure", "field-gpx", "field-recorded",
   "field-waypoints", "field-search", "field-inspect", "field-location",
 ];
@@ -518,6 +518,8 @@ export function fieldLayers(): LayerSpecification[] {
     { id: "bbox-draw-fill", source: "field-bbox", type: "fill", filter: poly, paint: { "fill-color": blue, "fill-opacity": 0.12 } },
     stroke("bbox-draw-outline", "field-bbox", 2.2, blue, [2.4, 1.4], poly),
     dot("bbox-draw-corners", "field-bbox", 4.2, blue, 2, halo, pt),
+    stroke("route-compare-outline", "field-route-compare", 5.5, halo),
+    stroke("route-compare-line", "field-route-compare", 3.2, indigo, [2.4, 1.6]),
     stroke("route-outline", "field-route", 7.5, halo),
     stroke("route-line", "field-route", 4.5, blue),
     dot("route-stops", "field-route-stops", 6, expr(["match", ["get", "stop"], "start", "#34c759", "end", "#ff3b30", blue]), 2.5),

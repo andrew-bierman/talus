@@ -4,6 +4,7 @@ import type { SliceMode } from "@/features/trips/TripsPanel";
 import type { MapEngine, ViewState } from "./engine";
 import type { RecorderView } from "./FieldHud";
 import { MAX_ROUTE_STOPS, type RouteStopDraft } from "./RouteBuilderParts";
+import { requestRouteComparison } from "./routeCompare";
 import type { useGeolocation } from "./useGeolocation";
 import {
   api,
@@ -68,6 +69,16 @@ const INITIAL_STOPS: RouteStopDraft[] = [
   { id: "stop-end", text: "" },
 ];
 
+function parseStopWaypoints(texts: string[]): { longitude: number; latitude: number; name: string }[] {
+  const waypoints: { longitude: number; latitude: number; name: string }[] = [];
+  for (let i = 0; i < texts.length; i++) {
+    const label = i === 0 ? "Start" : i === texts.length - 1 ? "Destination" : `Stop ${i}`;
+    const [lon, lat] = parseLngLat(texts[i] ?? "", label);
+    waypoints.push({ longitude: lon, latitude: lat, name: label });
+  }
+  return waypoints;
+}
+
 export function useMeasureController() {
   const [active, setActive] = useState(false);
   const [points, setPoints] = useState<LngLat[]>([]);
@@ -104,12 +115,33 @@ export function useRouteController(
   const [scrubPointStore] = useState(() => createValueStore<LngLat | null>(null));
   const [routeStatus, setRouteStatus] = useState<Status | null>(null);
   const [routeBusy, setRouteBusy] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareRoutes, setCompareRoutes] = useState<RouteResponse[]>([]);
+  const [compareBusy, setCompareBusy] = useState(false);
+  const [compareStatus, setCompareStatus] = useState<Status>(NO_STATUS);
+  const [compareOverlayCosting, setCompareOverlayCosting] = useState<Costing | null>(null);
   const routeVersion = useRef(0);
+  const compareVersion = useRef(0);
   const viaSeq = useRef(0);
+
+  const clearComparison = useCallback(() => {
+    compareVersion.current++;
+    setCompareRoutes(prev => (prev.length ? [] : prev));
+    setCompareBusy(prev => (prev ? false : prev));
+    setCompareStatus(prev => (prev.text || prev.error ? NO_STATUS : prev));
+    setCompareOverlayCosting(prev => (prev ? null : prev));
+    setCompareOpen(prev => (prev ? false : prev));
+  }, []);
+
+  const changeCosting = useCallback((next: Costing) => {
+    setCosting(next);
+    clearComparison();
+  }, [clearComparison]);
 
   const changeStop = useCallback((id: string, text: string) => {
     setStops(prev => prev.map(item => (item.id === id ? { ...item, text } : item)));
-  }, []);
+    clearComparison();
+  }, [clearComparison]);
 
   const addStop = useCallback(() => {
     const nextId = `stop-via-${++viaSeq.current}`;
@@ -118,11 +150,13 @@ export function useRouteController(
       const via: RouteStopDraft = { id: nextId, text: "" };
       return [...prev.slice(0, -1), via, prev[prev.length - 1]!];
     });
-  }, []);
+    clearComparison();
+  }, [clearComparison]);
 
   const removeStop = useCallback((id: string) => {
     setStops(prev => (prev.length <= 2 ? prev : prev.filter((item, idx) => idx === 0 || idx === prev.length - 1 || item.id !== id)));
-  }, []);
+    clearComparison();
+  }, [clearComparison]);
 
   const moveStop = useCallback((id: string, direction: -1 | 1) => {
     setStops(prev => {
@@ -135,7 +169,8 @@ export function useRouteController(
       copy[target] = tmp;
       return copy;
     });
-  }, []);
+    clearComparison();
+  }, [clearComparison]);
 
   const setPickedCoord = useCallback((target: "start" | "end" | `via:${string}`, text: string) => {
     setStops(prev => {
@@ -145,22 +180,20 @@ export function useRouteController(
       return prev.map(item => (item.id === viaId ? { ...item, text } : item));
     });
     setRouteStatus(NO_STATUS);
-  }, []);
+    clearComparison();
+  }, [clearComparison]);
 
   const submitRoute = useCallback(async (stopTexts?: string[]) => {
     const texts = stopTexts ?? stops.map(item => item.text);
-    const waypoints: { longitude: number; latitude: number; name: string }[] = [];
+    let waypoints: { longitude: number; latitude: number; name: string }[];
     try {
-      for (let i = 0; i < texts.length; i++) {
-        const label = i === 0 ? "Start" : i === texts.length - 1 ? "Destination" : `Stop ${i}`;
-        const [lon, lat] = parseLngLat(texts[i] ?? "", label);
-        waypoints.push({ longitude: lon, latitude: lat, name: label });
-      }
+      waypoints = parseStopWaypoints(texts);
     } catch (error) {
       setRouteStatus({ text: errorText(error, "Check the route coordinates."), error: true });
       return;
     }
     const version = ++routeVersion.current;
+    clearComparison();
     setRouteBusy(true);
     scrubPointStore.set(null);
     setRouteStatus({ text: "Calculating local route…", error: false });
@@ -177,7 +210,73 @@ export function useRouteController(
     } finally {
       if (version === routeVersion.current) setRouteBusy(false);
     }
-  }, [costing, engineRef, route, scrubPointStore, stops]);
+  }, [clearComparison, costing, engineRef, route, scrubPointStore, stops]);
+
+  const toggleCompare = useCallback(async () => {
+    if (compareOpen) {
+      compareVersion.current++;
+      setCompareOpen(false);
+      setCompareOverlayCosting(null);
+      setCompareBusy(false);
+      setCompareStatus(NO_STATUS);
+      return;
+    }
+    if (!route) return;
+    let waypoints: { longitude: number; latitude: number; name: string }[];
+    try {
+      waypoints = parseStopWaypoints(stops.map(item => item.text));
+    } catch (error) {
+      setCompareOpen(true);
+      setCompareRoutes([route]);
+      setCompareStatus({ text: errorText(error, "Check the route coordinates."), error: true });
+      return;
+    }
+    const version = ++compareVersion.current;
+    setCompareOpen(true);
+    setCompareRoutes([route]);
+    setCompareOverlayCosting(null);
+    setCompareBusy(true);
+    setCompareStatus({ text: "Comparing routing profiles…", error: false });
+    const outcome = await requestRouteComparison({
+      activeRoute: route,
+      waypoints,
+      request: body => api.route(body),
+    });
+    if (version !== compareVersion.current) return;
+    setCompareRoutes(outcome.routes);
+    setCompareBusy(false);
+    if (outcome.failures.length > 0) {
+      const names = outcome.failures.map(item => item.label).join(", ");
+      setCompareStatus({ text: `${names} unavailable for these stops.`, error: true });
+    } else {
+      setCompareStatus(NO_STATUS);
+    }
+  }, [compareOpen, route, stops]);
+
+  const toggleCompareOverlay = useCallback((next: Costing) => {
+    setCompareOverlayCosting(prev => (prev === next ? null : next));
+  }, []);
+
+  const useComparedRoute = useCallback((candidate: RouteResponse) => {
+    routeVersion.current++;
+    compareVersion.current++;
+    setCosting(candidate.costing);
+    setRoute(candidate);
+    scrubPointStore.set(null);
+    setRouteBusy(false);
+    setRouteStatus(NO_STATUS);
+    setCompareOpen(false);
+    setCompareRoutes([]);
+    setCompareBusy(false);
+    setCompareStatus(NO_STATUS);
+    setCompareOverlayCosting(null);
+    engineRef.current?.fitBounds(candidate.bounds, 14, 56);
+  }, [engineRef, scrubPointStore]);
+
+  const compareOverlayRoute = useMemo(
+    () => compareRoutes.find(item => item.costing === compareOverlayCosting) ?? null,
+    [compareOverlayCosting, compareRoutes],
+  );
 
   const exportRouteGPX = useCallback((): string => {
     if (!route) return "";
@@ -203,15 +302,17 @@ export function useRouteController(
 
   const swapStops = useCallback(() => {
     setStops(prev => [...prev].reverse());
-  }, []);
+    clearComparison();
+  }, [clearComparison]);
 
   const clearRoute = useCallback(() => {
     routeVersion.current++;
+    clearComparison();
     setRoute(null);
     scrubPointStore.set(null);
     setRouteBusy(false);
     setRouteStatus(NO_STATUS);
-  }, [scrubPointStore]);
+  }, [clearComparison, scrubPointStore]);
 
   const routeIdle: Status = routing && !routing.available
     ? {
@@ -226,7 +327,7 @@ export function useRouteController(
     routeOpen,
     setRouteOpen,
     costing,
-    setCosting,
+    setCosting: changeCosting,
     stops,
     changeStop,
     addStop,
@@ -245,6 +346,15 @@ export function useRouteController(
     setRouteStop,
     swapStops,
     clearRoute,
+    compareOpen,
+    compareRoutes,
+    compareBusy,
+    compareStatus,
+    compareOverlayCosting,
+    compareOverlayRoute,
+    toggleCompare,
+    toggleCompareOverlay,
+    useComparedRoute,
   };
 }
 
@@ -623,6 +733,7 @@ export function useMapFieldSync({
   searchPin,
   inspection,
   route,
+  compareRoute,
   routeStops,
   scrubPointStore,
   measurePoints,
@@ -644,6 +755,7 @@ export function useMapFieldSync({
   searchPin: SearchMatch | null;
   inspection: FeatureInspection | null;
   route: RouteResponse | null;
+  compareRoute: RouteResponse | null;
   routeStops: RouteStopDraft[];
   scrubPointStore: ValueStore<LngLat | null>;
   measurePoints: LngLat[];
@@ -702,6 +814,10 @@ export function useMapFieldSync({
   useLayoutEffect(() => {
     engineRef.current?.setField("field-route", routeLineData(route));
   }, [engineRef, route]);
+
+  useLayoutEffect(() => {
+    engineRef.current?.setField("field-route-compare", routeLineData(compareRoute));
+  }, [compareRoute, engineRef]);
 
   const parsedRouteStops = useMemo(() => {
     const out = [];

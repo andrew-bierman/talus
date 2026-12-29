@@ -182,6 +182,41 @@ describe("waypoint categories, API contracts, and v0.2.0 navigation UI", () => {
         onSlice={() => {}}
         busy={false}
         status={{ text: "", error: false }}
+        compareOpen={true}
+        compareRoutes={[
+          {
+            costing: "overland_4x4",
+            profileNote: "High-clearance 4x4",
+            geometry: { type: "LineString", coordinates: [[-106.29, 39.25], [-106.24, 39.22], [-106.19, 39.20]] },
+            bounds: [-106.29, 39.20, -106.19, 39.25],
+            distanceKm: 14.2,
+            durationSeconds: 1860,
+            ascentMeters: 610,
+            descentMeters: 180,
+            maneuvers: null,
+            withinMapBounds: true,
+            disclaimer: "Check MVUM",
+          },
+          {
+            costing: "auto",
+            profileNote: "Standard road routing",
+            geometry: { type: "LineString", coordinates: [[-106.29, 39.25], [-106.23, 39.24], [-106.19, 39.20]] },
+            bounds: [-106.29, 39.20, -106.19, 39.25],
+            distanceKm: 11.4,
+            durationSeconds: 960,
+            ascentMeters: 320,
+            descentMeters: 120,
+            maneuvers: null,
+            withinMapBounds: true,
+            disclaimer: "Check MVUM",
+          },
+        ]}
+        compareBusy={false}
+        compareStatus={{ text: "", error: false }}
+        compareOverlayCosting={null}
+        onToggleCompare={() => {}}
+        onToggleCompareOverlay={() => {}}
+        onUseComparedRoute={() => {}}
         route={{
           costing: "overland_4x4",
           profileNote: "High-clearance 4x4",
@@ -216,6 +251,15 @@ describe("waypoint categories, API contracts, and v0.2.0 navigation UI", () => {
     expect(routeHtml).toContain('id="route-legs"');
     expect(routeHtml).toContain("Leg 1");
     expect(routeHtml).toContain("Leg 2");
+    expect(routeHtml).toContain('id="route-compare-toggle"');
+    expect(routeHtml).toContain('id="route-compare"');
+    expect(routeHtml).toContain('data-compare-costing="auto"');
+    expect(routeHtml).toContain('data-compare-costing="overland_4x4"');
+    expect(routeHtml).toContain("Fastest");
+    expect(routeHtml).toContain("−15 min");
+    expect(routeHtml).toContain("−1.74 mi");
+    expect(routeHtml).toContain("Preview");
+    expect(routeHtml).toContain(">Use<");
 
     const client = createTalusQueryClient();
     const store = createStore();
