@@ -5,6 +5,14 @@ import { categoryColor, categoryLabel, normalizeWaypointCategory, WAYPOINT_CATEG
 import { handleRadioGroupKeyDown } from "@/lib/a11y";
 import { ConfirmDelete, HIDE_WHILE_CONFIRMING, type DeleteOutcome } from "@/components/ui/ConfirmDelete";
 import { cx } from "@/components/ui/primitives";
+import {
+  filterWaypoints,
+  waypointCategoryCounts,
+  waypointCategoryFilterLabel,
+  waypointFilterActive,
+  waypointFilterSummary,
+  type WaypointCategoryFilter,
+} from "./waypointFilter";
 
 export function WaypointCategoryIcon({ category, size = 12.5 }: { category: WaypointCategory | ""; size?: number }) {
   switch (category) {
@@ -159,7 +167,10 @@ export function WaypointForm({
 export function WaypointListBody({
   waypoints,
   filterQuery,
+  filterCategory,
   onFilterQuery,
+  onFilterCategory,
+  onClearFilter,
   onFly,
   onRouteTo,
   onUpdate,
@@ -167,20 +178,20 @@ export function WaypointListBody({
 }: {
   waypoints: Waypoint[] | null;
   filterQuery: string;
+  filterCategory: WaypointCategoryFilter;
   onFilterQuery(next: string): void;
+  onFilterCategory(next: WaypointCategoryFilter): void;
+  onClearFilter(): void;
   onFly(waypoint: Waypoint): void;
   onRouteTo(waypoint: Waypoint): void;
   onUpdate?(waypoint: Waypoint, patch: WaypointPatch): Promise<boolean>;
   onDelete(waypoint: Waypoint): Promise<DeleteOutcome>;
 }) {
-  const normalizedFilter = filterQuery.trim().toLowerCase();
-  const visibleWaypoints = useMemo(() => {
-    if (!waypoints) return null;
-    if (!normalizedFilter) return waypoints;
-    return waypoints.filter(wp =>
-      `${wp.name} ${wp.category ?? ""} ${wp.notes ?? ""} ${wp.lat.toFixed(4)} ${wp.lon.toFixed(4)}`.toLowerCase().includes(normalizedFilter),
-    );
-  }, [waypoints, normalizedFilter]);
+  const visibleWaypoints = useMemo(
+    () => (waypoints ? filterWaypoints(waypoints, filterQuery, filterCategory) : null),
+    [waypoints, filterQuery, filterCategory],
+  );
+  const categoryCounts = useMemo(() => waypointCategoryCounts(waypoints ?? []), [waypoints]);
 
   if (waypoints === null) {
     return <p className="m-0 px-1 text-[12.5px] text-fg-3">The waypoint store is not enabled on this rig.</p>;
@@ -189,35 +200,90 @@ export function WaypointListBody({
     return <p className="m-0 px-1 text-[12.5px] text-fg-3">No saved pins yet. Tap + New to record a location.</p>;
   }
 
+  const showControls = waypoints.length > 1;
+  const filterActive = waypointFilterActive(filterQuery, filterCategory);
+  const shown = visibleWaypoints?.length ?? 0;
+  const categoryOptions: { value: WaypointCategoryFilter; count: number }[] = [
+    { value: "all", count: categoryCounts.all },
+    ...WAYPOINT_CATEGORIES.map(item => ({ value: item.id, count: categoryCounts[item.id] })),
+    { value: "uncategorized", count: categoryCounts.uncategorized },
+  ];
+
   return (
     <>
-      {waypoints.length > 3 && (
-        <div className="relative mb-2">
-          <Search size={13.5} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-3" />
-          <input
-            id="waypoint-filter"
-            type="search"
-            value={filterQuery}
-            onChange={event => onFilterQuery(event.currentTarget.value)}
-            placeholder="Filter waypoints…"
-            aria-label="Filter waypoints"
-            className="field-input rounded-full pl-8 pr-7 text-[12.5px]"
-          />
-          {filterQuery && (
-            <button
-              type="button"
-              aria-label="Clear waypoint filter"
-              onClick={() => onFilterQuery("")}
-              className="absolute right-1 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-fg-3 hover:text-fg"
-            >
-              <X size={12.5} />
-            </button>
+      {showControls && (
+        <div className="mb-2 flex flex-col gap-2">
+          {waypoints.length > 3 && (
+            <div className="relative">
+              <Search size={13.5} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-3" />
+              <input
+                id="waypoint-filter"
+                type="search"
+                value={filterQuery}
+                onChange={event => onFilterQuery(event.currentTarget.value)}
+                placeholder="Filter waypoints…"
+                aria-label="Filter waypoints"
+                className="field-input rounded-full pl-8 pr-7 text-[12.5px]"
+              />
+              {filterQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear waypoint search"
+                  onClick={() => onFilterQuery("")}
+                  className="absolute right-1 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-fg-3 hover:text-fg"
+                >
+                  <X size={12.5} />
+                </button>
+              )}
+            </div>
           )}
+          <div id="waypoint-category-filter" role="group" aria-label="Filter waypoints by category" className="flex flex-wrap items-center gap-1">
+            {categoryOptions.map(option => {
+              const active = filterCategory === option.value;
+              return (
+                <button
+                  key={option.value}
+                  id={`waypoint-filter-${option.value}`}
+                  type="button"
+                  aria-pressed={active}
+                  data-waypoint-filter-category={option.value}
+                  onClick={() => onFilterCategory(active && option.value !== "all" ? "all" : option.value)}
+                  className={cx(
+                    "inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium transition-colors",
+                    active ? "bg-seg-active font-semibold text-fg shadow-2xs" : "bg-panel-2 text-fg-3 hover:text-fg",
+                  )}
+                >
+                  {option.value !== "all" && (
+                    <span style={{ color: categoryColor(option.value === "uncategorized" ? "" : option.value) }} className="inline-flex shrink-0">
+                      <WaypointCategoryIcon category={option.value === "uncategorized" ? "" : option.value} size={11} />
+                    </span>
+                  )}
+                  <span>{waypointCategoryFilterLabel(option.value)}</span>
+                  <span className="num text-[10px] opacity-70">{option.count}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center justify-between gap-2 px-1">
+            <p id="waypoint-filter-summary" role="status" className="num m-0 text-[11px] text-fg-3">
+              {waypointFilterSummary(waypoints.length, shown)} · {filterActive ? "map filtered" : "map synced"}
+            </p>
+            {filterActive && (
+              <button id="waypoint-clear-filter" type="button" className="btn btn-sm btn-ghost h-6 px-2 text-[10.5px]" onClick={onClearFilter}>
+                Clear filter
+              </button>
+            )}
+          </div>
         </div>
       )}
 
       {visibleWaypoints && visibleWaypoints.length === 0 ? (
-        <p className="m-0 px-1 text-[12.5px] text-fg-3">No waypoints match “{filterQuery}”.</p>
+        <div className="flex items-center justify-between gap-2 px-1">
+          <p className="m-0 text-[12.5px] text-fg-3">No waypoints match the current filter.</p>
+          <button type="button" className="btn btn-sm btn-ghost h-6 shrink-0 px-2 text-[11px]" onClick={onClearFilter}>
+            Clear filter
+          </button>
+        </div>
       ) : (
         <ul id="waypoint-list" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
           {(visibleWaypoints ?? []).map(waypoint => (

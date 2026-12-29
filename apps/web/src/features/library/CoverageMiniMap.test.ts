@@ -320,6 +320,11 @@ describe("CoverageMiniMap across all four hemispheres", () => {
         },
         waypoints: {
           waypoints: [],
+          filterQuery: "",
+          filterCategory: "all",
+          onFilterQuery: () => {},
+          onFilterCategory: () => {},
+          onClearFilter: () => {},
           picked: null,
           picking: false,
           onPick: () => {},

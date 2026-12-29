@@ -352,6 +352,14 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - **Checked on 2026-12-29 as root on Linux, Bun 1.4.5**: `bun run --cwd apps/web typecheck` clean, `bun run tsc -p tests` clean, `bun run --cwd apps/web test --max-concurrency=2` passed 123 tests in 20 files, `bun run --cwd apps/web build` rebuilt `ui/`, and `git diff --check` is clean.
    - **Not run**: headless Chromium integration/e2e suites on this host.
 
+53. **Waypoint category and text filtering synced to the map (branch `feat/web-waypoint-filter`)**
+   - **Filter controls (`apps/web/src/features/trips/WaypointParts.tsx`, `TripsPanel.tsx`)**: when more than one pin is saved, the Waypoints section shows category chips (`All`, the six waypoint categories, and `Pins` for uncategorized) with counts, a search box (kept for rigs with more than three pins) that matches name, notes, category, and coordinates, a status line (`Showing N of M pins · map filtered` / `M pins · map synced`), and a `Clear filter` action. Filtering to zero keeps the controls and shows a clearable empty state. Single-pin rigs keep the compact list without controls.
+   - **Map sync (`apps/web/src/App.tsx`, `useFieldControllers.ts`, `MapFloatingChrome.tsx`)**: the filtered waypoint array feeds `useMapFieldSync`, so map markers match the listed rows. The active filter note appears as a clearable banner in `MapStatusBanners` (`#waypoint-filter-banner`), so closing the Trips panel cannot leave markers hidden without an explanation. Filter helpers live in `apps/web/src/features/trips/waypointFilter.ts` (`filterWaypoints`, `waypointCategoryCounts`, `waypointFilterActive`, `waypointCategoryFilterLabel`, `waypointFilterSummary`).
+   - **Regression coverage (`waypointFilter.test.ts`, `WaypointParts.test.tsx`)**: tests cover combined query and category filtering, category counts, filter labels/summaries, chip/list empty-state markup, compact single-pin behavior, and the map filter banner.
+   - **Bundle**: `ui/` rebuilt with Bun 1.4.5; all assets remain below the 512 KiB per-file ceiling.
+   - **Checked on 2026-12-29 as root on Linux, Bun 1.4.5**: `bun run --cwd apps/web typecheck` clean, `bun run tsc -p tests` clean, `bun run --cwd apps/web test --max-concurrency=2` passed 131 tests in 22 files, `bun run --cwd apps/web build` rebuilt `ui/`, and `git diff --check` is clean.
+   - **Not run**: headless Chromium integration/e2e suites on this host.
+
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):

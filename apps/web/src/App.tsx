@@ -6,6 +6,7 @@ import { cx } from "@/components/ui/primitives";
 import type { PickMode } from "@/features/map/Cockpit";
 import type { MapEngine } from "@/features/map/engine";
 import { ConnectedTripsWorkspace, MapChromeStage, SecondaryFullScreenView } from "@/features/map/MapFloatingChrome";
+import { filterWaypoints, waypointFilterSummary } from "@/features/trips/waypointFilter";
 import { computeRigHealth, useApplianceData } from "@/features/map/useApplianceData";
 import {
   NO_STATUS,
@@ -171,11 +172,21 @@ export function App() {
     [previewOverride, slicerCtrl.sliceMode, slicerCtrl.sliceTarget],
   );
 
+  const visibleWaypoints = useMemo(
+    () => (data.waypoints === null
+      ? null
+      : filterWaypoints(data.waypoints, wpCtrl.waypointFilterQuery, wpCtrl.waypointFilterCategory)),
+    [data.waypoints, wpCtrl.waypointFilterQuery, wpCtrl.waypointFilterCategory],
+  );
+  const waypointFilterNote = wpCtrl.waypointFilterActive && data.waypoints !== null
+    ? `${waypointFilterSummary(data.waypoints.length, visibleWaypoints?.length ?? 0)} · map filtered`
+    : "";
+
   useMapFieldSync({
     engineRef, demsRef, terrain3dRef, theme, units, dems: engine.lib.dems, terrain3d, activeDraw,
     gpx: gpxCtrl.gpx, geoPosition: geo.position, searchPin, inspection: engine.inspection,
     route: routeCtrl.route, compareRoute: routeCtrl.compareOverlayRoute, routeStops: routeCtrl.stops, scrubPointStore: routeCtrl.scrubPointStore,
-    measurePoints: measureCtrl.points, recorded: wpCtrl.recorded, waypoints: data.waypoints,
+    measurePoints: measureCtrl.points, recorded: wpCtrl.recorded, waypoints: visibleWaypoints,
     preview: effectivePreview, drawnBounds: slicerCtrl.drawnBounds,
   });
 
@@ -242,7 +253,8 @@ export function App() {
           onSelectSearchMatch={match => { setSearchPin(match); engineRef.current?.jumpTo([match.longitude, match.latitude], 13.2); }}
           onPinMatch={wpCtrl.pinSearchResult} routeCtrl={routeCtrl}
           onSliceRoute={() => { slicerCtrl.setSliceMode(gpxCtrl.gpx || routeCtrl.route ? "corridor" : "viewport"); selectView("trips"); }}
-          geo={geo} coverageNotice={coverageNotice} recorder={wpCtrl.recorder}
+          geo={geo} coverageNotice={coverageNotice} waypointFilterNote={waypointFilterNote}
+          onClearWaypointFilter={wpCtrl.clearWaypointFilter} recorder={wpCtrl.recorder}
           inspection={engine.inspection} onDismissInspector={() => engine.setInspection(null)}
           onRouteToDestination={routeToDestination} onSaveInspectedWaypoint={wpCtrl.saveInspectedWaypoint}
           onMountBasemap={entry => void engine.mountBasemap(entry)} onControl={engine.setControl}

@@ -251,6 +251,11 @@ export function ConnectedTripsWorkspace({
       }}
       waypoints={{
         waypoints,
+        filterQuery: wpCtrl.waypointFilterQuery,
+        filterCategory: wpCtrl.waypointFilterCategory,
+        onFilterQuery: wpCtrl.setWaypointFilterQuery,
+        onFilterCategory: wpCtrl.setWaypointFilterCategory,
+        onClearFilter: wpCtrl.clearWaypointFilter,
         picked: wpCtrl.pickedWaypoint,
         picking: pickMode === "waypoint",
         onPick: () => {
@@ -302,6 +307,8 @@ export function MapStatusBanners({
   onClearDraw,
   preview,
   onDismissPreview,
+  waypointFilterNote,
+  onClearWaypointFilter,
   outsideCoverage,
   credit,
 }: {
@@ -319,6 +326,8 @@ export function MapStatusBanners({
   onClearDraw(): void;
   preview: { bounds: Bounds; title: string } | null;
   onDismissPreview(): void;
+  waypointFilterNote: string;
+  onClearWaypointFilter(): void;
   outsideCoverage: boolean;
   credit: { text: string; href: string } | null;
 }) {
@@ -354,6 +363,12 @@ export function MapStatusBanners({
           <p id="coverage-banner" role="status" hidden={!outsideCoverage} className="glass-capsule pointer-events-auto m-0 px-3.5 py-1.5 text-[12px] font-medium text-warn-fg">
             Outside installed coverage · Local tiles stop at the boundary
           </p>
+          {waypointFilterNote && (
+            <div id="waypoint-filter-banner" role="status" className="glass-capsule pointer-events-auto flex max-w-full items-center gap-2 px-3.5 py-1.5 text-[12px]">
+              <span id="waypoint-filter-banner-text" className="min-w-0 truncate">{waypointFilterNote}</span>
+              <button id="waypoint-filter-banner-clear" type="button" className="btn btn-sm" onClick={onClearWaypointFilter}>Clear</button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="pointer-events-none sr-only" aria-hidden="true">
@@ -511,6 +526,8 @@ export function MapChromeStage({
   onSliceRoute,
   geo,
   coverageNotice,
+  waypointFilterNote,
+  onClearWaypointFilter,
   recorder,
   inspection,
   onDismissInspector,
@@ -559,6 +576,8 @@ export function MapChromeStage({
   onSliceRoute(): void;
   geo: ReturnType<typeof useGeolocation>;
   coverageNotice: string;
+  waypointFilterNote: string;
+  onClearWaypointFilter(): void;
   recorder: RecorderView;
   inspection: FeatureInspection | null;
   onDismissInspector(): void;
@@ -676,6 +695,8 @@ export function MapChromeStage({
         onClearDraw={onClearDraw}
         preview={effectivePreview}
         onDismissPreview={onDismissPreview}
+        waypointFilterNote={waypointFilterNote}
+        onClearWaypointFilter={onClearWaypointFilter}
         outsideCoverage={outsideCoverage}
         credit={lib.credit}
       />
