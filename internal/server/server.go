@@ -152,6 +152,8 @@ func run(args []string) error {
 		return runInterruptible(func(ctx context.Context) error { return runPack(ctx, args[1:]) })
 	case "collection":
 		return runCollection(context.Background(), "./library", args[1:])
+	case "backup":
+		return runInterruptible(func(ctx context.Context) error { return runBackup(ctx, args[1:]) })
 	case "keygen":
 		return runKeygen(args[1:])
 	case "openapi":
