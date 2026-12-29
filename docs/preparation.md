@@ -125,7 +125,7 @@ Talus separates **mutable operator/user state** (`state/user.sqlite` in WAL mode
    ./talus backup restore -dry-run -state /srv/talus/state /mnt/backup/talus-backup-20261229T040506Z.tar.gz
    ./talus backup restore -state /srv/talus/state /mnt/backup/talus-backup-20261229T040506Z.tar.gz
    ```
-   The command verifies the archive before it changes anything, and refuses to run while the state directory is in use. The current database is kept as `user.sqlite.pre-restore-<utc>`, with its `-wal` and `-shm` files if there are any. Delete those yourself once you no longer need them. The job history stays as it is unless you add `-with-ledger`, which keeps the current one as `jobs.json.pre-restore-<utc>`.
+   The command verifies the archive before it changes anything, and refuses to run while the state directory is in use. `-dry-run` extracts to a temporary directory as `verify` does, so it needs `TMPDIR` in the same cases. The current database is kept as `user.sqlite.pre-restore-<utc>`, with its `-wal` and `-shm` files if there are any. Delete those yourself once you no longer need them. The job history stays as it is unless you add `-with-ledger`, which keeps the current one as `jobs.json.pre-restore-<utc>`.
 4. **Restore the collection**, if the library was lost too, then start `talus serve` again.
    ```bash
    ./talus collection stage -library /srv/talus/library \
