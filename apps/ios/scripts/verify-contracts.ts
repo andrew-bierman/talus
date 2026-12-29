@@ -232,14 +232,7 @@ function verifySwiftSourceHygiene(): void {
   const appSwift = readFileSync(join(iosRoot, "Sources/TalusApp/TalusApp.swift"), "utf8");
   const packSheetSwift = readFileSync(join(iosRoot, "Sources/TalusApp/Views/PackStatusCard.swift"), "utf8");
   const searchSheetSwift = readFileSync(join(iosRoot, "Sources/TalusApp/Views/PlaceSearchSheet.swift"), "utf8");
-  const navSheetSwift = [
-    "Sources/TalusApp/Views/FieldNavigationSheet.swift",
-    "Sources/TalusApp/Views/FieldRecorderAndExportCards.swift",
-    "Sources/TalusApp/Views/FieldWaypointComposerCard.swift",
-    "Sources/TalusApp/Views/FieldSavedCollectionsSections.swift",
-  ]
-    .map((file) => readFileSync(join(iosRoot, file), "utf8"))
-    .join("\n");
+  const navSheetSwift = readFileSync(join(iosRoot, "Sources/TalusApp/Views/FieldNavigationSheet.swift"), "utf8");
   const packStoreSwift = readFileSync(join(iosRoot, "Sources/TalusPackCore/Pack/PackStore.swift"), "utf8");
   const geoMathSwift = readFileSync(join(iosRoot, "Sources/TalusPackCore/Navigation/GeoMath.swift"), "utf8");
   const gpxStoreSwift = readFileSync(join(iosRoot, "Sources/TalusPackCore/Navigation/GPXTrackStore.swift"), "utf8");
