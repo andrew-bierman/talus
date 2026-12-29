@@ -222,7 +222,13 @@ function verifySwiftSourceHygiene(): void {
     }
   }
 
-  const rootViewSwift = readFileSync(join(iosRoot, "Sources/TalusApp/Views/TalusRootView.swift"), "utf8");
+  const rootViewSwift = [
+    "Sources/TalusApp/Views/TalusRootView.swift",
+    "Sources/TalusApp/Views/TalusRootOnboardingView.swift",
+    "Sources/TalusApp/Views/TalusRootStatusAndOverlays.swift",
+  ]
+    .map((file) => readFileSync(join(iosRoot, file), "utf8"))
+    .join("\n");
   const appSwift = readFileSync(join(iosRoot, "Sources/TalusApp/TalusApp.swift"), "utf8");
   const packSheetSwift = readFileSync(join(iosRoot, "Sources/TalusApp/Views/PackStatusCard.swift"), "utf8");
   const searchSheetSwift = readFileSync(join(iosRoot, "Sources/TalusApp/Views/PlaceSearchSheet.swift"), "utf8");
