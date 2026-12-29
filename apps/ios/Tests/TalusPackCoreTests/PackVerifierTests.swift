@@ -100,7 +100,7 @@ struct PackVerifierTests {
         {
           "version": 1,
           "map": {
-            "id": "leadville",
+            "id": "\(mapMeta.sha256)",
             "title": "Leadville",
             "source": "https://example.org/map",
             "attribution": "OSM",
