@@ -13,6 +13,7 @@ import type { Glyphs, Theme } from "@/lib/cartography";
 import type { QuickRegion, Units } from "@/lib/geo";
 import type { FeatureInspection } from "@/lib/inspector";
 import { probeGlyphs, queryKeys } from "@/lib/queries";
+import { createValueStore } from "@/lib/store";
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -79,7 +80,7 @@ export function useMapEngineLifecycle({
   const [mapReady, setMapReady] = useState(false);
   const [mapMessage, setMapMessage] = useState("");
   const [viewState, setViewState] = useState<ViewState | null>(null);
-  const [cursor, setCursor] = useState<LngLat | null>(null);
+  const [cursorStore] = useState(() => createValueStore<LngLat | null>(null));
   const [tilesLostAt, setTilesLostAt] = useState(0);
   const lastRecovery = useRef(0);
   const queryClient = useQueryClient();
@@ -114,7 +115,7 @@ export function useMapEngineLifecycle({
       },
       error: reportMapError,
       view: setViewState,
-      cursor: setCursor,
+      cursor: lngLat => cursorStore.set(lngLat),
       click: (lngLat, inspected) => {
         if (measureActive) {
           onMeasurePoint(lngLat);
@@ -137,6 +138,7 @@ export function useMapEngineLifecycle({
     };
   }, [
     reportMapError,
+    cursorStore,
     onDrawBBox,
     measureActive,
     pickMode,
@@ -289,7 +291,7 @@ export function useMapEngineLifecycle({
     basemapID,
     viewState,
     mapMessage,
-    cursor,
+    cursorStore,
     inspection,
     setInspection,
     mountBasemap,

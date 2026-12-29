@@ -1,7 +1,8 @@
 import { Trash } from "lucide-react";
-import { useRef } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import type { LngLat } from "@/lib/api";
 import { formatLngLat, type Units } from "@/lib/geo";
+import type { ValueStore } from "@/lib/store";
 import { Legend } from "./LayersPopover";
 import { LiquidSurface } from "@/components/liquid";
 import { CloseButton, cx, Message, Segmented } from "@/components/ui/primitives";
@@ -22,7 +23,8 @@ const KEY_SWATCHES = ["#d69e2e", "#348a57", "#d93829"] as const;
 
 // Bottom-left glass telemetry capsule above the scale bar.
 export function FieldHud({
-  coords,
+  cursorStore,
+  fallbackCoords,
   zoom,
   units,
   onUnits,
@@ -36,7 +38,8 @@ export function FieldHud({
   hidden,
   shifted,
 }: {
-  coords: LngLat | null;
+  cursorStore: ValueStore<LngLat | null>;
+  fallbackCoords: LngLat | null;
   zoom: number | null;
   units: Units;
   onUnits(units: Units): void;
@@ -73,7 +76,8 @@ export function FieldHud({
       {showRecordingBar && <RecordingBreadcrumbBar recorder={recorder} />}
 
       <TelemetryCapsule
-        coords={coords}
+        cursorStore={cursorStore}
+        fallbackCoords={fallbackCoords}
         zoom={zoom}
         units={units}
         onUnits={onUnits}
@@ -128,7 +132,8 @@ function RecordingBreadcrumbBar({ recorder }: { recorder: RecorderView }) {
 }
 
 function TelemetryCapsule({
-  coords,
+  cursorStore,
+  fallbackCoords,
   zoom,
   units,
   onUnits,
@@ -138,7 +143,8 @@ function TelemetryCapsule({
   legendOpen,
   onToggleLegend,
 }: {
-  coords: LngLat | null;
+  cursorStore: ValueStore<LngLat | null>;
+  fallbackCoords: LngLat | null;
   zoom: number | null;
   units: Units;
   onUnits(units: Units): void;
@@ -150,10 +156,7 @@ function TelemetryCapsule({
 }) {
   return (
     <LiquidSurface variant="capsule" className="pointer-events-auto flex h-8 max-w-[calc(100vw-24px)] items-center gap-1.5 px-2.5">
-      <div id="hud-coords" className="num truncate px-1 text-[12px] font-medium text-fg-2 max-sm:hidden" aria-live="off">
-        {coords ? formatLngLat(coords) : "—"}
-        {zoom !== null && <span className="ml-1.5 text-fg-3">z{zoom.toFixed(1)}</span>}
-      </div>
+      <HudCoordinates cursorStore={cursorStore} fallbackCoords={fallbackCoords} zoom={zoom} />
 
       <span className="h-3.5 w-[0.5px] bg-line max-sm:hidden" aria-hidden="true" />
 
@@ -209,5 +212,20 @@ function TelemetryCapsule({
         </>
       )}
     </LiquidSurface>
+  );
+}
+
+function HudCoordinates({ cursorStore, fallbackCoords, zoom }: {
+  cursorStore: ValueStore<LngLat | null>;
+  fallbackCoords: LngLat | null;
+  zoom: number | null;
+}) {
+  const cursor = useSyncExternalStore(cursorStore.subscribe, cursorStore.get, cursorStore.get);
+  const coords = cursor ?? fallbackCoords;
+  return (
+    <div id="hud-coords" className="num truncate px-1 text-[12px] font-medium text-fg-2 max-sm:hidden" aria-live="off">
+      {coords ? formatLngLat(coords) : "—"}
+      {zoom !== null && <span className="ml-1.5 text-fg-3">z{zoom.toFixed(1)}</span>}
+    </div>
   );
 }

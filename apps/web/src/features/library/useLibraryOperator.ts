@@ -13,6 +13,7 @@ import {
 import { deleteFromForm, type DeleteOutcome } from "@/components/ui/ConfirmDelete";
 import { operatorTokenAtom } from "@/lib/atoms";
 import { formatBytes } from "@/lib/geo";
+import { sameJobLogs, shouldPollJobLogs } from "./operatorLogs";
 import {
   useAcquireCustomRegionMutation,
   useAcquireRegionMutation,
@@ -53,6 +54,7 @@ export function useLibraryOperator(onAcquired: () => void) {
 
   const [logsByJob, setLogsByJob] = useState<Record<string, JobLogs>>({});
   const [openLogs, setOpenLogs] = useState<Record<string, boolean>>({});
+  const logRequestVersion = useRef<Record<string, number>>({});
   const [busyRegion, setBusyRegion] = useState<string | null>(null);
   const [regionErrors, setRegionErrors] = useState<Record<string, string>>({});
 
@@ -61,9 +63,7 @@ export function useLibraryOperator(onAcquired: () => void) {
     [openLogs],
   );
 
-  const jobsQuery = useOperatorJobsQuery(token, {
-    forcePoll: openLogIDs.length > 0,
-  });
+  const jobsQuery = useOperatorJobsQuery(token);
   const acquireRegionMutation = useAcquireRegionMutation();
   const acquireCustomMutation = useAcquireCustomRegionMutation();
   const deleteArchiveMutation = useDeleteLibraryArchiveMutation();
@@ -78,11 +78,20 @@ export function useLibraryOperator(onAcquired: () => void) {
     return map;
   }, [jobsQuery.data]);
 
+  const activeLogIDs = useMemo(
+    () => openLogIDs.filter(id => shouldPollJobLogs(jobs[id])),
+    [jobs, openLogIDs],
+  );
+
   const fetchLogs = useCallback(async (jobID: string, authToken: string) => {
+    const request = (logRequestVersion.current[jobID] ?? 0) + 1;
+    logRequestVersion.current[jobID] = request;
     try {
       const log = await api.jobLogs(jobID, authToken);
-      setLogsByJob(current => ({ ...current, [jobID]: log }));
+      if (logRequestVersion.current[jobID] !== request) return;
+      setLogsByJob(current => (sameJobLogs(current[jobID], log) ? current : { ...current, [jobID]: log }));
     } catch (error) {
+      if (logRequestVersion.current[jobID] !== request) return;
       // Keep lines already shown through a transient failure.
       const line = error instanceof Error ? error.message : "Job logs are unavailable.";
       setLogsByJob(current =>
@@ -109,13 +118,24 @@ export function useLibraryOperator(onAcquired: () => void) {
     if (newlyCompleted) onAcquired();
   }, [jobsQuery.data, onAcquired]);
 
+  const previousActiveLogs = useRef<string[]>([]);
   useEffect(() => {
-    if (!token || openLogIDs.length === 0) return;
+    const current = new Set(activeLogIDs);
+    const finished = previousActiveLogs.current.filter(id => !current.has(id));
+    previousActiveLogs.current = activeLogIDs;
+    if (!token) return;
+    for (const id of finished) {
+      if (openLogs[id]) void fetchLogs(id, token);
+    }
+  }, [activeLogIDs, token, openLogs, fetchLogs]);
+
+  useEffect(() => {
+    if (!token || activeLogIDs.length === 0) return;
     const timer = setInterval(() => {
-      for (const id of openLogIDs) void fetchLogs(id, token);
+      for (const id of activeLogIDs) void fetchLogs(id, token);
     }, 900);
     return () => clearInterval(timer);
-  }, [token, openLogIDs, fetchLogs]);
+  }, [token, activeLogIDs, fetchLogs]);
 
   const promptForToken = useCallback((pending: PendingOperation, hintText: string, error = false) => {
     pendingRef.current = pending;
@@ -266,6 +286,7 @@ export function useLibraryOperator(onAcquired: () => void) {
     const nextOpen = !openLogs[job.id];
     setOpenLogs(current => ({ ...current, [job.id]: nextOpen }));
     if (nextOpen) void fetchLogs(job.id, token);
+    else logRequestVersion.current[job.id] = (logRequestVersion.current[job.id] ?? 0) + 1;
   }, [openLogs, token, fetchLogs]);
 
   const latestJobByRegion = useMemo(() => {

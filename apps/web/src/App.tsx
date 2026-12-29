@@ -174,7 +174,7 @@ export function App() {
   useMapFieldSync({
     engineRef, demsRef, terrain3dRef, theme, units, dems: engine.lib.dems, terrain3d, activeDraw,
     gpx: gpxCtrl.gpx, geoPosition: geo.position, searchPin, inspection: engine.inspection,
-    route: routeCtrl.route, routeStops: routeCtrl.stops, scrubPoint: routeCtrl.scrubPoint,
+    route: routeCtrl.route, routeStops: routeCtrl.stops, scrubPointStore: routeCtrl.scrubPointStore,
     measurePoints: measureCtrl.points, recorded: wpCtrl.recorded, waypoints: data.waypoints,
     preview: effectivePreview, drawnBounds: slicerCtrl.drawnBounds,
   });
@@ -226,7 +226,7 @@ export function App() {
         />
 
         <MapChromeStage
-          view={view} lib={engine.lib} basemapID={engine.basemapID} viewState={engine.viewState} cursor={engine.cursor}
+          view={view} lib={engine.lib} basemapID={engine.basemapID} viewState={engine.viewState} cursorStore={engine.cursorStore}
           bannerMessage={data.libraryError || engine.mapMessage || engine.lib.emptyMessage}
           measureCtrl={measureCtrl} onToggleMeasure={handleToggleMeasure}
           activeDraw={activeDraw} drawnBounds={slicerCtrl.drawnBounds} drawnArea={slicerCtrl.drawnArea}
