@@ -719,3 +719,59 @@ func TestOperatorStorageDeleteLibraryArchiveAndPack(t *testing.T) {
 		t.Fatalf("expected delete-pack and delete-archive jobs in jobs.json, got %+v", jobs)
 	}
 }
+
+func TestOperatorRoutesEnforceAuthBeforeBodyValidation(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(t.TempDir(), "state")
+
+	routes := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/api/operator/regions/acquire", `{`},
+		{http.MethodPost, "/api/operator/regions/acquire", `{}`},
+		{http.MethodPut, "/api/operator/engines/martin", `{`},
+		{http.MethodPut, "/api/operator/engines/martin", `{"mode":"invalid"}`},
+		{http.MethodPost, "/api/operator/engines/martin/verify", `{`},
+		{http.MethodPost, "/api/operator/engines/martin/verify", `{"mode":"invalid"}`},
+		{http.MethodPost, "/api/operator/catalog/any/acquire", `{`},
+		{http.MethodPost, "/api/operator/backup", `{`},
+	}
+
+	disabledSrv := handlerWithOptions(root, "", nil, serveOptions{
+		StateDir: stateDir,
+	})
+	for _, tc := range routes {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		disabledSrv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("unset token %s %s (%s) = %d (%s), want 503", tc.method, tc.path, tc.body, rec.Code, rec.Body.String())
+		}
+	}
+
+	srv := handlerWithOptions(root, "", nil, serveOptions{
+		StateDir:      stateDir,
+		OperatorToken: "secret-operator-token",
+	})
+	for _, tc := range routes {
+		missingReq := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		missingReq.Header.Set("Content-Type", "application/json")
+		missingRec := httptest.NewRecorder()
+		srv.ServeHTTP(missingRec, missingReq)
+		if missingRec.Code != http.StatusUnauthorized {
+			t.Fatalf("missing token %s %s (%s) = %d (%s), want 401", tc.method, tc.path, tc.body, missingRec.Code, missingRec.Body.String())
+		}
+
+		wrongReq := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		wrongReq.Header.Set("Content-Type", "application/json")
+		wrongReq.Header.Set("Authorization", "Bearer wrong-token")
+		wrongRec := httptest.NewRecorder()
+		srv.ServeHTTP(wrongRec, wrongReq)
+		if wrongRec.Code != http.StatusForbidden {
+			t.Fatalf("wrong token %s %s (%s) = %d (%s), want 403", tc.method, tc.path, tc.body, wrongRec.Code, wrongRec.Body.String())
+		}
+	}
+}
