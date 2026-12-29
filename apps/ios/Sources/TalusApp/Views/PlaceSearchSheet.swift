@@ -61,6 +61,7 @@ public struct PlaceSearchSheet: View {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
                         TextField("Town, trailhead, camp, pass, or hut", text: $model.searchQuery)
                             .autocorrectionDisabled()
                             .submitLabel(.search)
@@ -146,6 +147,7 @@ public struct PlaceSearchSheet: View {
                         Text("Searching the installed pack…")
                             .foregroundStyle(.secondary)
                     }
+                    .accessibilityElement(children: .combine)
                 } else if model.hasExecutedSearch {
                     Section {
                         if model.searchResults.isEmpty {
@@ -186,10 +188,12 @@ public struct PlaceSearchSheet: View {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         Image(systemName: "location.magnifyingglass")
                                             .foregroundStyle(TalusTheme.pine)
+                                            .accessibilityHidden(true)
                                     }
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityElement(children: .combine)
                                 .accessibilityIdentifier("search.result.\(place.name)")
                             }
                         }
