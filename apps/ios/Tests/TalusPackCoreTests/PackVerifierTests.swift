@@ -102,11 +102,11 @@ struct PackVerifierTests {
           "map": {
             "id": "leadville",
             "title": "Leadville",
-            "version": "1.0.0",
-            "vintage": "2026-12-01",
             "source": "https://example.org/map",
-            "license": "ODbL-1.0",
             "attribution": "OSM",
+            "license": "ODbL-1.0",
+            "bytes": \(mapMeta.bytes),
+            "sha256": "\(mapMeta.sha256)",
             "bounds": [-106.5, 39.0, -106.0, 39.5]
           },
           "files": [
