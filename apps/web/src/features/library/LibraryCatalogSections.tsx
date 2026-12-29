@@ -1,5 +1,5 @@
 import { Download } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { isJobActive, isJobCompleted, type Bounds, type CatalogDataset, type CatalogRegion, type JobLogs, type OperatorJob } from "@/lib/api";
 import { formatBounds, formatBytes, parseBounds, roleLabel } from "@/lib/geo";
 import { CoverageMiniMap } from "./CoverageMiniMap";
@@ -556,11 +556,28 @@ export function JobProgressBox({ label, job, logs, logsOpen, onCancel, onRetry, 
           </button>
         )}
       </div>
-      {logsOpen && (
-        <pre className="job-logs-tail num m-0 max-h-36 overflow-y-auto whitespace-pre-wrap break-all rounded-[10px] bg-panel-solid p-2.5 text-[11px] leading-relaxed text-fg-2">
-          {logText}
-        </pre>
-      )}
+      {logsOpen && <JobLogsTail text={logText} />}
     </div>
+  );
+}
+
+function JobLogsTail({ text }: { text: string }) {
+  const ref = useRef<HTMLPreElement>(null);
+  const followTail = useRef(true);
+  useEffect(() => {
+    const element = ref.current;
+    if (element && followTail.current) element.scrollTop = element.scrollHeight;
+  }, [text]);
+  return (
+    <pre
+      ref={ref}
+      onScroll={event => {
+        const element = event.currentTarget;
+        followTail.current = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
+      }}
+      className="job-logs-tail num m-0 max-h-36 overflow-y-auto whitespace-pre-wrap break-all rounded-[10px] bg-panel-solid p-2.5 text-[11px] leading-relaxed text-fg-2"
+    >
+      {text}
+    </pre>
   );
 }
