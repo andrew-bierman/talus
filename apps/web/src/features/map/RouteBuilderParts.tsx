@@ -1,9 +1,10 @@
 import { ArrowDown, ArrowUp, ArrowUpDown, Crosshair, Plus, X } from "lucide-react";
-import { useEffect, useEffectEvent, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { LngLat, RouteLeg, RouteResponse } from "@/lib/api";
 import {
   elevationAtKm,
   elevationClimb,
+  elevationGradeAtKm,
   elevationSparkline,
   formatDistance,
   formatDuration,
@@ -379,6 +380,7 @@ function InteractiveElevationProfile({
     forRoute: null,
     ratio: null,
   });
+  const dragging = useRef(false);
   // The panel can close mid-scrub, or a replacement route can arrive, which
   // would strand the marker on the map.
   const releaseScrub = useEffectEvent(() => onScrubPoint?.(null));
@@ -394,6 +396,7 @@ function InteractiveElevationProfile({
   const totalKm = Math.max(0.001, route.distanceKm);
   const scrubKm = activeRatio !== null ? activeRatio * totalKm : null;
   const scrubElevM = scrubKm !== null ? elevationAtKm(route.elevationProfile, scrubKm) : null;
+  const scrubGrade = scrubKm !== null ? elevationGradeAtKm(route.elevationProfile, scrubKm) : null;
 
   const pad = 4;
   const rise = Math.max(10, profile.maxM - profile.minM);
@@ -411,7 +414,31 @@ function InteractiveElevationProfile({
     scrubTo(Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)));
   };
 
+  const handlePointerDown = (event: PointerEvent<SVGSVGElement>) => {
+    dragging.current = true;
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Synthetic pointers and older browsers may not support capture.
+    }
+    handlePointer(event);
+  };
+
+  const handlePointerUp = (event: PointerEvent<SVGSVGElement>) => {
+    dragging.current = false;
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    } catch {
+      // Ignore when the pointer was never captured.
+    }
+  };
+
   const handleKeyDown = (event: KeyboardEvent<SVGSVGElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      clearScrub();
+      return;
+    }
     const ratio = nextScrubRatio(event.key, activeRatio ?? 0);
     if (ratio === null) return;
     event.preventDefault();
@@ -419,12 +446,14 @@ function InteractiveElevationProfile({
   };
 
   const clearScrub = () => {
+    dragging.current = false;
     setScrubState({ forRoute: route, ratio: null });
     onScrubPoint?.(null);
   };
 
+  const gradeText = scrubGrade !== null ? `${scrubGrade >= 0 ? "+" : ""}${scrubGrade.toFixed(1)}%` : "";
   const scrubText = scrubKm !== null && scrubElevM !== null
-    ? `${formatDistance(scrubKm, units)} · ${formatElevation(scrubElevM, units)}`
+    ? `${formatDistance(scrubKm, units)} · ${formatElevation(scrubElevM, units)}${gradeText ? ` · ${gradeText}` : ""}`
     : "";
   const ft = (m: number) => Math.round(m * 3.28084).toLocaleString();
   const gainFt = Math.round(profile.gainM * 3.28084).toLocaleString();
@@ -441,34 +470,57 @@ function InteractiveElevationProfile({
           {scrubText || defaultStats}
         </span>
       </div>
-      <svg
-        id="route-elevation-svg"
-        viewBox="0 0 320 64"
-        preserveAspectRatio="none"
-        role="slider"
-        tabIndex={0}
-        aria-orientation="horizontal"
-        aria-label="Route elevation profile (hover, drag, or use arrow keys to scrub along route)"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round((activeRatio ?? 0) * 100)}
-        aria-valuetext={scrubText || defaultStats}
-        onKeyDown={handleKeyDown}
-        onBlur={clearScrub}
-        onPointerMove={handlePointer}
-        onPointerDown={handlePointer}
-        onPointerLeave={clearScrub}
-        className="block h-13 w-full cursor-crosshair touch-none"
+      <div className="flex items-stretch gap-1.5">
+        <div
+          className="num flex w-12 shrink-0 flex-col justify-between py-0.5 text-right text-[10px] leading-none text-fg-3"
+          aria-hidden="true"
+        >
+          <span>{units === "imperial" ? `${Math.round(profile.maxM * 3.28084).toLocaleString()} ft` : `${Math.round(profile.maxM).toLocaleString()} m`}</span>
+          <span>{units === "imperial" ? `${Math.round(profile.minM * 3.28084).toLocaleString()} ft` : `${Math.round(profile.minM).toLocaleString()} m`}</span>
+        </div>
+        <svg
+          id="route-elevation-svg"
+          viewBox="0 0 320 64"
+          preserveAspectRatio="none"
+          role="slider"
+          tabIndex={0}
+          aria-orientation="horizontal"
+          aria-label="Route elevation profile (hover, drag, or use arrow keys to scrub along route)"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round((activeRatio ?? 0) * 100)}
+          aria-valuetext={scrubText || defaultStats}
+          onKeyDown={handleKeyDown}
+          onBlur={clearScrub}
+          onPointerMove={handlePointer}
+          onPointerDown={handlePointerDown}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={clearScrub}
+          onPointerLeave={() => {
+            if (!dragging.current) clearScrub();
+          }}
+          className="block h-16 min-w-0 flex-1 cursor-crosshair touch-none"
+        >
+          <line x1={0} y1={pad} x2={320} y2={pad} stroke="var(--line)" strokeWidth={0.75} strokeDasharray="2 3" vectorEffect="non-scaling-stroke" />
+          <line x1={0} y1={64 - pad} x2={320} y2={64 - pad} stroke="var(--line)" strokeWidth={0.75} strokeDasharray="2 3" vectorEffect="non-scaling-stroke" />
+          <path d={profile.area} className="fill-accent/14" />
+          <path d={profile.line} className="fill-none stroke-accent" strokeWidth={1.9} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+          {scrubX !== null && scrubY !== null && (
+            <>
+              <line x1={scrubX} y1={0} x2={scrubX} y2={64} stroke="var(--warn)" strokeWidth={1.2} vectorEffect="non-scaling-stroke" />
+              <circle cx={scrubX} cy={scrubY} r={3.5} fill="var(--warn)" stroke="#ffffff" strokeWidth={1.5} />
+            </>
+          )}
+        </svg>
+      </div>
+      <div
+        className="num mt-1 flex justify-between pl-[54px] text-[10px] leading-none text-fg-3"
+        aria-hidden="true"
       >
-        <path d={profile.area} className="fill-accent/14" />
-        <path d={profile.line} className="fill-none stroke-accent" strokeWidth={1.9} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
-        {scrubX !== null && scrubY !== null && (
-          <>
-            <line x1={scrubX} y1={0} x2={scrubX} y2={64} stroke="var(--warn)" strokeWidth={1.2} vectorEffect="non-scaling-stroke" />
-            <circle cx={scrubX} cy={scrubY} r={3.5} fill="var(--warn)" stroke="#ffffff" strokeWidth={1.5} />
-          </>
-        )}
-      </svg>
+        <span>0</span>
+        <span>{formatDistance(totalKm / 2, units)}</span>
+        <span>{formatDistance(totalKm, units)}</span>
+      </div>
     </div>
   );
 }

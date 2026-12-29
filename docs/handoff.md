@@ -329,6 +329,13 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - **Checked on 2026-12-29 as root on Linux, Bun 1.4.5**: `bun install --frozen-lockfile` installed 117 packages, `apps/web` `bun run typecheck` is clean, `bun test --max-concurrency=2 src` passed 111 tests in 18 files, `bun run tsc -p tests` is clean, `bun run build` in `apps/web` rebuilt `ui/`, root `bun run build` completed (web assets, web bundle, Go compile), and `git diff --check` is clean. Existing integration/e2e selectors were left intact; no test-asserted text or IDs changed.
    - **Not run**: browser integration/e2e suites need headless Chromium and harness environment variables not available on this host. `bun run doctor` (latest `react-doctor`) reports one unchanged warning on `useFieldControllers.ts:178` for the pre-existing guarded `setRouteBusy(false)` inside `finally`; no new warnings from this pass. Root `bun run lint` is not usable when invoking Bun 1.4.5 directly because that version has no lint subcommand; the same command via Bun 1.5.1's built-in `bun lint` reports no problems in 100 files.
 
+50. **Elevation profile grade scrub and axis context (`e32969e`, bundle `efe82ec`)**
+   - **Profile UX (`apps/web/src/features/map/RouteBuilderParts.tsx`)**: `InteractiveElevationProfile` now keeps pointer capture while dragging past the chart edge, shows min/max elevation ticks on the left and `0` / midpoint / total distance ticks below, and includes live grade percent (for example `+10.0%`) alongside distance and elevation in the scrub readout and `aria-valuetext`. `Escape` clears the active scrub marker.
+   - **Grade helper (`apps/web/src/lib/geo.ts`)**: `elevationGradeAtKm` returns the rise/run percentage for the profile segment containing a distance, falling back to the first or last segment outside the profile and returning `null` for fewer than two usable points or zero-length segments. Regression coverage in `apps/web/src/lib/nav.test.tsx` checks ascending, descending, clamped, flat-span, and missing-profile cases.
+   - **Bundle (`efe82ec`)**: `ui/` rebuilt with Bun 1.4.5; `ui/app.js` is 422,292 bytes and the largest chunk is below the 512 KiB asset ceiling.
+   - **Checked on 2026-12-29 as root on Linux, Bun 1.4.5**: `bun run --cwd apps/web typecheck` clean, `bun run tsc -p tests` clean, `bun run --cwd apps/web test --max-concurrency=2` passed 112 tests in 18 files, and `bun run --cwd apps/web build` rebuilt `ui/`.
+   - **Not run**: headless Chromium integration/e2e suites on this host.
+
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):
