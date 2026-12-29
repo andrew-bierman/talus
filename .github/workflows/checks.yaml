@@ -133,20 +133,29 @@ jobs:
         shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Decide whether this pull request can affect the job
+        id: scope
+        run: bash scripts/ci-scope.sh server
       - uses: actions/setup-go@v7.1.0
+        if: steps.scope.outputs.run == 'true'
         with:
           go-version: '1.27.4'
           cache: false
       - uses: oven-sh/setup-bun@v2
+        if: steps.scope.outputs.run == 'true'
         with:
           bun-version: '1.4.5'
       - uses: actions/cache@v4
+        if: steps.scope.outputs.run == 'true'
         with:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock*') }}
           restore-keys: |
             ${{ runner.os }}-bun-
       - name: Ensure headless Chromium or Chrome is available
+        if: steps.scope.outputs.run == 'true'
         run: |
           set -euo pipefail
           if ! command -v google-chrome-stable >/dev/null 2>&1 && \
@@ -169,8 +178,11 @@ jobs:
             exit 1
           fi
       - run: bun install --frozen-lockfile --ignore-scripts
+        if: steps.scope.outputs.run == 'true'
       - run: bun run build
+        if: steps.scope.outputs.run == 'true'
       - name: Run synthetic E2E suite shard ${{ matrix.shard }}/3 (T4)
+        if: steps.scope.outputs.run == 'true'
         env:
           TALUS_E2E_SYNTHETIC: '1'
           TALUS_E2E_ARTIFACTS: ${{ runner.temp }}/talus-e2e-artifacts
@@ -188,7 +200,7 @@ jobs:
           printf '  %s\n' "${files[@]}"
           bun test "${files[@]}"
       - name: Upload timeout screenshots and server logs
-        if: failure()
+        if: failure() && steps.scope.outputs.run == 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: e2e-failure-shard-${{ matrix.shard }}
@@ -200,25 +212,37 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Decide whether this pull request can affect the job
+        id: scope
+        run: bash scripts/ci-scope.sh server
       - uses: actions/setup-go@v7.1.0
+        if: steps.scope.outputs.run == 'true'
         with:
           go-version: '1.27.4'
           cache: false
       - uses: oven-sh/setup-bun@v2
+        if: steps.scope.outputs.run == 'true'
         with:
           bun-version: '1.4.5'
       - uses: docker/setup-compose-action@v2.4.0
+        if: steps.scope.outputs.run == 'true'
         with:
           version: v5.8.1
       - uses: actions/cache@v4
+        if: steps.scope.outputs.run == 'true'
         with:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock*') }}
           restore-keys: |
             ${{ runner.os }}-bun-
       - run: bun install --frozen-lockfile --ignore-scripts
+        if: steps.scope.outputs.run == 'true'
       - run: bun run build
+        if: steps.scope.outputs.run == 'true'
       - name: T1 build, Florence demo import, and verify
+        if: steps.scope.outputs.run == 'true'
         env:
           TMPDIR: ${{ runner.temp }}/talus-qa
         run: |
@@ -232,6 +256,7 @@ jobs:
           printf '%s\n' "$verify_out"
           printf '%s\n' "$verify_out" | grep -Fq 'Verified Florence, Italy (6601156 bytes)'
       - name: T2 and T3 walkthrough checks against Florence demo library
+        if: steps.scope.outputs.run == 'true'
         env:
           TALUS_E2E_DEMO_LIBRARY: ${{ github.workspace }}/library
           TMPDIR: ${{ runner.temp }}/talus-qa
@@ -239,6 +264,7 @@ jobs:
           mkdir -p "$TMPDIR"
           bun test tests/e2e/qa-walkthrough.e2e.test.ts
       - name: T6 Docker Compose boot and health readiness
+        if: steps.scope.outputs.run == 'true'
         run: |
           set -euo pipefail
           chmod -R a+rX library
@@ -264,5 +290,5 @@ jobs:
           docker compose logs >&2 || true
           exit 1
       - name: Ensure Docker Compose teardown
-        if: always()
+        if: always() && steps.scope.outputs.run == 'true'
         run: docker compose down --remove-orphans || true
