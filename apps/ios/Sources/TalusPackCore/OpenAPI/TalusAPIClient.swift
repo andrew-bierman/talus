@@ -100,6 +100,7 @@ public final class URLSessionHTTPTransport: HTTPTransport, @unchecked Sendable {
                     try onChunk(data)
                 }
             }
+            try Task.checkCancellation()
         } catch {
             task.cancel()
             throw Self.normalizedCancellation(error)
