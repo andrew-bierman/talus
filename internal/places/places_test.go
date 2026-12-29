@@ -302,3 +302,307 @@ func TestConcurrentSearchesShareOneIndex(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestSearchCacheReusesHandleAndInvalidatesOnReplace(t *testing.T) {
+	ctx := context.Background()
+	defaultSearchDBCache.reset()
+	t.Cleanup(defaultSearchDBCache.reset)
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "search.sqlite")
+
+	srcA := filepath.Join(dir, "a.geojson")
+	if err := os.WriteFile(srcA, []byte(`{"type":"FeatureCollection","features":[
+		{"type":"Feature","geometry":{"type":"Point","coordinates":[-106.3,39.2]},"properties":{"name":"Alpha Pass","natural":"saddle"}}
+	]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(ctx, srcA, path, [4]float64{-107, 39, -106, 40}); err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := defaultSearchDBCache.acquire(path)
+	if err != nil {
+		t.Fatalf("first acquire: %v", err)
+	}
+	defaultSearchDBCache.release(first)
+
+	second, err := defaultSearchDBCache.acquire(path)
+	if err != nil {
+		t.Fatalf("second acquire: %v", err)
+	}
+	defaultSearchDBCache.release(second)
+	if first != second {
+		t.Fatal("expected repeat acquire on unchanged file to reuse cached SQLite handle")
+	}
+
+	hits, err := Find(ctx, path, "Alpha", nil)
+	if err != nil || len(hits) != 1 || hits[0].Name != "Alpha Pass" {
+		t.Fatalf("Find(Alpha) = %+v, %v", hits, err)
+	}
+
+	// Atomically replace path with a new index containing different places.
+	srcB := filepath.Join(dir, "b.geojson")
+	if err := os.WriteFile(srcB, []byte(`{"type":"FeatureCollection","features":[
+		{"type":"Feature","geometry":{"type":"Point","coordinates":[-106.35,39.25]},"properties":{"name":"Bravo Summit","natural":"peak"}}
+	]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(dir, "search-b.sqlite")
+	if _, err := Build(ctx, srcB, staged, [4]float64{-107, 39, -106, 40}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(staged, path); err != nil {
+		t.Fatal(err)
+	}
+
+	alphaAfter, err := Find(ctx, path, "Alpha", nil)
+	if err != nil || len(alphaAfter) != 0 {
+		t.Fatalf("expected replaced index to stop returning Alpha, got %+v, %v", alphaAfter, err)
+	}
+	bravoAfter, err := Find(ctx, path, "Bravo", nil)
+	if err != nil || len(bravoAfter) != 1 || bravoAfter[0].Name != "Bravo Summit" {
+		t.Fatalf("expected replaced index to return Bravo Summit, got %+v, %v", bravoAfter, err)
+	}
+
+	// Deleting the file must evict the cached handle and return an error.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Find(ctx, path, "Bravo", nil); err == nil {
+		t.Fatal("expected error after deleting index file")
+	}
+	if got := defaultSearchDBCache.cachedCount(); got != 0 {
+		t.Fatalf("cachedCount after delete = %d, want 0", got)
+	}
+}
+
+func TestSearchCacheLRUEviction(t *testing.T) {
+	ctx := context.Background()
+	defaultSearchDBCache.reset()
+	t.Cleanup(defaultSearchDBCache.reset)
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "points.geojson")
+	if err := os.WriteFile(src, []byte(twoLeadvillePoints), 0600); err != nil {
+		t.Fatal(err)
+	}
+	templatePath := filepath.Join(dir, "template.sqlite")
+	if _, err := Build(ctx, src, templatePath, [4]float64{-107, 39, -106, 40}); err != nil {
+		t.Fatal(err)
+	}
+	templateBytes, err := os.ReadFile(templatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := make([]string, maxCachedSearchDBs+3)
+	for i := range paths {
+		paths[i] = filepath.Join(dir, fmt.Sprintf("search-%d.sqlite", i))
+		if err := os.WriteFile(paths[i], templateBytes, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range paths {
+		hits, err := Find(ctx, p, "Leadville", nil)
+		if err != nil || len(hits) != 2 {
+			t.Fatalf("Find(%s) = %+v, %v", p, hits, err)
+		}
+		if got := defaultSearchDBCache.cachedCount(); got > maxCachedSearchDBs {
+			t.Fatalf("cachedCount = %d, exceeds limit %d", got, maxCachedSearchDBs)
+		}
+	}
+	// Evicted oldest index must still open and query cleanly.
+	hits, err := Find(ctx, paths[0], "Leadville", nil)
+	if err != nil || len(hits) != 2 {
+		t.Fatalf("re-query evicted index = %+v, %v", hits, err)
+	}
+}
+
+func TestSearchCacheConcurrentReplaceAndQuery(t *testing.T) {
+	ctx := context.Background()
+	defaultSearchDBCache.reset()
+	t.Cleanup(defaultSearchDBCache.reset)
+
+	dir := t.TempDir()
+	srcA := filepath.Join(dir, "a.geojson")
+	srcB := filepath.Join(dir, "b.geojson")
+	if err := os.WriteFile(srcA, []byte(`{"type":"FeatureCollection","features":[
+		{"type":"Feature","geometry":{"type":"Point","coordinates":[-106.3,39.2]},"properties":{"name":"Leadville North","place":"town"}}
+	]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srcB, []byte(`{"type":"FeatureCollection","features":[
+		{"type":"Feature","geometry":{"type":"Point","coordinates":[-106.4,39.25]},"properties":{"name":"Leadville South","place":"town"}}
+	]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	idxA := filepath.Join(dir, "idx-a.sqlite")
+	idxB := filepath.Join(dir, "idx-b.sqlite")
+	if _, err := Build(ctx, srcA, idxA, [4]float64{-107, 39, -106, 40}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(ctx, srcB, idxB, [4]float64{-107, 39, -106, 40}); err != nil {
+		t.Fatal(err)
+	}
+
+	active := filepath.Join(dir, "active.sqlite")
+	rawA, err := os.ReadFile(idxA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawB, err := os.ReadFile(idxB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(active, rawA, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 64)
+	done := make(chan struct{})
+
+	// Writer repeatedly atomically swaps active.sqlite between A and B.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(done)
+		for i := range 8 {
+			tmp := filepath.Join(dir, fmt.Sprintf("swap-%d.sqlite", i))
+			payload := rawB
+			if i%2 == 1 {
+				payload = rawA
+			}
+			if err := os.WriteFile(tmp, payload, 0600); err != nil {
+				errs <- err
+				return
+			}
+			if err := os.Rename(tmp, active); err != nil {
+				errs <- err
+				return
+			}
+		}
+	}()
+
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				hits, err := Find(ctx, active, "Leadville", nil)
+				if err != nil {
+					errs <- err
+					return
+				}
+				if len(hits) != 1 || (hits[0].Name != "Leadville North" && hits[0].Name != "Leadville South") {
+					errs <- fmt.Errorf("unexpected hits during swap: %+v", hits)
+					return
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+}
+
+func TestBuildHandlesNonStringProperties3DCoordsAndPortableHeader(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	source := filepath.Join(dir, "points.geojson")
+	data := `{"type":"FeatureCollection","features":[
+		{"type":"Feature","geometry":{"type":"Point","coordinates":[-106.3,39.2,3094]},"properties":{"name":"Café \"High\" Pass","amenity":true,"tourism":"camp_site","extra_num":42,"extra_arr":[1,2]}},
+		{"type":"Feature","geometry":{"type":"Point","coordinates":[-106.35,39.22]},"properties":{"name":12345,"amenity":"cafe"}},
+		{"type":"Feature","geometry":{"type":"Point","coordinates":[-106.36,39.23]},"properties":{"name":"Twin Lakes","shop":null,"natural":"water"}}
+	]}`
+	if err := os.WriteFile(source, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "search.sqlite")
+	count, err := Build(ctx, source, out, [4]float64{-107, 39, -106, 40})
+	if err != nil || count != 2 {
+		t.Fatalf("Build = %d, %v; want 2", count, err)
+	}
+
+	// Verify SQLite header uses rollback-journal format (bytes 18..19 == 1, 1), never WAL (2, 2).
+	header, err := os.ReadFile(out)
+	if err != nil || len(header) < 20 {
+		t.Fatalf("read header: %v", err)
+	}
+	if header[18] != 1 || header[19] != 1 {
+		t.Fatalf("SQLite format version = (%d, %d), want (1, 1)", header[18], header[19])
+	}
+
+	hits, err := Find(ctx, out, "High Pass", nil)
+	if err != nil || len(hits) != 1 || hits[0].Name != `Café "High" Pass` || hits[0].Category != "camp site" {
+		t.Fatalf("Find(High Pass) = %+v, %v", hits, err)
+	}
+	waterHits, err := Find(ctx, out, "Twin Lakes", nil)
+	if err != nil || len(waterHits) != 1 || waterHits[0].Category != "water" {
+		t.Fatalf("Find(Twin Lakes) = %+v, %v", waterHits, err)
+	}
+}
+
+func BenchmarkFindLimit(b *testing.B) {
+	ctx := context.Background()
+	dir := b.TempDir()
+	var features []string
+	for i := range 2000 {
+		lon := -106.6 + float64(i%100)*0.005
+		lat := 39.0 + float64(i/100)*0.02
+		features = append(features, fmt.Sprintf(
+			`{"type":"Feature","geometry":{"type":"Point","coordinates":[%.5f,%.5f]},"properties":{"name":"Leadville Trailhead %d","tourism":"camp_site","ele":"3100","surface":"gravel"}}`,
+			lon, lat, i,
+		))
+	}
+	src := filepath.Join(dir, "points.geojson")
+	if err := os.WriteFile(src, []byte(`{"type":"FeatureCollection","features":[`+strings.Join(features, ",")+`]}`), 0600); err != nil {
+		b.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "search.sqlite")
+	if _, err := Build(ctx, src, dbPath, [4]float64{-107, 38.9, -106, 40}); err != nil {
+		b.Fatal(err)
+	}
+	bounds := [4]float64{-106.5, 39.1, -106.2, 39.3}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := FindLimit(ctx, dbPath, "Leadville Trail", &bounds, 20); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkBuild(b *testing.B) {
+	ctx := context.Background()
+	dir := b.TempDir()
+	var features []string
+	for i := range 2000 {
+		lon := -106.6 + float64(i%100)*0.005
+		lat := 39.0 + float64(i/100)*0.02
+		features = append(features, fmt.Sprintf(
+			`{"type":"Feature","geometry":{"type":"Point","coordinates":[%.5f,%.5f]},"properties":{"name":"Leadville Trailhead %d","tourism":"camp_site","ele":"3100","surface":"gravel","operator":"USFS","fee":"no"}}`,
+			lon, lat, i,
+		))
+	}
+	src := filepath.Join(dir, "points.geojson")
+	if err := os.WriteFile(src, []byte(`{"type":"FeatureCollection","features":[`+strings.Join(features, ",")+`]}`), 0600); err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		out := filepath.Join(dir, fmt.Sprintf("bench-%d.sqlite", i))
+		if _, err := Build(ctx, src, out, [4]float64{-107, 38.9, -106, 40}); err != nil {
+			b.Fatal(err)
+		}
+		_ = os.Remove(out)
+	}
+}
