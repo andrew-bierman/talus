@@ -95,6 +95,16 @@ func TestShellAssetNegotiatesGzipAndRevalidates(t *testing.T) {
 	if part.Code != http.StatusPartialContent || part.Header().Get("Content-Encoding") != "" || !bytes.Equal(part.Body.Bytes(), want[:8]) {
 		t.Errorf("range = %d %v %q", part.Code, part.Header(), part.Body)
 	}
+
+	// A failed If-Match has no body, so it must not announce the gzip length.
+	failed := serveWith(srv, http.MethodGet, "/app.js", "Accept-Encoding", "gzip", "If-Match", `"older-build"`)
+	if failed.Code != http.StatusPreconditionFailed || failed.Body.Len() != 0 || failed.Header().Get("Content-Length") != "" {
+		t.Errorf("failed If-Match = %d %v, %d bytes", failed.Code, failed.Header(), failed.Body.Len())
+	}
+	matched := serveWith(srv, http.MethodGet, "/app.js", "Accept-Encoding", "gzip", "If-Match", zipped.Header().Get("ETag"))
+	if matched.Code != http.StatusOK || !bytes.Equal(gunzip(t, matched.Body.Bytes()), want) {
+		t.Errorf("matching If-Match = %d %v, %d bytes", matched.Code, matched.Header(), matched.Body.Len())
+	}
 }
 
 func TestShellAssetPoliciesUnderGzip(t *testing.T) {
@@ -200,7 +210,7 @@ func TestArchiveDeliveryUnderGzip(t *testing.T) {
 
 	zipped := serveWith(srv, http.MethodGet, "/archives/"+item.ID, "Accept-Encoding", "gzip")
 	header := zipped.Header()
-	if zipped.Code != http.StatusOK || header.Get("Content-Encoding") != "gzip" || header.Get("Content-Length") != "" ||
+	if zipped.Code != http.StatusOK || header.Get("Content-Encoding") != "gzip" || header.Get("Content-Length") != "" || header.Get("Accept-Ranges") != "" ||
 		header.Get("Vary") != "Accept-Encoding" || header.Get("ETag") != gzipTag || header.Get("Content-Type") != "application/geo+json" {
 		t.Fatalf("overlay = %d %v", zipped.Code, header)
 	}
