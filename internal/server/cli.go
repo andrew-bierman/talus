@@ -44,6 +44,7 @@ Commands:
   verify      Verify library archive checksums and active collection integrity
   pack        Build, slice, fetch, sign, verify, or search portable trip packs
   collection  Manage versioned collections (list, inspect, build, sign, stage, sync, activate, rollback)
+  backup      Create, list, verify, or restore backups of user data and job history
   keygen      Generate an Ed25519 keypair for signing packs and collections
   openapi     Print the OpenAPI 3.1 specification as JSON
   version     Print the Talus version and build commit
@@ -86,6 +87,21 @@ Subcommands:
   rollback  Atomically roll back to the previous collection
 
 Run 'talus collection <subcommand> -h' for subcommand options.
+`, "\n")
+}
+
+func backupUsageText() string {
+	return strings.TrimLeft(`
+Usage of backup:
+  talus backup <subcommand> [options]
+
+Subcommands:
+  create   Write a backup of user.sqlite and the job history to <state>/backups
+  list     List the backups in <state>/backups
+  verify   Check a backup archive without restoring it
+  restore  Replace user.sqlite with the copy in a backup archive
+
+Run 'talus backup <subcommand> -h' for subcommand options.
 `, "\n")
 }
 
@@ -214,7 +230,7 @@ func runHelp(args []string) error {
 			return usageError(fmt.Sprintf("unknown help topic %q\nRun 'talus --help' for usage.", strings.Join(args, " ")))
 		}
 		return run([]string{args[0], "-h"})
-	case "pack", "collection":
+	case "pack", "collection", "backup":
 		return run(append([]string{args[0], "help"}, args[1:]...))
 	default:
 		return usageError(fmt.Sprintf("unknown command %q\nRun 'talus --help' for usage.", args[0]))
