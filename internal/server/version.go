@@ -8,7 +8,7 @@ import (
 
 // Version is the semantic version of Talus. It reads 0.0.0 on main; a version tag holds the
 // real number (.github/version.json). It is also overridable at link time via -ldflags "-X talus/internal/server.Version=...".
-var Version = "0.0.0"
+var Version = "0.7.18"
 
 // Commit is the optional build VCS commit, overridable via -ldflags.
 // When empty, Go build info vcs.revision (when stamped) is used.
