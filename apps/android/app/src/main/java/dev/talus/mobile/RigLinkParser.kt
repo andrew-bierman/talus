@@ -5,6 +5,7 @@ import java.net.URI
 
 private val bareHostPattern = Regex("""^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:\d{1,5})?(/\S*)?$""")
 private val urlInTextPattern = Regex("""(?i)\b(?:https?|talus|talus\+https)://[^\s"'<>]+""")
+private val JSON_RIG_KEYS = arrayOf("manifest", "manifestUrl", "url", "rig")
 private const val MAX_RIG_LINK_CHARS = 2_048
 
 /**
@@ -25,7 +26,7 @@ internal fun parseRigLink(raw: String): String {
 
     val candidate = when {
         text.startsWith("{") -> jsonCandidate(text)
-        else -> urlInTextPattern.find(text)?.value ?: text.lineSequence().first { it.isNotBlank() }.trim()
+        else -> urlInTextPattern.find(text)?.value ?: firstNonBlankLine(text)
     }.trimEnd('.', ',', ')', ']')
         .let { if ('[' in it && ']' !in it) "$it]" else it } // keep the bracket of a bare IPv6 host
 
@@ -53,13 +54,18 @@ internal fun parseRigLink(raw: String): String {
     return scheme + normalized.substring(scheme.length)
 }
 
+private fun firstNonBlankLine(text: String): String {
+    if ('\n' !in text && '\r' !in text) return text
+    return text.lineSequence().first { it.isNotBlank() }.trim()
+}
+
 private fun jsonCandidate(text: String): String {
     val document = try {
         JSONObject(text)
     } catch (error: Exception) {
         throw IllegalArgumentException("That QR payload isn't valid JSON.", error)
     }
-    for (key in listOf("manifest", "manifestUrl", "url", "rig")) {
+    for (key in JSON_RIG_KEYS) {
         val value = document.optString(key, "").trim()
         if (value.isNotEmpty()) return value
     }
