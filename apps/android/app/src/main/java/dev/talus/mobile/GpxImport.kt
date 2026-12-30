@@ -74,10 +74,12 @@ internal fun saveImport(import: GpxImport, tracks: TrackRecorder, waypoints: Way
     return saved
 }
 
+private const val IMPORT_COPY_BUFFER_BYTES = 64 * 1024
+
 private fun copyLimited(source: InputStream, copy: File) {
     copy.parentFile?.mkdirs()
     copy.outputStream().use { out ->
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        val buffer = ByteArray(IMPORT_COPY_BUFFER_BYTES)
         var total = 0L
         while (true) {
             val read = source.read(buffer)
@@ -89,4 +91,37 @@ private fun copyLimited(source: InputStream, copy: File) {
     }
 }
 
-private fun singleLine(name: String): String = name.trim().replace(Regex("\\s+"), " ")
+private fun singleLine(name: String): String {
+    val trimmed = name.trim()
+    if (trimmed.isEmpty()) return ""
+    var needsCollapse = false
+    var prevSpace = false
+    for (i in 0 until trimmed.length) {
+        val ch = trimmed[i]
+        if (ch.isWhitespace()) {
+            if (ch != ' ' || prevSpace) {
+                needsCollapse = true
+                break
+            }
+            prevSpace = true
+        } else {
+            prevSpace = false
+        }
+    }
+    if (!needsCollapse) return trimmed
+    val sb = StringBuilder(trimmed.length)
+    var inSpace = false
+    for (i in 0 until trimmed.length) {
+        val ch = trimmed[i]
+        if (ch.isWhitespace()) {
+            if (!inSpace) {
+                sb.append(' ')
+                inSpace = true
+            }
+        } else {
+            sb.append(ch)
+            inSpace = false
+        }
+    }
+    return sb.toString()
+}
