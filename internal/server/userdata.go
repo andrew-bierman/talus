@@ -257,16 +257,21 @@ func (s *userStore) documentStorageStats(ctx context.Context) (int, int64) {
 	if s == nil {
 		return 0, 0
 	}
-	path, err := s.dbPath()
-	if err != nil {
-		return 0, 0
-	}
-	if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
-		return 0, 0
-	}
-	db, err := s.openForRead(ctx)
-	if err != nil || db == nil {
-		return 0, 0
+	s.mu.Lock()
+	db := s.db
+	s.mu.Unlock()
+	if db == nil {
+		path, err := s.dbPath()
+		if err != nil {
+			return 0, 0
+		}
+		if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
+			return 0, 0
+		}
+		db, err = s.openForRead(ctx)
+		if err != nil || db == nil {
+			return 0, 0
+		}
 	}
 	var count int
 	var totalBytes int64
@@ -394,23 +399,12 @@ func (s *userStore) updateWaypoint(ctx context.Context, id string, name, notes, 
 	if err != nil {
 		return UserWaypoint{}, err
 	}
-	// One statement, so two people editing different fields both keep their change.
-	res, err := db.ExecContext(ctx,
-		`UPDATE waypoints SET name = COALESCE(?, name), notes = COALESCE(?, notes), category = COALESCE(?, category) WHERE id = ?`,
-		name, notes, category, id,
-	)
-	if err != nil {
-		return UserWaypoint{}, err
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return UserWaypoint{}, err
-	} else if n == 0 {
-		return UserWaypoint{}, errUserItemNotFound
-	}
+	// One statement with RETURNING so two people editing different fields both
+	// keep their change without a second SQLite round-trip.
 	var item UserWaypoint
 	err = db.QueryRowContext(ctx,
-		`SELECT id, name, lat, lon, notes, category, created_at FROM waypoints WHERE id = ?`,
-		id,
+		`UPDATE waypoints SET name = COALESCE(?, name), notes = COALESCE(?, notes), category = COALESCE(?, category) WHERE id = ? RETURNING id, name, lat, lon, notes, category, created_at`,
+		name, notes, category, id,
 	).Scan(&item.ID, &item.Name, &item.Lat, &item.Lon, &item.Notes, &item.Category, &item.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserWaypoint{}, errUserItemNotFound
@@ -664,6 +658,7 @@ func sanitizeDocumentFilename(raw string) string {
 	raw = strings.ReplaceAll(raw, "\\", "/")
 	base := filepath.Base(strings.TrimSpace(raw))
 	var b strings.Builder
+	b.Grow(len(base))
 	for _, r := range base {
 		switch {
 		case unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsDigit(r): // Marks are accents and vowel signs.
@@ -691,6 +686,8 @@ func sanitizeDocumentFilename(raw string) string {
 	return cleaned
 }
 
+var pdfHeaderMagic = []byte("%PDF-")
+
 func classifyAndValidateDocument(filename, declaredType string, payload []byte) (string, string, error) {
 	if len(payload) == 0 {
 		return "", "", errValidation{"document payload must not be empty"}
@@ -701,11 +698,13 @@ func classifyAndValidateDocument(filename, declaredType string, payload []byte) 
 
 	safeName := sanitizeDocumentFilename(filename)
 	ext := strings.ToLower(filepath.Ext(safeName))
-	ct := strings.ToLower(strings.TrimSpace(strings.Split(declaredType, ";")[0]))
+	declaredMain, _, _ := strings.Cut(declaredType, ";")
+	ct := strings.ToLower(strings.TrimSpace(declaredMain))
 
-	isPDF := ct == "application/pdf" || ext == ".pdf" || bytes.HasPrefix(payload, []byte("%PDF-"))
+	hasPDFHeader := bytes.HasPrefix(payload, pdfHeaderMagic)
+	isPDF := ct == "application/pdf" || ext == ".pdf" || hasPDFHeader
 	if isPDF {
-		if !bytes.HasPrefix(payload, []byte("%PDF-")) {
+		if !hasPDFHeader {
 			return "", "", errValidation{"PDF document must start with %PDF- header"}
 		}
 		if ext != ".pdf" {
@@ -1078,27 +1077,56 @@ func decodeJSONDocumentBytes(dataField, dataBase64Field, textField string) ([]by
 	if encoded == "" {
 		return nil, errValidation{"supply base64 document bytes in data/dataBase64 or UTF-8 text"}
 	}
-	// Strip optional data:...;base64, prefix from browser FileReader.readAsDataURL.
-	if idx := strings.Index(encoded, ";base64,"); idx != -1 && strings.HasPrefix(strings.ToLower(encoded), "data:") {
-		encoded = encoded[idx+len(";base64,"):]
-	}
-	cleaned := strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) {
-			return -1
+	// Strip optional data:...;base64, prefix from browser FileReader.readAsDataURL
+	// without lowercasing the entire multi-megabyte base64 body.
+	if len(encoded) >= 5 && strings.EqualFold(encoded[:5], "data:") {
+		if idx := strings.Index(encoded[5:], ";base64,"); idx != -1 {
+			encoded = encoded[5+idx+len(";base64,"):]
 		}
-		return r
-	}, encoded)
-	if len(cleaned) > ((maxDocumentBytes*4)/3)+16 {
-		return nil, errValidation{"document exceeds 16 MiB limit"}
 	}
-	decoded, err := base64.StdEncoding.DecodeString(cleaned)
+
+	const maxEncodedBytes = ((maxDocumentBytes * 4) / 3) + 16
+	hasSpaceOrNonASCII := false
+	for i := 0; i < len(encoded); i++ {
+		b := encoded[i]
+		if b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '\v' || b == '\f' || b >= 0x80 {
+			hasSpaceOrNonASCII = true
+			break
+		}
+	}
+	if !hasSpaceOrNonASCII {
+		if len(encoded) > maxEncodedBytes {
+			return nil, errValidation{"document exceeds 16 MiB limit"}
+		}
+		decoded, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			decoded, err = base64.RawStdEncoding.DecodeString(encoded)
+			if err != nil {
+				return nil, errValidation{"invalid base64 document payload"}
+			}
+		}
+		return decoded, nil
+	}
+
+	cleaned := make([]byte, 0, min(len(encoded), maxEncodedBytes))
+	for _, r := range encoded {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		if len(cleaned)+utf8.RuneLen(r) > maxEncodedBytes {
+			return nil, errValidation{"document exceeds 16 MiB limit"}
+		}
+		cleaned = utf8.AppendRune(cleaned, r)
+	}
+	out := make([]byte, base64.StdEncoding.DecodedLen(len(cleaned)))
+	n, err := base64.StdEncoding.Decode(out, cleaned)
 	if err != nil {
-		decoded, err = base64.RawStdEncoding.DecodeString(cleaned)
+		n, err = base64.RawStdEncoding.Decode(out, cleaned)
 		if err != nil {
 			return nil, errValidation{"invalid base64 document payload"}
 		}
 	}
-	return decoded, nil
+	return out[:n], nil
 }
 
 func registerUserDataRoutes(api huma.API, root string, opts serveOptions) *userStore {
