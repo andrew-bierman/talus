@@ -46,6 +46,7 @@ public struct FollowLine: Sendable {
     private static let samePlaceMeters = 10.0
     private static let samePassMeters = 300.0
     private static let clearlyNearerMeters = 0.01
+    private static let metersPerDegree = Double.pi / 180 * GeoMath.earthMeanRadiusMeters
 
     private let points: [GeoCoordinate]
     private let positions: [Double]
@@ -143,11 +144,12 @@ public struct FollowLine: Sendable {
     private func nearPrevious(_ place: GeoCoordinate, reversed: Bool, from: Double) -> Nearest? {
         let low = from - (reversed ? Self.searchAheadMeters : Self.searchBehindMeters)
         let high = from + (reversed ? Self.searchBehindMeters : Self.searchAheadMeters)
+        let shrink = cos(place.latitude * .pi / 180)
         var best: Nearest?
         var bestCost = Double.infinity
         for edge in lastPoint(before: low)..<points.count {
             guard positions[edge] <= high else { break }
-            let near = nearest(onEdge: edge, to: place)
+            let near = nearest(onEdge: edge, to: place, shrink: shrink)
             let ahead = reversed ? from - near.position : near.position - from
             let cost = near.meters + abs(ahead) * (ahead < 0 ? Self.backwardCost : Self.forwardCost)
             if cost < bestCost {
@@ -155,7 +157,9 @@ public struct FollowLine: Sendable {
                 bestCost = cost
             }
         }
-        guard let settled = best.map({ settle($0, place) }), settled.meters <= Self.searchWidthMeters else { return nil }
+        guard let settled = best.map({ settle($0, place, shrink: shrink) }), settled.meters <= Self.searchWidthMeters else {
+            return nil
+        }
         return settled
     }
 
@@ -173,26 +177,55 @@ public struct FollowLine: Sendable {
     /// Of the passes about as near as the nearest one, the closest to `progress` along the line. Without any progress,
     /// the first that a person going this way reaches.
     private func likelyPass(_ place: GeoCoordinate, reversed: Bool, tolerance: Double, progress: Double?) -> Nearest {
-        let all = points.indices.map { nearest(onEdge: $0, to: place) }
-        let limit = all.reduce(.infinity) { min($0, $1.meters) } + tolerance
-        let isClose: (Nearest) -> Bool = { $0.meters <= limit }
-        let pass = if let progress {
-            all.lazy.filter(isClose).min { abs($0.position - progress) < abs($1.position - progress) }
-        } else {
-            reversed ? all.last(where: isClose) : all.first(where: isClose)
+        let shrink = cos(place.latitude * .pi / 180)
+        var minMeters = Double.infinity
+        for edge in 0..<points.count {
+            let meters = nearestMeters(onEdge: edge, to: place, shrink: shrink)
+            if meters < minMeters {
+                minMeters = meters
+            }
         }
-        return settle(pass ?? all[0], place)
+        let limit = minMeters + tolerance
+        var selected: Nearest?
+        if let progress {
+            var bestProgressDelta = Double.infinity
+            for edge in 0..<points.count {
+                let meters = nearestMeters(onEdge: edge, to: place, shrink: shrink)
+                guard meters <= limit else { continue }
+                let candidate = nearest(onEdge: edge, to: place, shrink: shrink)
+                let delta = abs(candidate.position - progress)
+                if delta < bestProgressDelta {
+                    bestProgressDelta = delta
+                    selected = candidate
+                }
+            }
+        } else if reversed {
+            for edge in stride(from: points.count - 1, through: 0, by: -1) {
+                if nearestMeters(onEdge: edge, to: place, shrink: shrink) <= limit {
+                    selected = nearest(onEdge: edge, to: place, shrink: shrink)
+                    break
+                }
+            }
+        } else {
+            for edge in 0..<points.count {
+                if nearestMeters(onEdge: edge, to: place, shrink: shrink) <= limit {
+                    selected = nearest(onEdge: edge, to: place, shrink: shrink)
+                    break
+                }
+            }
+        }
+        return settle(selected ?? nearest(onEdge: 0, to: place, shrink: shrink), place, shrink: shrink)
     }
 
     /// Walks to the nearest point of this pass, which cost and tolerance may have stopped short of.
-    private func settle(_ start: Nearest, _ place: GeoCoordinate) -> Nearest {
+    private func settle(_ start: Nearest, _ place: GeoCoordinate, shrink: Double) -> Nearest {
         var best = start
         for step in [-1, 1] {
             var last = start
             while true {
                 let next = last.edge + step
                 guard points.indices.contains(next), ends[min(next, last.edge)] != min(next, last.edge) else { break }
-                let near = nearest(onEdge: next, to: place)
+                let near = nearest(onEdge: next, to: place, shrink: shrink)
                 guard near.meters <= last.meters, abs(near.position - start.position) <= Self.samePassMeters else { break }
                 if near.meters < best.meters - Self.clearlyNearerMeters { best = near }
                 last = near
@@ -201,12 +234,24 @@ public struct FollowLine: Sendable {
         return best
     }
 
-    /// Flat-earth projection around the fix: exact enough at the distances where the answer matters.
-    private func nearest(onEdge edge: Int, to place: GeoCoordinate) -> Nearest {
+    /// Distance-only flat-earth projection for zero-allocation scanning in `likelyPass`.
+    private func nearestMeters(onEdge edge: Int, to place: GeoCoordinate, shrink: Double) -> Double {
         let start = points[edge]
         let end = points[ends[edge]]
-        let metersPerDegree = Double.pi / 180 * GeoMath.earthMeanRadiusMeters
-        let shrink = cos(place.latitude * .pi / 180)
+        let turn = Self.shortestTurn(end.longitude - start.longitude)
+        let x = Self.shortestTurn(start.longitude - place.longitude) * shrink
+        let y = start.latitude - place.latitude
+        let dx = turn * shrink
+        let dy = end.latitude - start.latitude
+        let square = dx * dx + dy * dy
+        let part = square == 0 ? 0 : min(max(-(x * dx + y * dy) / square, 0), 1)
+        return hypot(x + part * dx, y + part * dy) * Self.metersPerDegree
+    }
+
+    /// Flat-earth projection around the fix: exact enough at the distances where the answer matters.
+    private func nearest(onEdge edge: Int, to place: GeoCoordinate, shrink: Double) -> Nearest {
+        let start = points[edge]
+        let end = points[ends[edge]]
         let turn = Self.shortestTurn(end.longitude - start.longitude)
         let x = Self.shortestTurn(start.longitude - place.longitude) * shrink
         let y = start.latitude - place.latitude
@@ -216,7 +261,7 @@ public struct FollowLine: Sendable {
         let part = square == 0 ? 0 : min(max(-(x * dx + y * dy) / square, 0), 1)
         return Nearest(
             edge: edge,
-            meters: hypot(x + part * dx, y + part * dy) * metersPerDegree,
+            meters: hypot(x + part * dx, y + part * dy) * Self.metersPerDegree,
             position: positions[edge] + part * (positions[ends[edge]] - positions[edge]),
             coordinate: GeoCoordinate(
                 latitude: start.latitude + part * dy,
