@@ -368,6 +368,14 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - **Checked as root on Linux, Bun 1.4.5**: `bun run --cwd apps/web typecheck` clean, `bun run tsc -p tests` clean, `bun run --cwd apps/web test --max-concurrency=2` passed 139 tests in 23 files, root `bun run build` completed, and `git diff --check` is clean.
    - **Not run**: headless Chromium integration/e2e suites on this host.
 
+55. **Web GPX track telemetry and single-pass parsing (branch `lane/web-gpx-telemetry`)**
+   - **Single-pass parser (`apps/web/src/lib/gpx.ts`)**: `parseGPX` now accumulates track telemetry while reading GPX points once: point count, per-segment haversine distance (no bridging across segment/route gaps), ascent/descent from consecutive elevations, elapsed duration from timestamps, min/max elevation, and an elevation profile sampled to at most 128 points. Antimeridian unwrapping and existing track/route/waypoint feature output are unchanged; waypoints count toward total points without contributing elevation/time telemetry. The old second-pass helper allocations (`unwrapPath`, `extend`, intermediate arrays) are gone from the parser path.
+   - **Trips telemetry UI (`apps/web/src/features/trips/GpxTelemetry.tsx`, `TripsPanel.tsx`, `features/map/MapFloatingChrome.tsx`)**: the active GPX card in Trips & packs renders a `Track telemetry` card (`#gpx-telemetry`) with point count (`#gpx-point-count`), distance, climb, descent, optional duration, and an offline SVG elevation sparkline (`#gpx-elevation`) with elevation and distance axes. Metrics follow the live `unitsAtom` selection and hide elevation/time rows when unavailable.
+   - **Regression coverage (`lib/explorer.test.ts`, `features/trips/GpxTelemetry.test.tsx`)**: tests cover round-trip telemetry, multi-segment gap and antimeridian distance, profile sampling bounds, rendered metric/sparkline markup, imperial/metric unit conversion, and unavailable-data omission.
+   - **Bundle**: `ui/` rebuilt with Bun 1.4.5; `ui/app.js` is 456,875 bytes and all assets remain below the 512 KiB ceiling.
+   - **Checked as root on Linux, Bun 1.4.5**: `bun run --cwd apps/web typecheck` clean, `bun run tsc -p tests` clean, `bun run --cwd apps/web test --max-concurrency=2` passed 143 tests in 24 files, root `bun run build` completed, and `git diff --check` is clean.
+   - **Not run**: headless Chromium integration/e2e suites on this host.
+
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):

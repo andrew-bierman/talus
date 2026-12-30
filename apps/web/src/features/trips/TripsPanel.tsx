@@ -2,8 +2,10 @@ import { useAtom } from "jotai";
 import { ChevronDown, Download, Scissors, Search, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, APIError, readOperatorToken, type Bounds, type LngLat, type Pack, type Track, type Waypoint, type WaypointCategory, type WaypointPatch } from "@/lib/api";
-import { operatorTokenAtom } from "@/lib/atoms";
+import { operatorTokenAtom, unitsAtom } from "@/lib/atoms";
 import { boundsMetrics, formatAreaKm2, formatBounds, formatBytes } from "@/lib/geo";
+import type { GpxTelemetry } from "@/lib/gpx";
+import { GpxTelemetrySummary } from "./GpxTelemetry";
 import { LiquidSheet } from "@/components/liquid";
 import {
   filterAndSortPacks,
@@ -71,6 +73,7 @@ export interface TrackProps {
   gpxName: string | null;
   gpxSaved: boolean;
   gpxStatus: { text: string; error: boolean };
+  gpxTelemetry: GpxTelemetry | null;
   onFile(file: File): void;
   onFocus(): void;
   onClear(): void;
@@ -631,6 +634,7 @@ function Tracks(props: TrackProps) {
 }
 
 function ActiveGpxCard(props: TrackProps) {
+  const [units] = useAtom(unitsAtom);
   const statusMatchesTitle = Boolean(props.gpxName && !props.gpxStatus.error && props.gpxStatus.text === props.gpxName);
 
   return (
@@ -651,6 +655,7 @@ function ActiveGpxCard(props: TrackProps) {
       {!statusMatchesTitle && (
         <Message id="gpx-status" text={props.gpxStatus.text} error={props.gpxStatus.error} className={cx(!props.gpxStatus.error && "font-medium text-fg")} />
       )}
+      {props.gpxName && props.gpxTelemetry && <GpxTelemetrySummary telemetry={props.gpxTelemetry} units={units} />}
       {props.gpxName && !props.gpxSaved && (
         <div id="track-save-box" className="flex gap-1.5">
           <input id="track-save-name" className="field-input" value={props.saveName} onChange={event => props.onSaveName(event.currentTarget.value)} aria-label="Track name on rig" />
