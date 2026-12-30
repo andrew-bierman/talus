@@ -1307,6 +1307,15 @@ func importAcquiredRegionOutput(root, stateDir, regionID, outDir string, isCance
 		return nil, "", 0, err
 	}
 	var stageMu sync.Mutex
+	var cancelMu sync.Mutex
+	checkCanceled := func() bool {
+		if isCanceled == nil {
+			return false
+		}
+		cancelMu.Lock()
+		defer cancelMu.Unlock()
+		return isCanceled()
+	}
 	stagedArchives := map[string]string{} // archive ID to staging directory
 	verifiedSource := map[string]bool{}   // archive ID already SHA-256 verified in libOut
 	var stagedPackDir string
@@ -1330,7 +1339,7 @@ func importAcquiredRegionOutput(root, stateDir, regionID, outDir string, isCance
 	stageMissing := func(activeRoot string) error {
 		return acquireParallel(len(verifiedEntries), func(i int) error {
 			item := verifiedEntries[i]
-			if isCanceled != nil && isCanceled() {
+			if checkCanceled() {
 				return context.Canceled
 			}
 			stageMu.Lock()
@@ -1403,7 +1412,7 @@ func importAcquiredRegionOutput(root, stateDir, regionID, outDir string, isCance
 		}
 	}
 	if err := acquireParallel(len(packManifest.Files), func(i int) error {
-		if isCanceled != nil && isCanceled() {
+		if checkCanceled() {
 			return context.Canceled
 		}
 		pf := packManifest.Files[i]
@@ -1447,7 +1456,7 @@ func importAcquiredRegionOutput(root, stateDir, regionID, outDir string, isCance
 		if err := stageMissing(dir); err != nil {
 			return nil, "", 0, err
 		}
-		if isCanceled != nil && isCanceled() {
+		if checkCanceled() {
 			return nil, "", 0, context.Canceled
 		}
 		unlock, err := lockLibrary(cleanRoot)
