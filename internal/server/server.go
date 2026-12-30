@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -379,9 +380,9 @@ func importArchiveContext(ctx context.Context, root, source string, item entry, 
 	}
 	target := filepath.Join(root, item.ID)
 	if err = os.Rename(staging, target); err != nil {
-		existing, readErr := readEntry(root, item.ID)
+		existing, readErr := readEntryFromActiveRoot(root, item.ID)
 		if readErr == nil && existing.Bytes == item.Bytes && existing.Bounds == item.Bounds {
-			if verifyArchive(root, existing) == nil {
+			if verifyArchiveFromActiveRoot(root, existing) == nil {
 				return existing, syncDirectory(root)
 			}
 			// Only the archive is damaged. Keep its manifest: an active collection
@@ -434,28 +435,50 @@ func archiveBounds(file io.ReaderAt, size int64) ([4]float64, error) {
 	return bounds, nil
 }
 
-func readEntry(root, id string) (entry, error) {
-	var item entry
+var (
+	knownEntryManifests fileCache[entry]
+	verifyCopyBufPool   = sync.Pool{
+		New: func() any {
+			buf := make([]byte, 256<<10)
+			return &buf
+		},
+	}
+)
+
+const maxVerifyWorkers = 4
+
+func readEntryFromActiveRoot(activeRoot, id string) (entry, error) {
 	if !digest.MatchString(id) {
-		return item, errors.New("invalid archive ID")
+		return entry{}, errors.New("invalid archive ID")
+	}
+	manifestPath := filepath.Join(activeRoot, id, "manifest.json")
+	return knownEntryManifests.get(manifestPath, func() (entry, error) {
+		var item entry
+		data, err := os.ReadFile(manifestPath)
+		if err != nil {
+			return item, err
+		}
+		if err = json.Unmarshal(data, &item); err != nil {
+			return item, err
+		}
+		if item.ID != id || item.SHA256 != id || (item.Format != "" && item.Format != "geojson") ||
+			!validTileTypes[item.TileType] || !validRoles[item.Role] || item.Bytes <= 0 || !webURL(item.Source) ||
+			strings.TrimSpace(item.Title) == "" || strings.TrimSpace(item.Attribution) == "" || strings.TrimSpace(item.License) == "" {
+			return item, errors.New("invalid archive manifest")
+		}
+		return item, nil
+	})
+}
+
+func readEntry(root, id string) (entry, error) {
+	if !digest.MatchString(id) {
+		return entry{}, errors.New("invalid archive ID")
 	}
 	activeRoot, err := resolveActiveLibrary(root)
 	if err != nil {
-		return item, err
+		return entry{}, err
 	}
-	data, err := os.ReadFile(filepath.Join(activeRoot, id, "manifest.json"))
-	if err != nil {
-		return item, err
-	}
-	if err = json.Unmarshal(data, &item); err != nil {
-		return item, err
-	}
-	if item.ID != id || item.SHA256 != id || (item.Format != "" && item.Format != "geojson") ||
-		!validTileTypes[item.TileType] || !validRoles[item.Role] || item.Bytes <= 0 || !webURL(item.Source) ||
-		strings.TrimSpace(item.Title) == "" || strings.TrimSpace(item.Attribution) == "" || strings.TrimSpace(item.License) == "" {
-		return item, errors.New("invalid archive manifest")
-	}
-	return item, nil
+	return readEntryFromActiveRoot(activeRoot, id)
 }
 
 type inventory struct {
@@ -478,7 +501,7 @@ func scan(root string) (inventory, error) {
 		if !dir.IsDir() || !digest.MatchString(dir.Name()) {
 			continue
 		}
-		item, err := readEntry(activeRoot, dir.Name())
+		item, err := readEntryFromActiveRoot(activeRoot, dir.Name())
 		if err == nil {
 			archivePath := filepath.Join(activeRoot, item.ID, item.filename())
 			info, statErr := os.Stat(archivePath)
@@ -493,18 +516,16 @@ func scan(root string) (inventory, error) {
 	return result, nil
 }
 
-func verifyArchive(root string, item entry) error {
-	activeRoot, err := resolveActiveLibrary(root)
-	if err != nil {
-		return err
-	}
+func verifyArchiveFromActiveRoot(activeRoot string, item entry) error {
 	file, err := os.Open(filepath.Join(activeRoot, item.ID, item.filename()))
 	if err != nil {
 		return err
 	}
 	defer file.Close()
 	hash := sha256.New()
-	size, err := io.Copy(hash, file)
+	bufPtr := verifyCopyBufPool.Get().(*[]byte)
+	defer verifyCopyBufPool.Put(bufPtr)
+	size, err := io.CopyBuffer(hash, file, *bufPtr)
 	if err != nil {
 		return err
 	}
@@ -521,6 +542,14 @@ func verifyArchive(root string, item entry) error {
 	return nil
 }
 
+func verifyArchive(root string, item entry) error {
+	activeRoot, err := resolveActiveLibrary(root)
+	if err != nil {
+		return err
+	}
+	return verifyArchiveFromActiveRoot(activeRoot, item)
+}
+
 func verify(root string) error {
 	data, err := scan(root)
 	if err != nil {
@@ -533,12 +562,40 @@ func verify(root string) error {
 	for _, id := range data.Unavailable {
 		failed = errors.Join(failed, fmt.Errorf("%s unavailable", id))
 	}
-	for _, item := range data.Entries {
-		if err := verifyArchive(root, item); err != nil {
-			failed = errors.Join(failed, fmt.Errorf("%s: %w", item.ID, err))
-			continue
+	if len(data.Entries) > 0 {
+		activeRoot, err := resolveActiveLibrary(root)
+		if err != nil {
+			return errors.Join(failed, err)
 		}
-		fmt.Printf("Verified %s (%d bytes)\n", item.Title, item.Bytes)
+		errs := make([]error, len(data.Entries))
+		workers := min(len(data.Entries), maxVerifyWorkers)
+		if workers <= 1 {
+			errs[0] = verifyArchiveFromActiveRoot(activeRoot, data.Entries[0])
+		} else {
+			jobs := make(chan int, len(data.Entries))
+			for i := range data.Entries {
+				jobs <- i
+			}
+			close(jobs)
+			var wg sync.WaitGroup
+			wg.Add(workers)
+			for range workers {
+				go func() {
+					defer wg.Done()
+					for i := range jobs {
+						errs[i] = verifyArchiveFromActiveRoot(activeRoot, data.Entries[i])
+					}
+				}()
+			}
+			wg.Wait()
+		}
+		for i, item := range data.Entries {
+			if errs[i] != nil {
+				failed = errors.Join(failed, fmt.Errorf("%s: %w", item.ID, errs[i]))
+				continue
+			}
+			fmt.Printf("Verified %s (%d bytes)\n", item.Title, item.Bytes)
+		}
 	}
 	if failed == nil && len(data.Entries) == 0 {
 		fmt.Println("Library is empty")
@@ -575,7 +632,7 @@ func handlerWithOptions(root, web string, services map[string]string, opts serve
 			http.Error(w, "Library unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		item, err := readEntry(activeRoot, id)
+		item, err := readEntryFromActiveRoot(activeRoot, id)
 		if err != nil {
 			archiveOpenError(w, r, err)
 			return
