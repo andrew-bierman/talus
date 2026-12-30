@@ -1,9 +1,13 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import type { LibraryEntry } from "@/lib/api";
 import { AGENCY_COLORS, MVUM_COLORS, overlaySwatch } from "@/lib/cartography";
 import { conciseLayerTitle, formatBounds, formatBytes, roleLabel, shortRegionLabel } from "@/lib/geo";
 import type { LayerControl } from "./engine";
 import { cx, InfoToggle, Slider, Switch } from "@/components/ui/primitives";
+
+const DEFAULT_VISIBLE_CONTROL: LayerControl = { visible: true, opacity: 1 };
+const DEFAULT_HIDDEN_CONTROL: LayerControl = { visible: false, opacity: 1 };
+const BASEMAP_SUFFIX_RE = /\s+(?:Vector\s+)?Basemap$/i;
 
 export const LEGEND_AGENCIES = [
   { key: "blm", label: "BLM", color: AGENCY_COLORS.blm },
@@ -21,7 +25,7 @@ export interface EffectiveLayerSet {
   count: number;
 }
 
-export function LayersSheetBody({
+export const LayersSheetBody = memo(function LayersSheetBody({
   effective,
   showFallbackHint,
   totalCount,
@@ -67,15 +71,15 @@ export function LayersSheetBody({
           <ul id="archives" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
             {effective.basemaps.map(entry => {
               const selected = entry.id === activeBasemap;
-              const control = controls[entry.id] ?? { visible: true, opacity: 1 };
+              const control = controls[entry.id] ?? DEFAULT_VISIBLE_CONTROL;
               return (
                 <BasemapRow
                   key={entry.id}
                   entry={entry}
                   selected={selected}
                   control={control}
-                  onSelect={() => onSelectBasemap(entry)}
-                  onControl={next => onControl(entry, next)}
+                  onSelect={onSelectBasemap}
+                  onControl={onControl}
                 />
               );
             })}
@@ -96,8 +100,8 @@ export function LayersSheetBody({
                 entry={entry}
                 showRegionPrefix={showRegionPrefix}
                 swatch={entry.role === "terrain" ? "#8b7d6b" : "#007aff"}
-                control={controls[entry.id] ?? { visible: false, opacity: 1 }}
-                onControl={next => onControl(entry, next)}
+                control={controls[entry.id] ?? DEFAULT_HIDDEN_CONTROL}
+                onControl={onControl}
               />
             ))}
             {effective.dems.map(entry => (
@@ -106,7 +110,7 @@ export function LayersSheetBody({
                 entry={entry}
                 showRegionPrefix={showRegionPrefix}
                 active={terrain3d}
-                onToggle={next => onTerrain3d?.(next)}
+                onToggle={onTerrain3d}
               />
             ))}
           </ul>
@@ -126,8 +130,8 @@ export function LayersSheetBody({
                 entry={entry}
                 showRegionPrefix={showRegionPrefix}
                 swatch={overlaySwatch(entry, index)}
-                control={controls[entry.id] ?? { visible: true, opacity: 1 }}
-                onControl={next => onControl(entry, next)}
+                control={controls[entry.id] ?? DEFAULT_VISIBLE_CONTROL}
+                onControl={onControl}
               />
             ))}
           </ul>
@@ -140,21 +144,21 @@ export function LayersSheetBody({
       )}
     </div>
   );
-}
+});
 
-function BasemapRow({ entry, selected, control, onSelect, onControl }: {
+const BasemapRow = memo(function BasemapRow({ entry, selected, control, onSelect, onControl }: {
   entry: LibraryEntry;
   selected: boolean;
   control: LayerControl;
-  onSelect(): void;
-  onControl(next: LayerControl): void;
+  onSelect(entry: LibraryEntry): void;
+  onControl(entry: LibraryEntry, next: LayerControl): void;
 }) {
   const [info, setInfo] = useState(false);
-  const cleanTitle = entry.title.replace(/\s+(?:Vector\s+)?Basemap$/i, "").trim() || entry.title;
+  const cleanTitle = entry.title.replace(BASEMAP_SUFFIX_RE, "").trim() || entry.title;
   return (
     <li className="px-3.5 py-2.5">
       <div className="flex items-center gap-2.5">
-        <button type="button" aria-pressed={selected} title={entry.title} onClick={onSelect} className="archive-select flex min-w-0 flex-1 items-center gap-2.5 text-left">
+        <button type="button" aria-pressed={selected} title={entry.title} onClick={() => onSelect(entry)} className="archive-select flex min-w-0 flex-1 items-center gap-2.5 text-left">
           <span
             className={cx(
               "h-2.5 w-2.5 shrink-0 rounded-full transition-colors",
@@ -175,7 +179,7 @@ function BasemapRow({ entry, selected, control, onSelect, onControl }: {
             checked={control.visible}
             label={`${entry.title} visibility`}
             data-basemap-toggle={entry.id}
-            onChange={visible => onControl({ ...control, visible })}
+            onChange={visible => onControl(entry, { ...control, visible })}
           />
         )}
       </div>
@@ -185,21 +189,21 @@ function BasemapRow({ entry, selected, control, onSelect, onControl }: {
             label={`${entry.title} opacity`}
             data-basemap-opacity={entry.id}
             value={Math.round(control.opacity * 100)}
-            onChange={value => onControl({ ...control, opacity: value / 100 })}
+            onChange={value => onControl(entry, { ...control, opacity: value / 100 })}
           />
         </div>
       )}
       {info && <Provenance entry={entry} />}
     </li>
   );
-}
+});
 
-function LayerRow({ entry, showRegionPrefix, swatch, control, onControl }: {
+const LayerRow = memo(function LayerRow({ entry, showRegionPrefix, swatch, control, onControl }: {
   entry: LibraryEntry;
   showRegionPrefix?: boolean;
   swatch: string;
   control: LayerControl;
-  onControl(next: LayerControl): void;
+  onControl(entry: LibraryEntry, next: LayerControl): void;
 }) {
   const [info, setInfo] = useState(false);
   const isOverlay = entry.format === "geojson" || entry.role === "contours" || entry.role === "land-management" || entry.role === "mvum";
@@ -234,7 +238,7 @@ function LayerRow({ entry, showRegionPrefix, swatch, control, onControl }: {
           checked={control.visible}
           label={`${entry.title} visibility`}
           {...toggleAttr}
-          onChange={visible => onControl({ ...control, visible })}
+          onChange={visible => onControl(entry, { ...control, visible })}
         />
       </div>
       {control.visible && (
@@ -243,20 +247,20 @@ function LayerRow({ entry, showRegionPrefix, swatch, control, onControl }: {
             label={`${entry.title} opacity`}
             {...opacityAttr}
             value={Math.round(control.opacity * 100)}
-            onChange={value => onControl({ ...control, opacity: value / 100 })}
+            onChange={value => onControl(entry, { ...control, opacity: value / 100 })}
           />
         </div>
       )}
       {info && <Provenance entry={entry} />}
     </li>
   );
-}
+});
 
-function DemRow({ entry, showRegionPrefix, active, onToggle }: {
+const DemRow = memo(function DemRow({ entry, showRegionPrefix, active, onToggle }: {
   entry: LibraryEntry;
   showRegionPrefix?: boolean;
   active: boolean;
-  onToggle(next: boolean): void;
+  onToggle?(next: boolean): void;
 }) {
   const [info, setInfo] = useState(false);
   const displayTitle = conciseLayerTitle(entry);
@@ -285,15 +289,15 @@ function DemRow({ entry, showRegionPrefix, active, onToggle }: {
           label={`${entry.title} 3D terrain`}
           data-dem-toggle={entry.id}
           data-raster-role="elevation-dem"
-          onChange={onToggle}
+          onChange={next => onToggle?.(next)}
         />
       </div>
       {info && <Provenance entry={entry} />}
     </li>
   );
-}
+});
 
-function Provenance({ entry }: { entry: LibraryEntry }) {
+const Provenance = memo(function Provenance({ entry }: { entry: LibraryEntry }) {
   const meta = [entry.attribution, entry.license].filter(Boolean).join(" · ");
   return (
     <div className="layer-info layer-provenance mt-2 flex flex-col gap-1 border-t border-line pt-2 pl-5 text-[11.5px] leading-snug text-fg-3">
@@ -303,9 +307,9 @@ function Provenance({ entry }: { entry: LibraryEntry }) {
       {entry.accessNote && <span className="text-warn-fg">{entry.accessNote}</span>}
     </div>
   );
-}
+});
 
-export function Legend({ compact }: { compact?: boolean }) {
+export const Legend = memo(function Legend({ compact }: { compact?: boolean }) {
   return (
     <div id={compact ? undefined : "cartography-legend"} className="flex flex-col gap-1.5 text-[11px] text-fg-2">
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -328,4 +332,4 @@ export function Legend({ compact }: { compact?: boolean }) {
       </div>
     </div>
   );
-}
+});

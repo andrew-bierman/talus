@@ -133,15 +133,14 @@ export interface BasemapStyle {
 
 const PALETTE_KEYS = new Set(["earth", "landuse", "landcover", "water", "buildings", "roads", "boundaries", "pois"]);
 const BASEMAP_ORDER = ["earth", "landuse", "landcover", "water", "buildings", "transportation", "roads", "boundaries", "pois"];
+const BASEMAP_ORDER_SET = new Set(BASEMAP_ORDER);
 
-export function vectorColor(name: string, layerKind: "fill" | "line" | "circle", theme: Theme): string {
-  const palette = PALETTES[theme];
-  if (PALETTE_KEYS.has(name)) return palette[name as keyof Palette];
-  if (name === "transportation") return palette.roads;
-  return layerKind === "fill" ? palette.fallbackFill : layerKind === "line" ? palette.fallbackLine : palette.fallbackCircle;
-}
+const GEOM_POLYGON_FILTER = filter(["==", ["geometry-type"], "Polygon"]);
+const GEOM_LINE_FILTER = filter(["==", ["geometry-type"], "LineString"]);
+const GEOM_POINT_FILTER = filter(["==", ["geometry-type"], "Point"]);
+const GEOM_POLY_OR_LINE_FILTER = filter(["in", ["geometry-type"], ["literal", ["Polygon", "LineString"]]]);
 
-export function roadColor(theme: Theme): ExpressionSpecification {
+function buildRoadColor(theme: Theme): ExpressionSpecification {
   const p = PALETTES[theme];
   return expr([
     "match", kind,
@@ -155,10 +154,45 @@ export function roadColor(theme: Theme): ExpressionSpecification {
   ]);
 }
 
+const ROAD_COLOR_BY_THEME: Record<Theme, ExpressionSpecification> = {
+  day: buildRoadColor("day"),
+  night: buildRoadColor("night"),
+};
+
+const ROAD_CASING_WIDTH_EXPR = expr([
+  "interpolate", ["linear"], ["zoom"],
+  10, ["match", kind, "highway", 3.2, "major_road", 2.4, "path", 1.6, "track", 1.6, 1.8],
+  14, ["match", kind, "highway", 6.2, "major_road", 4.8, "path", 2.6, "track", 2.8, 3.4],
+]);
+
+const ROAD_LINE_WIDTH_EXPR = expr([
+  "interpolate", ["linear"], ["zoom"],
+  9, ["match", kind, "highway", 1.7, "major_road", 1.3, "path", 1.0, "track", 1.1, 0.9],
+  14, ["match", kind, "highway", 3.8, "major_road", 2.8, "path", 1.3, "track", 1.4, 1.9],
+]);
+
+export function vectorColor(name: string, layerKind: "fill" | "line" | "circle", theme: Theme): string {
+  const palette = PALETTES[theme];
+  if (PALETTE_KEYS.has(name)) return palette[name as keyof Palette];
+  if (name === "transportation") return palette.roads;
+  return layerKind === "fill" ? palette.fallbackFill : layerKind === "line" ? palette.fallbackLine : palette.fallbackCircle;
+}
+
+export function roadColor(theme: Theme): ExpressionSpecification {
+  return ROAD_COLOR_BY_THEME[theme];
+}
+
 // Protomaps-style vector basemap with cased road hierarchy and optional SDF labels.
 export function basemapLayers(vectorLayerIDs: string[], theme: Theme, visible: boolean, opacity: number, glyphs: Glyphs | null): BasemapStyle {
   const names = new Set(vectorLayerIDs);
-  const ordered = [...BASEMAP_ORDER.filter(n => names.has(n)), ...[...names].filter(n => !BASEMAP_ORDER.includes(n))];
+  const ordered: string[] = [];
+  for (let i = 0; i < BASEMAP_ORDER.length; i++) {
+    const n = BASEMAP_ORDER[i]!;
+    if (names.has(n)) ordered.push(n);
+  }
+  for (const n of names) {
+    if (!BASEMAP_ORDER_SET.has(n)) ordered.push(n);
+  }
   const visibility = visible ? "visible" : "none";
   const p = PALETTES[theme];
   const style: BasemapStyle = { underlay: [], overlay: [], labels: [], meta: [] };
@@ -167,7 +201,7 @@ export function basemapLayers(vectorLayerIDs: string[], theme: Theme, visible: b
     const id = `${name}-fill`;
     const layer = {
       id, type: "fill", source: "archive", "source-layer": name, layout: { visibility },
-      filter: filter(["==", ["geometry-type"], "Polygon"]),
+      filter: GEOM_POLYGON_FILTER,
       paint: { "fill-color": vectorColor(name, "fill", theme), "fill-opacity": opacity },
     } as LayerSpecification;
     (name === "buildings" ? style.overlay : style.underlay).push(layer);
@@ -175,29 +209,23 @@ export function basemapLayers(vectorLayerIDs: string[], theme: Theme, visible: b
   }
 
   for (const name of ordered) {
-    const lineFilter = filter(["==", ["geometry-type"], "LineString"]);
     if (name === "roads" || name === "transportation") {
-      const width = (low: number[], high: number[], z: [number, number]) => expr([
-        "interpolate", ["linear"], ["zoom"],
-        z[0], ["match", kind, "highway", low[0], "major_road", low[1], "path", low[2], "track", low[3], low[4]],
-        z[1], ["match", kind, "highway", high[0], "major_road", high[1], "path", high[2], "track", high[3], high[4]],
-      ]);
       style.overlay.push({
         id: `${name}-casing`, type: "line", source: "archive", "source-layer": name, minzoom: 10,
-        layout: { visibility }, filter: lineFilter,
-        paint: { "line-color": p.roadCasing, "line-opacity": 0.78 * opacity, "line-width": width([3.2, 2.4, 1.6, 1.6, 1.8], [6.2, 4.8, 2.6, 2.8, 3.4], [10, 14]) },
+        layout: { visibility }, filter: GEOM_LINE_FILTER,
+        paint: { "line-color": p.roadCasing, "line-opacity": 0.78 * opacity, "line-width": ROAD_CASING_WIDTH_EXPR },
       } as LayerSpecification);
       style.meta.push({ id: `${name}-casing`, name, kind: "line", role: "road-casing" });
       style.overlay.push({
         id: `${name}-line`, type: "line", source: "archive", "source-layer": name,
-        layout: { visibility }, filter: lineFilter,
-        paint: { "line-color": roadColor(theme), "line-opacity": opacity, "line-width": width([1.7, 1.3, 1.0, 1.1, 0.9], [3.8, 2.8, 1.3, 1.4, 1.9], [9, 14]) },
+        layout: { visibility }, filter: GEOM_LINE_FILTER,
+        paint: { "line-color": roadColor(theme), "line-opacity": opacity, "line-width": ROAD_LINE_WIDTH_EXPR },
       } as LayerSpecification);
       style.meta.push({ id: `${name}-line`, name, kind: "line", role: "road-hierarchy" });
     } else {
       style.overlay.push({
         id: `${name}-line`, type: "line", source: "archive", "source-layer": name,
-        layout: { visibility }, filter: lineFilter,
+        layout: { visibility }, filter: GEOM_LINE_FILTER,
         paint: { "line-color": vectorColor(name, "line", theme), "line-opacity": opacity, "line-width": name === "boundaries" ? 1.1 : 1.3 },
       } as LayerSpecification);
       style.meta.push({ id: `${name}-line`, name, kind: "line" });
@@ -208,7 +236,7 @@ export function basemapLayers(vectorLayerIDs: string[], theme: Theme, visible: b
     const id = `${name}-circle`;
     style.overlay.push({
       id, type: "circle", source: "archive", "source-layer": name, layout: { visibility },
-      filter: filter(["==", ["geometry-type"], "Point"]),
+      filter: GEOM_POINT_FILTER,
       paint: { "circle-color": vectorColor(name, "circle", theme), "circle-opacity": opacity, "circle-radius": 2.4 },
     } as LayerSpecification);
     style.meta.push({ id, name, kind: "circle" });
@@ -289,17 +317,19 @@ const agency = expr(["upcase", ["to-string", ["coalesce",
 ]]]);
 const isPrivate = ["any", ["==", agency, "PRI"], ["==", agency, "PVT"], ["in", "PRIVATE", agency]];
 
+const AGENCY_COLOR_EXPR: ExpressionSpecification = expr([
+  "case",
+  ["in", "BLM", agency], AGENCY_COLORS.blm,
+  ["any", ["in", "USFS", agency], ["==", agency, "FS"], ["in", "FOREST", agency]], AGENCY_COLORS.usfs,
+  ["any", ["in", "NPS", agency], ["in", "PARK", agency]], AGENCY_COLORS.nps,
+  ["any", ["==", agency, "STA"], ["in", "STATE", agency], ["==", agency, "SLB"], ["==", agency, "LOCAL"]], AGENCY_COLORS.state,
+  ["any", ["in", "USFW", agency], ["in", "FWS", agency], ["==", agency, "BOR"], ["in", "USBR", agency]], AGENCY_COLORS.wildlife,
+  isPrivate, AGENCY_COLORS.private,
+  AGENCY_COLORS.blm,
+]);
+
 export function agencyColor(): ExpressionSpecification {
-  return expr([
-    "case",
-    ["in", "BLM", agency], AGENCY_COLORS.blm,
-    ["any", ["in", "USFS", agency], ["==", agency, "FS"], ["in", "FOREST", agency]], AGENCY_COLORS.usfs,
-    ["any", ["in", "NPS", agency], ["in", "PARK", agency]], AGENCY_COLORS.nps,
-    ["any", ["==", agency, "STA"], ["in", "STATE", agency], ["==", agency, "SLB"], ["==", agency, "LOCAL"]], AGENCY_COLORS.state,
-    ["any", ["in", "USFW", agency], ["in", "FWS", agency], ["==", agency, "BOR"], ["in", "USBR", agency]], AGENCY_COLORS.wildlife,
-    isPrivate, AGENCY_COLORS.private,
-    AGENCY_COLORS.blm,
-  ]);
+  return AGENCY_COLOR_EXPR;
 }
 
 export const agencyFillOpacity = (scale: number) => expr(["case", isPrivate, 0.03 * scale, 0.16 * scale]);
@@ -313,6 +343,8 @@ const isIndexContour = expr(["any",
   ["==", ["get", "index"], 1], ["==", ["get", "index"], true], ["==", ["get", "INDEX"], 1],
   ["all", [">", contourElevation, 0], ["==", ["%", contourElevation, 100], 0]],
 ]);
+const CONTOUR_REGULAR_FILTER = filter(["all", ["==", ["geometry-type"], "LineString"], ["!", isIndexContour]]);
+const CONTOUR_INDEX_FILTER = filter(["all", ["==", ["geometry-type"], "LineString"], isIndexContour]);
 
 export interface OverlaySource {
   entry: LibraryEntry;
@@ -358,14 +390,14 @@ export function overlayStyle(overlay: OverlaySource, index: number, theme: Theme
 
   if (entry.role === "land-management") {
     layers.push(
-      { ...base, id: `${id}-fill`, type: "fill", layout, filter: ["==", ["geometry-type"], "Polygon"],
-        paint: { "fill-color": agencyColor(), "fill-opacity": agencyFillOpacity(scale) } },
-      { ...base, id: `${id}-line`, type: "line", layout, filter: ["in", ["geometry-type"], ["literal", ["Polygon", "LineString"]]],
-        paint: { "line-color": agencyColor(), "line-opacity": 0.75 * scale, "line-width": 1.25 } },
+      { ...base, id: `${id}-fill`, type: "fill", layout, filter: GEOM_POLYGON_FILTER,
+        paint: { "fill-color": AGENCY_COLOR_EXPR, "fill-opacity": agencyFillOpacity(scale) } },
+      { ...base, id: `${id}-line`, type: "line", layout, filter: GEOM_POLY_OR_LINE_FILTER,
+        paint: { "line-color": AGENCY_COLOR_EXPR, "line-opacity": 0.75 * scale, "line-width": 1.25 } },
     );
   } else if (entry.role === "mvum") {
     layers.push(
-      { ...base, id: `${id}-casing`, type: "line", layout, filter: ["==", ["geometry-type"], "LineString"],
+      { ...base, id: `${id}-casing`, type: "line", layout, filter: GEOM_LINE_FILTER,
         paint: { "line-color": p.mvumCasing, "line-opacity": 0.72 * scale, "line-width": 5 } },
       { ...base, id: `${id}-line`, type: "line", layout, filter: MVUM_YEARLONG_FILTER,
         paint: { "line-color": MVUM_COLORS.yearlong, "line-opacity": scale, "line-width": 3.1 } },
@@ -374,9 +406,9 @@ export function overlayStyle(overlay: OverlaySource, index: number, theme: Theme
     );
   } else if (entry.role === "contours") {
     layers.push(
-      { ...base, id: `${id}-line`, type: "line", layout, filter: ["all", ["==", ["geometry-type"], "LineString"], ["!", isIndexContour]],
+      { ...base, id: `${id}-line`, type: "line", layout, filter: CONTOUR_REGULAR_FILTER,
         paint: { "line-color": p.contourLine, "line-opacity": 0.45 * scale, "line-width": 0.9 } },
-      { ...base, id: `${id}-index`, type: "line", layout, filter: ["all", ["==", ["geometry-type"], "LineString"], isIndexContour],
+      { ...base, id: `${id}-index`, type: "line", layout, filter: CONTOUR_INDEX_FILTER,
         paint: { "line-color": p.contourIndex, "line-opacity": 0.8 * scale, "line-width": 1.65 } },
     );
     if (glyphs) {
@@ -490,13 +522,10 @@ export const FIELD_SOURCES: FieldSourceID[] = [
   "field-waypoints", "field-search", "field-inspect", "field-location",
 ];
 
-export function fieldLayers(): LayerSpecification[] {
+const FIELD_LAYERS_CACHE: LayerSpecification[] = (() => {
   const halo = "#ffffff";
   const blue = "#007aff";
   const indigo = "#5856d6";
-  const poly = filter(["==", ["geometry-type"], "Polygon"]);
-  const ln = filter(["==", ["geometry-type"], "LineString"]);
-  const pt = filter(["==", ["geometry-type"], "Point"]);
   const dot = (id: string, source: FieldSourceID, r: number, color: unknown, sw: number, sc = halo, f?: FilterSpecification) =>
     ({ id, source, type: "circle", ...(f ? { filter: f } : {}), paint: { "circle-radius": r, "circle-color": color, "circle-stroke-width": sw, "circle-stroke-color": sc } });
   const stroke = (id: string, source: FieldSourceID, w: number, color: string, dash?: number[], f?: FilterSpecification) =>
@@ -515,18 +544,18 @@ export function fieldLayers(): LayerSpecification[] {
   return [
     { id: "preview-box-fill", source: "field-preview", type: "fill", paint: { "fill-color": blue, "fill-opacity": 0.09 } },
     stroke("preview-box-outline", "field-preview", 2, blue, [3, 1.8]),
-    { id: "bbox-draw-fill", source: "field-bbox", type: "fill", filter: poly, paint: { "fill-color": blue, "fill-opacity": 0.12 } },
-    stroke("bbox-draw-outline", "field-bbox", 2.2, blue, [2.4, 1.4], poly),
-    dot("bbox-draw-corners", "field-bbox", 4.2, blue, 2, halo, pt),
+    { id: "bbox-draw-fill", source: "field-bbox", type: "fill", filter: GEOM_POLYGON_FILTER, paint: { "fill-color": blue, "fill-opacity": 0.12 } },
+    stroke("bbox-draw-outline", "field-bbox", 2.2, blue, [2.4, 1.4], GEOM_POLYGON_FILTER),
+    dot("bbox-draw-corners", "field-bbox", 4.2, blue, 2, halo, GEOM_POINT_FILTER),
     stroke("route-compare-outline", "field-route-compare", 5.5, halo),
     stroke("route-compare-line", "field-route-compare", 3.2, indigo, [2.4, 1.6]),
     stroke("route-outline", "field-route", 7.5, halo),
     stroke("route-line", "field-route", 4.5, blue),
     dot("route-stops", "field-route-stops", 6, expr(["match", ["get", "stop"], "start", "#34c759", "end", "#ff3b30", blue]), 2.5),
     dot("route-scrub-point", "field-route-scrub", 7, "#ff9500", 3, halo),
-    stroke("measure-outline", "field-measure", 5.5, halo, undefined, ln),
-    stroke("measure-line", "field-measure", 2.8, "#ff9500", [2.2, 1.4], ln),
-    dot("measure-vertices", "field-measure", 5, "#ff9500", 2.2, halo, pt),
+    stroke("measure-outline", "field-measure", 5.5, halo, undefined, GEOM_LINE_FILTER),
+    stroke("measure-line", "field-measure", 2.8, "#ff9500", [2.2, 1.4], GEOM_LINE_FILTER),
+    dot("measure-vertices", "field-measure", 5, "#ff9500", 2.2, halo, GEOM_POINT_FILTER),
     stroke("gpx-outline", "field-gpx", 6.5, halo),
     stroke("gpx-line", "field-gpx", 4, indigo),
     dot("gpx-point", "field-gpx", 5.5, indigo, 2),
@@ -538,4 +567,8 @@ export function fieldLayers(): LayerSpecification[] {
     dot("inspect-pin", "field-inspect", 7, "rgba(0, 122, 255, 0.14)", 2.5, blue),
     dot("location-point", "field-location", 7.5, blue, 3),
   ] as LayerSpecification[];
+})();
+
+export function fieldLayers(): LayerSpecification[] {
+  return FIELD_LAYERS_CACHE;
 }
