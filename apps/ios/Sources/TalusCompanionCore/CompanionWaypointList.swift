@@ -20,14 +20,37 @@ public enum CompanionWaypointList {
         units: DistanceUnitSystem,
         limit: Int = .max
     ) -> [CompanionWaypointRow] {
-        guard limit > 0 else { return [] }
-        let origin = usableOrigin(origin)
-        let rows = waypoints.map { row(for: $0, from: origin, units: units) }
-        guard origin != nil else { return Array(rows.prefix(limit)) }
-        let sorted = rows.sorted {
-            ($0.distanceMeters ?? .infinity, $0.waypoint.name, $0.id) < ($1.distanceMeters ?? .infinity, $1.waypoint.name, $1.id)
+        guard limit > 0, !waypoints.isEmpty else { return [] }
+        guard let origin = usableOrigin(origin) else {
+            return waypoints.prefix(limit).map { waypoint in
+                CompanionWaypointRow(
+                    waypoint: waypoint,
+                    distanceMeters: nil,
+                    bearingDegrees: nil,
+                    detail: waypoint.category.displayTitle
+                )
+            }
         }
-        return Array(sorted.prefix(limit))
+        // Compute only distance for sorting, then compute bearing and formatted strings only for the top `limit` rows.
+        var measured: [(waypoint: CompanionWaypoint, distance: Double?)] = []
+        measured.reserveCapacity(waypoints.count)
+        for waypoint in waypoints {
+            let distance = hasValidPosition(waypoint.coordinate)
+                ? GeoMath.distanceMeters(from: origin, to: waypoint.coordinate)
+                : nil
+            measured.append((waypoint, distance))
+        }
+        measured.sort {
+            ($0.distance ?? .infinity, $0.waypoint.name, $0.waypoint.id)
+                < ($1.distance ?? .infinity, $1.waypoint.name, $1.waypoint.id)
+        }
+        let count = min(limit, measured.count)
+        var result: [CompanionWaypointRow] = []
+        result.reserveCapacity(count)
+        for entry in measured.prefix(count) {
+            result.append(makeRow(for: entry.waypoint, from: origin, distance: entry.distance, units: units))
+        }
+        return result
     }
 
     public static func row(
@@ -41,14 +64,29 @@ public enum CompanionWaypointList {
             )
         }
         let distance = GeoMath.distanceMeters(from: origin, to: waypoint.coordinate)
+        return makeRow(for: waypoint, from: origin, distance: distance, units: units)
+    }
+
+    private static func makeRow(
+        for waypoint: CompanionWaypoint,
+        from origin: GeoCoordinate,
+        distance: Double?,
+        units: DistanceUnitSystem
+    ) -> CompanionWaypointRow {
+        guard let distance else {
+            return CompanionWaypointRow(
+                waypoint: waypoint, distanceMeters: nil, bearingDegrees: nil, detail: waypoint.category.displayTitle
+            )
+        }
         let bearing = GeoMath.initialBearingDegrees(from: origin, to: waypoint.coordinate)
+        let detail = distance < 0.5
+            ? "At position"
+            : "\(GeoMath.formatDistance(meters: distance, units: units)) · \(GeoMath.formatBearing(degrees: bearing))"
         return CompanionWaypointRow(
             waypoint: waypoint,
             distanceMeters: distance,
             bearingDegrees: bearing,
-            detail: distance < 0.5
-                ? "At position"
-                : GeoMath.formatDistanceAndBearing(from: origin, to: waypoint.coordinate, units: units)
+            detail: detail
         )
     }
 

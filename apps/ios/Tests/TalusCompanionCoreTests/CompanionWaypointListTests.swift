@@ -45,4 +45,23 @@ struct CompanionWaypointListTests {
         #expect(CompanionWaypointList.arrowRotation(bearingDegrees: .nan, headingDegrees: 0) == 0)
         #expect(CompanionWaypointList.arrowRotation(bearingDegrees: 45, headingDegrees: .infinity) == 0)
     }
+
+    @Test("Top-K sorting matches single-row formatting and places invalid waypoints last")
+    func topKSortingAndFormattingParity() {
+        let validNear = makeWaypoint("near", name: "Near Camp", latitude: 40.01, longitude: -105.0)
+        let validTieA = makeWaypoint("tie-a", name: "Alpha", latitude: 40.02, longitude: -105.0)
+        let validTieB = makeWaypoint("tie-b", name: "Beta", latitude: 40.02, longitude: -105.0)
+        let invalid = makeWaypoint("bad", name: "Corrupt", latitude: 95.0, longitude: -105.0)
+
+        let rows = CompanionWaypointList.rows(
+            for: [invalid, validTieB, validTieA, validNear],
+            from: trailhead,
+            units: .metric,
+            limit: 4
+        )
+        #expect(rows.map(\.id) == ["near", "tie-a", "tie-b", "bad"])
+        #expect(rows[0].detail == GeoMath.formatDistanceAndBearing(from: trailhead, to: validNear.coordinate, units: .metric))
+        #expect(rows[3].distanceMeters == nil)
+        #expect(rows[3].detail == invalid.category.displayTitle)
+    }
 }

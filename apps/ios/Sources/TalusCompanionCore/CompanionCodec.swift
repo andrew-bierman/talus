@@ -87,11 +87,12 @@ public enum CompanionCodec {
     private static func value<T: Decodable>(_ type: T.Type, key: String, in message: [String: Any]) throws -> T {
         guard let data = message[key] as? Data else { throw CompanionCodecError.missingPayload }
         guard data.count <= maximumPayloadBytes else { throw CompanionCodecError.payloadTooLarge(data.count) }
+        let decoder = JSONDecoder()
         do {
-            return try JSONDecoder().decode(type, from: data)
+            return try decoder.decode(type, from: data)
         } catch {
             // A newer schema can change any field, so the version is read by itself before calling the data damaged.
-            if let probe = try? JSONDecoder().decode(SchemaProbe.self, from: data),
+            if let probe = try? decoder.decode(SchemaProbe.self, from: data),
                let version = probe.schemaVersion ?? probe.snapshot?.schemaVersion,
                version != Int64(CompanionSnapshot.currentSchemaVersion)
             {
@@ -133,27 +134,33 @@ public enum CompanionCodec {
         for snapshot: CompanionSnapshot,
         wrap: (CompanionSnapshot) -> Payload
     ) throws -> Data {
+        let encoder = JSONEncoder()
         let clean = sanitized(snapshot)
-        let full = try JSONEncoder().encode(wrap(clean))
+        let full = try encoder.encode(wrap(clean))
         if full.count <= maximumPayloadBytes { return full }
 
         var shortened = clean
         for limit in nameByteLimits {
             shortened = shorteningNames(in: clean, toUTF8Bytes: limit)
-            let data = try JSONEncoder().encode(wrap(shortened))
+            let data = try encoder.encode(wrap(shortened))
             if data.count <= maximumPayloadBytes { return data }
         }
 
         // Compact JSON adds each element's own bytes plus one comma, so the total is known without re-encoding.
-        var used = try JSONEncoder().encode(wrap(copy(shortened, waypoints: []))).count
+        var used = try encoder.encode(wrap(copy(shortened, waypoints: []))).count
         var kept: [CompanionWaypoint] = []
+        kept.reserveCapacity(shortened.waypoints.count)
         for waypoint in shortened.waypoints {
-            let size = try JSONEncoder().encode(waypoint).count + 1
+            let size = try encoder.encode(waypoint).count + 1
             guard used + size <= maximumPayloadBytes else { continue }
             used += size
             kept.append(waypoint)
         }
-        return try data(from: wrap(copy(shortened, waypoints: kept)))
+        let encoded = try encoder.encode(wrap(copy(shortened, waypoints: kept)))
+        guard encoded.count <= maximumPayloadBytes else {
+            throw CompanionCodecError.payloadTooLarge(encoded.count)
+        }
+        return encoded
     }
 
     private static func sanitized(_ snapshot: CompanionSnapshot) -> CompanionSnapshot {
