@@ -48,7 +48,7 @@ type searchResponse struct {
 func resolveSearchPack(cfg serverConfig, stateDir, packID string) (*packShare, string, error) {
 	share := cfg.pack
 	if packID != "" && packID != "default" {
-		if !packIDSlugPattern.MatchString(packID) || strings.Contains(packID, "..") {
+		if !isValidPackSlug(packID) || strings.Contains(packID, "..") {
 			return nil, "", huma.Error400BadRequest("Invalid trip pack ID")
 		}
 		if stateDir == "" {

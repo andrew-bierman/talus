@@ -189,7 +189,8 @@ func inspectCapabilities(ctx context.Context, root string, services map[string]s
 			bounds := packBounds
 			body.CoverageBounds = &bounds
 		}
-		if _, ok := packSearchFile(cfg.pack); ok {
+		_, searchOK := packSearchFile(cfg.pack)
+		if searchOK {
 			body.Search = capabilityStatus{
 				State:       "ready",
 				Configured:  true,
@@ -210,7 +211,7 @@ func inspectCapabilities(ctx context.Context, root string, services map[string]s
 				Detail:     "Trip pack search.sqlite is missing or failed size check",
 			}
 		}
-		if err := verifyPackFilesExist(cfg.pack); err == nil {
+		if err := verifyPackFilesExistWithSearch(cfg.pack, searchOK); err == nil {
 			body.TripPack = capabilityStatus{
 				State:      "ready",
 				Configured: true,
@@ -308,6 +309,21 @@ func verifyPackFilesExist(share *packShare) error {
 	return nil
 }
 
+func verifyPackFilesExistWithSearch(share *packShare, searchAlreadyVerified bool) error {
+	for _, expected := range share.manifest.Files {
+		if expected.Name == packSearch {
+			if !searchAlreadyVerified {
+				return fmt.Errorf("%s unavailable", expected.Name)
+			}
+			continue
+		}
+		if _, ok := packAssetStat(share.dir, expected); !ok {
+			return fmt.Errorf("%s unavailable", expected.Name)
+		}
+	}
+	return nil
+}
+
 func statRegularFile(dir, name string) (int64, error) {
 	info, err := os.Stat(filepath.Join(dir, name))
 	if err != nil {
@@ -320,16 +336,11 @@ func statRegularFile(dir, name string) (int64, error) {
 }
 
 func packAssetStat(dir string, expected packFile) (int64, bool) {
-	temp := &packShare{dir: dir, manifest: packManifest{Files: []packFile{expected}}}
-	if expected.Name == packSearch {
-		_, ok := packSearchFile(temp)
-		return expected.Bytes, ok
-	}
-	info, err := statRegularFile(dir, expected.Name)
-	if err != nil || info != expected.Bytes {
+	size, err := statRegularFile(dir, expected.Name)
+	if err != nil || size != expected.Bytes {
 		return 0, false
 	}
-	return info, true
+	return size, true
 }
 
 func probeRoutingCapability(ctx context.Context, rawURL string, client *http.Client) capabilityStatus {
