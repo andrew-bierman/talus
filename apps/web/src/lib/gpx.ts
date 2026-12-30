@@ -22,21 +22,29 @@ const PROFILE_LIMIT = 128;
 const PROFILE_REDUCE_AT = PROFILE_LIMIT * 2;
 
 const GPX_NAMESPACES = [null, "http://www.topografix.com/GPX/1/0", "http://www.topografix.com/GPX/1/1"];
+const GPX_NAMESPACE_SET = new Set<string | null>(GPX_NAMESPACES);
 const PARSER_ERROR_NAMESPACES = ["http://www.mozilla.org/newlayout/xml/parsererror.xml", "http://www.w3.org/1999/xhtml"];
 const DECIMAL = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+const XML_ENCODING_RE = /^(?:\xef\xbb\xbf)?\s*<\?xml[^>]*?\sencoding\s*=\s*["']([^"']+)["']/;
+const UTF16_RE = /^utf-?16/i;
+const LATIN1_DECODER = new TextDecoder("latin1");
+const UTF8_DECODER = new TextDecoder("utf-8");
 
 // Decodes a GPX file with the encoding it declares. File.text() assumes UTF-8 and
 // would turn the accents in a Latin-1 or UTF-16 file into replacement characters.
 export function decodeGPX(bytes: Uint8Array): string {
   const bom = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le" : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : null;
-  const head = new TextDecoder("latin1").decode(bytes.subarray(0, 200));
-  const declared = /^(?:\xef\xbb\xbf)?\s*<\?xml[^>]*?\sencoding\s*=\s*["']([^"']+)["']/.exec(head)?.[1];
+  const head = LATIN1_DECODER.decode(bytes.subarray(0, 200));
+  const declared = XML_ENCODING_RE.exec(head)?.[1];
   // A declaration readable as single bytes cannot belong to a UTF-16 file.
-  const encoding = bom ?? (declared && !/^utf-?16/i.test(declared) ? declared : "utf-8");
+  const encoding = bom ?? (declared && !UTF16_RE.test(declared) ? declared : "utf-8");
+  const lower = encoding.toLowerCase();
+  if (lower === "utf-8" || lower === "utf8") return UTF8_DECODER.decode(bytes);
+  if (lower === "latin1" || lower === "iso-8859-1" || lower === "iso8859-1") return LATIN1_DECODER.decode(bytes);
   try {
     return new TextDecoder(encoding).decode(bytes);
   } catch {
-    return new TextDecoder().decode(bytes); // The declared name is not a known encoding.
+    return UTF8_DECODER.decode(bytes); // The declared name is not a known encoding.
   }
 }
 
@@ -57,7 +65,7 @@ export function parseGPX(xml: string, parser: DOMParser = new DOMParser()): Pars
   const doc = parser.parseFromString(xml, "application/xml");
   const root = doc.documentElement;
   const parserError = PARSER_ERROR_NAMESPACES.some(ns => doc.getElementsByTagNameNS(ns, "parsererror").length > 0);
-  if (doc.doctype || parserError || root?.localName !== "gpx" || !GPX_NAMESPACES.includes(root.namespaceURI)) {
+  if (doc.doctype || parserError || root?.localName !== "gpx" || !GPX_NAMESPACE_SET.has(root.namespaceURI)) {
     throw new Error("Choose a valid GPX document.");
   }
   const rootNamespace = root.namespaceURI;
@@ -207,27 +215,37 @@ export interface Breadcrumb {
   time: string;
 }
 
+const XML_SPECIAL_RE = /[&<>"]/;
+const XML_SPECIAL_GLOBAL_RE = /[&<>"]/g;
+const XML_ENTITIES: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+};
+
 const escapeXML = (text: string) =>
-  text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+  XML_SPECIAL_RE.test(text) ? text.replace(XML_SPECIAL_GLOBAL_RE, ch => XML_ENTITIES[ch]!) : text;
 
 export function buildGPX(name: string, points: Breadcrumb[]): string {
-  const trkpts = points
-    .map(p => {
-      const ele = p.ele !== undefined && Number.isFinite(p.ele) ? `<ele>${p.ele.toFixed(1)}</ele>` : "";
-      return `      <trkpt lat="${p.lat.toFixed(6)}" lon="${p.lon.toFixed(6)}">${ele}<time>${escapeXML(p.time)}</time></trkpt>`;
-    })
-    .join("\n");
-  return [
+  const lines: string[] = [
     `<?xml version="1.0" encoding="UTF-8"?>`,
     `<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="Talus">`,
     `  <trk>`,
     `    <name>${escapeXML(name)}</name>`,
     `    <trkseg>`,
-    trkpts,
-    `    </trkseg>`,
-    `  </trk>`,
-    `</gpx>`,
-  ].join("\n");
+  ];
+  if (points.length === 0) {
+    lines.push("");
+  } else {
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i]!;
+      const ele = p.ele !== undefined && Number.isFinite(p.ele) ? `<ele>${p.ele.toFixed(1)}</ele>` : "";
+      lines.push(`      <trkpt lat="${p.lat.toFixed(6)}" lon="${p.lon.toFixed(6)}">${ele}<time>${escapeXML(p.time)}</time></trkpt>`);
+    }
+  }
+  lines.push(`    </trkseg>`, `  </trk>`, `</gpx>`);
+  return lines.join("\n");
 }
 
 // Serializes a calculated route into a standalone GPX 1.1 file for offline GPS units.
@@ -237,27 +255,28 @@ export function buildRouteGPX(route: RouteResponse, name = `Talus ${route.costin
   const end = coords[coords.length - 1];
   const profile = route.elevationProfile ?? [];
   const hasPerVertexEle = profile.length === coords.length;
-  const wpts: string[] = [];
-  if (start) wpts.push(`  <wpt lat="${start[1].toFixed(6)}" lon="${start[0].toFixed(6)}"><name>Start</name></wpt>`);
-  if (end && coords.length > 1) wpts.push(`  <wpt lat="${end[1].toFixed(6)}" lon="${end[0].toFixed(6)}"><name>Destination</name></wpt>`);
-  const trkpts = coords
-    .map(([lon, lat], idx) => {
-      const eleVal = hasPerVertexEle ? profile[idx]?.elevationM : undefined;
-      const ele = eleVal !== undefined && Number.isFinite(eleVal) ? `<ele>${eleVal.toFixed(1)}</ele>` : "";
-      return `      <trkpt lat="${lat.toFixed(6)}" lon="${lon.toFixed(6)}">${ele}</trkpt>`;
-    })
-    .join("\n");
-  return [
+  const lines: string[] = [
     `<?xml version="1.0" encoding="UTF-8"?>`,
     `<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="Talus">`,
-    ...wpts,
+  ];
+  if (start) lines.push(`  <wpt lat="${start[1].toFixed(6)}" lon="${start[0].toFixed(6)}"><name>Start</name></wpt>`);
+  if (end && coords.length > 1) lines.push(`  <wpt lat="${end[1].toFixed(6)}" lon="${end[0].toFixed(6)}"><name>Destination</name></wpt>`);
+  lines.push(
     `  <trk>`,
     `    <name>${escapeXML(name)}</name>`,
     `    <desc>${escapeXML(`${route.distanceKm.toFixed(1)} km · ${route.costing}`)}</desc>`,
     `    <trkseg>`,
-    trkpts,
-    `    </trkseg>`,
-    `  </trk>`,
-    `</gpx>`,
-  ].join("\n");
+  );
+  if (coords.length === 0) {
+    lines.push("");
+  } else {
+    for (let idx = 0; idx < coords.length; idx++) {
+      const [lon, lat] = coords[idx]!;
+      const eleVal = hasPerVertexEle ? profile[idx]?.elevationM : undefined;
+      const ele = eleVal !== undefined && Number.isFinite(eleVal) ? `<ele>${eleVal.toFixed(1)}</ele>` : "";
+      lines.push(`      <trkpt lat="${lat.toFixed(6)}" lon="${lon.toFixed(6)}">${ele}</trkpt>`);
+    }
+  }
+  lines.push(`    </trkseg>`, `  </trk>`, `</gpx>`);
+  return lines.join("\n");
 }

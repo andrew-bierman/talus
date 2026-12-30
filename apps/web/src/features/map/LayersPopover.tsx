@@ -1,5 +1,5 @@
 import { ChevronRight, Crosshair, Layers, MapPin, Moon, Navigation, Ruler, Sun, X } from "lucide-react";
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { Bounds, LibraryEntry } from "@/lib/api";
 import type { Theme } from "@/lib/cartography";
 import { intersectsBounds, type QuickRegion } from "@/lib/geo";
@@ -75,21 +75,27 @@ export function LayersPopover({
     [regions, activeRegionID],
   );
 
+  const allLayers = useMemo<EffectiveLayerSet>(
+    () => ({ basemaps, rasters, dems, overlays, count: totalCount }),
+    [basemaps, rasters, dems, overlays, totalCount],
+  );
+
   const inViewMatch = useMemo<EffectiveLayerSet>(() => {
-    if (!viewBounds) return { basemaps, rasters, dems, overlays, count: totalCount };
+    if (!viewBounds) return allLayers;
     const inBox = (entry: LibraryEntry) => intersectsBounds(entry.bounds, viewBounds);
     const b = basemaps.filter(inBox);
     const r = rasters.filter(inBox);
     const d = dems.filter(inBox);
     const o = overlays.filter(inBox);
     return { basemaps: b, rasters: r, dems: d, overlays: o, count: b.length + r.length + d.length + o.length };
-  }, [basemaps, rasters, dems, overlays, viewBounds, totalCount]);
+  }, [allLayers, basemaps, rasters, dems, overlays, viewBounds]);
 
-  const effective: EffectiveLayerSet = scope === "view" && inViewMatch.count > 0
-    ? inViewMatch
-    : { basemaps, rasters, dems, overlays, count: totalCount };
+  const effective = scope === "view" && inViewMatch.count > 0 ? inViewMatch : allLayers;
 
-  const hasAccessLayers = effective.overlays.some(entry => entry.role === "land-management" || entry.role === "mvum");
+  const hasAccessLayers = useMemo(
+    () => effective.overlays.some(entry => entry.role === "land-management" || entry.role === "mvum"),
+    [effective.overlays],
+  );
   const showRegionPrefix = scope === "all" || effective.basemaps.length > 1;
   const showFallbackHint = scope === "view" && inViewMatch.count === 0 && totalCount > 0;
 
@@ -191,7 +197,7 @@ export function LayersPopover({
   );
 }
 
-function RegionPillButton({ activeRegion, regionsOpen, onToggle }: {
+const RegionPillButton = memo(function RegionPillButton({ activeRegion, regionsOpen, onToggle }: {
   activeRegion: QuickRegion | null;
   regionsOpen: boolean;
   onToggle(): void;
@@ -217,9 +223,9 @@ function RegionPillButton({ activeRegion, regionsOpen, onToggle }: {
       <ChevronRight size={13.5} className={cx("shrink-0 rotate-90 text-fg-3 transition-transform max-sm:hidden", regionsOpen && "-rotate-90 text-accent")} />
     </button>
   );
-}
+});
 
-function MapControlStacks({
+const MapControlStacks = memo(function MapControlStacks({
   open,
   onToggleLayers,
   terrain3d,
@@ -339,7 +345,7 @@ function MapControlStacks({
       </LiquidSurface>
     </div>
   );
-}
+});
 
 function RegionJumpPopover({ open, regions, activeRegionID, onClose, onSelect }: {
   open: boolean;
