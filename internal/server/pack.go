@@ -250,22 +250,9 @@ func buildPack(ctx context.Context, root, id, source, out string, manifest *pack
 			cancel()
 			return
 		}
-		sf, err := describePackFile(stage, packSearch)
+		sf, err := describePackFileWithSync(stage, packSearch, true)
 		if err != nil {
 			searchErr = err
-			cancel()
-			return
-		}
-		f, err := os.Open(searchPath)
-		if err != nil {
-			searchErr = err
-			cancel()
-			return
-		}
-		syncErr := f.Sync()
-		f.Close()
-		if syncErr != nil {
-			searchErr = syncErr
 			cancel()
 			return
 		}
@@ -288,17 +275,20 @@ func buildPack(ctx context.Context, root, id, source, out string, manifest *pack
 		return err
 	}
 	manifestPath := filepath.Join(stage, packManifestName)
-	if err := os.WriteFile(manifestPath, append(data, '\n'), 0644); err != nil {
-		return err
-	}
-	file, err := os.Open(manifestPath)
+	file, err := os.OpenFile(manifestPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
 	if err != nil {
 		return err
 	}
-	syncErr := file.Sync()
-	file.Close()
-	if syncErr != nil {
-		return syncErr
+	if _, err := file.Write(append(data, '\n')); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
 	}
 	if err := syncDirectory(stage); err != nil {
 		return err
@@ -310,6 +300,10 @@ func buildPack(ctx context.Context, root, id, source, out string, manifest *pack
 }
 
 func describePackFile(root, name string) (packFile, error) {
+	return describePackFileWithSync(root, name, false)
+}
+
+func describePackFileWithSync(root, name string, syncFile bool) (packFile, error) {
 	result := packFile{Name: name}
 	file, err := os.Open(filepath.Join(root, name))
 	if err != nil {
@@ -327,6 +321,11 @@ func describePackFile(root, name string) (packFile, error) {
 	result.Bytes, err = copyBuffered(hash, file)
 	if err != nil {
 		return result, err
+	}
+	if syncFile {
+		if err := file.Sync(); err != nil {
+			return result, err
+		}
 	}
 	result.SHA256 = hex.EncodeToString(hash.Sum(nil))
 	return result, nil

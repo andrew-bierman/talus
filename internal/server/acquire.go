@@ -16,11 +16,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -48,17 +49,12 @@ const (
 )
 
 var (
-	jobIDPattern            = regexp.MustCompile(`^job-[0-9TZ.:-]+-[0-9a-f]{8}$`)
-	customRegionSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
-	stageBannerPattern      = regexp.MustCompile(`^==>\s*\[([^\]]+)\]\s*(.*)$`)
-	progressKVPattern       = regexp.MustCompile(`(?:^|\s)PROGRESS=([0-9]{1,3})(?:\s|$)`)
-	stageKVPattern          = regexp.MustCompile(`^STAGE=(.+)$`)
-	errJobAlreadyDone       = errors.New("job is already in a terminal state")
-	errJobStillRunning      = errors.New("job is still running; cancel it before retrying")
-	errNotAcquireJob        = errors.New("only regional acquisition jobs can be retried")
-	errJobNotCancelable     = errors.New("only regional acquisition jobs can be canceled")
-	errServerStopping       = errors.New("server is shutting down")
-	curatedRegionIDAllow    = map[string]bool{
+	errJobAlreadyDone    = errors.New("job is already in a terminal state")
+	errJobStillRunning   = errors.New("job is still running; cancel it before retrying")
+	errNotAcquireJob     = errors.New("only regional acquisition jobs can be retried")
+	errJobNotCancelable  = errors.New("only regional acquisition jobs can be canceled")
+	errServerStopping    = errors.New("server is shutting down")
+	curatedRegionIDAllow = map[string]bool{
 		"leadville-central-rockies":   true,
 		"san-juans-alpine-loop":       true,
 		"moab-se-utah":                true,
@@ -68,6 +64,102 @@ var (
 		"queenstown-southern-alps-nz": true,
 	}
 )
+
+// isValidJobID matches ^job-[0-9TZ.:-]+-[0-9a-f]{8}$ without regex overhead.
+func isValidJobID(s string) bool {
+	if len(s) < 14 || !strings.HasPrefix(s, "job-") || s[len(s)-9] != '-' {
+		return false
+	}
+	for i := 4; i < len(s)-9; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || c == 'T' || c == 'Z' || c == '.' || c == ':' || c == '-') {
+			return false
+		}
+	}
+	for i := len(s) - 8; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidCustomRegionSlug matches ^[a-z0-9][a-z0-9._-]{0,63}$ without regex overhead.
+func isValidCustomRegionSlug(s string) bool {
+	if len(s) == 0 || len(s) > 64 {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9')) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isAcquireASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r'
+}
+
+// parseProgressKV matches (?:^|\s)PROGRESS=([0-9]{1,3})(?:\s|$) without regex overhead.
+func parseProgressKV(s string) (int, bool) {
+	const prefix = "PROGRESS="
+	for offset := 0; offset < len(s); {
+		rel := strings.Index(s[offset:], prefix)
+		if rel < 0 {
+			return 0, false
+		}
+		idx := offset + rel
+		if idx == 0 || isAcquireASCIIWhitespace(s[idx-1]) {
+			dStart := idx + len(prefix)
+			dEnd := dStart
+			val := 0
+			for dEnd < len(s) && dEnd-dStart < 3 && s[dEnd] >= '0' && s[dEnd] <= '9' {
+				val = val*10 + int(s[dEnd]-'0')
+				dEnd++
+			}
+			if dEnd > dStart && (dEnd == len(s) || isAcquireASCIIWhitespace(s[dEnd])) {
+				return val, true
+			}
+		}
+		offset = idx + len(prefix)
+	}
+	return 0, false
+}
+
+// parseStageBanner matches ^==>\s*\[([^\]]+)\]\s*(.*)$ without regex overhead.
+func parseStageBanner(s string) (bracket, tail string, ok bool) {
+	if !strings.HasPrefix(s, "==>") {
+		return "", "", false
+	}
+	i := 3
+	for i < len(s) && isAcquireASCIIWhitespace(s[i]) {
+		i++
+	}
+	if i >= len(s) || s[i] != '[' {
+		return "", "", false
+	}
+	closeRel := strings.IndexByte(s[i+1:], ']')
+	if closeRel <= 0 {
+		return "", "", false
+	}
+	bracket = s[i+1 : i+1+closeRel]
+	j := i + 1 + closeRel + 1
+	for j < len(s) && isAcquireASCIIWhitespace(s[j]) {
+		j++
+	}
+	tail = s[j:]
+	if strings.IndexByte(tail, '\n') >= 0 {
+		return "", "", false
+	}
+	return bracket, tail, true
+}
 
 type acquireJobSpec struct {
 	Region       CatalogRegion
@@ -176,7 +268,7 @@ func validateCustomRegionRequest(rawID, rawTitle string, rawBBox []float64, skip
 
 	slug := strings.TrimSpace(rawID)
 	if slug != "" {
-		if slug == "custom" || slug == "default" || strings.Contains(slug, "..") || !customRegionSlugPattern.MatchString(slug) {
+		if slug == "custom" || slug == "default" || strings.Contains(slug, "..") || !isValidCustomRegionSlug(slug) {
 			return acquireJobSpec{}, errValidation{"id must match ^[a-z0-9][a-z0-9._-]{0,63}$ and cannot be 'custom' or 'default'"}
 		}
 	} else {
@@ -336,7 +428,7 @@ func (a *regionAcquirer) recoverInterruptedJobs() error {
 		// Older releases let the script stage in .prep-* directories next to its output.
 		jobDir := filepath.Join(workRoot, e.Name())
 		stopOrphan(jobDir)
-		if jobIDPattern.MatchString(e.Name()) || strings.HasPrefix(e.Name(), ".prep-") {
+		if isValidJobID(e.Name()) || strings.HasPrefix(e.Name(), ".prep-") {
 			err = errors.Join(err, os.RemoveAll(jobDir))
 		}
 	}
@@ -476,7 +568,7 @@ func (a *regionAcquirer) startAcquireSpec(spec acquireJobSpec, trigger string) (
 
 func (a *regionAcquirer) cancelJob(jobID string) (JobRecord, error) {
 	trimmed := strings.TrimSpace(jobID)
-	if !jobIDPattern.MatchString(trimmed) {
+	if !isValidJobID(trimmed) {
 		return JobRecord{}, os.ErrNotExist
 	}
 
@@ -519,7 +611,7 @@ func (a *regionAcquirer) cancelJob(jobID string) (JobRecord, error) {
 
 func (a *regionAcquirer) retryJob(jobID string) (JobRecord, CatalogRegion, error) {
 	trimmed := strings.TrimSpace(jobID)
-	if !jobIDPattern.MatchString(trimmed) {
+	if !isValidJobID(trimmed) {
 		return JobRecord{}, CatalogRegion{}, os.ErrNotExist
 	}
 	records, err := readJobRecords(a.stateDir)
@@ -940,14 +1032,12 @@ func parseAcquireProgressLine(line, curStage string, curProgress int) (string, i
 	nextStage := curStage
 	nextProg := curProgress
 
-	if m := progressKVPattern.FindStringSubmatch(trimmed); len(m) == 2 {
-		if v, err := strconv.Atoi(m[1]); err == nil {
-			clamped := min(94, max(curProgress, v))
-			nextProg = clamped
-		}
+	if v, ok := parseProgressKV(trimmed); ok {
+		clamped := min(94, max(curProgress, v))
+		nextProg = clamped
 	}
-	if m := stageKVPattern.FindStringSubmatch(trimmed); len(m) == 2 {
-		if label := strings.TrimSpace(m[1]); label != "" {
+	if rest, ok := strings.CutPrefix(trimmed, "STAGE="); ok && len(rest) > 0 && strings.IndexByte(rest, '\n') < 0 {
+		if label := strings.TrimSpace(rest); label != "" {
 			nextStage = label
 		}
 	}
@@ -986,10 +1076,10 @@ func parseAcquireProgressLine(line, curStage string, curProgress int) (string, i
 		nextStage = "Finalizing regional bundle"
 		nextProg = max(nextProg, 92)
 	default:
-		if m := stageBannerPattern.FindStringSubmatch(trimmed); len(m) == 3 {
-			label := strings.TrimSpace(m[2])
+		if bracket, tail, ok := parseStageBanner(trimmed); ok {
+			label := strings.TrimSpace(tail)
 			if label == "" {
-				label = strings.TrimSpace(m[1])
+				label = strings.TrimSpace(bracket)
 			}
 			if label != "" {
 				nextStage = label
@@ -1009,7 +1099,7 @@ type cappedJobLog struct {
 }
 
 func jobLogFilePath(stateDir, jobID string) (string, error) {
-	if strings.TrimSpace(stateDir) == "" || !jobIDPattern.MatchString(jobID) {
+	if strings.TrimSpace(stateDir) == "" || !isValidJobID(jobID) {
 		return "", errors.New("invalid job log path")
 	}
 	return filepath.Join(filepath.Clean(stateDir), jobLogsSubdirName, jobID+".log"), nil
@@ -1094,17 +1184,75 @@ func readJobLogLines(stateDir, jobID string) ([]string, bool, error) {
 		return []string{}, false, nil
 	}
 	truncated := len(data) >= maxJobLogBytes || bytes.Contains(data, []byte(logTruncatedMarker))
-	text := strings.TrimSuffix(string(data), "\n")
-	rawLines := strings.Split(text, "\n")
-	lines := make([]string, 0, len(rawLines))
-	for _, rl := range rawLines {
-		lines = append(lines, strings.TrimRight(rl, "\r"))
+	body := bytes.TrimSuffix(data, []byte("\n"))
+	// Scan backwards to decode at most maxReturnedLogLines without allocating strings for discarded prefix lines.
+	start := 0
+	lineCount := 1
+	for i := len(body) - 1; i >= 0; i-- {
+		if body[i] == '\n' {
+			if lineCount == maxReturnedLogLines {
+				start = i + 1
+				truncated = true
+				break
+			}
+			lineCount++
+		}
 	}
-	if len(lines) > maxReturnedLogLines {
-		lines = lines[len(lines)-maxReturnedLogLines:]
-		truncated = true
+	tail := body[start:]
+	lines := make([]string, 0, lineCount)
+	for {
+		nl := bytes.IndexByte(tail, '\n')
+		var lineBytes []byte
+		if nl < 0 {
+			lineBytes = tail
+		} else {
+			lineBytes = tail[:nl]
+		}
+		for len(lineBytes) > 0 && lineBytes[len(lineBytes)-1] == '\r' {
+			lineBytes = lineBytes[:len(lineBytes)-1]
+		}
+		lines = append(lines, string(lineBytes))
+		if nl < 0 {
+			break
+		}
+		tail = tail[nl+1:]
 	}
 	return lines, truncated, nil
+}
+
+func acquireParallel(count int, fn func(int) error) error {
+	if count <= 1 {
+		for i := 0; i < count; i++ {
+			if err := fn(i); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	workers := min(count, max(1, min(4, runtime.GOMAXPROCS(0))))
+	errs := make([]error, count)
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for {
+				idx := int(next.Add(1) - 1)
+				if idx >= count {
+					return
+				}
+				errs[idx] = fn(idx)
+			}
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func importAcquiredRegionOutput(root, stateDir, regionID, outDir string, isCanceled func() bool) ([]string, string, int64, error) {
@@ -1130,10 +1278,6 @@ func importAcquiredRegionOutput(root, stateDir, regionID, outDir string, isCance
 		if err != nil {
 			return nil, "", 0, fmt.Errorf("invalid archive manifest %s: %w", d.Name(), err)
 		}
-		if err := verifyFlatArchive(libOut, item); err != nil {
-			return nil, "", 0, fmt.Errorf("archive %s failed SHA-256 verification: %w", item.ID, err)
-		}
-		enrichEntryFile(filepath.Join(libOut, item.ID, item.filename()), &item)
 		verifiedEntries = append(verifiedEntries, item)
 		totalBytes += item.Bytes
 	}
@@ -1149,9 +1293,6 @@ func importAcquiredRegionOutput(root, stateDir, regionID, outDir string, isCance
 	if err != nil {
 		return nil, "", 0, fmt.Errorf("acquired trip-pack manifest invalid: %w", err)
 	}
-	if err := verifyPackFiles(packOut, packManifest); err != nil {
-		return nil, "", 0, fmt.Errorf("acquired trip-pack failed SHA-256 verification: %w", err)
-	}
 	for _, pf := range packManifest.Files {
 		totalBytes += pf.Bytes
 	}
@@ -1165,48 +1306,68 @@ func importAcquiredRegionOutput(root, stateDir, regionID, outDir string, isCance
 	if err := os.MkdirAll(cleanRoot, 0755); err != nil {
 		return nil, "", 0, err
 	}
+	var stageMu sync.Mutex
 	stagedArchives := map[string]string{} // archive ID to staging directory
+	verifiedSource := map[string]bool{}   // archive ID already SHA-256 verified in libOut
 	var stagedPackDir string
 	committed := false
 	defer func() {
 		if !committed {
+			stageMu.Lock()
 			for _, stageDir := range stagedArchives {
 				_ = os.RemoveAll(stageDir)
 			}
+			stageMu.Unlock()
 			if stagedPackDir != "" {
 				_ = os.RemoveAll(stagedPackDir)
 			}
 		}
 	}()
 
-	// Stage the archives activeRoot lacks into temp directories before any live
-	// rename. They sit in the library root because an activation can replace activeRoot.
+	// Stage and SHA-256 verify the archives activeRoot lacks in a single parallel
+	// copy+hash pass before any live rename. Archives already present in activeRoot
+	// still verify their acquired copy once so tampered outputs are always rejected.
 	stageMissing := func(activeRoot string) error {
-		for _, item := range verifiedEntries {
+		return acquireParallel(len(verifiedEntries), func(i int) error {
+			item := verifiedEntries[i]
 			if isCanceled != nil && isCanceled() {
 				return context.Canceled
 			}
-			if stagedArchives[item.ID] != "" {
-				continue
+			stageMu.Lock()
+			alreadyStaged := stagedArchives[item.ID] != ""
+			alreadyVerified := verifiedSource[item.ID]
+			stageMu.Unlock()
+			if alreadyStaged {
+				return nil
 			}
 			existingItem, readErr := readFlatEntry(activeRoot, item.ID)
 			if readErr == nil && verifyFlatArchive(activeRoot, existingItem) == nil {
-				continue
+				if !alreadyVerified {
+					if err := verifyFlatArchive(libOut, item); err != nil {
+						return fmt.Errorf("archive %s failed SHA-256 verification: %w", item.ID, err)
+					}
+					stageMu.Lock()
+					verifiedSource[item.ID] = true
+					stageMu.Unlock()
+				}
+				return nil
 			}
 			stageDir, err := os.MkdirTemp(cleanRoot, ".acquire-archive-")
 			if err != nil {
 				return err
 			}
+			stageMu.Lock()
 			stagedArchives[item.ID] = stageDir
+			stageMu.Unlock()
 
 			srcArchive := filepath.Join(libOut, item.ID, item.filename())
 			dstArchive := filepath.Join(stageDir, item.filename())
 			copiedBytes, copiedHash, err := copyAndSyncFile(srcArchive, dstArchive)
 			if err != nil {
-				return err
+				return fmt.Errorf("archive %s failed SHA-256 verification: %w", item.ID, err)
 			}
 			if copiedBytes != item.Bytes || copiedHash != item.SHA256 {
-				return fmt.Errorf("staged archive %s checksum mismatch", item.ID)
+				return fmt.Errorf("archive %s failed SHA-256 verification: checksum or size mismatch", item.ID)
 			}
 			srcManifest := filepath.Join(libOut, item.ID, "manifest.json")
 			dstManifest := filepath.Join(stageDir, "manifest.json")
@@ -1219,28 +1380,45 @@ func importAcquiredRegionOutput(root, stateDir, regionID, outDir string, isCance
 			if err := syncDirectory(stageDir); err != nil {
 				return err
 			}
-		}
-		return nil
+			stageMu.Lock()
+			verifiedSource[item.ID] = true
+			stageMu.Unlock()
+			return nil
+		})
 	}
 
-	// Stage trip-pack into <state>/packs/.acquire-pack-* before live swap.
+	// Stage trip-pack into <state>/packs/.acquire-pack-* in a single parallel
+	// copy+hash pass, checking each file's copied size and SHA-256 against the
+	// manifest instead of hashing the multi-GB files three separate times.
 	stagedPackDir, err = os.MkdirTemp(packsRoot, ".acquire-pack-"+regionID+"-")
 	if err != nil {
 		return nil, "", 0, err
 	}
-	filesToCopy := []string{packManifestName}
-	for _, pf := range packManifest.Files {
-		filesToCopy = append(filesToCopy, pf.Name)
+	if _, _, err := copyAndSyncFile(filepath.Join(packOut, packManifestName), filepath.Join(stagedPackDir, packManifestName)); err != nil {
+		return nil, "", 0, fmt.Errorf("acquired trip-pack manifest copy failed: %w", err)
 	}
 	if sigInfo, sigErr := os.Stat(filepath.Join(packOut, packSigFilename)); sigErr == nil && sigInfo.Mode().IsRegular() && sigInfo.Size() <= maxSigFileBytes {
-		filesToCopy = append(filesToCopy, packSigFilename)
-	}
-	for _, fn := range filesToCopy {
-		if _, _, err := copyAndSyncFile(filepath.Join(packOut, fn), filepath.Join(stagedPackDir, fn)); err != nil {
+		if _, _, err := copyAndSyncFile(filepath.Join(packOut, packSigFilename), filepath.Join(stagedPackDir, packSigFilename)); err != nil {
 			return nil, "", 0, err
 		}
 	}
-	if err := verifyPack(stagedPackDir); err != nil {
+	if err := acquireParallel(len(packManifest.Files), func(i int) error {
+		if isCanceled != nil && isCanceled() {
+			return context.Canceled
+		}
+		pf := packManifest.Files[i]
+		copiedBytes, copiedHash, err := copyAndSyncFile(filepath.Join(packOut, pf.Name), filepath.Join(stagedPackDir, pf.Name))
+		if err != nil {
+			return fmt.Errorf("acquired trip-pack failed SHA-256 verification: %w", err)
+		}
+		if copiedBytes != pf.Bytes || copiedHash != pf.SHA256 {
+			return fmt.Errorf("acquired trip-pack failed SHA-256 verification: checksum or file size mismatch: %s", pf.Name)
+		}
+		return nil
+	}); err != nil {
+		return nil, "", 0, err
+	}
+	if _, err := readPackManifest(stagedPackDir); err != nil {
 		return nil, "", 0, fmt.Errorf("staged trip-pack verification failed: %w", err)
 	}
 	if err := os.Chmod(stagedPackDir, 0755); err != nil {
@@ -1638,7 +1816,7 @@ func registerAcquireRoutes(api huma.API, opts serveOptions, acquirer *regionAcqu
 			return nil, err
 		}
 		jobID := strings.TrimSpace(in.ID)
-		if !jobIDPattern.MatchString(jobID) {
+		if !isValidJobID(jobID) {
 			return nil, huma.Error404NotFound(fmt.Sprintf("job %q not found", jobID))
 		}
 		jobs, err := readJobRecords(acquirer.stateDir)
