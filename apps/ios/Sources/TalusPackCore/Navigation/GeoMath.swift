@@ -63,15 +63,21 @@ public enum GeoMath {
     public static let metersPerMile: Double = 1_609.344
     public static let feetPerMeter: Double = 3.280839895013123
 
+    private static let degreesToRadians: Double = .pi / 180.0
+    private static let radiansToDegrees: Double = 180.0 / .pi
+    private static let cardinalLookup: [CardinalDirection] = [
+        .north, .northeast, .east, .southeast, .south, .southwest, .west, .northwest,
+    ]
+
     /// Great-circle Haversine distance in meters between two WGS84 coordinates.
     public static func distanceMeters(from origin: GeoCoordinate, to destination: GeoCoordinate) -> Double {
-        let lat1 = origin.latitude * .pi / 180.0
-        let lat2 = destination.latitude * .pi / 180.0
-        let deltaLat = (destination.latitude - origin.latitude) * .pi / 180.0
-        let deltaLon = (destination.longitude - origin.longitude) * .pi / 180.0
+        let lat1 = origin.latitude * degreesToRadians
+        let lat2 = destination.latitude * degreesToRadians
+        let deltaLat = (destination.latitude - origin.latitude) * degreesToRadians
+        let deltaLon = (destination.longitude - origin.longitude) * degreesToRadians
 
-        let sinHalfLat = sin(deltaLat / 2.0)
-        let sinHalfLon = sin(deltaLon / 2.0)
+        let sinHalfLat = sin(deltaLat * 0.5)
+        let sinHalfLon = sin(deltaLon * 0.5)
         let haversine = sinHalfLat * sinHalfLat
             + cos(lat1) * cos(lat2) * sinHalfLon * sinHalfLon
         let clamped = min(1.0, max(0.0, haversine))
@@ -84,16 +90,17 @@ public enum GeoMath {
         if origin.latitude == destination.latitude && origin.longitude == destination.longitude {
             return 0.0
         }
-        let lat1 = origin.latitude * .pi / 180.0
-        let lat2 = destination.latitude * .pi / 180.0
-        let deltaLon = (destination.longitude - origin.longitude) * .pi / 180.0
+        let lat1 = origin.latitude * degreesToRadians
+        let lat2 = destination.latitude * degreesToRadians
+        let deltaLon = (destination.longitude - origin.longitude) * degreesToRadians
 
-        let y = sin(deltaLon) * cos(lat2)
-        let x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(deltaLon)
+        let cosLat2 = cos(lat2)
+        let y = sin(deltaLon) * cosLat2
+        let x = cos(lat1) * sin(lat2) - sin(lat1) * cosLat2 * cos(deltaLon)
         if abs(x) < 1e-15 && abs(y) < 1e-15 {
             return 0.0
         }
-        let rawDegrees = atan2(y, x) * 180.0 / .pi
+        let rawDegrees = atan2(y, x) * radiansToDegrees
         let normalized = (rawDegrees + 360.0).truncatingRemainder(dividingBy: 360.0)
         return normalized >= 360.0 ? 0.0 : normalized
     }
@@ -104,7 +111,25 @@ public enum GeoMath {
         let normalized = ((degrees.truncatingRemainder(dividingBy: 360.0)) + 360.0)
             .truncatingRemainder(dividingBy: 360.0)
         let sector = Int(((normalized + 22.5) / 45.0).rounded(.down)) % 8
-        return CardinalDirection.allCases[sector]
+        return cardinalLookup[sector]
+    }
+
+    private static func formatFixedPositive(_ value: Double, decimals: Int) -> String {
+        guard value.isFinite, value >= 0.0, value < 1e14 else {
+            return String(format: decimals == 2 ? "%.2f" : "%.1f", value)
+        }
+        if decimals == 2 {
+            let scaled = Int64((value * 100.0).rounded(.toNearestOrEven))
+            let whole = scaled / 100
+            let frac = scaled % 100
+            let d1 = frac / 10
+            let d0 = frac % 10
+            return "\(whole).\(d1)\(d0)"
+        }
+        let scaled = Int64((value * 10.0).rounded(.toNearestOrEven))
+        let whole = scaled / 10
+        let frac = scaled % 10
+        return "\(whole).\(frac)"
     }
 
     /// Formats a distance in meters for compact single-line HUD badges.
@@ -117,8 +142,8 @@ public enum GeoMath {
             }
             let km = clamped / 1_000.0
             return km < 10.0
-                ? String(format: "%.2f km", km)
-                : String(format: "%.1f km", km)
+                ? "\(formatFixedPositive(km, decimals: 2)) km"
+                : "\(formatFixedPositive(km, decimals: 1)) km"
         case .imperial:
             let miles = clamped / metersPerMile
             if miles < 0.1 {
@@ -126,8 +151,8 @@ public enum GeoMath {
                 return "\(feet) ft"
             }
             return miles < 10.0
-                ? String(format: "%.2f mi", miles)
-                : String(format: "%.1f mi", miles)
+                ? "\(formatFixedPositive(miles, decimals: 2)) mi"
+                : "\(formatFixedPositive(miles, decimals: 1)) mi"
         }
     }
 
@@ -151,7 +176,10 @@ public enum GeoMath {
             .truncatingRemainder(dividingBy: 360.0)
         let roundedDegrees = Int(normalized.rounded()) % 360
         let cardinal = cardinalDirection(forBearingDegrees: Double(roundedDegrees))
-        return String(format: "%03d° %@", roundedDegrees, cardinal.rawValue)
+        let d2 = roundedDegrees / 100
+        let d1 = (roundedDegrees / 10) % 10
+        let d0 = roundedDegrees % 10
+        return "\(d2)\(d1)\(d0)° \(cardinal.rawValue)"
     }
 
     /// Formats combined distance and initial true bearing between `origin` and `destination` (e.g. `2.45 km · 048° NE`).
