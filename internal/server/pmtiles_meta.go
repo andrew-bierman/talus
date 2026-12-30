@@ -267,8 +267,12 @@ func enrichEntryFromReader(file io.ReaderAt, size int64, item *entry) {
 }
 
 func enrichEntry(item *entry, inspect func() pmtilesDetails) {
-	hints := strings.ToLower(strings.Join([]string{item.Title, item.Source, item.Attribution}, " "))
 	if item.Format == "geojson" {
+		needsGeoAccessNote := item.AccessNote == "" && (item.Role == "" || item.Role == "mvum" || item.Role == "land-management")
+		if item.Role != "" && item.Vintage != "" && !needsGeoAccessNote {
+			return
+		}
+		hints := strings.ToLower(strings.Join([]string{item.Title, item.Source, item.Attribution}, " "))
 		if item.Role == "" {
 			switch {
 			case strings.Contains(hints, "mvum") || strings.Contains(hints, "motor vehicle use") || strings.Contains(hints, "edw_mvum"):
@@ -302,6 +306,18 @@ func enrichEntry(item *entry, inspect func() pmtilesDetails) {
 		return
 	}
 
+	needsAccessNote := item.AccessNote == "" && (item.Role == "" ||
+		item.Role == "terrain" ||
+		item.Role == "elevation-dem" ||
+		item.Role == "contours" ||
+		item.Role == "mvum" ||
+		item.Role == "land-management" ||
+		item.Role == "imagery")
+	if item.TileType != "" && item.MaxZoom != 0 && item.Role != "" && item.Vintage != "" && !needsAccessNote {
+		return
+	}
+
+	hints := strings.ToLower(strings.Join([]string{item.Title, item.Source, item.Attribution}, " "))
 	details := inspect()
 	if item.TileType == "" && details.tileType != "" {
 		item.TileType = details.tileType
@@ -389,6 +405,10 @@ func enrichEntryFile(path string, item *entry) {
 	if err != nil || !info.Mode().IsRegular() {
 		return
 	}
+	enrichEntryFileWithSize(path, info.Size(), item)
+}
+
+func enrichEntryFileWithSize(path string, size int64, item *entry) {
 	enrichEntry(item, func() pmtilesDetails {
 		details, _ := knownPMTilesDetails.get(path, func() (pmtilesDetails, error) {
 			file, err := os.Open(path)
@@ -396,7 +416,7 @@ func enrichEntryFile(path string, item *entry) {
 				return pmtilesDetails{}, err
 			}
 			defer file.Close()
-			return inspectPMTiles(file, info.Size()), nil
+			return inspectPMTiles(file, size), nil
 		})
 		return details
 	})

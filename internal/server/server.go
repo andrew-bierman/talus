@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -62,11 +63,73 @@ func bundledUIRoot() fs.FS {
 }
 
 var (
-	digest            = regexp.MustCompile("^[0-9a-f]{64}$")
-	glyphStackPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9 ,._-]{0,127}$")
-	glyphRangePattern = regexp.MustCompile("^[0-9]+-[0-9]+\\.pbf$")
-	chunkFilePattern  = regexp.MustCompile("^[A-Za-z0-9._-]+\\.js$")
+	digest = regexp.MustCompile("^[0-9a-f]{64}$")
 )
+
+func isSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < 64; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIAlphaNum(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+func isValidGlyphStack(s string) bool {
+	if len(s) == 0 || len(s) > 128 || !isASCIIAlphaNum(s[0]) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !isASCIIAlphaNum(c) && c != ' ' && c != ',' && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidGlyphRange(s string) bool {
+	if !strings.HasSuffix(s, ".pbf") {
+		return false
+	}
+	body := s[:len(s)-4]
+	dash := strings.IndexByte(body, '-')
+	if dash <= 0 || dash >= len(body)-1 {
+		return false
+	}
+	for i := 0; i < dash; i++ {
+		if body[i] < '0' || body[i] > '9' {
+			return false
+		}
+	}
+	for i := dash + 1; i < len(body); i++ {
+		if body[i] < '0' || body[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidChunkFile(s string) bool {
+	if len(s) <= 3 || !strings.HasSuffix(s, ".js") {
+		return false
+	}
+	for i := 0; i < len(s)-3; i++ {
+		c := s[i]
+		if !isASCIIAlphaNum(c) && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
 
 func Main(embeddedUI fs.FS, args []string) int {
 	if embeddedUI != nil {
@@ -285,7 +348,7 @@ func importArchiveContext(ctx context.Context, root, source string, item entry, 
 	if !validRoles[item.Role] {
 		return item, errors.New("unsupported archive role")
 	}
-	if expected != "" && !digest.MatchString(expected) {
+	if expected != "" && !isSHA256Hex(expected) {
 		return item, errors.New("expected SHA-256 must be 64 lowercase hexadecimal digits")
 	}
 	input, err := os.Open(source)
@@ -448,7 +511,7 @@ var (
 const maxVerifyWorkers = 4
 
 func readEntryFromActiveRoot(activeRoot, id string) (entry, error) {
-	if !digest.MatchString(id) {
+	if !isSHA256Hex(id) {
 		return entry{}, errors.New("invalid archive ID")
 	}
 	manifestPath := filepath.Join(activeRoot, id, "manifest.json")
@@ -471,7 +534,7 @@ func readEntryFromActiveRoot(activeRoot, id string) (entry, error) {
 }
 
 func readEntry(root, id string) (entry, error) {
-	if !digest.MatchString(id) {
+	if !isSHA256Hex(id) {
 		return entry{}, errors.New("invalid archive ID")
 	}
 	activeRoot, err := resolveActiveLibrary(root)
@@ -498,7 +561,7 @@ func scan(root string) (inventory, error) {
 		return result, fmt.Errorf("read library: %w", err)
 	}
 	for _, dir := range dirs {
-		if !dir.IsDir() || !digest.MatchString(dir.Name()) {
+		if !dir.IsDir() || !isSHA256Hex(dir.Name()) {
 			continue
 		}
 		item, err := readEntryFromActiveRoot(activeRoot, dir.Name())
@@ -506,7 +569,7 @@ func scan(root string) (inventory, error) {
 			archivePath := filepath.Join(activeRoot, item.ID, item.filename())
 			info, statErr := os.Stat(archivePath)
 			if statErr == nil && info.Mode().IsRegular() && info.Size() == item.Bytes && unix.Access(archivePath, unix.R_OK) == nil {
-				enrichEntryFile(archivePath, &item)
+				enrichEntryFileWithSize(archivePath, info.Size(), &item)
 				result.Entries = append(result.Entries, item)
 				continue
 			}
@@ -616,7 +679,7 @@ func handlerWithOptions(root, web string, services map[string]string, opts serve
 	shell := &shellAssets{files: assets, cached: web == ""}
 	mux.HandleFunc("GET /archives/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		if !digest.MatchString(id) {
+		if !isSHA256Hex(id) {
 			http.NotFound(w, r)
 			return
 		}
@@ -688,14 +751,14 @@ func handlerWithOptions(root, web string, services map[string]string, opts serve
 	})
 	mux.HandleFunc("GET /chunks/{file}", func(w http.ResponseWriter, r *http.Request) {
 		file := r.PathValue("file")
-		if !chunkFilePattern.MatchString(file) || strings.Contains(file, "..") {
+		if !isValidChunkFile(file) || strings.Contains(file, "..") {
 			http.NotFound(w, r)
 			return
 		}
 		serveShellAsset(w, r, shell, "chunks/"+file, scriptType, "public, max-age=31536000, immutable")
 	})
 	mux.HandleFunc("GET /vendor/glyphs/{fontstack}/{range}", func(w http.ResponseWriter, r *http.Request) {
-		serveVendorGlyph(w, r, assets)
+		serveVendorGlyph(w, r, shell)
 	})
 	mux.HandleFunc("GET /packs/{id}/{file}", func(w http.ResponseWriter, r *http.Request) {
 		serveSlicedPackAsset(w, r, resolveStateDir(root, opts.StateDir))
@@ -727,18 +790,18 @@ func archiveOpenError(w http.ResponseWriter, r *http.Request, err error) {
 	http.Error(w, "Archive unavailable", http.StatusServiceUnavailable)
 }
 
-func serveVendorGlyph(w http.ResponseWriter, r *http.Request, assets fs.FS) {
+func serveVendorGlyph(w http.ResponseWriter, r *http.Request, shell *shellAssets) {
 	rawStack := strings.TrimSpace(r.PathValue("fontstack"))
 	if unescaped, err := url.PathUnescape(rawStack); err == nil {
 		rawStack = strings.TrimSpace(unescaped)
 	}
 	rawRange := strings.TrimSpace(r.PathValue("range"))
-	if strings.HasSuffix(strings.ToLower(rawRange), ".pbf") {
+	if len(rawRange) >= 4 && strings.EqualFold(rawRange[len(rawRange)-4:], ".pbf") {
 		rawRange = rawRange[:len(rawRange)-4] + ".pbf"
 	} else {
 		rawRange += ".pbf"
 	}
-	if !glyphStackPattern.MatchString(rawStack) || strings.Contains(rawStack, "..") || !glyphRangePattern.MatchString(rawRange) {
+	if !isValidGlyphStack(rawStack) || strings.Contains(rawStack, "..") || !isValidGlyphRange(rawRange) {
 		http.NotFound(w, r)
 		return
 	}
@@ -747,7 +810,7 @@ func serveVendorGlyph(w http.ResponseWriter, r *http.Request, assets fs.FS) {
 	if strings.Contains(rawStack, ",") {
 		for _, part := range strings.Split(rawStack, ",") {
 			trimmed := strings.TrimSpace(part)
-			if trimmed != "" && glyphStackPattern.MatchString(trimmed) && !strings.Contains(trimmed, "..") {
+			if trimmed != "" && isValidGlyphStack(trimmed) && !strings.Contains(trimmed, "..") {
 				candidates = append(candidates, trimmed)
 			}
 		}
@@ -755,26 +818,25 @@ func serveVendorGlyph(w http.ResponseWriter, r *http.Request, assets fs.FS) {
 
 	for _, stack := range candidates {
 		assetPath := "vendor/glyphs/" + stack + "/" + rawRange
-		data, err := fs.ReadFile(assets, assetPath)
-		if err != nil {
+		data, ok := shell.loadGlyph(assetPath)
+		if !ok {
 			continue
 		}
 		w.Header().Set("Content-Type", "application/x-protobuf")
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		http.ServeContent(w, r, rawRange, time.Time{}, strings.NewReader(string(data)))
+		http.ServeContent(w, r, rawRange, time.Time{}, bytes.NewReader(data))
 		return
 	}
 
 	rangeLabel := strings.TrimSuffix(rawRange, ".pbf")
 	for _, stack := range candidates {
-		info, err := fs.Stat(assets, "vendor/glyphs/"+stack+"/0-255.pbf")
-		if err != nil || info.IsDir() {
+		if !shell.hasGlyphFontStack(stack) {
 			continue
 		}
 		emptyPBF := encodeEmptyGlyphsPBF(stack, rangeLabel)
 		w.Header().Set("Content-Type", "application/x-protobuf")
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		http.ServeContent(w, r, rawRange, time.Time{}, strings.NewReader(string(emptyPBF)))
+		http.ServeContent(w, r, rawRange, time.Time{}, bytes.NewReader(emptyPBF))
 		return
 	}
 	http.NotFound(w, r)
