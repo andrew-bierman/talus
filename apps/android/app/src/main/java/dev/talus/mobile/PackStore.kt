@@ -1,7 +1,10 @@
 package dev.talus.mobile
 
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_READONLY
+import androidx.sqlite.execSQL
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -30,6 +33,8 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.READ
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -326,6 +331,7 @@ internal class PackStore(
         val wasActive = runCatching { readActiveId() }.getOrNull() == cleanId
 
         // The manifest goes last so an interrupted delete leaves a pack that is still listed and deletable.
+        SearchIndexCache.invalidate(File(targetDir, SEARCH_FILE))
         val assetsDeleted = targetDir.listFiles().orEmpty()
             .filter { it.name != MANIFEST_FILE }
             .all { it.deleteRecursively() }
@@ -406,14 +412,12 @@ internal class PackStore(
             }
             completed += asset.bytes
         }
-        for (asset in missing) {
-            require(File(partial, asset.name).matches(asset)) {
-                "Staged trip pack failed SHA-256 verification (${asset.name})."
-            }
-        }
         if (destination.isDirectory) {
             // Replace files one by one: the pack directory may also hold the user's overlays.
             for (asset in missing) {
+                if (asset.name == SEARCH_FILE) {
+                    SearchIndexCache.invalidate(File(destination, SEARCH_FILE))
+                }
                 Files.move(
                     File(partial, asset.name).toPath(),
                     File(destination, asset.name).toPath(),
@@ -427,6 +431,7 @@ internal class PackStore(
             syncDirectory(partial)
             Files.move(partial.toPath(), destination.toPath(), ATOMIC_MOVE)
         }
+        SearchIndexCache.invalidate(File(destination, SEARCH_FILE))
         syncDirectory(directory)
     }
 
@@ -486,6 +491,7 @@ internal class PackStore(
         val start = if (path.isFile) path.length().takeIf { it in 1 until asset.bytes } ?: 0L else 0L
         var received = start
         report(received)
+        var inlineDigestHex: String? = null
         request(uri, {
             setRequestProperty("If-Match", asset.etag)
             setRequestProperty("Accept-Encoding", "identity")
@@ -505,15 +511,18 @@ internal class PackStore(
                     response.getHeaderField("Content-Range") == "bytes $start-${asset.bytes - 1}/${asset.bytes}",
             ) { "Talus did not return the expected byte range." }
             require(response.contentLengthLong in listOf(-1L, asset.bytes - received)) { "Unexpected file size." }
+            // Full HTTP 200 transfers hash bytes inline while streaming to disk so we avoid a redundant full-file re-read.
+            val inlineDigest = if (status == 200) MessageDigest.getInstance("SHA-256") else null
             response.inputStream.use { input ->
                 writing { FileOutputStream(path, received > 0) }.use { output ->
-                    val buffer = ByteArray(64 * 1024)
+                    val buffer = ByteArray(IO_BUFFER_BYTES)
                     while (received < asset.bytes) {
                         val size = input.read(buffer, 0, minOf(asset.bytes - received, buffer.size.toLong()).toInt())
                         // Cancelled while blocked in read: do not touch the file or report a short transfer.
                         coroutineContext.ensureActive()
                         if (size < 0) break
                         writing { output.write(buffer, 0, size) }
+                        inlineDigest?.update(buffer, 0, size)
                         received += size
                         report(received)
                     }
@@ -525,8 +534,14 @@ internal class PackStore(
                     }
                 }
             }
+            inlineDigestHex = inlineDigest?.digest()?.toHex()
         }
-        if (!path.matches(asset)) {
+        val verified = if (inlineDigestHex != null) {
+            path.isFile && path.length() == asset.bytes && inlineDigestHex == asset.sha256
+        } else {
+            path.matches(asset)
+        }
+        if (!verified) {
             path.delete()
             throw IllegalArgumentException("Trip pack file failed SHA-256 verification (${asset.name}).")
         }
@@ -545,52 +560,7 @@ internal class PackStore(
         val terms = words.joinToString(" ") { "\"$it\"*" }
 
         val path = File(pack.directory, SEARCH_FILE)
-        val sql = buildString {
-            append(
-                """
-                SELECT p.name, p.category, p.longitude, p.latitude
-                FROM place_search JOIN places AS p ON p.id = place_search.rowid
-                WHERE place_search MATCH ?
-                """.trimIndent(),
-            )
-            if (bounds != null) {
-                append(
-                    """
-                     AND p.id IN (SELECT id FROM place_bounds WHERE west <= ? AND east >= ? AND south <= ? AND north >= ?)
-                     AND p.longitude BETWEEN ? AND ? AND p.latitude BETWEEN ? AND ?
-                    """.trimIndent(),
-                )
-            }
-            append(" ORDER BY bm25(place_search, 10.0, 1.0), p.name, p.id LIMIT 20")
-        }
-
-        BundledSQLiteDriver().open(path.absolutePath, SQLITE_OPEN_READONLY).use { connection ->
-            connection.prepare(sql).use { statement ->
-                statement.bindText(1, terms)
-                if (bounds != null) {
-                    statement.bindDouble(2, bounds.east)
-                    statement.bindDouble(3, bounds.west)
-                    statement.bindDouble(4, bounds.north)
-                    statement.bindDouble(5, bounds.south)
-                    statement.bindDouble(6, bounds.west)
-                    statement.bindDouble(7, bounds.east)
-                    statement.bindDouble(8, bounds.south)
-                    statement.bindDouble(9, bounds.north)
-                }
-                buildList {
-                    while (statement.step()) {
-                        add(
-                            Place(
-                                name = statement.getText(0),
-                                category = statement.getText(1),
-                                longitude = statement.getDouble(2),
-                                latitude = statement.getDouble(3),
-                            ),
-                        )
-                    }
-                }
-            }
-        }
+        SearchIndexCache.query(path, terms, bounds)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -734,11 +704,232 @@ internal fun formatBytes(bytes: Long): String = when {
     else -> "$bytes B"
 }
 
+private const val IO_BUFFER_BYTES = 256 * 1024
+private val HEX_CHARS = "0123456789abcdef".toCharArray()
+
+private data class SearchFileIdentity(
+    val size: Long,
+    val lastModifiedTime: FileTime,
+    val fileKey: Any?,
+) {
+    companion object {
+        fun read(file: File): SearchFileIdentity? = runCatching {
+            val attrs = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
+            if (!attrs.isRegularFile) return null
+            SearchFileIdentity(
+                size = attrs.size(),
+                lastModifiedTime = attrs.lastModifiedTime(),
+                fileKey = attrs.fileKey(),
+            )
+        }.getOrNull()
+    }
+}
+
+private class CachedSearchHandle(
+    val identity: SearchFileIdentity?,
+    private val connection: SQLiteConnection,
+    private val unboundedStmt: SQLiteStatement,
+    private val boundedStmt: SQLiteStatement,
+) {
+    private val queryLock = Any()
+    var lastUsed: Long = 0L
+    var refs: Int = 0
+    var retired: Boolean = false
+
+    fun query(terms: String, bounds: GeoBounds?): List<Place> = synchronized(queryLock) {
+        val statement = if (bounds == null) unboundedStmt else boundedStmt
+        try {
+            statement.bindText(1, terms)
+            if (bounds != null) {
+                statement.bindDouble(2, bounds.west)
+                statement.bindDouble(3, bounds.east)
+                statement.bindDouble(4, bounds.south)
+                statement.bindDouble(5, bounds.north)
+            }
+            buildList {
+                while (statement.step()) {
+                    add(
+                        Place(
+                            name = statement.getText(0),
+                            category = statement.getText(1),
+                            longitude = statement.getDouble(2),
+                            latitude = statement.getDouble(3),
+                        ),
+                    )
+                }
+            }
+        } finally {
+            statement.reset()
+            statement.clearBindings()
+        }
+    }
+
+    fun closeQuietly() {
+        runCatching { unboundedStmt.close() }
+        runCatching { boundedStmt.close() }
+        runCatching { connection.close() }
+    }
+}
+
+/**
+ * Bounded LRU pool of read-only SQLite connections and prepared FTS5 statements
+ * validated against on-disk file identity, avoiding per-keystroke open/prepare/close
+ * overhead while retiring stale handles immediately on pack replacement or deletion.
+ */
+internal object SearchIndexCache {
+    internal const val MAX_ENTRIES = 8
+
+    // The text match drives bounded queries, so filter FTS5 hits directly by
+    // longitude/latitude instead of scanning every place inside place_bounds.
+    private val UNBOUNDED_SQL = """
+        SELECT p.name, p.category, p.longitude, p.latitude
+        FROM place_search JOIN places AS p ON p.id = place_search.rowid
+        WHERE place_search MATCH ?
+        ORDER BY bm25(place_search, 10.0, 1.0), p.name, p.id LIMIT 20
+    """.trimIndent()
+
+    private val BOUNDED_SQL = """
+        SELECT p.name, p.category, p.longitude, p.latitude
+        FROM place_search JOIN places AS p ON p.id = place_search.rowid
+        WHERE place_search MATCH ?
+         AND p.longitude BETWEEN ? AND ? AND p.latitude BETWEEN ? AND ?
+        ORDER BY bm25(place_search, 10.0, 1.0), p.name, p.id LIMIT 20
+    """.trimIndent()
+
+    private val lock = Any()
+    private var tick = 0L
+    private val entries = HashMap<String, CachedSearchHandle>()
+
+    internal fun cachedCount(): Int = synchronized(lock) { entries.size }
+
+    internal fun query(file: File, terms: String, bounds: GeoBounds?): List<Place> {
+        val handle = acquire(file)
+        return try {
+            handle.query(terms, bounds)
+        } finally {
+            release(handle)
+        }
+    }
+
+    private fun acquire(file: File): CachedSearchHandle {
+        val key = canonicalKey(file)
+        val before = SearchFileIdentity.read(file)
+        var toClose: CachedSearchHandle? = null
+
+        synchronized(lock) {
+            val hit = entries[key]
+            if (hit != null) {
+                if (before != null && hit.identity == before) {
+                    hit.lastUsed = ++tick
+                    hit.refs++
+                    return hit
+                }
+                entries.remove(key)
+                hit.retired = true
+                if (hit.refs == 0) toClose = hit
+            }
+        }
+        toClose?.closeQuietly()
+
+        val opened = openHandle(file, before)
+        val after = SearchFileIdentity.read(file)
+        if (before == null || after != before) {
+            opened.retired = true
+            opened.refs = 1
+            return opened
+        }
+
+        val postClose = ArrayList<CachedSearchHandle>()
+        val result: CachedSearchHandle
+        synchronized(lock) {
+            val raced = entries[key]
+            if (raced != null && raced.identity == before) {
+                raced.lastUsed = ++tick
+                raced.refs++
+                postClose.add(opened)
+                result = raced
+            } else {
+                if (raced != null) {
+                    raced.retired = true
+                    if (raced.refs == 0) postClose.add(raced)
+                }
+                opened.lastUsed = ++tick
+                opened.refs = 1
+                entries[key] = opened
+                while (entries.size > MAX_ENTRIES) {
+                    var victimKey: String? = null
+                    var victim: CachedSearchHandle? = null
+                    for ((entryKey, entry) in entries) {
+                        if (entryKey == key) continue
+                        if (victim == null || entry.lastUsed < victim.lastUsed) {
+                            victimKey = entryKey
+                            victim = entry
+                        }
+                    }
+                    if (victimKey == null || victim == null) break
+                    entries.remove(victimKey)
+                    victim.retired = true
+                    if (victim.refs == 0) postClose.add(victim)
+                }
+                result = opened
+            }
+        }
+        for (handle in postClose) handle.closeQuietly()
+        return result
+    }
+
+    private fun release(handle: CachedSearchHandle) {
+        var shouldClose = false
+        synchronized(lock) {
+            handle.refs--
+            if (handle.refs == 0 && handle.retired) {
+                shouldClose = true
+            }
+        }
+        if (shouldClose) handle.closeQuietly()
+    }
+
+    internal fun invalidate(file: File) {
+        val key = canonicalKey(file)
+        var toClose: CachedSearchHandle? = null
+        synchronized(lock) {
+            val hit = entries.remove(key)
+            if (hit != null) {
+                hit.retired = true
+                if (hit.refs == 0) toClose = hit
+            }
+        }
+        toClose?.closeQuietly()
+    }
+
+    private fun openHandle(file: File, identity: SearchFileIdentity?): CachedSearchHandle {
+        val connection = BundledSQLiteDriver().open(file.absolutePath, SQLITE_OPEN_READONLY)
+        var unbounded: SQLiteStatement? = null
+        var bounded: SQLiteStatement? = null
+        try {
+            connection.execSQL("PRAGMA query_only = ON")
+            connection.execSQL("PRAGMA temp_store = MEMORY")
+            connection.execSQL("PRAGMA cache_size = -4096")
+            unbounded = connection.prepare(UNBOUNDED_SQL)
+            bounded = connection.prepare(BOUNDED_SQL)
+            return CachedSearchHandle(identity, connection, unbounded, bounded)
+        } catch (error: Throwable) {
+            runCatching { bounded?.close() }
+            runCatching { unbounded?.close() }
+            runCatching { connection.close() }
+            throw error
+        }
+    }
+
+    private fun canonicalKey(file: File): String =
+        runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+}
+
 private fun File.matches(asset: Asset): Boolean {
     if (!isFile || length() != asset.bytes) return false
     val digest = MessageDigest.getInstance("SHA-256")
     inputStream().use { input ->
-        val buffer = ByteArray(64 * 1024)
+        val buffer = ByteArray(IO_BUFFER_BYTES)
         while (true) {
             val length = input.read(buffer)
             if (length < 0) break
@@ -748,7 +939,15 @@ private fun File.matches(asset: Asset): Boolean {
     return digest.digest().toHex() == asset.sha256
 }
 
-private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+private fun ByteArray.toHex(): String {
+    val chars = CharArray(size * 2)
+    for (index in indices) {
+        val value = this[index].toInt() and 0xFF
+        chars[index * 2] = HEX_CHARS[value ushr 4]
+        chars[index * 2 + 1] = HEX_CHARS[value and 0x0F]
+    }
+    return String(chars)
+}
 
 private fun File.holds(bytes: ByteArray): Boolean =
     isFile && length() == bytes.size.toLong() && readBytes().contentEquals(bytes)
