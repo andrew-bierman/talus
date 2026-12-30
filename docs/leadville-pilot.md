@@ -51,3 +51,13 @@ scripts/lan-client-verify.sh \
 ```
 
 The verifier probes `/health`, `/api/discovery`, `/api/capabilities` (`9/9` ready), `/api/library` plus HTTP `206` `PMTiles v3` header reads for basemap, terrain, and imagery, `/api/search` (cold + warm median latency), `/api/route` (distance, steps, elevation profile, and MVUM disclaimer), advertised Kiwix and Martin endpoints (rejecting accidental loopback URLs on remote LAN targets), and WAN disconnection. It prints a Markdown receipt ready to attach to the issue and writes the full JSON receipt when `--output` is supplied. Pass `--allow-wan` only for a connected dry-run.
+
+## Provenance receipts and partial-download checks
+
+- **BLM SMA & USFS MVUM completeness (`scripts/lib/arcgis-acquire.py`)**: Stage 2 of `scripts/prepare-region.sh` verifies every object ID returned by `returnIdsOnly=true`, rejects HTTP `200` ArcGIS `{"error": ...}` payloads, short `Content-Length` reads, and `exceededTransferLimit=true` truncations, bisects oversized batches automatically down to single-object retries, and refuses to write `land.geojson` or `mvum.geojson` if any expected object ID is missing. Verified counts (`blmExpectedIds`, `blmReceivedIds`, `mvumExpectedIds`, `mvumReceivedIds`, `verifiedComplete: true`) are written atomically to `overlay-counts.json`.
+- **NAIP & terrain structured receipts (`scripts/naip.sh`, `scripts/terrain.sh`)**: Both scripts validate upstream provenance headers/metadata on fresh fetches and offline rebuilds (rejecting leaked SAS `sig=`/`token` values in NAIP metadata and non-`200` or validator-free `dem-headers.txt` in terrain runs) and emit a deterministic `provenance.json` alongside `SHA256SUMS` containing source URLs/validators, raster statistics, and SHA-256 digests + byte sizes for every published artifact.
+- **Pre-departure verification checklist**:
+  1. Verify offline script integrity before field prep: `bash scripts/prepare-region.test.sh` and `bash scripts/prepare-region.sh --self-test`.
+  2. For retained Leadville rasters, confirm reproducible offline rebuilds and checksum receipts: `sh scripts/terrain.test.sh reference-data/pilot/rasters` and `sh scripts/naip.test.sh reference-data/pilot/naip`.
+  3. Inspect `provenance.json` and `SHA256SUMS` in both raster directories (`sha256sum -c SHA256SUMS`) and verify `talus verify -library <library-dir>` reports zero digest drift.
+  4. Disconnect WAN on the travel router, execute `scripts/lan-client-verify.sh` from a second physical device (iPhone, iPad, Android, or laptop), and attach the generated receipt to [issue #2](https://github.com/andrew-bierman/talus/issues/2).

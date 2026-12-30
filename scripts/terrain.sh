@@ -102,19 +102,37 @@ XML
     -r bilinear -co COMPRESS=DEFLATE "$stage/imagery.xml" "$stage/aerial-z13.tif"
 fi
 
+# Validate source provenance headers and service metadata on both fresh fetches
+# and offline rebuilds so partial/error responses are never accepted.
+if ! grep -q -E '^HTTP/[0-9.]+ 200([[:space:]]|$)' "$stage/dem-headers.txt"; then
+  echo "Terrain provenance check failed: dem-headers.txt missing HTTP 200 status" >&2
+  exit 1
+fi
+dem_etag=$(awk 'tolower($0) ~ /^etag:/ {sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit}' "$stage/dem-headers.txt")
+dem_last_modified=$(awk 'tolower($0) ~ /^last-modified:/ {sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit}' "$stage/dem-headers.txt")
+dem_content_length=$(awk 'tolower($0) ~ /^content-length:/ {sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit}' "$stage/dem-headers.txt")
+if [ -z "$dem_etag" ] && [ -z "$dem_last_modified" ] && [ -z "$dem_content_length" ]; then
+  echo "Terrain provenance check failed: dem-headers.txt missing ETag, Last-Modified, and Content-Length" >&2
+  exit 1
+fi
+if ! jq -e '.tileInfo.spatialReference.latestWkid == 3857 and .tileInfo.rows == 256 and .tileInfo.cols == 256' \
+  "$stage/imagery-service.json" >/dev/null; then
+  echo "Terrain provenance check failed: invalid imagery-service.json tile schema" >&2
+  exit 1
+fi
+
 verify_raster() {
-  gdalinfo -json -stats "$1" > "$stage/raster-info.json"
-  if ! jq -e "$2" "$stage/raster-info.json" >/dev/null; then
+  gdalinfo -json -stats "$1" > "$3"
+  if ! jq -e "$2" "$3" >/dev/null; then
     echo "Unexpected Leadville raster properties: $1" >&2
     exit 1
   fi
-  rm "$stage/raster-info.json"
 }
 verify_raster "$stage/elevation-30m.tif" '.size == [1194,981] and (.bands | length) == 1 and
   (.bands[0] | .type == "Float32" and .minimum > 2500 and .maximum > 4000 and
-  (.metadata[""].STATISTICS_VALID_PERCENT | tonumber) == 100)'
+  (.metadata[""].STATISTICS_VALID_PERCENT | tonumber) == 100)' "$stage/elevation-info.json"
 verify_raster "$stage/aerial-z13.tif" '(.bands | length) == 3 and
-  all(.bands[]; .type == "Byte" and .maximum > .minimum and .mean > 0)'
+  all(.bands[]; .type == "Byte" and .maximum > .minimum and .mean > 0)' "$stage/aerial-info.json"
 
 gdaldem hillshade -multidirectional -compute_edges "$stage/elevation-30m.tif" "$stage/hillshade.tif"
 # The MBTiles creation CRS is Web Mercator. Pin the top zoom to the desired
@@ -137,7 +155,72 @@ done
   cd "$stage"
   sha256sum elevation-30m.tif aerial-z13.tif hillshade.pmtiles aerial.pmtiles > SHA256SUMS
 )
-rm -f "$stage"/imagery.xml "$stage"/hillshade.tif "$stage"/*.mbtiles "$stage"/*.aux.xml
+elev_sha=$(awk '$2 == "elevation-30m.tif" { print $1 }' "$stage/SHA256SUMS")
+aerial_tif_sha=$(awk '$2 == "aerial-z13.tif" { print $1 }' "$stage/SHA256SUMS")
+hillshade_sha=$(awk '$2 == "hillshade.pmtiles" { print $1 }' "$stage/SHA256SUMS")
+aerial_pm_sha=$(awk '$2 == "aerial.pmtiles" { print $1 }' "$stage/SHA256SUMS")
+elev_bytes=$(wc -c < "$stage/elevation-30m.tif" | tr -d '[:space:]')
+aerial_tif_bytes=$(wc -c < "$stage/aerial-z13.tif" | tr -d '[:space:]')
+hillshade_bytes=$(wc -c < "$stage/hillshade.pmtiles" | tr -d '[:space:]')
+aerial_pm_bytes=$(wc -c < "$stage/aerial.pmtiles" | tr -d '[:space:]')
+jq -n \
+  --arg dem_url "$dem" \
+  --arg dem_etag "$dem_etag" \
+  --arg dem_last_modified "$dem_last_modified" \
+  --arg dem_content_length "$dem_content_length" \
+  --arg imagery_url "$imagery" \
+  --slurpfile imagery_meta "$stage/imagery-service.json" \
+  --slurpfile elev_info "$stage/elevation-info.json" \
+  --slurpfile aerial_info "$stage/aerial-info.json" \
+  --arg elev_sha "$elev_sha" \
+  --argjson elev_bytes "$elev_bytes" \
+  --arg aerial_tif_sha "$aerial_tif_sha" \
+  --argjson aerial_tif_bytes "$aerial_tif_bytes" \
+  --arg hillshade_sha "$hillshade_sha" \
+  --argjson hillshade_bytes "$hillshade_bytes" \
+  --arg aerial_pm_sha "$aerial_pm_sha" \
+  --argjson aerial_pm_bytes "$aerial_pm_bytes" \
+  '{
+    schemaVersion: 1,
+    dataset: "leadville-terrain",
+    bounds: [-106.55, 39.13, -106.14, 39.40],
+    sources: {
+      demUrl: $dem_url,
+      demEtag: $dem_etag,
+      demLastModified: $dem_last_modified,
+      demContentLength: $dem_content_length,
+      imageryServiceUrl: $imagery_url,
+      imageryWkid: $imagery_meta[0].tileInfo.spatialReference.latestWkid
+    },
+    rasters: {
+      elevation: {
+        width: $elev_info[0].size[0],
+        height: $elev_info[0].size[1],
+        minMeters: $elev_info[0].bands[0].minimum,
+        maxMeters: $elev_info[0].bands[0].maximum,
+        validPercent: ($elev_info[0].bands[0].metadata[""].STATISTICS_VALID_PERCENT | tonumber)
+      },
+      aerial: {
+        width: $aerial_info[0].size[0],
+        height: $aerial_info[0].size[1],
+        bands: ($aerial_info[0].bands | length)
+      }
+    },
+    artifacts: {
+      "elevation-30m.tif": { bytes: $elev_bytes, sha256: $elev_sha },
+      "aerial-z13.tif": { bytes: $aerial_tif_bytes, sha256: $aerial_tif_sha },
+      "hillshade.pmtiles": { bytes: $hillshade_bytes, sha256: $hillshade_sha },
+      "aerial.pmtiles": { bytes: $aerial_pm_bytes, sha256: $aerial_pm_sha }
+    }
+  }' > "$stage/provenance.json"
+if ! jq -e '.schemaVersion == 1 and .dataset == "leadville-terrain" and
+  .sources.imageryWkid == 3857 and
+  (.artifacts | to_entries | length == 4 and all(.[]; (.value.sha256 | test("^[0-9a-f]{64}$")) and .value.bytes > 0))' \
+  "$stage/provenance.json" >/dev/null; then
+  echo "Terrain provenance receipt validation failed" >&2
+  exit 1
+fi
+rm -f "$stage"/elevation-info.json "$stage"/aerial-info.json "$stage"/imagery.xml "$stage"/hillshade.tif "$stage"/*.mbtiles "$stage"/*.aux.xml
 # Commit the finished directory without replacing an existing run.
 mv -T --no-clobber "$stage" "$output"
 if [ -d "$stage" ]; then

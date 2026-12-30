@@ -54,6 +54,11 @@ trap 'rm -rf -- "$scratch"' EXIT
   sha256sum -c SHA256SUMS
 )
 cmp "$inputs/SHA256SUMS" "$scratch/rebuilt/SHA256SUMS"
+jq -e '.schemaVersion == 1 and .dataset == "leadville-terrain" and .sources.imageryWkid == 3857 and (.artifacts | length == 4)' \
+  "$scratch/rebuilt/provenance.json" >/dev/null
+if [ -f "$inputs/provenance.json" ]; then
+  cmp "$inputs/provenance.json" "$scratch/rebuilt/provenance.json"
+fi
 
 if "$recipe" "$scratch/rebuilt" "$inputs"; then
   echo "An existing output directory was accepted" >&2
