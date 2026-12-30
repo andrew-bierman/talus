@@ -72,7 +72,7 @@ struct TalusRootStatusStrip: View {
                         monospaced: true
                     )
                     TalusBadge(
-                        ByteCountFormatter.string(fromByteCount: pack.manifest.totalBytes, countStyle: .file),
+                        TalusFormatting.fileBytes(pack.manifest.totalBytes),
                         monospaced: true
                     )
                     if !model.waypoints.isEmpty {
@@ -132,7 +132,7 @@ struct TalusSelectedPlaceOverlay: View {
                                 monospaced: true
                             )
                         }
-                        Text(String(format: "%.5f, %.5f", place.latitude, place.longitude))
+                        Text(GeoMath.formatCoordinatePair(latitude: place.latitude, longitude: place.longitude, decimals: 5))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -204,7 +204,7 @@ struct TalusSelectedWaypointOverlay: View {
                                 monospaced: true
                             )
                         }
-                        Text(String(format: "%.5f, %.5f", waypoint.latitude, waypoint.longitude))
+                        Text(GeoMath.formatCoordinatePair(latitude: waypoint.latitude, longitude: waypoint.longitude, decimals: 5))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
