@@ -142,4 +142,91 @@ struct GPXTrackStoreTests {
         #expect(listed.count == 1)
         #expect(listed.first?.name == "Morning Hike")
     }
+
+    @Test("GPXTrackStore caches parsed .gpx files and invalidates on rewrite or delete")
+    func storeCacheInvalidationAndCodableParity() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = GPXTrackStore(directoryURL: dir)
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = t0.addingTimeInterval(95)
+        let original = try GPXTrack(
+            id: "cache-track",
+            name: "Original Pass",
+            startedAt: t0,
+            endedAt: nil,
+            points: [
+                try GPXTrackPoint(latitude: 39.123456, longitude: -106.654321, elevationMeters: 3123.45, timestamp: t0),
+                try GPXTrackPoint(latitude: 39.223456, longitude: -106.554321, elevationMeters: 3223.55, timestamp: t1),
+            ]
+        )
+        #expect(original.durationSeconds == 95.0)
+
+        // Codable round-trip preserves O(1) bounds and durationSeconds on legacy/encoded payloads.
+        let encoded = try JSONEncoder().encode(original)
+        let decoded = try JSONDecoder().decode(GPXTrack.self, from: encoded)
+        #expect(decoded == original)
+        #expect(decoded.bounds == original.bounds)
+        #expect(decoded.durationSeconds == original.durationSeconds)
+
+        try await store.saveTracks([original])
+        let firstList = try await store.listTracks()
+        let secondList = try await store.listTracks()
+        #expect(firstList.count == 1)
+        #expect(secondList == firstList)
+        #expect(firstList.first?.name == "Original Pass")
+
+        // Overwrite the .gpx file externally; file-identity cache must detect the change.
+        let updated = try GPXTrack(
+            id: "cache-track",
+            name: "Updated Ridge Name",
+            startedAt: t0,
+            endedAt: t1,
+            points: original.points
+        )
+        let fileURL = await store.trackFileURL(id: "cache-track")
+        try GPXDocument(waypoints: [], tracks: [updated]).serializeXMLData().write(to: fileURL, options: .atomic)
+        let refreshed = try await store.listTracks()
+        #expect(refreshed.count == 1)
+        #expect(refreshed.first?.name == "Updated Ridge Name")
+
+        try await store.removeTrack(id: "cache-track")
+        #expect(try await store.listTracks().isEmpty)
+    }
+
+    @Test("Fast UTC ISO-8601 serializer and parser match ISO8601DateFormatter across leap years and offsets")
+    func iso8601FastPathParity() throws {
+        let formatter = GPXDocument.makeTimeFormatter()
+        let fractional = GPXDocument.makeTimeFormatter(fractionalSeconds: true)
+        let timestamps: [TimeInterval] = [
+            0, // 1970-01-01T00:00:00Z
+            951_782_400, // 2000-02-29T00:00:00Z (century leap day)
+            1_700_000_000, // 2023-11-14T22:13:20Z
+            1_709_251_199, // 2024-02-29T23:59:59Z (leap day)
+            1_893_455_999, // 2029-12-31T23:59:59Z
+        ]
+        for seconds in timestamps {
+            let date = Date(timeIntervalSince1970: seconds)
+            var fast = ""
+            GPXDocument.appendUTCISO8601(date, to: &fast) { formatter }
+            let expected = formatter.string(from: date)
+            #expect(fast == expected)
+            #expect(GPXDocument.parseFastUTCISO8601(fast) == date)
+        }
+
+        // Fractional seconds UTC and non-Z offset fallback in GPXDocument.parse.
+        let fracDate = try #require(GPXDocument.parseFastUTCISO8601("2024-02-29T12:34:56.250Z"))
+        #expect(fracDate == fractional.date(from: "2024-02-29T12:34:56.250Z"))
+        #expect(GPXDocument.parseFastUTCISO8601("2023-02-29T00:00:00Z") == nil)
+        #expect(GPXDocument.parseFastUTCISO8601("2024-02-29T12:34:56+02:00") == nil)
+
+        // UTF-16 DOCTYPE rejection still catches NUL-padded wide encodings.
+        let utf16XXE = try #require(
+            #"<?xml version="1.0"?><!DOCTYPE foo><gpx version="1.1"></gpx>"#.data(using: .utf16LittleEndian)
+        )
+        #expect(throws: NavigationStoreError.invalidGPXDocument("it has a DOCTYPE")) {
+            _ = try GPXDocument.parse(from: utf16XXE)
+        }
+    }
 }
