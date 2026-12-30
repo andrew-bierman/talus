@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1225,6 +1226,100 @@ func TestResumableCopyOnlySendsWhatIsMissing(t *testing.T) {
 				t.Errorf("the copy differs from its source (%v)", err)
 			}
 		})
+	}
+}
+
+func TestResumableCopyCollectionParallelDedupAndLargePrefix(t *testing.T) {
+	srcDir := t.TempDir()
+	partialDir := t.TempDir()
+
+	// Build 5 files including one >64 KiB to exercise concurrent prefix hashing.
+	large := bytes.Repeat([]byte("talus-large-tile-"), 8192) // 139,264 bytes
+	med := bytes.Repeat([]byte("talus-search-db-"), 1024)    // 16,384 bytes
+	small := []byte("talus-small-manifest-payload")
+	depOnly := bytes.Repeat([]byte("talus-dep-data-"), 512)
+
+	writeSrc := func(rel string, data []byte) (int64, string) {
+		full := filepath.Join(srcDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, data, 0644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(data)
+		return int64(len(data)), hex.EncodeToString(sum[:])
+	}
+
+	largeLen, largeSum := writeSrc("maps/base.pmtiles", large)
+	medLen, medSum := writeSrc("pack/search.sqlite", med)
+	smallLen, smallSum := writeSrc("overlays/trails.geojson", small)
+	depLen, depSum := writeSrc("deps/extra.bin", depOnly)
+
+	// Pre-populate partialDir:
+	// - maps/base.pmtiles has 70 KiB matching prefix (exercises concurrent prefix check + resume)
+	// - pack/search.sqlite has corrupted prefix (exercises full restart)
+	// - overlays/trails.geojson is already complete (exercises 0-byte skip)
+	prefixBytes := int64(70 << 10)
+	if err := os.MkdirAll(filepath.Join(partialDir, "maps"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(partialDir, "maps/base.pmtiles"), large[:prefixBytes], 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(partialDir, "pack"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(partialDir, "pack/search.sqlite"), bytes.Repeat([]byte{0xff}, 512), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(partialDir, "overlays"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(partialDir, "overlays/trails.geojson"), small, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	manifest := CollectionManifest{
+		Artifacts: []CollectionArtifact{
+			{Path: "maps/base.pmtiles", Bytes: largeLen, SHA256: largeSum},
+			{Path: "pack/search.sqlite", Bytes: medLen, SHA256: medSum},
+			{Path: "overlays/trails.geojson", Bytes: smallLen, SHA256: smallSum},
+			{Path: "optional/missing.pmtiles", Bytes: 123, Optional: true},
+		},
+		Dependencies: []CollectionDependency{
+			// Duplicate of an artifact path should be deduplicated and not copied twice.
+			{Kind: "artifact", ArtifactPath: "maps/base.pmtiles", SHA256: largeSum},
+			{Kind: "artifact", ArtifactPath: "deps/extra.bin", SHA256: depSum},
+		},
+	}
+
+	// Cancelled context must fail fast without copying.
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := resumableCopyCollection(cancelledCtx, srcDir, partialDir, manifest); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled context err = %v, want context.Canceled", err)
+	}
+
+	copied, err := resumableCopyCollection(context.Background(), srcDir, partialDir, manifest)
+	if err != nil {
+		t.Fatalf("resumableCopyCollection failed: %v", err)
+	}
+	wantCopied := (largeLen - prefixBytes) + medLen + 0 + depLen
+	if copied != wantCopied {
+		t.Fatalf("copied %d bytes, want %d", copied, wantCopied)
+	}
+
+	for rel, want := range map[string][]byte{
+		"maps/base.pmtiles":       large,
+		"pack/search.sqlite":      med,
+		"overlays/trails.geojson": small,
+		"deps/extra.bin":          depOnly,
+	} {
+		got, err := os.ReadFile(filepath.Join(partialDir, rel))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("file %s mismatch (err=%v, len=%d want=%d)", rel, err, len(got), len(want))
+		}
 	}
 }
 
