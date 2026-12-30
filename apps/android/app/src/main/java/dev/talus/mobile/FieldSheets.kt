@@ -133,6 +133,12 @@ internal fun AppleFieldDrawerContent(
     onDownloadRigPack: (RemoteRigPack) -> Unit,
 ) {
     var pendingDelete by rememberSaveable { mutableStateOf<String?>(null) }
+    var waypointQuery by rememberSaveable { mutableStateOf("") }
+    var waypointCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
+    var trackQuery by rememberSaveable { mutableStateOf("") }
+    val waypointCategory = remember(waypointCategoryName) {
+        waypointCategoryName?.let { name -> WaypointCategory.entries.firstOrNull { it.name == name } }
+    }
     PendingDeleteDialog(
         pendingDelete = pendingDelete,
         packs = packs,
@@ -184,7 +190,7 @@ internal fun AppleFieldDrawerContent(
 
         when (currentTab) {
             DrawerTab.PACKS -> {
-                val totalDisk = packs.sumOf { it.diskBytes }
+                val totalDisk = remember(packs) { packs.sumOf { it.diskBytes } }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -334,6 +340,12 @@ internal fun AppleFieldDrawerContent(
             }
 
             DrawerTab.WAYPOINTS -> {
+                val hasWaypointFilter = waypointQuery.isNotBlank() || waypointCategory != null
+                val filteredWaypoints = remember(waypoints, waypointQuery, waypointCategory) {
+                    filterWaypoints(waypoints, waypointQuery, waypointCategory)
+                }
+                val categoryCounts = remember(waypoints) { countWaypointsByCategory(waypoints) }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -342,7 +354,11 @@ internal fun AppleFieldDrawerContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Offline waypoints (${waypoints.size})",
+                        text = if (hasWaypointFilter) {
+                            "Offline waypoints (${filteredWaypoints.size}/${waypoints.size})"
+                        } else {
+                            "Offline waypoints (${waypoints.size})"
+                        },
                         style = TextStyle(
                             color = palette.secondaryLabel,
                             fontSize = 13.sp,
@@ -375,6 +391,87 @@ internal fun AppleFieldDrawerContent(
                     }
                 }
 
+                if (waypoints.size > 1 || hasWaypointFilter) {
+                    DrawerFilterInput(
+                        value = waypointQuery,
+                        onValueChange = { waypointQuery = it },
+                        placeholder = "Filter pins by name or note…",
+                        accessibilityDescription = "Filter saved waypoints",
+                        palette = palette,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val allSelected = waypointCategory == null
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (allSelected) palette.blueTint else palette.groupedCard)
+                                .border(
+                                    width = 0.75.dp,
+                                    color = if (allSelected) palette.blue else palette.glassBorder,
+                                    shape = RoundedCornerShape(999.dp),
+                                )
+                                .selectable(selected = allSelected, role = Role.RadioButton) {
+                                    waypointCategoryName = null
+                                }
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = "All (${waypoints.size})",
+                                style = TextStyle(
+                                    color = if (allSelected) palette.blue else palette.label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                            )
+                        }
+                        for (option in WaypointCategory.entries) {
+                            val count = categoryCounts[option] ?: 0
+                            if (count == 0 && option != waypointCategory) continue
+                            val selected = option == waypointCategory
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (selected) palette.blueTint else palette.groupedCard)
+                                    .border(
+                                        width = 0.75.dp,
+                                        color = if (selected) palette.blue else palette.glassBorder,
+                                        shape = RoundedCornerShape(999.dp),
+                                    )
+                                    .selectable(selected = selected, role = Role.RadioButton) {
+                                        waypointCategoryName = if (selected) null else option.name
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(categoryColor(option)),
+                                )
+                                Text(
+                                    text = "${option.label} ($count)",
+                                    style = TextStyle(
+                                        color = if (selected) palette.blue else palette.label,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 LazyColumn(
                     modifier = Modifier
                         .padding(horizontal = 16.dp)
@@ -392,9 +489,38 @@ internal fun AppleFieldDrawerContent(
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
                             )
                         }
+                    } else if (filteredWaypoints.isEmpty()) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "No waypoints match your filter.",
+                                    color = palette.secondaryLabel,
+                                    fontSize = 14.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "Clear filter",
+                                    color = palette.blue,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clickable(role = Role.Button) {
+                                            waypointQuery = ""
+                                            waypointCategoryName = null
+                                        }
+                                        .padding(start = 12.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
                     } else {
                         itemsIndexed(
-                            items = waypoints,
+                            items = filteredWaypoints,
                             key = { _, wp -> wp.id },
                         ) { index, wp ->
                             if (index > 0) {
@@ -437,10 +563,12 @@ internal fun AppleFieldDrawerContent(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    val detail = if (gpsFix != null) {
-                                        "${wp.category.label} · ${navigationReadout(gpsFix, wp).summary}"
-                                    } else {
-                                        "${wp.category.label} · ${formatCoordinate(wp.latitude, wp.longitude)}"
+                                    val detail = remember(gpsFix, wp.latitude, wp.longitude, wp.category) {
+                                        if (gpsFix != null) {
+                                            "${wp.category.label} · ${navigationReadout(gpsFix, wp).summary}"
+                                        } else {
+                                            "${wp.category.label} · ${formatCoordinate(wp.latitude, wp.longitude)}"
+                                        }
                                     }
                                     Text(
                                         text = detail,
@@ -496,6 +624,11 @@ internal fun AppleFieldDrawerContent(
             }
 
             DrawerTab.TRACKS -> {
+                val hasTrackFilter = trackQuery.isNotBlank()
+                val filteredTracks = remember(savedTracks, trackQuery) {
+                    filterSavedTracks(savedTracks, trackQuery)
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -506,6 +639,8 @@ internal fun AppleFieldDrawerContent(
                     Text(
                         text = if (isRecording) {
                             "Recording · $activePointCount pts · ${formatDistance(activeDistanceMeters)}"
+                        } else if (hasTrackFilter) {
+                            "Saved GPX 1.1 trails (${filteredTracks.size}/${savedTracks.size})"
                         } else {
                             "Saved GPX 1.1 trails"
                         },
@@ -545,22 +680,64 @@ internal fun AppleFieldDrawerContent(
                     }
                 }
 
-                Column(
+                if (savedTracks.size > 1 || hasTrackFilter) {
+                    DrawerFilterInput(
+                        value = trackQuery,
+                        onValueChange = { trackQuery = it },
+                        placeholder = "Filter saved tracks…",
+                        accessibilityDescription = "Filter saved tracks",
+                        palette = palette,
+                    )
+                }
+
+                LazyColumn(
                     modifier = Modifier
                         .padding(horizontal = 16.dp)
                         .fillMaxWidth()
+                        .heightIn(max = 360.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(palette.groupedCard),
                 ) {
                     if (savedTracks.isEmpty()) {
-                        Text(
-                            text = if (loadingTracks) "Reading saved tracks…" else "No saved GPX tracks yet.",
-                            color = palette.secondaryLabel,
-                            fontSize = 14.sp,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-                        )
+                        item {
+                            Text(
+                                text = if (loadingTracks) "Reading saved tracks…" else "No saved GPX tracks yet.",
+                                color = palette.secondaryLabel,
+                                fontSize = 14.sp,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                            )
+                        }
+                    } else if (filteredTracks.isEmpty()) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "No tracks match \"${trackQuery.trim()}\".",
+                                    color = palette.secondaryLabel,
+                                    fontSize = 14.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "Clear filter",
+                                    color = palette.blue,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clickable(role = Role.Button) { trackQuery = "" }
+                                        .padding(start = 12.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
                     } else {
-                        for ((index, track) in savedTracks.withIndex()) {
+                        itemsIndexed(
+                            items = filteredTracks,
+                            key = { _, track -> track.id },
+                        ) { index, track ->
                             if (index > 0) {
                                 HorizontalDivider(
                                     modifier = Modifier.padding(start = 16.dp),
@@ -671,6 +848,60 @@ internal fun AppleFieldDrawerContent(
 private const val DELETE_PACK = "pack:"
 private const val DELETE_WAYPOINT = "waypoint:"
 private const val DELETE_TRACK = "track:"
+
+@Composable
+private fun DrawerFilterInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    accessibilityDescription: String,
+    palette: ApplePalette,
+) {
+    Row(
+        modifier = Modifier
+            .padding(horizontal = 16.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.groupedCard)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(modifier = Modifier.weight(1f)) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    color = palette.secondaryLabel,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = { onValueChange(it.take(80)) },
+                singleLine = true,
+                textStyle = TextStyle(color = palette.label, fontSize = 14.sp),
+                cursorBrush = SolidColor(palette.blue),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = accessibilityDescription },
+            )
+        }
+        if (value.isNotEmpty()) {
+            Text(
+                text = "Clear",
+                color = palette.blue,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clickable(role = Role.Button) { onValueChange("") }
+                    .padding(vertical = 2.dp),
+            )
+        }
+    }
+}
 
 @Composable
 private fun PendingDeleteDialog(
