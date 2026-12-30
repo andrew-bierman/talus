@@ -176,6 +176,16 @@ public struct GPXTrack: Sendable, Equatable, Hashable, Codable, Identifiable {
         guard !points.isEmpty else { return nil }
         return try? BoundingBox(west: minLongitude, south: minLatitude, east: maxLongitude, north: maxLatitude)
     }
+
+    /// Computes elevation-profile bins, moving-time telemetry, and peak grade without bridging segment breaks.
+    public func analytics(binCount: Int = 24) -> GPXTrackAnalyticsSummary {
+        GPXTrackAnalytics.analyze(self, binCount: binCount)
+    }
+
+    /// Returns a Douglas-Peucker simplified copy of every track segment while preserving segment boundaries.
+    public func simplified(toleranceMeters: Double) throws -> GPXTrack {
+        try GPXTrackAnalytics.simplify(self, toleranceMeters: toleranceMeters)
+    }
 }
 
 /// Spec-compliant GPX 1.1 (`http://www.topografix.com/GPX/1/1`) serializer and XXE-safe parser.
