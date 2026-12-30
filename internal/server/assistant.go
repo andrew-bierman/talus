@@ -265,22 +265,36 @@ type ollamaMessage struct {
 	Content string `json:"content"`
 }
 
+type ollamaChatOptions struct {
+	Temperature float64 `json:"temperature"`
+	NumCtx      int     `json:"num_ctx"`
+	NumPredict  int     `json:"num_predict"`
+}
+
+type ollamaChatRequest struct {
+	Model    string            `json:"model"`
+	Messages []ollamaMessage   `json:"messages"`
+	Stream   bool              `json:"stream"`
+	Think    bool              `json:"think"`
+	Options  ollamaChatOptions `json:"options"`
+}
+
 // chat returns the answer and whether it stopped at the output limit.
 func (a *assistant) chat(ctx context.Context, model, question string, records []string) (string, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, a.chatTimeout)
 	defer cancel()
-	request := map[string]any{
-		"model": model,
-		"messages": []ollamaMessage{
+	request := ollamaChatRequest{
+		Model: model,
+		Messages: []ollamaMessage{
 			{Role: "system", Content: assistantSystemPrompt},
 			{Role: "user", Content: "CONTEXT (one JSON record per line):\n" + strings.Join(records, "\n") + "\n\nQUESTION:\n" + question},
 		},
-		"stream": false,
-		"think":  false,
-		"options": map[string]any{
-			"temperature": 0.1,
-			"num_ctx":     assistantNumCtx,
-			"num_predict": assistantNumPredict,
+		Stream: false,
+		Think:  false,
+		Options: ollamaChatOptions{
+			Temperature: 0.1,
+			NumCtx:      assistantNumCtx,
+			NumPredict:  assistantNumPredict,
 		},
 	}
 	var reply struct {
@@ -306,41 +320,76 @@ type assistantSource struct {
 	Longitude *float64 `json:"longitude,omitempty"`
 }
 
+type assistantPlaceRecord struct {
+	Kind      string  `json:"kind"`
+	Name      string  `json:"name"`
+	Category  string  `json:"category"`
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+}
+
+type assistantAdvisoryRecord struct {
+	Kind      string `json:"kind"`
+	Status    string `json:"status"`
+	Title     string `json:"title"`
+	Source    string `json:"source"`
+	Body      string `json:"body"`
+	IssuedAt  string `json:"issuedAt"`
+	ExpiresAt string `json:"expiresAt"`
+}
+
+type assistantWaypointRecord struct {
+	Kind      string  `json:"kind"`
+	Name      string  `json:"name"`
+	Category  string  `json:"category"`
+	Notes     string  `json:"notes"`
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+}
+
 // grounding holds the records sent to the model and the matching sources.
 type grounding struct {
 	records   []string
 	sources   []assistantSource
 	size      int
 	truncated bool
+	lineBuf   bytes.Buffer
 }
 
 // add keeps a record only if it fits. Records are single-line JSON, so saved
 // text cannot forge a new record or escape the context block.
 func (g *grounding) add(source assistantSource, record any) {
-	var line bytes.Buffer
-	encoder := json.NewEncoder(&line)
+	g.lineBuf.Reset()
+	encoder := json.NewEncoder(&g.lineBuf)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(record); err != nil {
 		g.truncated = true
 		return
 	}
-	text := strings.TrimSpace(line.String())
-	if g.size+len(text)+1 > maxAssistantContext {
+	raw := bytes.TrimSpace(g.lineBuf.Bytes())
+	if g.size+len(raw)+1 > maxAssistantContext {
 		g.truncated = true
 		return
 	}
-	g.size += len(text) + 1
-	g.records = append(g.records, text)
+	g.size += len(raw) + 1
+	g.records = append(g.records, string(raw))
 	g.sources = append(g.sources, source)
 }
 
 func (g *grounding) clip(text string, limit int) string {
 	text = strings.TrimSpace(text)
-	if utf8.RuneCountInString(text) <= limit {
+	if len(text) <= limit {
 		return text
 	}
-	g.truncated = true
-	return string([]rune(text)[:limit]) + "…"
+	runes := 0
+	for i := range text {
+		if runes == limit {
+			g.truncated = true
+			return text[:i] + "…"
+		}
+		runes++
+	}
+	return text
 }
 
 // capped returns the first limit items and notes when some were left out.
@@ -483,8 +532,8 @@ func groundPlaces(ctx context.Context, searchPath, question string) (*grounding,
 	for _, m := range capped(g, found, maxAssistantPlaces) {
 		name := g.clip(m.place.Name, maxAssistantNameRunes)
 		lat, lon := m.place.Latitude, m.place.Longitude
-		g.add(assistantSource{Kind: "place", Title: name, Latitude: &lat, Longitude: &lon}, map[string]any{
-			"kind": "place", "name": name, "category": g.clip(m.place.Category, maxAssistantNameRunes), "latitude": lat, "longitude": lon,
+		g.add(assistantSource{Kind: "place", Title: name, Latitude: &lat, Longitude: &lon}, assistantPlaceRecord{
+			Kind: "place", Name: name, Category: g.clip(m.place.Category, maxAssistantNameRunes), Latitude: lat, Longitude: lon,
 		})
 	}
 	return g, nil
@@ -638,10 +687,92 @@ func termScore(terms []string, text string) int {
 	return termScoreFields(termStems(terms), text)
 }
 
+func isASCIIOnlyString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiHasPrefixFolded(field string, start, end int, lowerStem string) bool {
+	if end-start < len(lowerStem) {
+		return false
+	}
+	for i := 0; i < len(lowerStem); i++ {
+		c := field[start+i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerStem[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func termScoreFields(stems []string, fields ...string) int {
 	if len(stems) == 0 {
 		return 0
 	}
+	allASCII := len(stems) <= maxAssistantTerms
+	if allASCII {
+		for _, stem := range stems {
+			if !isASCIIOnlyString(stem) {
+				allASCII = false
+				break
+			}
+		}
+	}
+	if allASCII {
+		for _, field := range fields {
+			if !isASCIIOnlyString(field) {
+				allASCII = false
+				break
+			}
+		}
+	}
+	if allASCII {
+		var matched [maxAssistantTerms]bool
+		score := 0
+		for _, field := range fields {
+			for i := 0; i < len(field); {
+				for i < len(field) {
+					b := field[i]
+					if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+						break
+					}
+					i++
+				}
+				start := i
+				for i < len(field) {
+					b := field[i]
+					if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')) {
+						break
+					}
+					i++
+				}
+				if i == start {
+					continue
+				}
+				for idx, stem := range stems {
+					if matched[idx] {
+						continue
+					}
+					if asciiHasPrefixFolded(field, start, i, stem) {
+						matched[idx] = true
+						score++
+						if score == len(stems) {
+							return score
+						}
+					}
+				}
+			}
+		}
+		return score
+	}
+
 	var words []string
 	for _, field := range fields {
 		if field == "" {
@@ -716,18 +847,18 @@ func groundNotes(ctx context.Context, store *userStore, question string, now tim
 			status = "expired"
 			source.Title += " (expired)"
 		}
-		g.add(source, map[string]any{
-			"kind": "advisory", "status": status, "title": title, "source": g.clip(item.Source, maxAssistantNameRunes),
-			"body": g.clip(item.Body, maxAssistantDetailRunes), "issuedAt": item.IssuedAt, "expiresAt": item.ExpiresAt,
+		g.add(source, assistantAdvisoryRecord{
+			Kind: "advisory", Status: status, Title: title, Source: g.clip(item.Source, maxAssistantNameRunes),
+			Body: g.clip(item.Body, maxAssistantDetailRunes), IssuedAt: item.IssuedAt, ExpiresAt: item.ExpiresAt,
 		})
 	}
 	for _, entry := range capped(g, scoredWaypoints, maxAssistantWaypoints) {
 		item := entry.item
 		name := g.clip(item.Name, maxAssistantNameRunes)
 		lat, lon := item.Lat, item.Lon
-		g.add(assistantSource{Kind: "waypoint", ID: item.ID, Title: name, Latitude: &lat, Longitude: &lon}, map[string]any{
-			"kind": "waypoint", "name": name, "category": item.Category, "notes": g.clip(item.Notes, maxAssistantDetailRunes),
-			"latitude": lat, "longitude": lon,
+		g.add(assistantSource{Kind: "waypoint", ID: item.ID, Title: name, Latitude: &lat, Longitude: &lon}, assistantWaypointRecord{
+			Kind: "waypoint", Name: name, Category: item.Category, Notes: g.clip(item.Notes, maxAssistantDetailRunes),
+			Latitude: lat, Longitude: lon,
 		})
 	}
 	return g, nil

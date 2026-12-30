@@ -536,7 +536,7 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 		if id == "default" {
 			return nil, huma.Error400BadRequest("cannot delete the default mounted trip pack")
 		}
-		if !packIDSlugPattern.MatchString(id) || strings.Contains(id, "..") || strings.HasPrefix(id, ".") {
+		if !isValidPackSlug(id) || strings.Contains(id, "..") || strings.HasPrefix(id, ".") {
 			return nil, huma.Error400BadRequest("pack ID must match ^[a-z0-9][a-z0-9._-]{0,79}$ and cannot be 'default'")
 		}
 

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,13 +11,19 @@ import (
 
 const overlayLimit = 32 << 20
 
-var geometryCoordinateDepths = map[string]int{
-	"Point":           0,
-	"MultiPoint":      1,
-	"LineString":      1,
-	"MultiLineString": 2,
-	"Polygon":         2,
-	"MultiPolygon":    3,
+func geometryCoordinateDepth(kind string) (int, bool) {
+	switch kind {
+	case "Point":
+		return 0, true
+	case "MultiPoint", "LineString":
+		return 1, true
+	case "MultiLineString", "Polygon":
+		return 2, true
+	case "MultiPolygon":
+		return 3, true
+	default:
+		return 0, false
+	}
 }
 
 // Pilot overlays are small RFC 7946 feature collections. Keep the publisher's
@@ -36,7 +43,7 @@ func overlayBounds(file io.ReaderAt, size int64) ([4]float64, error) {
 	if size > overlayLimit {
 		return bounds, errors.New("GeoJSON overlays are limited to 32 MiB")
 	}
-	decoder := json.NewDecoder(io.NewSectionReader(file, 0, size))
+	decoder := json.NewDecoder(bufio.NewReaderSize(io.NewSectionReader(file, 0, size), 64<<10))
 	if err := decoder.Decode(&collection); err != nil {
 		return bounds, err
 	}
@@ -52,7 +59,7 @@ func overlayBounds(file io.ReaderAt, size int64) ([4]float64, error) {
 			return bounds, errors.New("unsupported GeoJSON feature")
 		}
 		located = true
-		depth, ok := geometryCoordinateDepths[feature.Geometry.Type]
+		depth, ok := geometryCoordinateDepth(feature.Geometry.Type)
 		if !ok {
 			return bounds, errors.New("unsupported GeoJSON feature geometry")
 		}
