@@ -112,6 +112,29 @@ func registerCapabilitiesAPI(api huma.API, root string, services map[string]stri
 
 func inspectCapabilities(ctx context.Context, root string, services map[string]string, cfg serverConfig) capabilitiesBody {
 	var body capabilitiesBody
+
+	// Overlap external service HTTP probes with local library scanning and pack
+	// checks; each goroutine writes to a disjoint field of body.
+	client := cfg.httpClient()
+	var wg sync.WaitGroup
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		body.Routing = probeRoutingCapability(ctx, services["ROUTING"], client)
+	}()
+	go func() {
+		defer wg.Done()
+		body.Martin = probeServiceCapability(ctx, "MARTIN", "Martin tile server", services["MARTIN"], client)
+	}()
+	go func() {
+		defer wg.Done()
+		body.Kiwix = probeServiceCapability(ctx, "KIWIX", "Kiwix offline reader", services["KIWIX"], client)
+	}()
+	go func() {
+		defer wg.Done()
+		body.Assistant = probeAssistantCapability(ctx, cfg.assistant)
+	}()
+
 	inv, scanErr := scan(root)
 	if scanErr != nil {
 		detail := "Library directory is unreadable or missing"
@@ -208,24 +231,6 @@ func inspectCapabilities(ctx context.Context, root string, services map[string]s
 		}
 	}
 
-	var wg sync.WaitGroup
-	wg.Add(4)
-	go func() {
-		defer wg.Done()
-		body.Routing = probeRoutingCapability(ctx, services["ROUTING"], cfg.httpClient())
-	}()
-	go func() {
-		defer wg.Done()
-		body.Martin = probeServiceCapability(ctx, "MARTIN", "Martin tile server", services["MARTIN"], cfg.httpClient())
-	}()
-	go func() {
-		defer wg.Done()
-		body.Kiwix = probeServiceCapability(ctx, "KIWIX", "Kiwix offline reader", services["KIWIX"], cfg.httpClient())
-	}()
-	go func() {
-		defer wg.Done()
-		body.Assistant = probeAssistantCapability(ctx, cfg.assistant)
-	}()
 	wg.Wait()
 
 	return body

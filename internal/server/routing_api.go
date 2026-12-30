@@ -10,7 +10,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -297,10 +296,21 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 			}
 		}
 		routeBounds := coordinatesBounds(coordinates)
+		elevationProfile := mergeInlineElevation(legs, legInputs)
+		var heightDone chan []elevationPoint
+		if len(elevationProfile) == 0 && heightURL != "" && len(coordinates) >= 2 {
+			distances := distancesAlongRoute(coordinates, legEnds, legs)
+			client := cfg.httpClient()
+			heightDone = make(chan []elevationPoint, 1)
+			go func() {
+				heightDone <- fetchValhallaHeightProfile(ctx, client, heightURL, coordinates, distances)
+			}()
+		}
+
 		withinBounds := true
 		coverageWarning := ""
 		if coverage := installedCoverage(root, cfg.pack); len(coverage) > 0 {
-			if !routeCovered(coordinates, coverage) {
+			if !routeCoveredWithBounds(coordinates, routeBounds, coverage) {
 				withinBounds = false
 				coverageWarning = "Route extends outside installed basemap coverage; local map tiles end at the coverage boundary."
 			}
@@ -309,9 +319,8 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 			coverageWarning = "No local basemap is installed to verify map coverage along this route."
 		}
 
-		elevationProfile := mergeInlineElevation(legs, legInputs)
-		if len(elevationProfile) == 0 {
-			elevationProfile = fetchValhallaHeightProfile(ctx, cfg.httpClient(), heightURL, coordinates, distancesAlongRoute(coordinates, legEnds, legs))
+		if heightDone != nil {
+			elevationProfile = <-heightDone
 		}
 		totalAscent, totalDescent := annotateLegElevation(legs, elevationProfile)
 		disclaimer := routingMVUMDisclaimer
@@ -451,27 +460,74 @@ func coordinatesBounds(coords [][2]float64) [4]float64 {
 	if len(coords) == 0 {
 		return [4]float64{180, 90, -180, -90}
 	}
-	lons := make([]float64, len(coords))
-	for i, pt := range coords {
-		lons[i] = pt[0]
-	}
-	unwrapped := unwrapLongitudes(lons)
-	bounds := [4]float64{unwrapped[0], coords[0][1], unwrapped[0], coords[0][1]}
-	for i, pt := range coords {
-		bounds[0] = min(bounds[0], unwrapped[i])
+	previous := coords[0][0]
+	bounds := [4]float64{previous, coords[0][1], previous, coords[0][1]}
+	for _, pt := range coords[1:] {
+		lon := pt[0]
+		lon -= jsRound((lon-previous)/360) * 360
+		previous = lon
+		bounds[0] = min(bounds[0], lon)
 		bounds[1] = min(bounds[1], pt[1])
-		bounds[2] = max(bounds[2], unwrapped[i])
+		bounds[2] = max(bounds[2], lon)
 		bounds[3] = max(bounds[3], pt[1])
 	}
 	return bounds
 }
 
+func boxContainsBounds(outer, inner [4]float64) bool {
+	return inner[0] >= outer[0] && inner[1] >= outer[1] && inner[2] <= outer[2] && inner[3] <= outer[3]
+}
+
+func boxContainsPoint(b [4]float64, pt [2]float64) bool {
+	return pt[0] >= b[0] && pt[1] >= b[1] && pt[0] <= b[2] && pt[1] <= b[3]
+}
+
+// routeCoveredWithBounds checks whether every route coordinate lies inside one
+// of the installed basemap boxes. When routeBounds stayed strictly inside
+// (-180, 180), no longitude unwrapping occurred, so an O(boxes) whole-box check
+// handles single-region routes without scanning every polyline vertex.
+func routeCoveredWithBounds(coords [][2]float64, routeBounds [4]float64, boxes [][4]float64) bool {
+	if len(coords) == 0 {
+		return true
+	}
+	if len(boxes) == 0 {
+		return false
+	}
+	if routeBounds[0] > -180 && routeBounds[2] < 180 {
+		for _, b := range boxes {
+			if boxContainsBounds(b, routeBounds) {
+				return true
+			}
+		}
+		if len(boxes) == 1 {
+			return false
+		}
+	}
+	return routeCovered(coords, boxes)
+}
+
 // routeCovered reports whether every route point lies inside one of the boxes.
 func routeCovered(coords [][2]float64, boxes [][4]float64) bool {
+	if len(coords) == 0 {
+		return true
+	}
+	if len(boxes) == 0 {
+		return false
+	}
+	last := 0
 	for _, pt := range coords {
-		if !slices.ContainsFunc(boxes, func(b [4]float64) bool {
-			return pt[0] >= b[0] && pt[1] >= b[1] && pt[0] <= b[2] && pt[1] <= b[3]
-		}) {
+		if boxContainsPoint(boxes[last], pt) {
+			continue
+		}
+		matched := false
+		for i, b := range boxes {
+			if i != last && boxContainsPoint(b, pt) {
+				last = i
+				matched = true
+				break
+			}
+		}
+		if !matched {
 			return false
 		}
 	}
