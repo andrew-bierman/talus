@@ -1,10 +1,25 @@
-import type { Bounds, LngLat, RouteResponse } from "./api";
-import { extend, feature, featureCollection, unwrapPath, type Feature, type FeatureCollection } from "./geo";
+import type { Bounds, ElevationPoint, LngLat, RouteResponse } from "./api";
+import { feature, featureCollection, haversineKm, type Feature, type FeatureCollection } from "./geo";
+
+export interface GpxTelemetry {
+  points: number;
+  distanceKm: number;
+  ascentM: number;
+  descentM: number;
+  durationSeconds: number | null;
+  minElevationM: number | null;
+  maxElevationM: number | null;
+  elevationProfile: ElevationPoint[];
+}
 
 export interface ParsedGPX {
   data: FeatureCollection;
   bounds: Bounds;
+  telemetry: GpxTelemetry;
 }
+
+const PROFILE_LIMIT = 128;
+const PROFILE_REDUCE_AT = PROFILE_LIMIT * 2;
 
 const GPX_NAMESPACES = [null, "http://www.topografix.com/GPX/1/0", "http://www.topografix.com/GPX/1/1"];
 const PARSER_ERROR_NAMESPACES = ["http://www.mozilla.org/newlayout/xml/parsererror.xml", "http://www.w3.org/1999/xhtml"];
@@ -25,8 +40,19 @@ export function decodeGPX(bytes: Uint8Array): string {
   }
 }
 
+// Keeps the elevation sparkline bounded without buffering every point of huge
+// imported tracks. Peaks are already summarized separately in ascent/descent.
+function reduceProfile(profile: ElevationPoint[]): ElevationPoint[] {
+  const last = profile[profile.length - 1]!;
+  const reduced: ElevationPoint[] = [];
+  for (let i = 0; i < profile.length; i += 2) reduced.push(profile[i]!);
+  if (reduced[reduced.length - 1] !== last) reduced.push(last);
+  return reduced;
+}
+
 // Reads tracks, routes and waypoints from GPX 1.0/1.1 in document order:
-// track segments, then routes, then waypoints.
+// track segments, then routes, then waypoints. Telemetry is accumulated in the
+// same pass so large imported tracks do not need a second traversal.
 export function parseGPX(xml: string, parser: DOMParser = new DOMParser()): ParsedGPX {
   const doc = parser.parseFromString(xml, "application/xml");
   const root = doc.documentElement;
@@ -34,11 +60,18 @@ export function parseGPX(xml: string, parser: DOMParser = new DOMParser()): Pars
   if (doc.doctype || parserError || root?.localName !== "gpx" || !GPX_NAMESPACES.includes(root.namespaceURI)) {
     throw new Error("Choose a valid GPX document.");
   }
+  const rootNamespace = root.namespaceURI;
 
-  let bounds: Bounds | null = null;
   const features: Feature[] = [];
-  const children = (element: Element, name: string) =>
-    Array.from(element.children).filter(child => child.localName === name && child.namespaceURI === root.namespaceURI);
+  const matchingChildren = (element: Element, name: string): Element[] => {
+    const out: Element[] = [];
+    const children = element.children;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i]!;
+      if (child.localName === name && child.namespaceURI === rootNamespace) out.push(child);
+    }
+    return out;
+  };
   const coordinate = (element: Element, name: string, limit: number) => {
     const value = element.getAttribute(name)?.trim();
     if (!value || !DECIMAL.test(value) || Math.abs(Number(value)) > limit) {
@@ -46,28 +79,125 @@ export function parseGPX(xml: string, parser: DOMParser = new DOMParser()): Pars
     }
     return Number(value);
   };
+
   // Each point stays within half a world of the last, so a file that crosses the
   // antimeridian has continuous lines and tight bounds that may pass ±180.
   let previous: LngLat | null = null;
-  const point = (element: Element): LngLat => {
-    const read: LngLat = [coordinate(element, "lon", 180), coordinate(element, "lat", 90)];
-    const lngLat: LngLat = previous ? unwrapPath([previous, read])[1]! : read;
-    previous = lngLat;
-    bounds = extend(bounds, lngLat);
-    return lngLat;
-  };
-  const addPath = (points: LngLat[]) => {
-    if (points.length === 0) return;
-    features.push(points.length === 1 ? feature("Point", points[0]) : feature("LineString", points));
+  let minLon = Infinity;
+  let minLat = Infinity;
+  let maxLon = -Infinity;
+  let maxLat = -Infinity;
+  let points = 0;
+  let distanceKm = 0;
+  let ascentM = 0;
+  let descentM = 0;
+  let minElevationM: number | null = null;
+  let maxElevationM: number | null = null;
+  let minTime = Infinity;
+  let maxTime = -Infinity;
+  let profile: ElevationPoint[] = [];
+
+  const scratch: { elevationM: number | null; timeMs: number | null } = { elevationM: null, timeMs: null };
+  const readPoint = (element: Element, withTelemetry: boolean) => {
+    const readLon = coordinate(element, "lon", 180);
+    const readLat = coordinate(element, "lat", 90);
+    const nextLon = previous === null ? readLon : readLon - Math.round((readLon - previous[0]) / 360) * 360;
+    const point: LngLat = [nextLon, readLat];
+    previous = point;
+    if (nextLon < minLon) minLon = nextLon;
+    if (nextLon > maxLon) maxLon = nextLon;
+    if (readLat < minLat) minLat = readLat;
+    if (readLat > maxLat) maxLat = readLat;
+    points++;
+    if (!withTelemetry) return point;
+
+    let elevationM: number | null = null;
+    let timeMs: number | null = null;
+    const children = element.children;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i]!;
+      if (child.namespaceURI !== rootNamespace) continue;
+      if (child.localName === "ele") {
+        const text = child.textContent?.trim();
+        if (text && DECIMAL.test(text)) {
+          const value = Number(text);
+          if (Number.isFinite(value)) elevationM = value;
+        }
+      } else if (child.localName === "time") {
+        const text = child.textContent?.trim();
+        if (text) {
+          const value = Date.parse(text);
+          if (Number.isFinite(value)) timeMs = value;
+        }
+      }
+    }
+    scratch.elevationM = elevationM;
+    scratch.timeMs = timeMs;
+    return point;
   };
 
-  for (const track of children(root, "trk")) {
-    for (const segment of children(track, "trkseg")) addPath(children(segment, "trkpt").map(point));
+  const addPath = (container: Element, pointName: string) => {
+    const pathPoints: LngLat[] = [];
+    let previousPoint: LngLat | null = null;
+    let previousElevationM: number | null = null;
+    const children = container.children;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i]!;
+      if (child.localName !== pointName || child.namespaceURI !== rootNamespace) continue;
+      const point = readPoint(child, true);
+      const elevationM = scratch.elevationM;
+      const timeMs = scratch.timeMs;
+      if (previousPoint) distanceKm += haversineKm(previousPoint, point);
+      if (elevationM !== null) {
+        if (minElevationM === null || elevationM < minElevationM) minElevationM = elevationM;
+        if (maxElevationM === null || elevationM > maxElevationM) maxElevationM = elevationM;
+        if (previousElevationM !== null) {
+          const delta = elevationM - previousElevationM;
+          if (delta > 0) ascentM += delta;
+          else descentM -= delta;
+        }
+        previousElevationM = elevationM;
+        profile.push({ distanceKm, elevationM });
+        if (profile.length > PROFILE_REDUCE_AT) profile = reduceProfile(profile);
+      } else {
+        previousElevationM = null;
+      }
+      if (timeMs !== null) {
+        if (timeMs < minTime) minTime = timeMs;
+        if (timeMs > maxTime) maxTime = timeMs;
+      }
+      pathPoints.push(point);
+      previousPoint = point;
+    }
+    if (pathPoints.length === 0) return;
+    features.push(pathPoints.length === 1 ? feature("Point", pathPoints[0]) : feature("LineString", pathPoints));
+  };
+
+  for (const track of matchingChildren(root, "trk")) {
+    for (const segment of matchingChildren(track, "trkseg")) addPath(segment, "trkpt");
   }
-  for (const route of children(root, "rte")) addPath(children(route, "rtept").map(point));
-  for (const waypoint of children(root, "wpt")) features.push(feature("Point", point(waypoint)));
-  if (!features.length || !bounds) throw new Error("This GPX has no track, route or waypoint coordinates.");
-  return { data: featureCollection(features), bounds };
+  for (const route of matchingChildren(root, "rte")) addPath(route, "rtept");
+  for (const waypoint of matchingChildren(root, "wpt")) {
+    features.push(feature("Point", readPoint(waypoint, false)));
+  }
+  if (!features.length || minLon === Infinity) throw new Error("This GPX has no track, route or waypoint coordinates.");
+  while (profile.length > PROFILE_LIMIT) profile = reduceProfile(profile);
+  const bounds: Bounds = [minLon, minLat, maxLon, maxLat];
+  const durationSeconds = maxTime > minTime ? (maxTime - minTime) / 1000 : null;
+  return {
+    data: featureCollection(features),
+    bounds,
+    telemetry: {
+      points,
+      distanceKm,
+      ascentM,
+      descentM,
+      durationSeconds,
+      minElevationM,
+      maxElevationM,
+      elevationProfile: profile,
+    },
+  };
 }
 
 export interface Breadcrumb {

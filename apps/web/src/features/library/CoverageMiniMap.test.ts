@@ -338,6 +338,7 @@ describe("CoverageMiniMap across all four hemispheres", () => {
           gpxName: null,
           gpxSaved: false,
           gpxStatus: { text: "", error: false },
+          gpxTelemetry: null,
           onFile: () => {},
           onFocus: () => {},
           onClear: () => {},

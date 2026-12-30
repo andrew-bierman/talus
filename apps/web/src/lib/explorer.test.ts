@@ -21,6 +21,7 @@ interface MiniNode {
   namespaceURI: string | null;
   attrs: Record<string, string>;
   children: MiniNode[];
+  textContent: string;
   getAttribute(name: string): string | null;
 }
 
@@ -38,6 +39,8 @@ function miniDOMParser(): DOMParser {
       let cursor = 0;
       let match: RegExpExecArray | null;
       while ((match = tagRe.exec(cleaned)) !== null) {
+        const text = cleaned.slice(cursor, match.index);
+        if (text && stack.length > 0) stack[stack.length - 1]!.textContent += text;
         const raw = match[0];
         const name = match[1]!;
         const attrChunk = match[2] ?? "";
@@ -62,6 +65,7 @@ function miniDOMParser(): DOMParser {
           namespaceURI: ns,
           attrs,
           children: [],
+          textContent: "",
           getAttribute: attr => (attr in attrs ? attrs[attr]! : null),
         };
         if (stack.length > 0) stack[stack.length - 1]!.children.push(node);
@@ -232,10 +236,72 @@ describe("geo, gpx, and api helpers", () => {
     expect(parsed.data.features).toHaveLength(1);
     expect(parsed.data.features[0]?.geometry.type).toBe("LineString");
     expect(parsed.bounds).toEqual([168.3825, -44.8412, 168.515, -44.7815]);
+    expect(parsed.telemetry.points).toBe(2);
+    expect(parsed.telemetry.distanceKm).toBeCloseTo(pathKm([[168.3825, -44.8412], [168.515, -44.7815]]), 6);
+    expect(parsed.telemetry.ascentM).toBe(724);
+    expect(parsed.telemetry.descentM).toBe(0);
+    expect(parsed.telemetry.durationSeconds).toBe(1800);
+    expect(parsed.telemetry.minElevationM).toBe(1094);
+    expect(parsed.telemetry.maxElevationM).toBe(1818);
+    expect(parsed.telemetry.elevationProfile).toHaveLength(2);
 
     expect(() => parseGPX(`<gpx><wpt lat="91" lon="0"/></gpx>`, parser)).toThrow(/invalid coordinate/);
     expect(() => parseGPX(`<!DOCTYPE gpx><gpx><wpt lat="-45" lon="168"/></gpx>`, parser)).toThrow(/valid GPX/);
     expect(() => parseGPX(`<gpx><trk></gpx>`, parser)).toThrow(/valid GPX/);
+  });
+
+  test("summarizes multi-segment GPX telemetry without bridging gaps or the antimeridian", () => {
+    const parser = miniDOMParser();
+    const xml = `<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1">
+      <trk><trkseg>
+        <trkpt lat="-16.8" lon="179.9"><ele>100</ele><time>2026-11-30T12:00:00Z</time></trkpt>
+        <trkpt lat="-16.9" lon="-179.9"><ele>160</ele><time>2026-11-30T12:10:00Z</time></trkpt>
+      </trkseg><trkseg>
+        <trkpt lat="45.0" lon="6.0"><ele>900</ele><time>2026-11-30T13:00:00Z</time></trkpt>
+        <trkpt lat="45.1" lon="6.1"><ele>820</ele><time>2026-11-30T13:20:00Z</time></trkpt>
+      </trkseg></trk>
+      <wpt lat="45.2" lon="6.2"><name>Camp</name></wpt>
+    </gpx>`;
+    const parsed = parseGPX(xml, parser);
+    expect(parsed.data.features.map(f => f.geometry.type)).toEqual(["LineString", "LineString", "Point"]);
+    expect(parsed.telemetry.points).toBe(5);
+    expect(parsed.telemetry.distanceKm).toBeGreaterThan(20);
+    expect(parsed.telemetry.distanceKm).toBeLessThan(60);
+    expect(parsed.telemetry.ascentM).toBe(60);
+    expect(parsed.telemetry.descentM).toBe(80);
+    expect(parsed.telemetry.durationSeconds).toBe(4800);
+    expect(parsed.telemetry.minElevationM).toBe(100);
+    expect(parsed.telemetry.maxElevationM).toBe(900);
+    const unwrapped = parseGPX(`<gpx><trk><trkseg>
+      <trkpt lat="-16.8" lon="179.9"/><trkpt lat="-16.9" lon="-179.9"/>
+    </trkseg></trk></gpx>`, parser);
+    expect(unwrapped.bounds[2] - unwrapped.bounds[0]).toBeLessThan(1);
+    expect(unwrapped.telemetry.distanceKm).toBeLessThan(30);
+
+    const flat = parseGPX(`<gpx><trk><trkseg><trkpt lat="0" lon="0"/><trkpt lat="0.01" lon="0.01"/></trkseg></trk></gpx>`, parser);
+    expect(flat.telemetry.minElevationM).toBeNull();
+    expect(flat.telemetry.maxElevationM).toBeNull();
+    expect(flat.telemetry.durationSeconds).toBeNull();
+    expect(flat.telemetry.elevationProfile).toEqual([]);
+  });
+
+  test("bounds sampled GPX elevation profiles for long imported tracks", () => {
+    const parser = miniDOMParser();
+    const points = Array.from({ length: 600 }, (_, index) => ({
+      lon: 6 + index * 0.001,
+      lat: 45 + index * 0.001,
+      ele: 1000 + (index % 2 === 0 ? index : -index) * 0.5,
+      time: new Date(Date.UTC(2026, 10, 30, 12, 0, index)).toISOString(),
+    }));
+    const parsed = parseGPX(buildGPX("Long ridge", points), parser);
+    expect(parsed.telemetry.points).toBe(600);
+    expect(parsed.telemetry.elevationProfile.length).toBeLessThanOrEqual(128);
+    expect(parsed.telemetry.elevationProfile.length).toBeGreaterThan(2);
+    const first = parsed.telemetry.elevationProfile[0]!;
+    const last = parsed.telemetry.elevationProfile[parsed.telemetry.elevationProfile.length - 1]!;
+    expect(first.distanceKm).toBe(0);
+    expect(first.elevationM).toBe(1000);
+    expect(last.elevationM).toBe(points[points.length - 1]!.ele);
   });
 
   test("evaluates advisory expiry and encodes manual download URLs", () => {
