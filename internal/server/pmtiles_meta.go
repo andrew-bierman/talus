@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"compress/gzip"
 	"encoding/binary"
 	"encoding/json"
@@ -118,8 +119,14 @@ func inspectPMTiles(file io.ReaderAt, size int64) pmtilesDetails {
 		return details
 	}
 	section := io.NewSectionReader(file, int64(metaOffset), int64(metaLength))
-	var reader io.Reader = section
-	if header[97] == 2 {
+	var raw []byte
+	switch header[97] {
+	case 1:
+		raw = make([]byte, metaLength)
+		if _, err := io.ReadFull(section, raw); err != nil {
+			return details
+		}
+	case 2:
 		var gz *gzip.Reader
 		if pooled := pmtilesGzipReaderPool.Get(); pooled != nil {
 			gz = pooled.(*gzip.Reader)
@@ -137,12 +144,13 @@ func inspectPMTiles(file io.ReaderAt, size int64) pmtilesDetails {
 			_ = gz.Close()
 			pmtilesGzipReaderPool.Put(gz)
 		}()
-		reader = io.LimitReader(gz, maxPMTilesMetadataUncompressed)
-	} else if header[97] != 1 {
-		return details
-	}
-	raw, err := io.ReadAll(reader)
-	if err != nil {
+		var buf bytes.Buffer
+		buf.Grow(min(int(metaLength)*4, maxPMTilesMetadataUncompressed))
+		if _, err := io.Copy(&buf, io.LimitReader(gz, maxPMTilesMetadataUncompressed)); err != nil {
+			return details
+		}
+		raw = buf.Bytes()
+	default:
 		return details
 	}
 	var metadata pmtilesMetadataJSON
@@ -272,7 +280,7 @@ func enrichEntry(item *entry, inspect func() pmtilesDetails) {
 		if item.Role != "" && item.Vintage != "" && !needsGeoAccessNote {
 			return
 		}
-		hints := strings.ToLower(strings.Join([]string{item.Title, item.Source, item.Attribution}, " "))
+		hints := joinLowerHints(item.Title, item.Source, item.Attribution)
 		if item.Role == "" {
 			switch {
 			case strings.Contains(hints, "mvum") || strings.Contains(hints, "motor vehicle use") || strings.Contains(hints, "edw_mvum"):
@@ -317,7 +325,7 @@ func enrichEntry(item *entry, inspect func() pmtilesDetails) {
 		return
 	}
 
-	hints := strings.ToLower(strings.Join([]string{item.Title, item.Source, item.Attribution}, " "))
+	hints := joinLowerHints(item.Title, item.Source, item.Attribution)
 	details := inspect()
 	if item.TileType == "" && details.tileType != "" {
 		item.TileType = details.tileType
@@ -328,7 +336,7 @@ func enrichEntry(item *entry, inspect func() pmtilesDetails) {
 	}
 	combinedHints := hints
 	if details.name != "" || details.description != "" {
-		combinedHints = hints + " " + strings.ToLower(details.name) + " " + strings.ToLower(details.description)
+		combinedHints = joinLowerHints(hints, details.name, details.description)
 	}
 	if item.Role == "" {
 		switch {
@@ -433,6 +441,30 @@ func extractDateOrVintageFromFields(first, second string) string {
 		return dated
 	}
 	return findCompactDate(second)
+}
+
+func joinLowerHints(a, b, c string) string {
+	var sb strings.Builder
+	sb.Grow(len(a) + len(b) + len(c) + 2)
+	writeLowerASCIIOrUnicode := func(s string) {
+		for i := 0; i < len(s); i++ {
+			ch := s[i]
+			if ch >= 0x80 {
+				sb.WriteString(strings.ToLower(s[i:]))
+				return
+			}
+			if ch >= 'A' && ch <= 'Z' {
+				ch += 'a' - 'A'
+			}
+			sb.WriteByte(ch)
+		}
+	}
+	writeLowerASCIIOrUnicode(a)
+	sb.WriteByte(' ')
+	writeLowerASCIIOrUnicode(b)
+	sb.WriteByte(' ')
+	writeLowerASCIIOrUnicode(c)
+	return sb.String()
 }
 
 func containsAny(haystack string, needles ...string) bool {

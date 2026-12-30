@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 	"talus/internal/places"
@@ -81,10 +82,11 @@ func registerSearchAPI(api huma.API, cfg serverConfig, stateDir string) {
 			return nil, err
 		}
 		query := strings.TrimSpace(input.Q)
-		words := strings.FieldsFunc(query, func(r rune) bool {
-			return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r)
-		})
-		if len(words) == 0 || len(words) > 12 || len(query) > 256 {
+		if len(query) == 0 || len(query) > 256 {
+			return nil, huma.Error400BadRequest("q must contain 1–12 words and at most 256 bytes")
+		}
+		wordCount := countSearchWords(query, 12)
+		if wordCount == 0 || wordCount > 12 {
 			return nil, huma.Error400BadRequest("q must contain 1–12 words and at most 256 bytes")
 		}
 		bounds, err := parseSearchBounds(strings.TrimSpace(input.BBox))
@@ -146,6 +148,37 @@ func packSearchFile(share *packShare) (string, bool) {
 		return path, true
 	}
 	return "", false
+}
+
+func countSearchWords(query string, limit int) int {
+	count := 0
+	inWord := false
+	for i := 0; i < len(query); {
+		b := query[i]
+		var isWordChar bool
+		var step int
+		if b < utf8.RuneSelf {
+			isWordChar = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+			step = 1
+		} else {
+			r, size := utf8.DecodeRuneInString(query[i:])
+			isWordChar = unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r)
+			step = size
+		}
+		if isWordChar {
+			if !inWord {
+				count++
+				if count > limit {
+					return count
+				}
+				inWord = true
+			}
+		} else {
+			inWord = false
+		}
+		i += step
+	}
+	return count
 }
 
 func pointInBounds(lon, lat float64, bounds [4]float64) bool {
