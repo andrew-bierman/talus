@@ -57,13 +57,15 @@ private struct SearchFileIdentity: Equatable, Sendable {
     let mtimeNsec: Int64
 
     static func read(atPath path: String) -> SearchFileIdentity? {
+        let fd = open(path, O_RDONLY)
+        guard fd >= 0 else { return nil }
+        defer { _ = close(fd) }
         var st = stat()
+        guard fstat(fd, &st) == 0 else { return nil }
         #if canImport(Darwin)
-        guard Darwin.stat(path, &st) == 0 else { return nil }
         let sec = Int64(truncatingIfNeeded: st.st_mtimespec.tv_sec)
         let nsec = Int64(truncatingIfNeeded: st.st_mtimespec.tv_nsec)
         #else
-        guard Glibc.stat(path, &st) == 0 else { return nil }
         let sec = Int64(truncatingIfNeeded: st.st_mtim.tv_sec)
         let nsec = Int64(truncatingIfNeeded: st.st_mtim.tv_nsec)
         #endif
