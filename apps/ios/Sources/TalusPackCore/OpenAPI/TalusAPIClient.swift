@@ -27,14 +27,39 @@ public struct HTTPResponseMeta: Sendable, Equatable {
         var normalized: [String: String] = [:]
         normalized.reserveCapacity(headers.count)
         for (key, value) in headers {
-            normalized[key.lowercased()] = value
+            normalized[Self.lowercaseHeaderKey(key)] = value
         }
         self.headers = normalized
         self.expectedContentLength = expectedContentLength
     }
 
+    init(statusCode: Int, normalizedHeaders: [String: String], expectedContentLength: Int64) {
+        self.statusCode = statusCode
+        self.headers = normalizedHeaders
+        self.expectedContentLength = expectedContentLength
+    }
+
     public func value(forHeader name: String) -> String? {
-        headers[name.lowercased()]
+        headers[Self.lowercaseHeaderKey(name)]
+    }
+
+    fileprivate static func lowercaseHeaderKey(_ key: String) -> String {
+        var needsLowercase = false
+        for byte in key.utf8 {
+            if byte >= 0x80 {
+                return key.lowercased()
+            }
+            if byte >= 0x41 && byte <= 0x5A {
+                needsLowercase = true
+            }
+        }
+        guard needsLowercase else { return key }
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(key.utf8.count)
+        for byte in key.utf8 {
+            bytes.append((byte >= 0x41 && byte <= 0x5A) ? (byte &+ 0x20) : byte)
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 }
 
@@ -166,8 +191,11 @@ public final class URLSessionHTTPTransport: HTTPTransport, @unchecked Sendable {
             throw TalusAPIError.invalidResponse("expected HTTPURLResponse")
         }
         var headers: [String: String] = [:]
+        headers.reserveCapacity(http.allHeaderFields.count)
         for (key, value) in http.allHeaderFields {
-            headers[String(describing: key).lowercased()] = String(describing: value)
+            let keyString = (key as? String) ?? String(describing: key)
+            let valueString = (value as? String) ?? String(describing: value)
+            headers[HTTPResponseMeta.lowercaseHeaderKey(keyString)] = valueString
         }
         let contentLength: Int64
         if let rawLength = headers["content-length"], let parsed = Int64(rawLength) {
@@ -177,7 +205,7 @@ public final class URLSessionHTTPTransport: HTTPTransport, @unchecked Sendable {
         }
         return HTTPResponseMeta(
             statusCode: http.statusCode,
-            headers: headers,
+            normalizedHeaders: headers,
             expectedContentLength: contentLength
         )
     }
@@ -312,6 +340,7 @@ public enum TalusAPIError: Error, LocalizedError, Sendable, Equatable {
 public struct TalusAPIClient: Sendable {
     public let baseURL: URL
     private let transport: any HTTPTransport
+    private static let sharedDecoder = LockedBox(JSONDecoder())
 
     public init(baseURL: URL, transport: any HTTPTransport = URLSessionHTTPTransport()) throws {
         guard let validated = TalusURLValidator.validatedWebURL(baseURL.absoluteString) else {
@@ -357,7 +386,7 @@ public struct TalusAPIClient: Sendable {
         )
         try ensureSuccess(data: data, meta: meta)
         do {
-            let status = try JSONDecoder().decode(HealthStatus.self, from: data)
+            let status = try Self.sharedDecoder.withLock { try $0.decode(HealthStatus.self, from: data) }
             guard status.isReady else {
                 throw TalusAPIError.invalidResponse("unexpected health status '\(status.status)'")
             }
@@ -377,7 +406,7 @@ public struct TalusAPIClient: Sendable {
         )
         try ensureSuccess(data: data, meta: meta)
         do {
-            return try JSONDecoder().decode(LibraryInventory.self, from: data)
+            return try Self.sharedDecoder.withLock { try $0.decode(LibraryInventory.self, from: data) }
         } catch {
             throw TalusAPIError.decodingFailed(error.localizedDescription)
         }
@@ -417,7 +446,7 @@ public struct TalusAPIClient: Sendable {
 
     private func ensureSuccess(data: Data, meta: HTTPResponseMeta) throws {
         guard meta.statusCode == 200 else {
-            let problem = try? JSONDecoder().decode(ProblemDetails.self, from: data)
+            let problem = try? Self.sharedDecoder.withLock { try $0.decode(ProblemDetails.self, from: data) }
             throw TalusAPIError.unexpectedStatus(statusCode: meta.statusCode, problem: problem)
         }
     }

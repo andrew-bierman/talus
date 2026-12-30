@@ -11,7 +11,12 @@ public struct CarPlayListGroup: Sendable, Equatable {
         guard sections.count > maximumSectionCount else {
             return sections.map { CarPlayListGroup(header: $0.header, rows: $0.rows) }
         }
-        return [CarPlayListGroup(header: nil, rows: sections.flatMap(\.rows))]
+        var totalRows = 0
+        for section in sections { totalRows += section.rows.count }
+        var combined: [CarPlayRow] = []
+        combined.reserveCapacity(totalRows)
+        for section in sections { combined.append(contentsOf: section.rows) }
+        return [CarPlayListGroup(header: nil, rows: combined)]
     }
 }
 

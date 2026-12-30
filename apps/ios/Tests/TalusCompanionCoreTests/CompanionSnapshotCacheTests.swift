@@ -105,4 +105,23 @@ struct CompanionSnapshotCacheTests {
             #expect(CompanionSnapshotCache(fileURL: file).load()?.activePackTitle == "7")
         }
     }
+
+    @Test("Invalidates cached snapshot when the backing file is rewritten externally or deleted")
+    func invalidatesOnExternalRewriteAndDelete() throws {
+        try withCache { cache, file in
+            try cache.save(snapshot("v1", at: 10), now: baseDate.addingTimeInterval(10))
+            // Warm cache hit returns v1.
+            #expect(cache.load()?.activePackTitle == "v1")
+
+            // External process replaces the file with a different payload.
+            let v2Payload = try CompanionCodec.encodeFitting(snapshot("v2-external", at: 20))
+            let v2Bytes = try #require(v2Payload[CompanionCodec.snapshotKey])
+            try v2Bytes.write(to: file, options: .atomic)
+            #expect(cache.load()?.activePackTitle == "v2-external")
+
+            // External deletion returns nil cleanly.
+            try FileManager.default.removeItem(at: file)
+            #expect(cache.load() == nil)
+        }
+    }
 }
