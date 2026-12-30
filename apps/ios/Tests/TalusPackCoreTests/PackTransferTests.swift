@@ -49,19 +49,72 @@ struct PackTransferTests {
         #expect(try Data(contentsOf: destination.appendingPathComponent("search.sqlite")) == searchPayload)
     }
 
-    @Test("Corrupted bytes failing SHA-256 verification are rejected and never published")
+    @Test("Corrupted bytes failing SHA-256 verification are rejected inline before requesting remaining files")
     func rejectCorruptAssetBeforePublish() async throws {
         let tempDir = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
+        let searchRequested = LockedBox(false)
         let corruptMap = Data(repeating: UInt8(ascii: "x"), count: mapPayload.count)
         let server = MockTripPackTransport(
             mapPayload: mapPayload,
             searchPayload: searchPayload,
-            overrideServedMapBytes: corruptMap
+            overrideServedMapBytes: corruptMap,
+            onSearchRequested: {
+                searchRequested.withLock { $0 = true }
+            }
         )
         let downloader = PackDownloader(transport: server)
         let destination = tempDir.appendingPathComponent("damaged-pack", isDirectory: true)
+        let partialMap = tempDir
+            .appendingPathComponent("damaged-pack.partial", isDirectory: true)
+            .appendingPathComponent("map.pmtiles", isDirectory: false)
+
+        await #expect(throws: PackError.checksumMismatch(
+            fileName: "map.pmtiles",
+            expectedBytes: Int64(mapPayload.count),
+            actualBytes: Int64(corruptMap.count),
+            expectedSHA256: SHA256Digest.hex(for: mapPayload),
+            actualSHA256: SHA256Digest.hex(for: corruptMap)
+        )) {
+            try await downloader.fetchPack(
+                from: "http://talus.local:8090/trip-pack/manifest.json",
+                to: destination
+            )
+        }
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+        // Inline SHA-256 catches corruption immediately without downloading search.sqlite and clears bad staged bytes.
+        #expect(!searchRequested.withLock { $0 })
+        #expect((try? Data(contentsOf: partialMap))?.isEmpty == true)
+    }
+
+    @Test("Resumed transfer with corrupted staged prefix is still caught before publish")
+    func rejectCorruptPrefixOnResumedTransfer() async throws {
+        let tempDir = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let server = MockTripPackTransport(
+            mapPayload: mapPayload,
+            searchPayload: searchPayload,
+            interruptFirstMapAtByte: 12
+        )
+        let downloader = PackDownloader(transport: server)
+        let destination = tempDir.appendingPathComponent("corrupt-resume", isDirectory: true)
+        let partialMap = tempDir
+            .appendingPathComponent("corrupt-resume.partial", isDirectory: true)
+            .appendingPathComponent("map.pmtiles", isDirectory: false)
+
+        await #expect(throws: (any Error).self) {
+            try await downloader.fetchPack(
+                from: "http://talus.local:8090/trip-pack/manifest.json",
+                to: destination
+            )
+        }
+
+        // Tamper with the staged prefix before resuming with HTTP 206.
+        var tampered = try Data(contentsOf: partialMap)
+        tampered[0] ^= 0xFF
+        try tampered.write(to: partialMap)
 
         await #expect(throws: PackError.self) {
             try await downloader.fetchPack(
@@ -70,6 +123,35 @@ struct PackTransferTests {
             )
         }
         #expect(!FileManager.default.fileExists(atPath: destination.path))
+    }
+
+    @Test("HTTP 200 fallback on resumed transfer rewinds, verifies inline, and publishes cleanly")
+    func resumeFallingBackToFullHTTP200VerifiesInline() async throws {
+        let tempDir = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let server = MockTripPackTransport(
+            mapPayload: mapPayload,
+            searchPayload: searchPayload,
+            interruptFirstMapAtByte: 12,
+            ignoreRangeOnRetry: true
+        )
+        let downloader = PackDownloader(transport: server)
+        let destination = tempDir.appendingPathComponent("http200-fallback", isDirectory: true)
+
+        await #expect(throws: (any Error).self) {
+            try await downloader.fetchPack(
+                from: "http://talus.local:8090/trip-pack/manifest.json",
+                to: destination
+            )
+        }
+
+        let manifest = try await downloader.fetchPack(
+            from: "http://talus.local:8090/trip-pack/manifest.json",
+            to: destination
+        )
+        #expect(try PackVerifier.verify(directoryURL: destination) == manifest)
+        #expect(try Data(contentsOf: destination.appendingPathComponent("map.pmtiles")) == mapPayload)
     }
 
     @Test("Destination created mid-transfer aborts publish without touching existing directory")
@@ -143,6 +225,7 @@ private final class MockTripPackTransport: HTTPTransport, @unchecked Sendable {
         var searchPayload: Data
         var overrideServedMapBytes: Data?
         var interruptFirstMapAtByte: Int?
+        var ignoreRangeOnRetry = false
         var didInterrupt = false
         var mapRangeHeaders: [String?] = []
         var onSearchRequested: (@Sendable () throws -> Void)?
@@ -156,6 +239,7 @@ private final class MockTripPackTransport: HTTPTransport, @unchecked Sendable {
         searchPayload: Data,
         overrideServedMapBytes: Data? = nil,
         interruptFirstMapAtByte: Int? = nil,
+        ignoreRangeOnRetry: Bool = false,
         onSearchRequested: (@Sendable () throws -> Void)? = nil
     ) {
         self.state = LockedBox(
@@ -165,6 +249,7 @@ private final class MockTripPackTransport: HTTPTransport, @unchecked Sendable {
                 searchPayload: searchPayload,
                 overrideServedMapBytes: overrideServedMapBytes,
                 interruptFirstMapAtByte: interruptFirstMapAtByte,
+                ignoreRangeOnRetry: ignoreRangeOnRetry,
                 onSearchRequested: onSearchRequested
             )
         )
@@ -228,7 +313,8 @@ private final class MockTripPackTransport: HTTPTransport, @unchecked Sendable {
                 } else {
                     interruptAt = nil
                 }
-                return (expectedHash, served, range, interruptAt)
+                let effectiveRange = (current.ignoreRangeOnRetry && interruptAt == nil) ? nil : range
+                return (expectedHash, served, effectiveRange, interruptAt)
             }
             try serveAsset(
                 expectedHash: action.expectedHash,

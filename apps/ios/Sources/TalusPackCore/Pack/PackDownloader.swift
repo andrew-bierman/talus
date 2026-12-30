@@ -102,13 +102,14 @@ public struct PackDownloader: Sendable {
             availableBytes: Self.availableCapacity(at: stageURL)
         )
 
+        var unverifiedFiles: [PackFile] = []
         var completedPriorFiles: Int64 = 0
         for file in manifest.files {
             try Task.checkCancellation()
             guard let assetURL = URL(string: file.name, relativeTo: manifestURL)?.absoluteURL else {
                 throw PackError.invalidManifestURL(file.name)
             }
-            try await fetchPackFile(
+            let verifiedInline = try await fetchPackFile(
                 assetURL: assetURL,
                 stageURL: stageURL,
                 expected: file,
@@ -116,10 +117,15 @@ public struct PackDownloader: Sendable {
                 totalPackBytes: manifest.totalBytes,
                 onProgress: onProgress
             )
+            if !verifiedInline {
+                unverifiedFiles.append(file)
+            }
             completedPriorFiles += file.bytes
         }
 
-        try PackVerifier.verifyFiles(in: stageURL, manifest: manifest)
+        if !unverifiedFiles.isEmpty {
+            try PackVerifier.verifyFiles(in: stageURL, files: unverifiedFiles)
+        }
         // Hashing a large pack takes seconds; a pause during it keeps the staged files for the next attempt.
         try Task.checkCancellation()
         try lock.sync()
@@ -164,6 +170,8 @@ public struct PackDownloader: Sendable {
         return try TripPackManifest.decode(from: rawData)
     }
 
+    /// Downloads or resumes a single pack file and returns `true` when its full byte length
+    /// and SHA-256 digest have already been verified (eliminating a redundant post-transfer disk read).
     private func fetchPackFile(
         assetURL: URL,
         stageURL: URL,
@@ -171,7 +179,7 @@ public struct PackDownloader: Sendable {
         priorBytes: Int64,
         totalPackBytes: Int64,
         onProgress: @Sendable (TransferProgress) -> Void
-    ) async throws {
+    ) async throws -> Bool {
         let fileURL = stageURL.appendingPathComponent(expected.name, isDirectory: false)
         if !FileManager.default.fileExists(atPath: fileURL.path) {
             let created = FileManager.default.createFile(
@@ -204,7 +212,7 @@ public struct PackDownloader: Sendable {
                         currentFile: expected.name
                     )
                 )
-                return
+                return true
             }
         }
 
@@ -233,8 +241,20 @@ public struct PackDownloader: Sendable {
             )
         )
 
-        let transferState = LockedBox<(startOffset: Int64, expectedRemaining: Int64, received: Int64)>(
-            (startOffset: startOffset, expectedRemaining: expected.bytes - startOffset, received: 0)
+        struct TransferState: Sendable {
+            var startOffset: Int64
+            var expectedRemaining: Int64
+            var received: Int64
+            var inlineHasher: StreamHasher?
+        }
+
+        let transferState = LockedBox(
+            TransferState(
+                startOffset: startOffset,
+                expectedRemaining: expected.bytes - startOffset,
+                received: 0,
+                inlineHasher: nil
+            )
         )
         let handleBox = UncheckedSendableFileHandle(handle)
 
@@ -303,6 +323,8 @@ public struct PackDownloader: Sendable {
                     state.startOffset = activeStartOffset
                     state.expectedRemaining = activeExpectedRemaining
                     state.received = 0
+                    // Hash fresh HTTP 200 streams inline so we avoid re-reading multi-GB packs from flash.
+                    state.inlineHasher = activeStartOffset == 0 ? StreamHasher() : nil
                 }
             },
             onChunk: { chunk in
@@ -314,6 +336,7 @@ public struct PackDownloader: Sendable {
                         )
                     }
                     try handleBox.handle.write(contentsOf: chunk)
+                    state.inlineHasher?.update(chunk)
                     state.received = updated
                     return state.startOffset + updated
                 }
@@ -333,7 +356,23 @@ public struct PackDownloader: Sendable {
                 "\(expected.name): incomplete response (\(finalState.startOffset + finalState.received)/\(expected.bytes) bytes)"
             )
         }
+        if var inlineHasher = finalState.inlineHasher {
+            let actualSHA256 = inlineHasher.finalizeHex()
+            guard actualSHA256 == expected.sha256 else {
+                try? handle.truncate(atOffset: 0)
+                throw PackError.checksumMismatch(
+                    fileName: expected.name,
+                    expectedBytes: expected.bytes,
+                    actualBytes: finalState.received,
+                    expectedSHA256: expected.sha256,
+                    actualSHA256: actualSHA256
+                )
+            }
+            try handle.synchronize()
+            return true
+        }
         try handle.synchronize()
+        return false
     }
 
     /// Space left free after a transfer so waypoints and track checkpoints can still be written.

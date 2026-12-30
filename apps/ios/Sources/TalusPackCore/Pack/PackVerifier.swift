@@ -68,7 +68,10 @@ public enum PackVerifier {
     }
 
     public static func verifyFiles(in directoryURL: URL, manifest: TripPackManifest) throws {
-        let files = manifest.files
+        try verifyFiles(in: directoryURL, files: manifest.files)
+    }
+
+    static func verifyFiles(in directoryURL: URL, files: [PackFile]) throws {
         if files.count <= 1 {
             for expected in files {
                 try verifySingleFile(expected, in: directoryURL)
