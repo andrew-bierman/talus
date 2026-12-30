@@ -153,6 +153,21 @@ struct NavigationModelTests {
         #expect(model.activeRecordingTrack?.points.map(\.latitude) == [10.002, 10.003])
     }
 
+    @Test("An idle denied authorization callback does not cancel an active recording")
+    func idleDeniedAuthDoesNotCancelRecording() async throws {
+        let model = await launch()
+        _ = try await model.trackStore.startRecording(name: "Out", startedAt: Date(timeIntervalSinceNow: -60))
+        await model.reloadNavigationState()
+        #expect(model.activeRecordingTrack != nil)
+
+        model.locationManager.applyAuthorizationStatus(.denied)
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(model.locationManager.authorizationSummary == .denied)
+        #expect(model.locationManager.lastLocationError == nil)
+        #expect(model.activeRecordingTrack?.name == "Out")
+    }
+
     #if canImport(CoreLocation)
     @Test("Positions delivered together are all kept, in order, without the invalid ones")
     func batchedPositions() {

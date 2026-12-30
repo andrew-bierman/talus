@@ -207,6 +207,34 @@ public final class FieldLocationManager {
         )
     }
 
+    /// Applies a CoreLocation authorization callback. Only fires `onAccessDenied`
+    /// when live hardware location updates were actively requested or running, so
+    /// the initial delegate-attach callback on macOS/iOS never cancels an unrelated
+    /// active recording or flashes a spurious error.
+    func applyAuthorizationStatus(_ mapped: LocationAuthorizationSummary) {
+        guard !isUsingSimulatedFix else { return }
+        authorizationSummary = mapped
+        if mapped == .authorized && isUpdatingLocation {
+            #if canImport(CoreLocation)
+            manager.startUpdatingLocation()
+            #if os(iOS)
+            if CLLocationManager.headingAvailable() {
+                manager.startUpdatingHeading()
+            }
+            #endif
+            #endif
+        } else if mapped == .denied || mapped == .restricted {
+            let wasUpdating = isUpdatingLocation
+            isUpdatingLocation = false
+            if wasUpdating {
+                lastLocationError = "Location access is disabled in Settings. Saved packs, place search, and manual waypoints still work offline."
+                onAccessDenied?()
+            }
+        } else if mapped == .authorized {
+            lastLocationError = nil
+        }
+    }
+
     #if canImport(CoreLocation)
     fileprivate enum DelegateEvent: Sendable {
         case authorizationChanged(Int32)
@@ -219,22 +247,7 @@ public final class FieldLocationManager {
         switch event {
         case .authorizationChanged(let rawStatus):
             if let status = CLAuthorizationStatus(rawValue: rawStatus) {
-                let mapped = Self.mapAuthorization(status)
-                authorizationSummary = mapped
-                if mapped == .authorized && isUpdatingLocation {
-                    manager.startUpdatingLocation()
-                    #if os(iOS)
-                    if CLLocationManager.headingAvailable() {
-                        manager.startUpdatingHeading()
-                    }
-                    #endif
-                } else if mapped == .denied || mapped == .restricted {
-                    isUpdatingLocation = false
-                    lastLocationError = "Location access is disabled in Settings. Saved packs, place search, and manual waypoints still work offline."
-                    onAccessDenied?()
-                } else if mapped == .authorized {
-                    lastLocationError = nil
-                }
+                applyAuthorizationStatus(Self.mapAuthorization(status))
             }
         case .fix(let fix):
             receive(fix)
