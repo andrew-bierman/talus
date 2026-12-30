@@ -1,6 +1,6 @@
 import { useAtom } from "jotai";
 import { ChevronDown, Download, Scissors, Search, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { api, APIError, readOperatorToken, type Bounds, type LngLat, type Pack, type Track, type Waypoint, type WaypointCategory, type WaypointPatch } from "@/lib/api";
 import { operatorTokenAtom, unitsAtom } from "@/lib/atoms";
 import { boundsMetrics, formatAreaKm2, formatBounds, formatBytes } from "@/lib/geo";
@@ -28,6 +28,15 @@ import {
 import { Badge, CloseButton, CopyChip, cx, Message, SectionHeader, Segmented, Slider } from "@/components/ui/primitives";
 
 export type SliceMode = "viewport" | "corridor" | "bbox";
+
+const SLICE_MODE_OPTIONS: { value: SliceMode; label: string }[] = [
+  { value: "viewport", label: "View" },
+  { value: "corridor", label: "Corridor" },
+  { value: "bbox", label: "Draw box" },
+];
+const BASE_ORIGIN = typeof location !== "undefined" ? location.origin : "http://talus.local";
+const TRACK_SLUG_NON_ALNUM_RE = /[^a-z0-9]+/g;
+const TRACK_SLUG_EDGE_DASH_RE = /^-+|-+$/g;
 
 export interface SlicerProps {
   mode: SliceMode;
@@ -134,7 +143,7 @@ export function TripsPanel({ onClose, slicer, waypoints, tracks }: {
   );
 }
 
-function Slicer(props: SlicerProps) {
+const Slicer = memo(function Slicer(props: SlicerProps) {
   const [open, setOpen] = useState(true);
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -142,7 +151,14 @@ function Slicer(props: SlicerProps) {
     props.onSlice(String(new FormData(event.currentTarget).get("name") ?? "").trim());
   }
 
-  const drawnMetrics = props.drawnBounds ? boundsMetrics(props.drawnBounds) : null;
+  const drawnMetrics = useMemo(
+    () => (props.drawnBounds ? boundsMetrics(props.drawnBounds) : null),
+    [props.drawnBounds],
+  );
+  const targetText = useMemo(
+    () => (props.target ? formatBounds(props.target) : props.targetHint),
+    [props.target, props.targetHint],
+  );
 
   return (
     <section aria-labelledby="slicer-heading">
@@ -172,11 +188,7 @@ function Slicer(props: SlicerProps) {
             mobileGrid
             value={props.mode}
             onChange={props.onMode}
-            options={[
-              { value: "viewport", label: "View" },
-              { value: "corridor", label: "Corridor" },
-              { value: "bbox", label: "Draw box" },
-            ]}
+            options={SLICE_MODE_OPTIONS}
           />
         </div>
         {props.mode === "corridor" && (
@@ -215,7 +227,7 @@ function Slicer(props: SlicerProps) {
           </div>
         )}
         <p id="slice-bounds-readout" className="num m-0 text-[11px] text-fg-3">
-          {props.target ? formatBounds(props.target) : props.targetHint}
+          {targetText}
         </p>
         <div className="flex gap-2">
           <button id="slice-preview-btn" type="button" className="btn btn-sm" onClick={props.onPreview}>
@@ -229,9 +241,9 @@ function Slicer(props: SlicerProps) {
       </form>
     </section>
   );
-}
+});
 
-function SavedPacks(props: SlicerProps) {
+const SavedPacks = memo(function SavedPacks(props: SlicerProps) {
   const [operatorToken, setOperatorToken] = useAtom(operatorTokenAtom);
   const [open, setOpen] = useState(true);
   const [pendingTokenPack, setPendingTokenPack] = useState<Pack | null>(null);
@@ -287,6 +299,10 @@ function SavedPacks(props: SlicerProps) {
     authorizingRef.current = false;
     setAuthorizing(false);
   }
+
+  const runDeleteRef = useRef(runDelete);
+  runDeleteRef.current = runDelete;
+  const handleDeletePack = useCallback((pack: Pack) => runDeleteRef.current(pack), []);
 
   const packs = props.packs;
   const visiblePacks = useMemo(
@@ -419,9 +435,9 @@ function SavedPacks(props: SlicerProps) {
                     key={pack.id}
                     pack={pack}
                     canDelete={Boolean(props.onDeletePack && pack.id !== "default")}
-                    onShow={() => props.onShowPack(pack)}
-                    onShowQR={manifest => props.onShowPackQR(pack, manifest)}
-                    onDelete={() => runDelete(pack)}
+                    onShowPack={props.onShowPack}
+                    onShowPackQR={props.onShowPackQR}
+                    onDeletePack={handleDeletePack}
                   />
                 ))}
               </ul>
@@ -431,23 +447,26 @@ function SavedPacks(props: SlicerProps) {
       </div>
     </section>
   );
-}
+});
 
-function SavedPackRow({
+const SavedPackRow = memo(function SavedPackRow({
   pack,
   canDelete,
-  onShow,
-  onShowQR,
-  onDelete,
+  onShowPack,
+  onShowPackQR,
+  onDeletePack,
 }: {
   pack: Pack;
   canDelete: boolean;
-  onShow(): void;
-  onShowQR(manifestURL: string): void;
-  onDelete(): Promise<DeleteOutcome>;
+  onShowPack(pack: Pack): void;
+  onShowPackQR(pack: Pack, manifestURL: string): void;
+  onDeletePack(pack: Pack): Promise<DeleteOutcome>;
 }) {
-  const baseOrigin = typeof location !== "undefined" ? location.origin : "http://talus.local";
-  const manifest = new URL(pack.manifestUrl || `/packs/${encodeURIComponent(pack.id)}/manifest.json`, baseOrigin).href;
+  const manifest = useMemo(
+    () => new URL(pack.manifestUrl || `/packs/${encodeURIComponent(pack.id)}/manifest.json`, BASE_ORIGIN).href,
+    [pack.id, pack.manifestUrl],
+  );
+  const boundsTitle = useMemo(() => formatBounds(pack.bounds), [pack.bounds]);
   const displayName = packDisplayName(pack);
 
   return (
@@ -458,25 +477,25 @@ function SavedPackRow({
           {pack.signed && <Badge tone="ok">Verified</Badge>}
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <button type="button" className={cx("btn btn-sm px-2.5 text-[11.5px]", HIDE_WHILE_CONFIRMING)} onClick={onShow}>Show</button>
-          <button type="button" className={cx("pack-qr-btn btn btn-sm px-2 text-[11.5px]", HIDE_WHILE_CONFIRMING)} onClick={() => onShowQR(manifest)}>
+          <button type="button" className={cx("btn btn-sm px-2.5 text-[11.5px]", HIDE_WHILE_CONFIRMING)} onClick={() => onShowPack(pack)}>Show</button>
+          <button type="button" className={cx("pack-qr-btn btn btn-sm px-2 text-[11.5px]", HIDE_WHILE_CONFIRMING)} onClick={() => onShowPackQR(pack, manifest)}>
             QR
           </button>
           <a className={cx("pack-manifest-link btn btn-sm btn-ghost px-2 text-[11.5px]", HIDE_WHILE_CONFIRMING)} href={manifest}>Manifest</a>
-          {canDelete && <ConfirmDelete kind="pack" id={pack.id} name={displayName} onDelete={onDelete} className="h-6 w-6" />}
+          {canDelete && <ConfirmDelete kind="pack" id={pack.id} name={displayName} onDelete={() => onDeletePack(pack)} className="h-6 w-6" />}
         </div>
       </div>
       <div className="flex items-center justify-between gap-2">
-        <p className="num m-0 min-w-0 truncate text-[11.5px] text-fg-3" title={formatBounds(pack.bounds)}>
+        <p className="num m-0 min-w-0 truncate text-[11.5px] text-fg-3" title={boundsTitle}>
           {formatBytes(pack.bytes)} · {pack.placeCount.toLocaleString()} places
         </p>
         <CopyChip text={manifest} shortLabel="Copy URL" label={`Copy manifest URL for ${pack.name}`} className="copy-pack-url shrink-0" />
       </div>
     </li>
   );
-}
+});
 
-function Waypoints(props: WaypointProps) {
+const Waypoints = memo(function Waypoints(props: WaypointProps) {
   const [open, setOpen] = useState(true);
   const [formOpen, setFormOpen] = useState(false);
   const [category, setCategory] = useState<WaypointCategory | "">("");
@@ -570,14 +589,14 @@ function Waypoints(props: WaypointProps) {
       </div>
     </section>
   );
-}
+});
 
-function slugifyTrackFilename(name: string): string {
+export function slugifyTrackFilename(name: string): string {
   const cleaned = name
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+    .replace(TRACK_SLUG_NON_ALNUM_RE, "-")
+    .replace(TRACK_SLUG_EDGE_DASH_RE, "");
   return `${cleaned || "talus-track"}.gpx`;
 }
 
@@ -593,7 +612,7 @@ function downloadTrackGPX(track: Track) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function Tracks(props: TrackProps) {
+const Tracks = memo(function Tracks(props: TrackProps) {
   const [open, setOpen] = useState(true);
   const fileRef = useRef<HTMLInputElement>(null);
   const showActiveCard = Boolean(props.gpxName || props.gpxStatus.text || props.saveStatus.text);
@@ -634,9 +653,9 @@ function Tracks(props: TrackProps) {
       </div>
     </section>
   );
-}
+});
 
-function ActiveGpxCard(props: TrackProps) {
+const ActiveGpxCard = memo(function ActiveGpxCard(props: TrackProps) {
   const [units] = useAtom(unitsAtom);
   const statusMatchesTitle = Boolean(props.gpxName && !props.gpxStatus.error && props.gpxStatus.text === props.gpxName);
 
@@ -668,9 +687,9 @@ function ActiveGpxCard(props: TrackProps) {
       <Message id="track-store-status" text={props.saveStatus.text} error={props.saveStatus.error} />
     </div>
   );
-}
+});
 
-function SavedTracksList({ tracks, onLoad, onDelete }: {
+const SavedTracksList = memo(function SavedTracksList({ tracks, onLoad, onDelete }: {
   tracks: Track[] | null;
   onLoad(track: Track): void;
   onDelete(track: Track): Promise<DeleteOutcome>;
@@ -735,25 +754,36 @@ function SavedTracksList({ tracks, onLoad, onDelete }: {
       ) : (
         <ul id="saved-track-list" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
           {visibleTracks.map(track => (
-            <li key={track.id} className="track-item group/row flex items-center gap-2.5 px-3.5 py-2.5">
-              <span className="h-[3px] w-3.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
-              <button type="button" className="track-load-btn min-w-0 flex-1 text-left" onClick={() => onLoad(track)}>
-                <span className="block truncate text-[13.5px] font-medium tracking-[-0.01em] text-fg">{track.name}</span>
-                <span className="num block truncate text-[11.5px] text-fg-3">{track.points} pts · {formatBounds(track.bounds)}</span>
-              </button>
-              <button
-                type="button"
-                className={cx("track-download-btn btn btn-sm px-2.5", HIDE_WHILE_CONFIRMING)}
-                aria-label={`Download ${track.name} GPX`}
-                onClick={() => downloadTrackGPX(track)}
-              >
-                GPX
-              </button>
-              <ConfirmDelete kind="track" id={track.id} name={track.name} onDelete={() => onDelete(track)} />
-            </li>
+            <SavedTrackRow key={track.id} track={track} onLoad={onLoad} onDelete={onDelete} />
           ))}
         </ul>
       )}
     </div>
   );
-}
+});
+
+const SavedTrackRow = memo(function SavedTrackRow({ track, onLoad, onDelete }: {
+  track: Track;
+  onLoad(track: Track): void;
+  onDelete(track: Track): Promise<DeleteOutcome>;
+}) {
+  const boundsLabel = useMemo(() => formatBounds(track.bounds), [track.bounds]);
+  return (
+    <li className="track-item group/row flex items-center gap-2.5 px-3.5 py-2.5">
+      <span className="h-[3px] w-3.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+      <button type="button" className="track-load-btn min-w-0 flex-1 text-left" onClick={() => onLoad(track)}>
+        <span className="block truncate text-[13.5px] font-medium tracking-[-0.01em] text-fg">{track.name}</span>
+        <span className="num block truncate text-[11.5px] text-fg-3">{track.points} pts · {boundsLabel}</span>
+      </button>
+      <button
+        type="button"
+        className={cx("track-download-btn btn btn-sm px-2.5", HIDE_WHILE_CONFIRMING)}
+        aria-label={`Download ${track.name} GPX`}
+        onClick={() => downloadTrackGPX(track)}
+      >
+        GPX
+      </button>
+      <ConfirmDelete kind="track" id={track.id} name={track.name} onDelete={() => onDelete(track)} />
+    </li>
+  );
+});
