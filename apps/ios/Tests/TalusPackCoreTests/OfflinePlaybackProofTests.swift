@@ -104,6 +104,12 @@ struct OfflinePlaybackProofTests {
         for layerID in InstalledPack.offlineStyleVectorLayerIDs {
             #expect(styleJSON.contains("\"id\": \"\(layerID)\", \"type\""))
         }
+        // A river filled as an area draws a wedge across the map, so each layer takes one kind of geometry.
+        let style = try JSONSerialization.jsonObject(with: Data(styleJSON.utf8)) as? [String: Any]
+        for layer in style?["layers"] as? [[String: Any]] ?? [] where layer["type"] as? String == "fill" {
+            let filter = layer["filter"] as? [Any]
+            #expect(filter?.last as? String == "Polygon")
+        }
 
         // 6. Query local search.sqlite offline via PlaceSearchIndex and PackStore.search.
         let index = try PlaceSearchIndex(databaseURL: restored.searchDatabaseURL)

@@ -23,7 +23,7 @@ public struct InstalledPack: Sendable, Equatable, Identifiable {
     }
 
     /// Style layers in `offlineMapLibreStyleJSON()` that draw from the local PMTiles vector source.
-    public static let offlineStyleVectorLayerIDs = ["earth", "landcover", "water", "buildings", "roads"]
+    public static let offlineStyleVectorLayerIDs = ["earth", "landcover", "water", "waterways", "buildings", "roads"]
 
     /// MapLibre Native vector style JSON backed directly by the local `pmtiles://file://...` archive.
     public func offlineMapLibreStyleJSON() -> String {
@@ -43,10 +43,11 @@ public struct InstalledPack: Sendable, Equatable, Identifiable {
           },
           "layers": [
             { "id": "ground", "type": "background", "paint": { "background-color": "#eee8d8" } },
-            { "id": "earth", "type": "fill", "source": "pack", "source-layer": "earth", "paint": { "fill-color": "#eee8d8" } },
-            { "id": "landcover", "type": "fill", "source": "pack", "source-layer": "landcover", "paint": { "fill-color": "#b6c4a7", "fill-opacity": 0.65 } },
-            { "id": "water", "type": "fill", "source": "pack", "source-layer": "water", "paint": { "fill-color": "#8cb4c0" } },
-            { "id": "buildings", "type": "fill", "source": "pack", "source-layer": "buildings", "paint": { "fill-color": "#aea292" } },
+            { "id": "earth", "type": "fill", "source": "pack", "source-layer": "earth", "filter": ["==", ["geometry-type"], "Polygon"], "paint": { "fill-color": "#eee8d8" } },
+            { "id": "landcover", "type": "fill", "source": "pack", "source-layer": "landcover", "filter": ["==", ["geometry-type"], "Polygon"], "paint": { "fill-color": "#b6c4a7", "fill-opacity": 0.65 } },
+            { "id": "water", "type": "fill", "source": "pack", "source-layer": "water", "filter": ["==", ["geometry-type"], "Polygon"], "paint": { "fill-color": "#8cb4c0" } },
+            { "id": "waterways", "type": "line", "source": "pack", "source-layer": "water", "filter": ["==", ["geometry-type"], "LineString"], "paint": { "line-color": "#8cb4c0", "line-width": 1.2 } },
+            { "id": "buildings", "type": "fill", "source": "pack", "source-layer": "buildings", "filter": ["==", ["geometry-type"], "Polygon"], "paint": { "fill-color": "#aea292" } },
             { "id": "roads", "type": "line", "source": "pack", "source-layer": "roads", "paint": { "line-color": "#71523e", "line-width": 1.8 } }
           ]
         }

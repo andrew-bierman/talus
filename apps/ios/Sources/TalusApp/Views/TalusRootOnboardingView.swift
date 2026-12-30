@@ -22,6 +22,26 @@ struct TalusEmptyPackOnboardingView: View {
                     .font(.body)
                     .foregroundStyle(TalusTheme.slateInk)
 
+                if let onTrySample {
+                    Button(action: onTrySample) {
+                        Label(
+                            isInstallingSample ? "Opening Sample Region…" : "Try the Sample Region",
+                            systemImage: "map"
+                        )
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isInstallingSample)
+                    .accessibilityIdentifier("root.trySample")
+
+                    Text("No rig yet? Leadville, Colorado is included in the app, with its offline map and place search.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 LazyVGrid(columns: onboardingColumns, alignment: .leading, spacing: 12) {
                     onboardingCard(
                         icon: "wifi",
@@ -53,26 +73,6 @@ struct TalusEmptyPackOnboardingView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("root.connectRig")
-
-                if let onTrySample {
-                    Button(action: onTrySample) {
-                        Label(
-                            isInstallingSample ? "Opening Sample Region…" : "Try the Sample Region",
-                            systemImage: "map"
-                        )
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(isInstallingSample)
-                    .accessibilityIdentifier("root.trySample")
-
-                    Text("No rig yet? Leadville, Colorado is included in the app, with its offline map and place search.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
             }
             .frame(maxWidth: maxWidth, alignment: .leading)
             .padding(24)
