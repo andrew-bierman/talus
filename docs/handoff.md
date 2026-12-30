@@ -360,6 +360,14 @@ Use Bun `1.4.5` and Go `1.27.4` (`bun install --frozen-lockfile --ignore-scripts
    - **Checked on 2026-12-29 as root on Linux, Bun 1.4.5**: `bun run --cwd apps/web typecheck` clean, `bun run tsc -p tests` clean, `bun run --cwd apps/web test --max-concurrency=2` passed 131 tests in 22 files, `bun run --cwd apps/web build` rebuilt `ui/`, and `git diff --check` is clean.
    - **Not run**: headless Chromium integration/e2e suites on this host.
 
+54. **Web Cmd/Ctrl+K quick jump palette (branch `feat/web-command-palette`)**
+   - **Global quick jump (`apps/web/src/components/chrome/CommandPalette.tsx`, `commandPaletteRanking.ts`, `commandPaletteEntries.ts`)**: `Cmd/Ctrl+K` or the new rail search button opens a Radix `Dialog` command palette with type-to-filter search across workspace views, map actions (search places, directions, layers, measure, pack box, theme, units, 3D terrain), saved waypoints/packs/tracks, installed and catalog regions, advisories, and manuals. Results are grouped, ranked by exact/prefix/title/subtitle/keyword relevance, token-matched with accent normalization, capped per group, and navigable with arrow keys, Enter, Escape, or pointer; selecting a result navigates or runs its action. Entries are only built while the palette is open.
+   - **Shortcut and rail integration (`App.tsx`, `components/chrome/Rail.tsx`, `features/map/useMapEngineController.ts`)**: the rail exposes `#rail-palette-btn` and documents `⌘K` in the shortcuts popover; the global shortcut handler intercepts `Cmd/Ctrl+K` even while an input is focused and ignores modals. The palette reuses the existing `startBBoxDraw`, measure, layers, route, preview, region jump, and track loading paths.
+   - **Regression coverage (`components/chrome/commandPalette.test.tsx`)**: tests cover empty-query completeness and group sampling, exact/multi-token/accent ranking, group caps and grouping, source indexing and action dispatch, installed/catalog region routing, option selection markup/empty state, and rail accessibility.
+   - **Bundle**: `ui/` rebuilt with Bun 1.4.5; `ui/app.js` is 453,178 bytes and all assets remain below the 512 KiB ceiling.
+   - **Checked as root on Linux, Bun 1.4.5**: `bun run --cwd apps/web typecheck` clean, `bun run tsc -p tests` clean, `bun run --cwd apps/web test --max-concurrency=2` passed 139 tests in 23 files, root `bun run build` completed, and `git diff --check` is clean.
+   - **Not run**: headless Chromium integration/e2e suites on this host.
+
 ## Remaining verification & field gates
 
 Tracked unchecked in [`ROADMAP.md`](../ROADMAP.md#8-benchmarks-release-and-field-gates):

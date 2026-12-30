@@ -321,6 +321,7 @@ export function useExplorerShortcuts({
   setRouteOpen,
   searchInputRef,
   onCycleTheme,
+  onTogglePalette,
 }: {
   view: View;
   selectView(next: View): void;
@@ -342,6 +343,7 @@ export function useExplorerShortcuts({
   setRouteOpen(next: boolean): void;
   searchInputRef: RefObject<HTMLInputElement | null>;
   onCycleTheme(): void;
+  onTogglePalette(): void;
 }) {
   const dismissActiveOverlay = () => {
     if (qrTarget) return setQRTarget(null);
@@ -358,6 +360,12 @@ export function useExplorerShortcuts({
 
   const handleWindowKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented) return;
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k") {
+      if (qrTarget) return;
+      event.preventDefault();
+      onTogglePalette();
+      return;
+    }
     if (event.key === "Escape") {
       if (isEditableTarget(event.target)) (event.target as HTMLElement).blur();
       else dismissActiveOverlay();
