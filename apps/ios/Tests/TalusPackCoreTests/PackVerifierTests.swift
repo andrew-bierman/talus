@@ -124,10 +124,16 @@ struct PackVerifierTests {
         let manifest = try TripPackManifest.decode(from: Data(manifestJSON.utf8))
         try PackVerifier.verifyFiles(in: dir, manifest: manifest)
 
-        // Corrupt map.pmtiles by 1 byte -> .checksumMismatch
-        try Data("corrupted".utf8).write(to: mapURL)
-        #expect(throws: PackError.self) {
+        // Corrupt both files: concurrent verification must deterministically report the first manifest entry (map.pmtiles).
+        try Data("corrupted-map".utf8).write(to: mapURL)
+        try Data("corrupted-search".utf8).write(to: searchURL)
+        do {
             try PackVerifier.verifyFiles(in: dir, manifest: manifest)
+            Issue.record("Expected PackError.checksumMismatch")
+        } catch let PackError.checksumMismatch(fileName, _, _, _, _) {
+            #expect(fileName == TripPackConstants.mapFileName)
+        } catch {
+            Issue.record("Unexpected error: \(error)")
         }
     }
 }
