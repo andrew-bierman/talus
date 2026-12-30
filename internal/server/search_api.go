@@ -55,7 +55,10 @@ func resolveSearchPack(cfg serverConfig, stateDir, packID string) (*packShare, s
 			return nil, "", huma.Error404NotFound("Trip pack not found")
 		}
 		dir := filepath.Join(stateDir, packsSubdirName, packID)
-		manifest, err := readPackManifest(dir)
+		manifestPath := filepath.Join(dir, packManifestName)
+		manifest, err := packSummaryManifestCache.get(manifestPath, func() (packManifest, error) {
+			return readPackManifest(dir)
+		})
 		if err != nil {
 			return nil, "", huma.Error404NotFound("Trip pack not found")
 		}

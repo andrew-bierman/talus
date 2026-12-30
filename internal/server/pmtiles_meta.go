@@ -6,9 +6,8 @@ import (
 	"encoding/json"
 	"io"
 	"os"
-	"regexp"
 	"strings"
-	"time"
+	"sync"
 )
 
 const (
@@ -16,10 +15,32 @@ const (
 	maxPMTilesMetadataUncompressed = 4 << 20
 )
 
-var (
-	isoDatePattern     = regexp.MustCompile(`\b(20\d{2}-[01]\d-[0-3]\d)(?:T|\b)`)
-	compactDatePattern = regexp.MustCompile(`\b(20\d{2})([01]\d)([0-3]\d)\b`)
-)
+var pmtilesGzipReaderPool sync.Pool
+
+type optionalJSONString string
+
+func (s *optionalJSONString) UnmarshalJSON(data []byte) error {
+	if len(data) < 2 || data[0] != '"' {
+		*s = ""
+		return nil
+	}
+	var decoded string
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*s = optionalJSONString(strings.TrimSpace(decoded))
+	return nil
+}
+
+type pmtilesMetadataJSON struct {
+	Name               optionalJSONString `json:"name"`
+	Description        optionalJSONString `json:"description"`
+	Type               optionalJSONString `json:"type"`
+	Vintage            optionalJSONString `json:"vintage"`
+	Date               optionalJSONString `json:"date"`
+	OsmosisReplication optionalJSONString `json:"planetiler:osm:osmosisreplicationtime"`
+	PlanetilerBuild    optionalJSONString `json:"planetiler:buildtime"`
+}
 
 var validTileTypes = map[string]bool{
 	"":     true,
@@ -99,11 +120,23 @@ func inspectPMTiles(file io.ReaderAt, size int64) pmtilesDetails {
 	section := io.NewSectionReader(file, int64(metaOffset), int64(metaLength))
 	var reader io.Reader = section
 	if header[97] == 2 {
-		gz, err := gzip.NewReader(section)
-		if err != nil {
-			return details
+		var gz *gzip.Reader
+		if pooled := pmtilesGzipReaderPool.Get(); pooled != nil {
+			gz = pooled.(*gzip.Reader)
+			if err := gz.Reset(section); err != nil {
+				return details
+			}
+		} else {
+			var err error
+			gz, err = gzip.NewReader(section)
+			if err != nil {
+				return details
+			}
 		}
-		defer gz.Close()
+		defer func() {
+			_ = gz.Close()
+			pmtilesGzipReaderPool.Put(gz)
+		}()
 		reader = io.LimitReader(gz, maxPMTilesMetadataUncompressed)
 	} else if header[97] != 1 {
 		return details
@@ -112,22 +145,18 @@ func inspectPMTiles(file io.ReaderAt, size int64) pmtilesDetails {
 	if err != nil {
 		return details
 	}
-	var metadata map[string]any
+	var metadata pmtilesMetadataJSON
 	if err := json.Unmarshal(raw, &metadata); err != nil {
 		return details
 	}
-	stringField := func(key string) string {
-		val, _ := metadata[key].(string)
-		return strings.TrimSpace(val)
-	}
-	details.name = stringField("name")
-	details.description = stringField("description")
-	details.layerType = strings.ToLower(stringField("type"))
-	if rawVintage := stringField("vintage"); rawVintage != "" && len(rawVintage) <= 120 {
+	details.name = string(metadata.Name)
+	details.description = string(metadata.Description)
+	details.layerType = strings.ToLower(string(metadata.Type))
+	if rawVintage := string(metadata.Vintage); rawVintage != "" && len(rawVintage) <= 120 {
 		details.vintage = rawVintage
 	} else {
-		for _, key := range []string{"date", "planetiler:osm:osmosisreplicationtime", "planetiler:buildtime"} {
-			if candidate := extractDateOrVintage(stringField(key)); candidate != "" {
+		for _, rawField := range [3]string{string(metadata.Date), string(metadata.OsmosisReplication), string(metadata.PlanetilerBuild)} {
+			if candidate := extractDateOrVintage(rawField); candidate != "" {
 				details.vintage = candidate
 				break
 			}
@@ -136,27 +165,101 @@ func inspectPMTiles(file io.ReaderAt, size int64) pmtilesDetails {
 	return details
 }
 
-func extractDateOrVintage(value string) string {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return ""
+func isASCIIWordChar(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_'
+}
+
+func isASCIIDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+func validCalendarDate(year, month, day int) bool {
+	if month < 1 || month > 12 || day < 1 {
+		return false
 	}
-	for _, match := range isoDatePattern.FindAllStringSubmatch(value, -1) {
-		if len(match) == 2 {
-			if _, err := time.Parse("2006-01-02", match[1]); err == nil {
-				return match[1]
-			}
+	switch month {
+	case 4, 6, 9, 11:
+		return day <= 30
+	case 2:
+		if (year%4 == 0 && year%100 != 0) || year%400 == 0 {
+			return day <= 29
 		}
+		return day <= 28
+	default:
+		return day <= 31
 	}
-	for _, match := range compactDatePattern.FindAllStringSubmatch(value, -1) {
-		if len(match) == 4 {
-			candidate := match[1] + "-" + match[2] + "-" + match[3]
-			if _, err := time.Parse("2006-01-02", candidate); err == nil {
-				return candidate
-			}
+}
+
+func findISODate(value string) string {
+	for i := 0; i+10 <= len(value); i++ {
+		if value[i] != '2' || value[i+1] != '0' {
+			continue
+		}
+		if i > 0 && isASCIIWordChar(value[i-1]) {
+			continue
+		}
+		if value[i+4] != '-' || value[i+7] != '-' {
+			continue
+		}
+		if !isASCIIDigit(value[i+2]) || !isASCIIDigit(value[i+3]) ||
+			value[i+5] < '0' || value[i+5] > '1' || !isASCIIDigit(value[i+6]) ||
+			value[i+8] < '0' || value[i+8] > '3' || !isASCIIDigit(value[i+9]) {
+			continue
+		}
+		if i+10 < len(value) && value[i+10] != 'T' && isASCIIWordChar(value[i+10]) {
+			continue
+		}
+		year := 2000 + int(value[i+2]-'0')*10 + int(value[i+3]-'0')
+		month := int(value[i+5]-'0')*10 + int(value[i+6]-'0')
+		day := int(value[i+8]-'0')*10 + int(value[i+9]-'0')
+		if validCalendarDate(year, month, day) {
+			return value[i : i+10]
 		}
 	}
 	return ""
+}
+
+func findCompactDate(value string) string {
+	for i := 0; i+8 <= len(value); i++ {
+		if value[i] != '2' || value[i+1] != '0' {
+			continue
+		}
+		if i > 0 && isASCIIWordChar(value[i-1]) {
+			continue
+		}
+		if !isASCIIDigit(value[i+2]) || !isASCIIDigit(value[i+3]) ||
+			value[i+4] < '0' || value[i+4] > '1' || !isASCIIDigit(value[i+5]) ||
+			value[i+6] < '0' || value[i+6] > '3' || !isASCIIDigit(value[i+7]) {
+			continue
+		}
+		if i+8 < len(value) && isASCIIWordChar(value[i+8]) {
+			continue
+		}
+		year := 2000 + int(value[i+2]-'0')*10 + int(value[i+3]-'0')
+		month := int(value[i+4]-'0')*10 + int(value[i+5]-'0')
+		day := int(value[i+6]-'0')*10 + int(value[i+7]-'0')
+		if validCalendarDate(year, month, day) {
+			var buf [10]byte
+			buf[0], buf[1], buf[2], buf[3] = '2', '0', value[i+2], value[i+3]
+			buf[4] = '-'
+			buf[5], buf[6] = value[i+4], value[i+5]
+			buf[7] = '-'
+			buf[8], buf[9] = value[i+6], value[i+7]
+			return string(buf[:])
+		}
+	}
+	return ""
+}
+
+func extractDateOrVintage(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) < 8 {
+		return ""
+	}
+	if dated := findISODate(value); dated != "" {
+		return dated
+	}
+	return findCompactDate(value)
 }
 
 func enrichEntryFromReader(file io.ReaderAt, size int64, item *entry) {
@@ -177,7 +280,7 @@ func enrichEntry(item *entry, inspect func() pmtilesDetails) {
 			}
 		}
 		if item.Vintage == "" {
-			if dated := extractDateOrVintage(item.Source + " " + item.Title); dated != "" {
+			if dated := extractDateOrVintageFromFields(item.Source, item.Title); dated != "" {
 				item.Vintage = dated
 			} else {
 				switch item.Role {
@@ -207,7 +310,10 @@ func enrichEntry(item *entry, inspect func() pmtilesDetails) {
 		item.MinZoom = details.minZoom
 		item.MaxZoom = details.maxZoom
 	}
-	combinedHints := strings.ToLower(strings.Join([]string{hints, details.name, details.description}, " "))
+	combinedHints := hints
+	if details.name != "" || details.description != "" {
+		combinedHints = hints + " " + strings.ToLower(details.name) + " " + strings.ToLower(details.description)
+	}
 	if item.Role == "" {
 		switch {
 		case containsAny(combinedHints, "contour", "contours", "isoline", "isolines"):
@@ -236,16 +342,22 @@ func enrichEntry(item *entry, inspect func() pmtilesDetails) {
 		switch {
 		case details.vintage != "":
 			item.Vintage = details.vintage
-		case extractDateOrVintage(item.Source+" "+item.Title) != "":
-			item.Vintage = extractDateOrVintage(item.Source + " " + item.Title)
 		case strings.Contains(combinedHints, "usgsimageryonly"):
-			item.Vintage = "2017–2021 USDA NAIP cache (per-tile year unrecorded)"
-		case containsAny(combinedHints, "3d-elevation-program", "3dep", "elevation/1/tiff"):
-			item.Vintage = "USGS 3DEP 1 arc-second DEM"
-		case item.Role == "mvum":
-			item.Vintage = "Published USFS MVUM snapshot"
-		case item.Role == "land-management":
-			item.Vintage = "Published BLM surface-management snapshot"
+			if dated := extractDateOrVintageFromFields(item.Source, item.Title); dated != "" {
+				item.Vintage = dated
+			} else {
+				item.Vintage = "2017–2021 USDA NAIP cache (per-tile year unrecorded)"
+			}
+		default:
+			if dated := extractDateOrVintageFromFields(item.Source, item.Title); dated != "" {
+				item.Vintage = dated
+			} else if containsAny(combinedHints, "3d-elevation-program", "3dep", "elevation/1/tiff") {
+				item.Vintage = "USGS 3DEP 1 arc-second DEM"
+			} else if item.Role == "mvum" {
+				item.Vintage = "Published USFS MVUM snapshot"
+			} else if item.Role == "land-management" {
+				item.Vintage = "Published BLM surface-management snapshot"
+			}
 		}
 	}
 	if item.AccessNote == "" {
@@ -288,6 +400,19 @@ func enrichEntryFile(path string, item *entry) {
 		})
 		return details
 	})
+}
+
+func extractDateOrVintageFromFields(first, second string) string {
+	if dated := findISODate(first); dated != "" {
+		return dated
+	}
+	if dated := findISODate(second); dated != "" {
+		return dated
+	}
+	if dated := findCompactDate(first); dated != "" {
+		return dated
+	}
+	return findCompactDate(second)
 }
 
 func containsAny(haystack string, needles ...string) bool {
