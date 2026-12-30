@@ -136,4 +136,36 @@ struct PackVerifierTests {
             Issue.record("Unexpected error: \(error)")
         }
     }
+
+    @Test("PackVerifier.verifyFiles fails fast on byte-size mismatch and supports cancellation")
+    func verifyFilesFailsFastOnSizeMismatchAndCancellation() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mapURL = dir.appendingPathComponent(TripPackConstants.mapFileName, isDirectory: false)
+        let payload = Data(repeating: 0x42, count: 4096)
+        try payload.write(to: mapURL)
+        let meta = try SHA256Digest.describeRegularFile(at: mapURL)
+
+        let truncatedFile = try PackFile(name: TripPackConstants.mapFileName, bytes: meta.bytes + 128, sha256: meta.sha256)
+        do {
+            try PackVerifier.verifyFiles(in: dir, files: [truncatedFile])
+            Issue.record("Expected PackError.checksumMismatch for wrong file size")
+        } catch let PackError.checksumMismatch(fileName, expectedBytes, actualBytes, _, actualSHA256) {
+            #expect(fileName == TripPackConstants.mapFileName)
+            #expect(expectedBytes == meta.bytes + 128)
+            #expect(actualBytes == meta.bytes)
+            // Fail-fast fstat mismatch exits without hashing the file body.
+            #expect(actualSHA256.isEmpty)
+        }
+
+        let cancelled = try SHA256Digest.verifyRegularFile(
+            at: mapURL,
+            fileName: TripPackConstants.mapFileName,
+            expectedBytes: meta.bytes,
+            expectedSHA256: meta.sha256,
+            shouldCancel: { true }
+        )
+        #expect(!cancelled)
+    }
 }

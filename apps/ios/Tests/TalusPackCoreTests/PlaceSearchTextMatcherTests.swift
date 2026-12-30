@@ -36,4 +36,14 @@ struct PlaceSearchTextMatcherTests {
         #expect(PlaceSearchTextMatcher.prefixMatchRanges(in: "", query: "camp").isEmpty)
         #expect(PlaceSearchTextMatcher.prefixMatchRanges(in: "Camp Hale", query: "   !!!").isEmpty)
     }
+
+    @Test("ASCII fast path matches case-insensitively across punctuation, digits, and line endings")
+    func asciiFastPathMatchesPunctuationDigitsAndCRLF() {
+        let text = "Camp-Hale_12\r\nMt. ELBERT Trailhead"
+        let ranges = PlaceSearchTextMatcher.prefixMatchRanges(in: text, query: "camp 12 elb h")
+        #expect(ranges.map { String(text[$0]) } == ["Camp", "H", "12", "ELB"])
+
+        // Token longer than the word must not match.
+        #expect(PlaceSearchTextMatcher.prefixMatchRanges(in: "Pass", query: "passes").isEmpty)
+    }
 }

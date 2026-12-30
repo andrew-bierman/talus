@@ -333,17 +333,112 @@ public struct PlaceSearchIndex: Sendable {
 
     /// Formats a user search query into quoted FTS5 prefix tokens (`"word"*`), matching `places.Find` in Go.
     public static func makeFTS5MatchExpression(from query: String) throws -> String {
-        guard query.utf8.count <= maxQueryUTF8Bytes else {
+        let utf8 = query.utf8
+        guard utf8.count <= maxQueryUTF8Bytes else {
             throw PlaceSearchError.invalidQuery
         }
-        let words = tokenizeWords(query)
-        guard !words.isEmpty, words.count <= maxQueryWords else {
+
+        var isASCII = true
+        for byte in utf8 where byte >= 0x80 {
+            isASCII = false
+            break
+        }
+
+        if isASCII {
+            var out: [UInt8] = []
+            out.reserveCapacity(utf8.count + maxQueryWords * 4)
+            var wordCount = 0
+            var inWord = false
+            for byte in utf8 {
+                if isASCIIWordByte(byte) {
+                    if !inWord {
+                        wordCount += 1
+                        if wordCount > maxQueryWords {
+                            throw PlaceSearchError.invalidQuery
+                        }
+                        if wordCount > 1 {
+                            out.append(UInt8(ascii: " "))
+                        }
+                        out.append(UInt8(ascii: "\""))
+                        inWord = true
+                    }
+                    out.append(byte)
+                } else if inWord {
+                    out.append(UInt8(ascii: "\""))
+                    out.append(UInt8(ascii: "*"))
+                    inWord = false
+                }
+            }
+            if inWord {
+                out.append(UInt8(ascii: "\""))
+                out.append(UInt8(ascii: "*"))
+            }
+            guard wordCount > 0 else {
+                throw PlaceSearchError.invalidQuery
+            }
+            return String(decoding: out, as: UTF8.self)
+        }
+
+        var out = ""
+        out.reserveCapacity(utf8.count + maxQueryWords * 4)
+        var wordCount = 0
+        var inWord = false
+        for scalar in query.unicodeScalars {
+            if isWordScalar(scalar) {
+                if !inWord {
+                    wordCount += 1
+                    if wordCount > maxQueryWords {
+                        throw PlaceSearchError.invalidQuery
+                    }
+                    if wordCount > 1 {
+                        out.append(" ")
+                    }
+                    out.append("\"")
+                    inWord = true
+                }
+                out.unicodeScalars.append(scalar)
+            } else if inWord {
+                out.append("\"*")
+                inWord = false
+            }
+        }
+        if inWord {
+            out.append("\"*")
+        }
+        guard wordCount > 0 else {
             throw PlaceSearchError.invalidQuery
         }
-        return words.map { "\"\($0)\"*" }.joined(separator: " ")
+        return out
     }
 
     public static func tokenizeWords(_ query: String) -> [String] {
+        let utf8 = query.utf8
+        var isASCII = true
+        for byte in utf8 where byte >= 0x80 {
+            isASCII = false
+            break
+        }
+        if isASCII {
+            var words: [String] = []
+            var tokenStart: String.UTF8View.Index?
+            var index = utf8.startIndex
+            while index < utf8.endIndex {
+                if isASCIIWordByte(utf8[index]) {
+                    if tokenStart == nil {
+                        tokenStart = index
+                    }
+                } else if let start = tokenStart {
+                    words.append(String(query[start..<index]))
+                    tokenStart = nil
+                }
+                index = utf8.index(after: index)
+            }
+            if let start = tokenStart {
+                words.append(String(query[start..<utf8.endIndex]))
+            }
+            return words
+        }
+
         var words: [String] = []
         var current = String.UnicodeScalarView()
         for scalar in query.unicodeScalars {
@@ -431,12 +526,20 @@ public struct PlaceSearchIndex: Sendable {
 
     fileprivate static func columnString(_ statement: OpaquePointer, index: Int32) -> String {
         guard let raw = sqlite3_column_text(statement, index) else { return "" }
-        return String(cString: raw)
+        let byteCount = Int(sqlite3_column_bytes(statement, index))
+        guard byteCount > 0 else { return "" }
+        return String(decoding: UnsafeBufferPointer(start: raw, count: byteCount), as: UTF8.self)
     }
 
     fileprivate static func lastErrorMessage(_ db: OpaquePointer) -> String {
         guard let raw = sqlite3_errmsg(db) else { return "unknown SQLite error" }
         return String(cString: raw)
+    }
+
+    private static func isASCIIWordByte(_ byte: UInt8) -> Bool {
+        (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "z"))
+            || (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z"))
+            || (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9"))
     }
 
     private static func isWordScalar(_ scalar: Unicode.Scalar) -> Bool {
