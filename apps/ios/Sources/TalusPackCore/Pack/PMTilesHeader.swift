@@ -1,4 +1,15 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
+
+private func posixReadBytes(_ fd: Int32, _ buf: UnsafeMutableRawPointer, _ count: Int) -> Int {
+    read(fd, buf, count)
+}
 
 /// Parsed PMTiles v3 binary header matching `archiveBounds` in Talus `main.go`.
 public struct PMTilesHeader: Sendable, Equatable {
@@ -20,25 +31,61 @@ public struct PMTilesHeader: Sendable, Equatable {
     public static let headerByteCount = 127
 
     public static func read(from fileURL: URL) throws -> PMTilesHeader {
-        let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
-        let fileSize = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
-        let handle = try FileHandle(forReadingFrom: fileURL)
-        defer { try? handle.close() }
-        guard let header = try handle.read(upToCount: headerByteCount),
-              header.count == headerByteCount
-        else {
+        let fd = open(fileURL.path, O_RDONLY)
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        defer { _ = close(fd) }
+
+        var st = stat()
+        guard fstat(fd, &st) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        let fileSize = st.st_size > 0 ? UInt64(st.st_size) : 0
+
+        var buffer = [UInt8](repeating: 0, count: headerByteCount)
+        var totalRead = 0
+        while totalRead < headerByteCount {
+            let count = buffer.withUnsafeMutableBytes { raw in
+                posixReadBytes(fd, raw.baseAddress!.advanced(by: totalRead), headerByteCount - totalRead)
+            }
+            if count > 0 {
+                totalRead += count
+            } else if count == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+        }
+        guard totalRead == headerByteCount else {
             throw PackError.invalidPMTilesArchive("PMTiles header is shorter than 127 bytes")
         }
-        return try parse(header: header, archiveSize: fileSize)
+        return try buffer.withUnsafeBytes { try parse(bytes: $0, archiveSize: fileSize) }
     }
 
     public static func parse(header: Data, archiveSize: UInt64) throws -> PMTilesHeader {
         guard header.count >= headerByteCount else {
             throw PackError.invalidPMTilesArchive("PMTiles header is shorter than 127 bytes")
         }
-        let bytes = [UInt8](header.prefix(headerByteCount))
-        let magic = String(decoding: bytes[0..<7], as: UTF8.self)
-        guard magic == "PMTiles", bytes[7] == 3 else {
+        return try header.withUnsafeBytes { try parse(bytes: $0, archiveSize: archiveSize) }
+    }
+
+    private static func parse(bytes: UnsafeRawBufferPointer, archiveSize: UInt64) throws -> PMTilesHeader {
+        guard bytes.count >= headerByteCount else {
+            throw PackError.invalidPMTilesArchive("PMTiles header is shorter than 127 bytes")
+        }
+        // "PMTiles" ASCII magic + version 3 without allocating a String or copying bytes.
+        guard bytes[0] == 0x50,
+              bytes[1] == 0x4D,
+              bytes[2] == 0x54,
+              bytes[3] == 0x69,
+              bytes[4] == 0x6C,
+              bytes[5] == 0x65,
+              bytes[6] == 0x73,
+              bytes[7] == 3
+        else {
             throw PackError.invalidPMTilesArchive("expected a PMTiles v3 archive")
         }
 
@@ -71,7 +118,7 @@ public struct PMTilesHeader: Sendable, Equatable {
         )
     }
 
-    private static func readUInt64LE(_ bytes: [UInt8], at offset: Int) -> UInt64 {
+    private static func readUInt64LE(_ bytes: UnsafeRawBufferPointer, at offset: Int) -> UInt64 {
         var result: UInt64 = 0
         for shift in 0..<8 {
             result |= UInt64(bytes[offset + shift]) << (UInt64(shift) * 8)
@@ -79,7 +126,7 @@ public struct PMTilesHeader: Sendable, Equatable {
         return result
     }
 
-    private static func readInt32LE(_ bytes: [UInt8], at offset: Int) -> Int32 {
+    private static func readInt32LE(_ bytes: UnsafeRawBufferPointer, at offset: Int) -> Int32 {
         let word = UInt32(bytes[offset])
             | (UInt32(bytes[offset + 1]) << 8)
             | (UInt32(bytes[offset + 2]) << 16)

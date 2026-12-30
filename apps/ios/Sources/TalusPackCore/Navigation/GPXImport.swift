@@ -56,10 +56,16 @@ public struct GPXImport: Sendable {
 
     /// What the file holds, such as "2 tracks and 1 waypoint".
     public var summary: String {
-        [(tracks.count, "track"), (waypoints.count, "waypoint")]
-            .filter { $0.0 > 0 }
-            .map { "\($0.0) \($0.1)\($0.0 == 1 ? "" : "s")" }
-            .joined(separator: " and ")
+        switch (tracks.count, waypoints.count) {
+        case (0, 0):
+            return ""
+        case (let t, 0):
+            return "\(t) track\(t == 1 ? "" : "s")"
+        case (0, let w):
+            return "\(w) waypoint\(w == 1 ? "" : "s")"
+        case (let t, let w):
+            return "\(t) track\(t == 1 ? "" : "s") and \(w) waypoint\(w == 1 ? "" : "s")"
+        }
     }
 
     /// Saves everything or, when any part fails, nothing.
@@ -75,7 +81,32 @@ public struct GPXImport: Sendable {
     }
 
     private static func singleLine(_ name: String) -> String {
-        name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let utf8 = name.utf8
+        if !utf8.isEmpty {
+            var isClean = true
+            var prevSpace = false
+            var index = utf8.startIndex
+            let lastIndex = utf8.index(before: utf8.endIndex)
+            while index < utf8.endIndex {
+                let byte = utf8[index]
+                if byte >= 0x80 || byte < 0x20 || byte == 0x7F {
+                    isClean = false
+                    break
+                }
+                if byte == 0x20 {
+                    if index == utf8.startIndex || index == lastIndex || prevSpace {
+                        isClean = false
+                        break
+                    }
+                    prevSpace = true
+                } else {
+                    prevSpace = false
+                }
+                index = utf8.index(after: index)
+            }
+            if isClean { return name }
+        }
+        return name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     private static func unusedName(_ name: String, taken: Set<String>) -> String {

@@ -1,4 +1,59 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
+
+private struct PackManifestIdentity: Equatable, Sendable {
+    let dev: UInt64
+    let ino: UInt64
+    let size: Int64
+    let mtimeSec: Int64
+    let mtimeNsec: Int64
+    let ctimeSec: Int64
+    let ctimeNsec: Int64
+
+    static func read(atPath path: String) -> PackManifestIdentity? {
+        let fd = open(path, O_RDONLY)
+        guard fd >= 0 else { return nil }
+        defer { _ = close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0 else { return nil }
+        #if canImport(Darwin)
+        let mSec = Int64(truncatingIfNeeded: st.st_mtimespec.tv_sec)
+        let mNsec = Int64(truncatingIfNeeded: st.st_mtimespec.tv_nsec)
+        let cSec = Int64(truncatingIfNeeded: st.st_ctimespec.tv_sec)
+        let cNsec = Int64(truncatingIfNeeded: st.st_ctimespec.tv_nsec)
+        #else
+        let mSec = Int64(truncatingIfNeeded: st.st_mtim.tv_sec)
+        let mNsec = Int64(truncatingIfNeeded: st.st_mtim.tv_nsec)
+        let cSec = Int64(truncatingIfNeeded: st.st_ctim.tv_sec)
+        let cNsec = Int64(truncatingIfNeeded: st.st_ctim.tv_nsec)
+        #endif
+        return PackManifestIdentity(
+            dev: UInt64(truncatingIfNeeded: st.st_dev),
+            ino: UInt64(truncatingIfNeeded: st.st_ino),
+            size: Int64(truncatingIfNeeded: st.st_size),
+            mtimeSec: mSec,
+            mtimeNsec: mNsec,
+            ctimeSec: cSec,
+            ctimeNsec: cNsec
+        )
+    }
+
+    static func regularFileSize(atPath path: String) -> Int64? {
+        let fd = open(path, O_RDONLY)
+        guard fd >= 0 else { return nil }
+        defer { _ = close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0 else { return nil }
+        guard (UInt32(st.st_mode) & UInt32(S_IFMT)) == UInt32(S_IFREG) else { return nil }
+        return Int64(truncatingIfNeeded: st.st_size)
+    }
+}
 
 /// Represents an installed, SHA-256 verified trip pack ready for offline MapLibre and SQLite playback.
 public struct InstalledPack: Sendable, Equatable, Identifiable {
@@ -28,9 +83,12 @@ public struct InstalledPack: Sendable, Equatable, Identifiable {
     /// MapLibre Native vector style JSON backed directly by the local `pmtiles://file://...` archive.
     public func offlineMapLibreStyleJSON() -> String {
         let pmtilesURL = "pmtiles://\(mapFileURL.absoluteString)"
-        let escapedURL = pmtilesURL
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
+        let needsEscape = pmtilesURL.utf8.contains(0x5C) || pmtilesURL.utf8.contains(0x22)
+        let escapedURL = needsEscape
+            ? pmtilesURL
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            : pmtilesURL
         return """
         {
           "version": 8,
@@ -62,9 +120,11 @@ public struct InstalledPack: Sendable, Equatable, Identifiable {
 public actor PackStore {
     public let rootDirectoryURL: URL
     private let downloader: PackDownloader
+    private var manifestCache: [String: (identity: PackManifestIdentity, manifest: TripPackManifest)] = [:]
 
     private static let activePointerFileName = "active"
     private static let activePendingFileName = ".active.pending"
+    private static let manifestCacheMaxEntries = 32
 
     public init(
         rootDirectoryURL: URL,
@@ -197,7 +257,15 @@ public actor PackStore {
             throw PackError.packNotFound(normalized)
         }
         try FileManager.default.removeItem(at: packDir)
+        manifestCache.removeValue(forKey: packDir.path)
         try PackDownloader.syncDirectory(at: rootDirectoryURL)
+    }
+
+    private func cacheManifest(_ manifest: TripPackManifest, identity: PackManifestIdentity, forKey key: String) {
+        if manifestCache[key] == nil, manifestCache.count >= Self.manifestCacheMaxEntries {
+            manifestCache.removeAll(keepingCapacity: true)
+        }
+        manifestCache[key] = (identity, manifest)
     }
 
     private func readActiveVersionID() throws -> String? {
@@ -214,15 +282,33 @@ public actor PackStore {
     }
 
     private func loadValidatedManifest(in packDir: URL, verifyDigests: Bool) throws -> TripPackManifest {
+        let cacheKey = packDir.standardizedFileURL.path
+        let manifestURL = packDir.appendingPathComponent(TripPackConstants.manifestFileName, isDirectory: false)
         if verifyDigests {
-            return try PackVerifier.verify(directoryURL: packDir)
+            let manifest = try PackVerifier.verify(directoryURL: packDir)
+            if let identity = PackManifestIdentity.read(atPath: manifestURL.path) {
+                cacheManifest(manifest, identity: identity, forKey: cacheKey)
+            }
+            return manifest
         }
-        let manifest = try PackVerifier.readManifest(in: packDir)
+        let manifest: TripPackManifest
+        if let identity = PackManifestIdentity.read(atPath: manifestURL.path),
+           let cached = manifestCache[cacheKey],
+           cached.identity == identity
+        {
+            manifest = cached.manifest
+        } else {
+            let decoded = try PackVerifier.readManifest(in: packDir)
+            if let identity = PackManifestIdentity.read(atPath: manifestURL.path) {
+                cacheManifest(decoded, identity: identity, forKey: cacheKey)
+            }
+            manifest = decoded
+        }
         for asset in manifest.files {
             let assetURL = packDir.appendingPathComponent(asset.name, isDirectory: false)
-            let attrs = try FileManager.default.attributesOfItem(atPath: assetURL.path)
-            let size = (attrs[.size] as? NSNumber)?.int64Value ?? -1
-            guard size == asset.bytes else {
+            guard let size = PackManifestIdentity.regularFileSize(atPath: assetURL.path),
+                  size == asset.bytes
+            else {
                 throw PackError.activePackCorrupted("incomplete asset \(asset.name)")
             }
         }
@@ -304,6 +390,7 @@ public actor PackStore {
             try FileManager.default.moveItem(at: destinationURL, to: damagedURL)
         }
         try FileManager.default.moveItem(at: repairURL, to: destinationURL)
+        manifestCache.removeValue(forKey: destinationURL.standardizedFileURL.path)
         try PackDownloader.syncDirectory(at: rootDirectoryURL)
         try? FileManager.default.removeItem(at: damagedURL)
     }
