@@ -575,7 +575,7 @@ func validateCollectionManifest(m CollectionManifest) error {
 			return fmt.Errorf("duplicate artifact path %q", clean)
 		}
 		seenPaths[clean] = true
-		if a.Bytes <= 0 || !digest.MatchString(a.SHA256) {
+		if a.Bytes <= 0 || !isSHA256Hex(a.SHA256) {
 			return fmt.Errorf("invalid size or SHA-256 on artifact %q", a.Path)
 		}
 		sumBytes += a.Bytes
@@ -598,7 +598,7 @@ func validateCollectionManifest(m CollectionManifest) error {
 			if _, err := cleanRelPath(dep.ArtifactPath); err != nil {
 				return fmt.Errorf("dependency %q: %w", dep.Name, err)
 			}
-			if dep.SHA256 != "" && !digest.MatchString(dep.SHA256) {
+			if dep.SHA256 != "" && !isSHA256Hex(dep.SHA256) {
 				return fmt.Errorf("dependency %q has invalid SHA-256", dep.Name)
 			}
 		case "service":
@@ -722,11 +722,17 @@ func parallelIndex(count int, fn func(int) error) error {
 }
 
 func verifyCollectionDirWith(dir string, hashFile fileHasher) (CollectionManifest, int64, error) {
+	return verifyCollectionDirWithPreverified(dir, hashFile, nil)
+}
+
+func verifyCollectionDirWithPreverified(dir string, hashFile fileHasher, preverified map[string]fileDigest) (CollectionManifest, int64, error) {
 	manifest, err := readCollectionManifest(dir)
 	if err != nil {
 		return CollectionManifest{}, 0, err
 	}
 	artifactSizes := make([]int64, len(manifest.Artifacts))
+	verifiedDigests := make([]fileDigest, len(manifest.Artifacts))
+	verifiedPresent := make([]bool, len(manifest.Artifacts))
 	if err := parallelIndex(len(manifest.Artifacts), func(i int) error {
 		art := manifest.Artifacts[i]
 		full := filepath.Join(dir, art.Path)
@@ -743,21 +749,34 @@ func verifyCollectionDirWith(dir string, hashFile fileHasher) (CollectionManifes
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("artifact %s must be a regular file", art.Path)
 		}
-		size, sum, err := hashFile(full)
-		if err != nil {
-			return err
+		var size int64
+		var sum string
+		if known, ok := preverified[art.Path]; ok && known.size == info.Size() {
+			size, sum = known.size, known.sum
+		} else {
+			var hashErr error
+			size, sum, hashErr = hashFile(full)
+			if hashErr != nil {
+				return hashErr
+			}
 		}
 		if size != art.Bytes || sum != art.SHA256 {
 			return fmt.Errorf("checksum or size mismatch for %s", art.Path)
 		}
 		artifactSizes[i] = size
+		verifiedDigests[i] = fileDigest{size: size, sum: sum}
+		verifiedPresent[i] = true
 		return nil
 	}); err != nil {
 		return manifest, 0, err
 	}
 	var installedBytes int64
-	for _, size := range artifactSizes {
+	verifiedByPath := make(map[string]fileDigest, len(manifest.Artifacts))
+	for i, size := range artifactSizes {
 		installedBytes += size
+		if verifiedPresent[i] {
+			verifiedByPath[manifest.Artifacts[i].Path] = verifiedDigests[i]
+		}
 	}
 
 	// Verify all standard <sha256>/ archive entries inside the collection so
@@ -768,7 +787,7 @@ func verifyCollectionDirWith(dir string, hashFile fileHasher) (CollectionManifes
 	}
 	var archiveIDs []string
 	for _, entryDir := range entries {
-		if entryDir.IsDir() && digest.MatchString(entryDir.Name()) {
+		if entryDir.IsDir() && isSHA256Hex(entryDir.Name()) {
 			archiveIDs = append(archiveIDs, entryDir.Name())
 		}
 	}
@@ -777,6 +796,13 @@ func verifyCollectionDirWith(dir string, hashFile fileHasher) (CollectionManifes
 		item, err := readFlatEntry(dir, id)
 		if err != nil {
 			return fmt.Errorf("archive %s: %w", id, err)
+		}
+		relPath := item.ID + "/" + item.filename()
+		if known, ok := verifiedByPath[relPath]; ok {
+			if err := verifyFlatArchivePrehashed(dir, item, known); err != nil {
+				return fmt.Errorf("archive %s: %w", id, err)
+			}
+			return nil
 		}
 		if err := verifyFlatArchiveWith(dir, item, hashFile); err != nil {
 			return fmt.Errorf("archive %s: %w", id, err)
@@ -790,7 +816,7 @@ func verifyCollectionDirWith(dir string, hashFile fileHasher) (CollectionManifes
 
 func readFlatEntry(dir, id string) (entry, error) {
 	var item entry
-	if !digest.MatchString(id) {
+	if !isSHA256Hex(id) {
 		return item, errors.New("invalid archive ID")
 	}
 	data, err := os.ReadFile(filepath.Join(dir, id, "manifest.json"))
@@ -817,9 +843,14 @@ func verifyFlatArchiveWith(dir string, item entry, hashFile fileHasher) error {
 	if err != nil {
 		return err
 	}
-	if sum != item.SHA256 || size != item.Bytes {
+	return verifyFlatArchivePrehashed(dir, item, fileDigest{size: size, sum: sum})
+}
+
+func verifyFlatArchivePrehashed(dir string, item entry, digest fileDigest) error {
+	if digest.sum != item.SHA256 || digest.size != item.Bytes {
 		return errors.New("size or SHA-256 mismatch")
 	}
+	path := filepath.Join(dir, item.ID, item.filename())
 	file, err := os.Open(path)
 	if err != nil {
 		return err
@@ -922,7 +953,7 @@ func evaluateCollectionStatus(dir, state string, manifest CollectionManifest, in
 	usable := []string{}
 	if dirs, err := os.ReadDir(dir); err == nil {
 		for _, d := range dirs {
-			if !d.IsDir() || !digest.MatchString(d.Name()) {
+			if !d.IsDir() || !isSHA256Hex(d.Name()) {
 				continue
 			}
 			if item, err := readFlatEntry(dir, d.Name()); err == nil {
@@ -1012,25 +1043,19 @@ func buildCollectionFromLibrary(in buildCollectionInput) (CollectionManifest, er
 	defer os.RemoveAll(stage)
 
 	bounds := [4]float64{180, 90, -180, -90}
-	var artifacts []CollectionArtifact
-	var totalBytes int64
 	vintages := map[string]string{}
 	for k, v := range in.Vintages {
 		vintages[k] = v
 	}
 
-	for _, item := range inv.Entries {
-		if err := verifyFlatArchive(srcRoot, item); err != nil {
-			return CollectionManifest{}, fmt.Errorf("verify %s: %w", item.ID, err)
-		}
-		bounds[0] = min(bounds[0], item.Bounds[0])
-		bounds[1] = min(bounds[1], item.Bounds[1])
-		bounds[2] = max(bounds[2], item.Bounds[2])
-		bounds[3] = max(bounds[3], item.Bounds[3])
-
+	// Copy and verify every archive in a single streaming SHA-256 pass across
+	// bounded workers instead of hashing each multi-GB archive twice sequentially.
+	entryArtifacts := make([][2]CollectionArtifact, len(inv.Entries))
+	if err := parallelIndex(len(inv.Entries), func(i int) error {
+		item := inv.Entries[i]
 		destEntryDir := filepath.Join(stage, item.ID)
 		if err := os.MkdirAll(destEntryDir, 0755); err != nil {
-			return CollectionManifest{}, err
+			return err
 		}
 		role := "basemap"
 		if item.Format == "geojson" {
@@ -1039,69 +1064,137 @@ func buildCollectionFromLibrary(in buildCollectionInput) (CollectionManifest, er
 		if validArtifactRoles[item.Role] {
 			role = item.Role
 		}
-		vintages[item.ID] = in.Vintage
 
-		for _, fileSpec := range []struct {
-			name string
-			role string
-			id   string
-		}{
-			{item.filename(), role, item.ID},
-			{"manifest.json", "manifest", item.ID + "-manifest"},
-		} {
-			relPath := filepath.ToSlash(filepath.Join(item.ID, fileSpec.name))
-			srcFile := filepath.Join(srcRoot, item.ID, fileSpec.name)
-			dstFile := filepath.Join(stage, relPath)
-			size, sum, err := copyAndSyncFile(srcFile, dstFile)
-			if err != nil {
-				return CollectionManifest{}, err
-			}
-			artifacts = append(artifacts, CollectionArtifact{
-				ID:     fileSpec.id,
-				Role:   fileSpec.role,
-				Path:   relPath,
-				Bytes:  size,
-				SHA256: sum,
-			})
-			totalBytes += size
+		archiveRel := filepath.ToSlash(filepath.Join(item.ID, item.filename()))
+		archiveSrc := filepath.Join(srcRoot, item.ID, item.filename())
+		archiveDst := filepath.Join(stage, archiveRel)
+		size, sum, err := copyAndSyncFile(archiveSrc, archiveDst)
+		if err != nil {
+			return fmt.Errorf("verify %s: %w", item.ID, err)
+		}
+		if err := verifyFlatArchivePrehashed(stage, item, fileDigest{size: size, sum: sum}); err != nil {
+			return fmt.Errorf("verify %s: %w", item.ID, err)
+		}
+
+		manifestRel := filepath.ToSlash(filepath.Join(item.ID, "manifest.json"))
+		manifestSize, manifestSum, err := copyAndSyncFile(
+			filepath.Join(srcRoot, item.ID, "manifest.json"),
+			filepath.Join(stage, manifestRel),
+		)
+		if err != nil {
+			return err
 		}
 		if err := syncDirectory(destEntryDir); err != nil {
-			return CollectionManifest{}, err
+			return err
+		}
+
+		entryArtifacts[i] = [2]CollectionArtifact{
+			{
+				ID:     item.ID,
+				Role:   role,
+				Path:   archiveRel,
+				Bytes:  size,
+				SHA256: sum,
+			},
+			{
+				ID:     item.ID + "-manifest",
+				Role:   "manifest",
+				Path:   manifestRel,
+				Bytes:  manifestSize,
+				SHA256: manifestSum,
+			},
+		}
+		return nil
+	}); err != nil {
+		return CollectionManifest{}, err
+	}
+
+	artifacts := make([]CollectionArtifact, 0, len(inv.Entries)*2+3)
+	var totalBytes int64
+	for i, item := range inv.Entries {
+		bounds[0] = min(bounds[0], item.Bounds[0])
+		bounds[1] = min(bounds[1], item.Bounds[1])
+		bounds[2] = max(bounds[2], item.Bounds[2])
+		bounds[3] = max(bounds[3], item.Bounds[3])
+		vintages[item.ID] = in.Vintage
+		for _, art := range entryArtifacts[i] {
+			artifacts = append(artifacts, art)
+			totalBytes += art.Bytes
 		}
 	}
 
 	if strings.TrimSpace(in.PackDir) != "" {
-		if err := verifyPack(in.PackDir); err != nil {
+		pm, rawPackManifest, err := readRawPackManifest(in.PackDir)
+		if err != nil {
 			return CollectionManifest{}, fmt.Errorf("verify trip pack: %w", err)
 		}
 		packDest := filepath.Join(stage, "pack")
 		if err := os.MkdirAll(packDest, 0755); err != nil {
 			return CollectionManifest{}, err
 		}
-		for _, spec := range []struct {
-			name string
-			role string
+		manifestDst := filepath.Join(packDest, packManifestName)
+		mf, err := os.OpenFile(manifestDst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+		if err != nil {
+			return CollectionManifest{}, err
+		}
+		if _, err := mf.Write(rawPackManifest); err != nil {
+			_ = mf.Close()
+			return CollectionManifest{}, err
+		}
+		if err := mf.Sync(); err != nil {
+			_ = mf.Close()
+			return CollectionManifest{}, err
+		}
+		if err := mf.Close(); err != nil {
+			return CollectionManifest{}, err
+		}
+		manifestDigest := sha256.Sum256(rawPackManifest)
+
+		packSpecs := [2]struct {
+			expected packFile
+			role     string
 		}{
-			{packManifestName, "manifest"},
-			{packMap, "pack"},
-			{packSearch, "search"},
-		} {
-			relPath := filepath.ToSlash(filepath.Join("pack", spec.name))
-			size, sum, err := copyAndSyncFile(filepath.Join(in.PackDir, spec.name), filepath.Join(stage, relPath))
+			{pm.Files[0], "pack"},
+			{pm.Files[1], "search"},
+		}
+		packArts := make([]CollectionArtifact, len(packSpecs))
+		if err := parallelIndex(len(packSpecs), func(i int) error {
+			spec := packSpecs[i]
+			relPath := filepath.ToSlash(filepath.Join("pack", spec.expected.Name))
+			size, sum, err := copyAndSyncFile(filepath.Join(in.PackDir, spec.expected.Name), filepath.Join(stage, relPath))
 			if err != nil {
-				return CollectionManifest{}, err
+				return fmt.Errorf("verify trip pack: %w", err)
 			}
-			artifacts = append(artifacts, CollectionArtifact{
-				ID:     "pack-" + spec.name,
+			if size != spec.expected.Bytes || sum != spec.expected.SHA256 {
+				return fmt.Errorf("verify trip pack: checksum or file size mismatch: %s", spec.expected.Name)
+			}
+			packArts[i] = CollectionArtifact{
+				ID:     "pack-" + spec.expected.Name,
 				Role:   spec.role,
 				Path:   relPath,
 				Bytes:  size,
 				SHA256: sum,
-			})
-			totalBytes += size
+			}
+			return nil
+		}); err != nil {
+			return CollectionManifest{}, err
 		}
 		if err := syncDirectory(packDest); err != nil {
 			return CollectionManifest{}, err
+		}
+
+		manifestArt := CollectionArtifact{
+			ID:     "pack-" + packManifestName,
+			Role:   "manifest",
+			Path:   filepath.ToSlash(filepath.Join("pack", packManifestName)),
+			Bytes:  int64(len(rawPackManifest)),
+			SHA256: hex.EncodeToString(manifestDigest[:]),
+		}
+		artifacts = append(artifacts, manifestArt)
+		totalBytes += manifestArt.Bytes
+		for _, art := range packArts {
+			artifacts = append(artifacts, art)
+			totalBytes += art.Bytes
 		}
 	}
 
@@ -1389,6 +1482,8 @@ func stageCollectionWithOptions(root, stateDir, sourceDir string, opts collectio
 		defer discardWorkDir()
 
 		copiedSizes := make([]int64, len(manifest.Artifacts))
+		copiedDigests := make([]fileDigest, len(manifest.Artifacts))
+		copiedPresent := make([]bool, len(manifest.Artifacts))
 		if err := parallelIndex(len(manifest.Artifacts), func(i int) error {
 			art := manifest.Artifacts[i]
 			srcPath := filepath.Join(sourceDir, art.Path)
@@ -1408,13 +1503,19 @@ func stageCollectionWithOptions(root, stateDir, sourceDir string, opts collectio
 				return fmt.Errorf("checksum or size mismatch while staging %s", art.Path)
 			}
 			copiedSizes[i] = n
+			copiedDigests[i] = fileDigest{size: n, sum: sum}
+			copiedPresent[i] = true
 			return nil
 		}); err != nil {
 			return 0, "", err
 		}
 		var copiedBytes int64
-		for _, n := range copiedSizes {
+		stagedDigests := make(map[string]fileDigest, len(manifest.Artifacts))
+		for i, n := range copiedSizes {
 			copiedBytes += n
+			if copiedPresent[i] {
+				stagedDigests[manifest.Artifacts[i].Path] = copiedDigests[i]
+			}
 		}
 		// Copy any declared optional dependency artifacts that exist in sourceDir.
 		for _, dep := range manifest.Dependencies {
@@ -1457,7 +1558,7 @@ func stageCollectionWithOptions(root, stateDir, sourceDir string, opts collectio
 				return 0, "", err
 			}
 		}
-		if _, installedBytes, err := verifyCollectionDir(workDir); err != nil {
+		if _, installedBytes, err := verifyCollectionDirWithPreverified(workDir, hashRegularFile, stagedDigests); err != nil {
 			return 0, "", err
 		} else {
 			if err := os.Chmod(workDir, 0755); err != nil {

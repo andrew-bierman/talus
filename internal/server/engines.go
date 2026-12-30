@@ -501,18 +501,21 @@ func sameHostProbeRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-func engineProbeClient(base *http.Client) (*http.Client, func()) {
-	if base != nil {
-		return base, func() {}
-	}
+var defaultEngineProbeClient = func() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = 3 * time.Second
-	client := &http.Client{
+	return &http.Client{
 		Transport:     transport,
 		Timeout:       3 * time.Second,
 		CheckRedirect: sameHostProbeRedirect,
 	}
-	return client, transport.CloseIdleConnections
+}()
+
+func engineProbeClient(base *http.Client) (*http.Client, func()) {
+	if base != nil {
+		return base, func() {}
+	}
+	return defaultEngineProbeClient, func() {}
 }
 
 func measureDirBytesIfPresent(dir string) int64 {
@@ -652,6 +655,21 @@ func (s *engineStore) buildEngineStatus(
 	precomputedProbe *ServiceHealthStatus,
 ) EngineStatus {
 	resolved := s.resolveEngine(spec)
+
+	var probe ServiceHealthStatus
+	var probeDone chan struct{}
+	if resolved.Mode != "disabled" && resolved.URL != "" {
+		if precomputedProbe != nil {
+			probe = *precomputedProbe
+		} else {
+			probeDone = make(chan struct{})
+			go func() {
+				defer close(probeDone)
+				probe = probeSingleHTTPService(ctx, client, spec.EnvKey, resolved.URL)
+			}()
+		}
+	}
+
 	storageBytes, storageNote := s.measureEngineStorage(ctx, spec, userStore)
 
 	status := EngineStatus{
@@ -678,11 +696,8 @@ func (s *engineStore) buildEngineStatus(
 		return status
 	}
 
-	var probe ServiceHealthStatus
-	if precomputedProbe != nil {
-		probe = *precomputedProbe
-	} else {
-		probe = probeSingleHTTPService(ctx, client, spec.EnvKey, resolved.URL)
+	if probeDone != nil {
+		<-probeDone
 	}
 	status.Status = probe.Status
 	status.ProbeURL = probe.ProbeURL

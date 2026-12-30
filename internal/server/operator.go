@@ -383,33 +383,34 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 			return nil, err
 		}
 		resp := &operatorServicesHealthResponse{CacheControl: "no-store"}
+		svcs := liveServices()
+		client, cleanup := engineProbeClient(opts.HTTPClient)
+		defer cleanup()
+
+		// Overlap external HTTP service probes with local library and active-collection inspection.
+		var probed []ServiceHealthStatus
+		probeDone := make(chan struct{})
+		go func() {
+			defer close(probeDone)
+			probed = probeAllServices(ctx, client, svcs, cfg.pack)
+		}()
+
 		inv, scanErr := scanLibraryWithMarker(root, opts.VolumeMarker)
 		resp.Body.LibraryReady = scanErr == nil
 		if scanErr == nil {
 			resp.Body.ArchiveCount = len(inv.Entries)
 		}
 
-		svcs := liveServices()
 		if ins, err := inspectCollection(root, "active", svcs); err == nil {
 			s := ins.summary()
 			resp.Body.ActiveCollection = &s
 		}
 
-		client := opts.HTTPClient
-		if client == nil {
-			transport := http.DefaultTransport.(*http.Transport).Clone()
-			transport.ResponseHeaderTimeout = 3 * time.Second
-			defer transport.CloseIdleConnections()
-			client = &http.Client{
-				Transport:     transport,
-				Timeout:       3 * time.Second,
-				CheckRedirect: sameHostProbeRedirect,
-			}
-		}
-
-		resp.Body.Services = probeAllServices(ctx, client, svcs, cfg.pack)
 		hasPack := svcs != nil && svcs["PACK"] != ""
 		resp.Body.Discovery = buildDiscoveryInfo(opts.ListenAddr, opts.MDNSEnabled, opts.MDNSAdvertiser, hasPack)
+
+		<-probeDone
+		resp.Body.Services = probed
 
 		overall := "healthy"
 		if !resp.Body.LibraryReady {
@@ -443,7 +444,7 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 			return nil, err
 		}
 		sha := strings.TrimSpace(input.SHA256)
-		if !digest.MatchString(sha) {
+		if !isSHA256Hex(sha) {
 			return nil, huma.Error400BadRequest("archive sha256 must be a strict 64-character lowercase hex SHA-256 digest")
 		}
 

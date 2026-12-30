@@ -21,8 +21,43 @@ type shellAssets struct {
 	files fs.FS
 	// cached is set only for the embedded bundle, which cannot change while the
 	// server runs. A -web directory is read again for every request.
-	cached  bool
-	entries sync.Map // asset path to *shellAsset
+	cached      bool
+	entries     sync.Map // asset path to *shellAsset
+	glyphs      sync.Map // vendor/glyphs/<stack>/<range>.pbf to []byte
+	glyphStacks sync.Map // font stack name to bool (whether 0-255.pbf exists)
+}
+
+func (s *shellAssets) loadGlyph(path string) ([]byte, bool) {
+	if s.cached {
+		if data, ok := s.glyphs.Load(path); ok {
+			return data.([]byte), true
+		}
+	}
+	data, err := fs.ReadFile(s.files, path)
+	if err != nil {
+		return nil, false
+	}
+	if s.cached {
+		shared, _ := s.glyphs.LoadOrStore(path, data)
+		return shared.([]byte), true
+	}
+	return data, true
+}
+
+func (s *shellAssets) hasGlyphFontStack(stack string) bool {
+	if s.cached {
+		if known, ok := s.glyphStacks.Load(stack); ok {
+			return known.(bool)
+		}
+	}
+	info, err := fs.Stat(s.files, "vendor/glyphs/"+stack+"/0-255.pbf")
+	exists := err == nil && !info.IsDir()
+	// Only cache positive hits so arbitrary invalid stack names from clients
+	// cannot grow the map unboundedly.
+	if s.cached && exists {
+		s.glyphStacks.Store(stack, true)
+	}
+	return exists
 }
 
 type shellAsset struct {
