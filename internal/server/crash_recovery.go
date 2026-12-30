@@ -24,13 +24,15 @@ var (
 
 // recoverInterruptedSwaps puts back live directories a crash left set aside and
 // removes the server's abandoned staging. The caller must hold the state lock.
-// Staging that a running CLI command still holds (.import-, .slice-, .stage-)
-// stays locked and untouched; unlocked leftovers from crashed runs are removed.
+// Staging that a running CLI command still holds (.import-, .slice-, .stage-,
+// .pack-, .collection-build-, .restore-) stays locked and untouched; unlocked
+// leftovers from crashed runs are removed.
 func recoverInterruptedSwaps(root, stateDir string) error {
 	packsRoot := filepath.Join(stateDir, packsSubdirName)
 	routingRoot := filepath.Join(stateDir, "routing")
+	versionsRoot := filepath.Join(root, versionsDirName)
 	err := errors.Join(
-		restoreSetAside(filepath.Join(root, versionsDirName), replacedCollectionPattern, ""),
+		restoreSetAside(versionsRoot, replacedCollectionPattern, ""),
 		restoreSetAside(packsRoot, previousPackPattern, ""),
 		restoreSetAside(routingRoot, previousRoutingPattern, "valhalla_tiles"),
 		removeStaging(root, ".acquire-archive-"),
@@ -39,8 +41,13 @@ func recoverInterruptedSwaps(root, stateDir string) error {
 		removeStaging(filepath.Join(stateDir, "backups"), ".work-"),
 		removeStaging(filepath.Join(stateDir, "tmp"), "tpr."),
 		removeUnlockedStaging(packsRoot, ".slice-"),
+		removeUnlockedStaging(packsRoot, ".pack-"),
+		removeUnlockedStaging(root, ".pack-"),
 		removeUnlockedStaging(root, ".import-"),
 		removeUnlockedStaging(filepath.Join(root, stagingDirName), ".stage-"),
+		removeUnlockedStaging(versionsRoot, ".collection-build-"),
+		removeUnlockedStaging(root, ".collection-build-"),
+		removeUnlockedStaging(stateDir, ".restore-"),
 	)
 	// Older releases staged inside the active collection. Resolve it last: its
 	// link may point at a restored collection.

@@ -185,11 +185,12 @@ func buildPack(ctx context.Context, root, id, source, out string, manifest *pack
 		return errors.New("trip pack destination already exists")
 	}
 	parent := filepath.Dir(out)
-	stage, err := os.MkdirTemp(parent, ".pack-")
+	_ = removeUnlockedStaging(parent, ".pack-")
+	stage, discardStage, err := makeLockedStaging(parent, ".pack-")
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stage)
+	defer discardStage()
 
 	activeRoot, err := resolveActiveLibrary(root)
 	if err != nil {

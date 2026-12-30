@@ -1036,11 +1036,12 @@ func buildCollectionFromLibrary(in buildCollectionInput) (CollectionManifest, er
 	if err := os.MkdirAll(parent, 0755); err != nil {
 		return CollectionManifest{}, err
 	}
-	stage, err := os.MkdirTemp(parent, ".collection-build-")
+	_ = removeUnlockedStaging(parent, ".collection-build-")
+	stage, discardStage, err := makeLockedStaging(parent, ".collection-build-")
 	if err != nil {
 		return CollectionManifest{}, err
 	}
-	defer os.RemoveAll(stage)
+	defer discardStage()
 
 	bounds := [4]float64{180, 90, -180, -90}
 	vintages := map[string]string{}
