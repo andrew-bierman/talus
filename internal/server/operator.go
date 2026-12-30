@@ -228,6 +228,23 @@ func registerOperatorRoutes(api huma.API, root string, services map[string]strin
 	}
 	operatorSecurity := []map[string][]string{{"operatorBearer": {}}}
 
+	// Enforce operator authentication before Huma unmarshals or validates request
+	// bodies so unauthenticated callers never receive 400/422 schema feedback.
+	api.UseMiddleware(func(ctx huma.Context, next func(huma.Context)) {
+		if strings.HasPrefix(ctx.URL().Path, "/api/operator/") {
+			if err := authorizeOperator(opts.OperatorToken, ctx.Header("Authorization"), ctx.Header("X-Talus-Operator-Token")); err != nil {
+				var se huma.StatusError
+				if errors.As(err, &se) {
+					_ = huma.WriteErr(api, ctx, se.GetStatus(), se.Error())
+					return
+				}
+				_ = huma.WriteErr(api, ctx, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
+		next(ctx)
+	})
+
 	var mutationMu sync.Mutex
 
 	huma.Get(api, "/api/collections", func(_ context.Context, _ *struct{}) (*collectionsInventoryResponse, error) {
