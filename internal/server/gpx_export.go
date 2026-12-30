@@ -1,9 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
-	"fmt"
 	"math"
 	"net/http"
 	"strconv"
@@ -32,7 +32,14 @@ type gpxInPoint struct {
 // elevation returns nil when <ele> is missing or not a finite number. Some
 // devices write "--" or nothing, which must not make the track unreadable.
 func (p gpxInPoint) elevation() *float64 {
-	v, err := strconv.ParseFloat(strings.TrimSpace(p.Ele), 64)
+	if p.Ele == "" {
+		return nil
+	}
+	trimmed := strings.TrimSpace(p.Ele)
+	if trimmed == "" {
+		return nil
+	}
+	v, err := strconv.ParseFloat(trimmed, 64)
 	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return nil
 	}
@@ -95,12 +102,17 @@ type gpxOutDoc struct {
 	Tracks    []gpxOutTrack `xml:"trk"`
 }
 
+var (
+	xmlCommentNewlineReplacer = strings.NewReplacer("\r", " ", "\n", " ")
+	gpxTimeLayouts            = [...]string{time.RFC3339, "2006-01-02T15:04:05"}
+)
+
 func gpxCoord(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 
 // sanitizeXMLCommentText ensures text placed inside an XML 1.0 comment never
 // contains "--" or ends with "-", which would break XML well-formedness.
 func sanitizeXMLCommentText(raw string) string {
-	s := strings.NewReplacer("\r", " ", "\n", " ").Replace(strings.TrimSpace(raw))
+	s := xmlCommentNewlineReplacer.Replace(strings.TrimSpace(raw))
 	for strings.Contains(s, "--") {
 		s = strings.ReplaceAll(s, "--", "-")
 	}
@@ -110,8 +122,15 @@ func sanitizeXMLCommentText(raw string) string {
 // gpxTime keeps only valid dateTime values. GPX times are UTC, so one without
 // an offset, which some devices write, is read as UTC.
 func gpxTime(raw string) string {
-	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05"} {
-		if t, err := time.Parse(layout, strings.TrimSpace(raw)); err == nil {
+	if raw == "" {
+		return ""
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	for _, layout := range gpxTimeLayouts {
+		if t, err := time.Parse(layout, trimmed); err == nil {
 			return t.UTC().Format(time.RFC3339Nano)
 		}
 	}
@@ -141,13 +160,22 @@ func toGPXOutPoints(in []gpxInPoint) []gpxOutPoint {
 // A stored track that no longer parses is skipped and listed in the returned
 // slice instead of failing the export.
 func buildGPXExport(waypoints []UserWaypoint, tracks []UserTrack, now time.Time) (gpxOutDoc, []string) {
+	return buildGPXExportOrder(waypoints, tracks, now, false)
+}
+
+func buildGPXExportOrder(waypoints []UserWaypoint, tracks []UserTrack, now time.Time, reverseOrder bool) (gpxOutDoc, []string) {
 	doc := gpxOutDoc{Xmlns: gpxExportNamespace, Version: "1.1", Creator: "Talus"}
 	doc.Metadata.Name = "Talus export"
 	doc.Metadata.Time = now.UTC().Format(time.RFC3339)
-	doc.Waypoints = []gpxOutPoint{}
+	doc.Waypoints = make([]gpxOutPoint, 0, len(waypoints))
 	doc.Routes = []gpxOutRoute{}
-	doc.Tracks = []gpxOutTrack{}
-	for _, w := range waypoints {
+	doc.Tracks = make([]gpxOutTrack, 0, len(tracks))
+	for i := range waypoints {
+		idx := i
+		if reverseOrder {
+			idx = len(waypoints) - 1 - i
+		}
+		w := waypoints[idx]
 		if !validWGS84Point(w.Lat, w.Lon) {
 			continue
 		}
@@ -156,9 +184,14 @@ func buildGPXExport(waypoints []UserWaypoint, tracks []UserTrack, now time.Time)
 		})
 	}
 	var skipped []string
-	for _, tr := range tracks {
+	for i := range tracks {
+		idx := i
+		if reverseOrder {
+			idx = len(tracks) - 1 - i
+		}
+		tr := &tracks[idx]
 		var in gpxInDoc
-		if err := xml.Unmarshal([]byte(tr.GPX), &in); err != nil {
+		if err := xml.NewDecoder(strings.NewReader(tr.GPX)).Decode(&in); err != nil {
 			skipped = append(skipped, tr.ID)
 			continue
 		}
@@ -167,7 +200,7 @@ func buildGPXExport(waypoints []UserWaypoint, tracks []UserTrack, now time.Time)
 			doc.Routes = append(doc.Routes, gpxOutRoute{Name: r.Name, Desc: r.Desc, Points: toGPXOutPoints(r.Points)})
 		}
 		for _, t := range in.Tracks {
-			out := gpxOutTrack{Name: t.Name, Desc: t.Desc}
+			out := gpxOutTrack{Name: t.Name, Desc: t.Desc, Segments: make([]gpxOutSegment, 0, len(t.Segments))}
 			for _, seg := range t.Segments {
 				out.Segments = append(out.Segments, gpxOutSegment{Points: toGPXOutPoints(seg.Points)})
 			}
@@ -180,12 +213,28 @@ func buildGPXExport(waypoints []UserWaypoint, tracks []UserTrack, now time.Time)
 	return doc, skipped
 }
 
-func reversed[T any](items []T) []T {
-	out := make([]T, len(items))
-	for i, item := range items {
-		out[len(items)-1-i] = item
+func encodeGPXExportDocument(doc gpxOutDoc, skipped []string) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteString(xml.Header)
+	enc := xml.NewEncoder(&buf)
+	enc.Indent("", "  ")
+	if err := enc.Encode(doc); err != nil {
+		return nil, err
 	}
-	return out
+	if err := enc.Flush(); err != nil {
+		return nil, err
+	}
+	for _, id := range skipped {
+		safeID := sanitizeXMLCommentText(id)
+		if safeID == "" {
+			safeID = "unknown"
+		}
+		buf.WriteString("\n<!-- skipped unreadable track ")
+		buf.WriteString(safeID)
+		buf.WriteString(" -->")
+	}
+	buf.WriteByte('\n')
+	return buf.Bytes(), nil
 }
 
 func registerGPXExportRoute(api huma.API, store *userStore, now func() time.Time) {
@@ -201,23 +250,13 @@ func registerGPXExportRoute(api huma.API, store *userStore, now func() time.Time
 		if err != nil {
 			return nil, mapUserStoreError(err)
 		}
-		// Lists are newest-first; export chronologically.
+		// Lists are newest-first; export chronologically without copying slices.
 		stamp := now().UTC()
-		doc, skipped := buildGPXExport(reversed(waypoints), reversed(tracks), stamp)
-		payload, err := xml.MarshalIndent(doc, "", "  ")
+		doc, skipped := buildGPXExportOrder(waypoints, tracks, stamp, true)
+		body, err := encodeGPXExportDocument(doc, skipped)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("Unable to encode GPX export")
 		}
-		body := []byte(xml.Header)
-		body = append(body, payload...)
-		for _, id := range skipped {
-			safeID := sanitizeXMLCommentText(id)
-			if safeID == "" {
-				safeID = "unknown"
-			}
-			body = append(body, []byte(fmt.Sprintf("\n<!-- skipped unreadable track %s -->", safeID))...)
-		}
-		body = append(body, '\n')
 		return &huma.StreamResponse{
 			Body: func(hctx huma.Context) {
 				hctx.SetHeader("Content-Type", "application/gpx+xml")

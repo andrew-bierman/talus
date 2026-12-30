@@ -2,6 +2,7 @@ package server
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -82,5 +83,58 @@ func TestBuildGPXExportMergesAndFiltersInvalid(t *testing.T) {
 	}
 	if len(doc.Tracks) != 1 || len(doc.Tracks[0].Segments) != 1 || doc.Tracks[0].Segments[0].Points[0].Time != "2026-08-15T11:00:00Z" {
 		t.Fatalf("unexpected tracks: %+v", doc.Tracks)
+	}
+
+	// Verify reverse chronological ordering + single-buffer encoding + skipped comments.
+	revDoc, revSkipped := buildGPXExportOrder(
+		[]UserWaypoint{
+			{ID: "w2", Name: "Second", Lat: 39.26, Lon: -106.28},
+			{ID: "w1", Name: "First", Lat: 39.25, Lon: -106.29},
+		},
+		tracks,
+		now,
+		true,
+	)
+	if len(revDoc.Waypoints) < 2 || revDoc.Waypoints[0].Name != "First" || revDoc.Waypoints[1].Name != "Second" {
+		t.Fatalf("reverse order waypoints = %+v", revDoc.Waypoints)
+	}
+	encoded, err := encodeGPXExportDocument(revDoc, revSkipped)
+	if err != nil {
+		t.Fatalf("encodeGPXExportDocument: %v", err)
+	}
+	text := string(encoded)
+	if !strings.HasPrefix(text, "<?xml ") || !strings.Contains(text, "<!-- skipped unreadable track tr-corrupt -->") {
+		t.Fatalf("unexpected encoded GPX output: %s", text)
+	}
+}
+
+func TestCompressibleTypeCaseInsensitiveAndGPXPrologFastPath(t *testing.T) {
+	t.Parallel()
+
+	for ct, want := range map[string]bool{
+		"application/json":                   true,
+		"APPLICATION/JSON; charset=utf-8":    true,
+		"TEXT/HTML; charset=utf-8":           true,
+		"application/gpx+XML":                true,
+		"application/geo+json; charset=UTF8": true,
+		"application/octet-stream":           false,
+		"application/vnd.pmtiles":            false,
+	} {
+		if got := compressibleType(ct); got != want {
+			t.Errorf("compressibleType(%q) = %v, want %v", ct, got, want)
+		}
+	}
+
+	noProlog := `<gpx version="1.1"><wpt lat="39.25" lon="-106.29"><name>Camp</name></wpt></gpx>`
+	if got := declareGPXUTF8(noProlog); got != noProlog {
+		t.Fatalf("declareGPXUTF8 modified prolog-free doc: %q", got)
+	}
+	latin1 := "\xef\xbb\xbf  <?xml version=\"1.0\" encoding='ISO-8859-1'?><GPX><Trk><Name>Peak</Name><TrkSeg><TrkPt LAT=\"39.2\" LON=\"-106.2\"/></TrkSeg></Trk></GPX>"
+	norm, name, _, pts, err := parseAndValidateGPXNormalized(latin1)
+	if err != nil {
+		t.Fatalf("parseAndValidateGPXNormalized: %v", err)
+	}
+	if !strings.Contains(norm, "encoding='UTF-8'") || name != "Peak" || pts != 1 {
+		t.Fatalf("got norm=%q name=%q pts=%d", norm, name, pts)
 	}
 }

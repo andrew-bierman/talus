@@ -92,24 +92,31 @@ func serveShellAsset(w http.ResponseWriter, r *http.Request, assets *shellAssets
 // q=0 refuses it.
 func acceptsGzip(header http.Header) bool {
 	wildcard := false
-	for _, item := range strings.Split(strings.Join(header.Values("Accept-Encoding"), ","), ",") {
-		coding, params, _ := strings.Cut(item, ";")
-		coding = strings.ToLower(strings.TrimSpace(coding))
-		if coding != "gzip" && coding != "*" {
-			continue
-		}
-		accepted := true
-		for _, param := range strings.Split(params, ";") {
-			name, value, _ := strings.Cut(param, "=")
-			if strings.EqualFold(strings.TrimSpace(name), "q") {
-				weight, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-				accepted = err == nil && weight > 0
+	for _, line := range header.Values("Accept-Encoding") {
+		for line != "" {
+			var item string
+			item, line, _ = strings.Cut(line, ",")
+			coding, params, _ := strings.Cut(item, ";")
+			coding = strings.TrimSpace(coding)
+			isGzip := strings.EqualFold(coding, "gzip")
+			if !isGzip && coding != "*" {
+				continue
 			}
+			accepted := true
+			for params != "" {
+				var param string
+				param, params, _ = strings.Cut(params, ";")
+				name, value, _ := strings.Cut(param, "=")
+				if strings.EqualFold(strings.TrimSpace(name), "q") {
+					weight, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+					accepted = err == nil && weight > 0
+				}
+			}
+			if isGzip {
+				return accepted
+			}
+			wildcard = accepted
 		}
-		if coding == "gzip" {
-			return accepted
-		}
-		wildcard = accepted
 	}
 	return wildcard
 }
@@ -144,9 +151,16 @@ func gzipResponses(next http.Handler) http.Handler {
 		}
 		zipped := &gzipResponseWriter{ResponseWriter: w, declared: -1}
 		if tags := r.Header.Values("If-None-Match"); len(tags) > 0 {
-			zipped.ifNoneMatch = strings.Join(tags, ", ")
-			r = r.Clone(r.Context())
-			r.Header.Set("If-None-Match", withIdentityETags(zipped.ifNoneMatch))
+			if len(tags) == 1 {
+				zipped.ifNoneMatch = tags[0]
+			} else {
+				zipped.ifNoneMatch = strings.Join(tags, ", ")
+			}
+			rewritten := withIdentityETags(zipped.ifNoneMatch)
+			if len(tags) > 1 || rewritten != zipped.ifNoneMatch {
+				r = r.Clone(r.Context())
+				r.Header.Set("If-None-Match", rewritten)
+			}
 		}
 		next.ServeHTTP(zipped, r)
 		// Not deferred: after a panic the response must stay visibly incomplete.
@@ -165,11 +179,21 @@ func withIdentityETags(tags string) string {
 	return tags + ", " + identity
 }
 
+func hasASCIIFoldPrefix(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
+
+func hasASCIIFoldSuffix(s, suffix string) bool {
+	return len(s) >= len(suffix) && strings.EqualFold(s[len(s)-len(suffix):], suffix)
+}
+
 func compressibleType(contentType string) bool {
 	mediaType, _, _ := strings.Cut(contentType, ";")
-	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
-	return mediaType == "application/json" || strings.HasPrefix(mediaType, "text/") ||
-		strings.HasSuffix(mediaType, "+json") || strings.HasSuffix(mediaType, "+xml")
+	mediaType = strings.TrimSpace(mediaType)
+	return strings.EqualFold(mediaType, "application/json") ||
+		hasASCIIFoldPrefix(mediaType, "text/") ||
+		hasASCIIFoldSuffix(mediaType, "+json") ||
+		hasASCIIFoldSuffix(mediaType, "+xml")
 }
 
 // gzipResponseWriter decides at the first header or body write whether to
