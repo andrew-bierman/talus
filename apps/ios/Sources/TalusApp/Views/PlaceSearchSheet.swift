@@ -13,6 +13,7 @@ public struct PlaceSearchSheet: View {
     #endif
     @State private var selectedCategoryChip = "all"
     @State private var sheetDetent: PresentationDetent = .large
+    @State private var lastSubmittedKey = ""
 
     private struct CategoryChip: Identifiable {
         let id: String
@@ -71,6 +72,7 @@ public struct PlaceSearchSheet: View {
                             Button {
                                 model.searchQuery = ""
                                 selectedCategoryChip = "all"
+                                lastSubmittedKey = ""
                                 Task { await model.executePlaceSearch() }
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
@@ -129,7 +131,7 @@ public struct PlaceSearchSheet: View {
                         .font(.subheadline)
                         .onChange(of: model.constrainSearchToBounds) { _, _ in
                             if !model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                Task { await model.executePlaceSearch() }
+                                submitSearch()
                             }
                         }
                 } footer: {
@@ -140,7 +142,7 @@ public struct PlaceSearchSheet: View {
                     }
                 }
 
-                if model.isSearching {
+                if model.isSearching && !model.hasExecutedSearch {
                     HStack(spacing: 10) {
                         ProgressView()
                             .controlSize(.small)
@@ -160,13 +162,16 @@ public struct PlaceSearchSheet: View {
                             .accessibilityIdentifier("search.noMatches")
                         } else {
                             ForEach(Array(model.searchResults.enumerated()), id: \.element.id) { index, place in
+                                let navReadout = model.distanceAndBearingReadout(
+                                    to: GeoCoordinate(latitude: place.latitude, longitude: place.longitude)
+                                )
                                 Button {
                                     model.selectPlace(place)
                                 } label: {
                                     HStack(spacing: 10) {
                                         TalusBadge("#\(index + 1)", monospaced: true)
                                         VStack(alignment: .leading, spacing: 4) {
-                                            Text(place.name)
+                                            highlightedPlaceName(place.name)
                                                 .font(.body.weight(.medium))
                                                 .foregroundStyle(.primary)
                                                 .lineLimit(2)
@@ -178,8 +183,23 @@ public struct PlaceSearchSheet: View {
                                                 if !place.category.isEmpty {
                                                     TalusBadge(place.category.capitalized, isEmphasized: true)
                                                 }
+                                                if let navReadout {
+                                                    TalusBadge(
+                                                        navReadout,
+                                                        systemImage: "location.north.fill",
+                                                        monospaced: true
+                                                    )
+                                                } else {
+                                                    Text(String(format: "%.4f, %.4f", place.latitude, place.longitude))
+                                                        .font(.caption.monospacedDigit())
+                                                        .foregroundStyle(.secondary)
+                                                        .lineLimit(1)
+                                                        .minimumScaleFactor(0.85)
+                                                }
+                                            }
+                                            if navReadout != nil {
                                                 Text(String(format: "%.4f, %.4f", place.latitude, place.longitude))
-                                                    .font(.caption.monospacedDigit())
+                                                    .font(.caption2.monospacedDigit())
                                                     .foregroundStyle(.secondary)
                                                     .lineLimit(1)
                                                     .minimumScaleFactor(0.85)
@@ -198,8 +218,12 @@ public struct PlaceSearchSheet: View {
                             }
                         }
                     } header: {
-                        HStack {
+                        HStack(spacing: 6) {
                             Text("Matches")
+                            if model.isSearching {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            }
                             Spacer()
                             TalusBadge("\(model.searchResults.count)", monospaced: true)
                         }
@@ -239,10 +263,57 @@ public struct PlaceSearchSheet: View {
             .talusToolbarVerticalBehaviorDisabled()
             .onAppear {
                 selectedCategoryChip = Self.chipID(matching: model.searchQuery)
+                if model.hasExecutedSearch {
+                    lastSubmittedKey = currentSearchKey
+                }
+            }
+            .task(id: model.searchQuery) {
+                selectedCategoryChip = Self.chipID(matching: model.searchQuery)
+                let trimmed = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    lastSubmittedKey = ""
+                    if model.hasExecutedSearch {
+                        await model.executePlaceSearch()
+                    }
+                    return
+                }
+                guard model.installedPack != nil, trimmed.count >= 2 else { return }
+                let targetKey = currentSearchKey
+                guard targetKey != lastSubmittedKey else { return }
+                do {
+                    try await Task.sleep(for: .milliseconds(150))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled, currentSearchKey == targetKey, targetKey != lastSubmittedKey else { return }
+                lastSubmittedKey = targetKey
+                await model.executePlaceSearch()
             }
         }
         .talusSheetFrame()
         .talusCompactSheetDetents(isCompact: usesCompactDetents, selection: $sheetDetent)
+    }
+
+    private var currentSearchKey: String {
+        let packID = model.installedPack?.id ?? ""
+        let trimmed = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(packID)|\(trimmed)|\(model.constrainSearchToBounds)"
+    }
+
+    private func highlightedPlaceName(_ name: String) -> Text {
+        let ranges = PlaceSearchTextMatcher.prefixMatchRanges(in: name, query: model.searchQuery)
+        guard !ranges.isEmpty else {
+            return Text(name)
+        }
+        var attributed = AttributedString(name)
+        for range in ranges {
+            if let lower = AttributedString.Index(range.lowerBound, within: attributed),
+               let upper = AttributedString.Index(range.upperBound, within: attributed) {
+                attributed[lower..<upper].foregroundColor = TalusTheme.pine
+                attributed[lower..<upper].font = .body.weight(.semibold)
+            }
+        }
+        return Text(attributed)
     }
 
     private static func chipID(matching query: String) -> String {
@@ -252,6 +323,7 @@ public struct PlaceSearchSheet: View {
 
     private func submitSearch() {
         selectedCategoryChip = Self.chipID(matching: model.searchQuery)
+        lastSubmittedKey = currentSearchKey
         Task { await model.executePlaceSearch() }
     }
 
