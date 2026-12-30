@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,12 +22,12 @@ import (
 )
 
 const (
-	pemPrivateKeyType   = "TALUS ED25519 PRIVATE KEY"
-	pemPublicKeyType    = "TALUS ED25519 PUBLIC KEY"
-	maxKeyFileBytes     = 8 << 10
-	maxSigFileBytes     = 16 << 10
-	packSigFilename     = "manifest.json.sig"
-	collectionSigName   = "collection.json.sig"
+	pemPrivateKeyType = "TALUS ED25519 PRIVATE KEY"
+	pemPublicKeyType  = "TALUS ED25519 PUBLIC KEY"
+	maxKeyFileBytes   = 8 << 10
+	maxSigFileBytes   = 16 << 10
+	packSigFilename   = "manifest.json.sig"
+	collectionSigName = "collection.json.sig"
 )
 
 type KeygenOutput struct {
@@ -50,14 +51,55 @@ type ManifestSignature struct {
 
 func keyIDForPublicKey(pub ed25519.PublicKey) string {
 	sum := sha256.Sum256(pub)
-	return hex.EncodeToString(sum[:8])
+	var buf [16]byte
+	hex.Encode(buf[:], sum[:8])
+	return string(buf[:])
 }
 
 func canonicalManifestSignBytes(manifestName string, manifestBytes int64, manifestSHA256 string) []byte {
-	return []byte(fmt.Sprintf(
-		"talus-manifest-sig-v1\nmanifest=%s\nbytes=%d\nsha256=%s\n",
-		manifestName, manifestBytes, manifestSHA256,
-	))
+	buf := make([]byte, 0, 64+len(manifestName)+len(manifestSHA256))
+	buf = append(buf, "talus-manifest-sig-v1\nmanifest="...)
+	buf = append(buf, manifestName...)
+	buf = append(buf, "\nbytes="...)
+	buf = strconv.AppendInt(buf, manifestBytes, 10)
+	buf = append(buf, "\nsha256="...)
+	buf = append(buf, manifestSHA256...)
+	buf = append(buf, '\n')
+	return buf
+}
+
+func readBoundedFile(path string, maxBytes int64, limitErr string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var capHint int64 = 512
+	if info, err := f.Stat(); err == nil && info.Mode().IsRegular() {
+		if info.Size() > maxBytes {
+			return nil, errors.New(limitErr)
+		}
+		if info.Size() > 0 {
+			capHint = info.Size() + 1
+		}
+	}
+	buf := make([]byte, 0, capHint)
+	var chunk [2048]byte
+	for {
+		n, rerr := f.Read(chunk[:])
+		if n > 0 {
+			if int64(len(buf))+int64(n) > maxBytes {
+				return nil, errors.New(limitErr)
+			}
+			buf = append(buf, chunk[:n]...)
+		}
+		if rerr == io.EOF {
+			return buf, nil
+		}
+		if rerr != nil {
+			return nil, rerr
+		}
+	}
 }
 
 func runKeygen(args []string) error {
@@ -157,17 +199,9 @@ func writeExclusiveKeyFile(path string, data []byte, perm os.FileMode) error {
 }
 
 func loadEd25519PrivateKey(path string) (ed25519.PrivateKey, error) {
-	f, err := os.Open(path)
+	raw, err := readBoundedFile(path, maxKeyFileBytes, "private key file exceeds 8 KiB")
 	if err != nil {
 		return nil, err
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, maxKeyFileBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > maxKeyFileBytes {
-		return nil, errors.New("private key file exceeds 8 KiB")
 	}
 	block, _ := pem.Decode(raw)
 	if block == nil || block.Type != pemPrivateKeyType {
@@ -189,17 +223,9 @@ func loadEd25519PrivateKey(path string) (ed25519.PrivateKey, error) {
 }
 
 func loadEd25519PublicKey(path string) (ed25519.PublicKey, error) {
-	f, err := os.Open(path)
+	raw, err := readBoundedFile(path, maxKeyFileBytes, "public key file exceeds 8 KiB")
 	if err != nil {
 		return nil, err
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, maxKeyFileBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > maxKeyFileBytes {
-		return nil, errors.New("public key file exceeds 8 KiB")
 	}
 	if block, _ := pem.Decode(raw); block != nil {
 		if block.Type != pemPublicKeyType || len(block.Bytes) != ed25519.PublicKeySize {
@@ -298,17 +324,9 @@ func verifyManifestSignature(dir, manifestName, pubKeyPath string) (ManifestSign
 	if !info.Mode().IsRegular() {
 		return ManifestSignature{}, fmt.Errorf("%s.sig must be a regular file", manifestName)
 	}
-	f, err := os.Open(sigPath)
+	rawSig, err := readBoundedFile(sigPath, maxSigFileBytes, "signature file exceeds 16 KiB")
 	if err != nil {
 		return ManifestSignature{}, err
-	}
-	defer f.Close()
-	rawSig, err := io.ReadAll(io.LimitReader(f, maxSigFileBytes+1))
-	if err != nil {
-		return ManifestSignature{}, err
-	}
-	if len(rawSig) > maxSigFileBytes {
-		return ManifestSignature{}, errors.New("signature file exceeds 16 KiB")
 	}
 
 	var sig ManifestSignature

@@ -29,7 +29,36 @@ type CatalogRegion struct {
 	RecipeCommand   string           `json:"recipeCommand"`
 }
 
+var (
+	curatedCatalogTemplate     []CatalogRegion
+	curatedCatalogDatasetCount int
+)
+
+func init() {
+	curatedCatalogTemplate = buildCuratedWesternUSCatalog()
+	for i := range curatedCatalogTemplate {
+		curatedCatalogDatasetCount += len(curatedCatalogTemplate[i].Datasets)
+	}
+}
+
 func curatedWesternUSCatalog() []CatalogRegion {
+	regions := make([]CatalogRegion, len(curatedCatalogTemplate))
+	datasets := make([]CatalogDataset, curatedCatalogDatasetCount)
+	dsOff := 0
+	for i := range curatedCatalogTemplate {
+		regions[i] = curatedCatalogTemplate[i]
+		regions[i].InstalledLayers = []string{}
+		n := len(curatedCatalogTemplate[i].Datasets)
+		if n > 0 {
+			copy(datasets[dsOff:dsOff+n], curatedCatalogTemplate[i].Datasets)
+			regions[i].Datasets = datasets[dsOff : dsOff+n]
+			dsOff += n
+		}
+	}
+	return regions
+}
+
+func buildCuratedWesternUSCatalog() []CatalogRegion {
 	makeDatasets := func(basemapMB, hillshadeMB, demMB, contoursMB, imageryMB, blmMB, mvumMB int64, landTitle, landSource string) ([]CatalogDataset, int64) {
 		mb := func(n int64) int64 { return n * 1024 * 1024 }
 		items := []CatalogDataset{
@@ -224,23 +253,41 @@ func evaluateCatalogRegions(root string) []CatalogRegion {
 }
 
 func applyCatalogCoverage(regions []CatalogRegion, entries []entry) {
+	if len(entries) == 0 || len(regions) == 0 {
+		return
+	}
+	normalizedRoles := make([]string, len(entries))
+	for i, item := range entries {
+		role := strings.TrimSpace(item.Role)
+		switch {
+		case item.Format == "geojson" && (role == "" || role == "basemap"):
+			role = "overlay"
+		case role == "":
+			role = "basemap"
+		}
+		normalizedRoles[i] = role
+	}
+
+	var roleSet map[string]bool
+	var fullRoles map[string]bool
 	for rIdx := range regions {
-		roleSet := map[string]bool{}
-		fullRoles := map[string]bool{}
-		for _, item := range entries {
-			overlap, ok := intersectBounds(regions[rIdx].Bounds, item.Bounds)
+		regionBounds := regions[rIdx].Bounds
+		if roleSet != nil {
+			clear(roleSet)
+			clear(fullRoles)
+		}
+		for i, item := range entries {
+			overlap, ok := intersectBounds(regionBounds, item.Bounds)
 			if !ok {
 				continue
 			}
-			role := strings.TrimSpace(item.Role)
-			switch {
-			case item.Format == "geojson" && (role == "" || role == "basemap"):
-				role = "overlay"
-			case role == "":
-				role = "basemap"
+			role := normalizedRoles[i]
+			if roleSet == nil {
+				roleSet = make(map[string]bool, 8)
+				fullRoles = make(map[string]bool, 8)
 			}
 			roleSet[role] = true
-			if overlap == regions[rIdx].Bounds {
+			if overlap == regionBounds {
 				fullRoles[role] = true
 			}
 		}

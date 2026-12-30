@@ -18,32 +18,51 @@ import (
 )
 
 const (
-	mdnsHostname      = "talus.local"
-	mdnsDomainFQDN    = "talus.local."
-	mdnsHTTPService   = "_http._tcp.local."
-	mdnsTalusService  = "_talus._tcp.local."
-	mdnsDNSSDMeta     = "_services._dns-sd._udp.local."
-	mdnsInstanceHTTP  = "Talus._http._tcp.local."
-	mdnsInstanceTalus = "Talus._talus._tcp.local."
-	mdnsDefaultTTL    = 120
-	mdnsLegacyTTL     = 10
-	mdnsPort          = 5353
+	mdnsHostname           = "talus.local"
+	mdnsDomainFQDN         = "talus.local."
+	mdnsHTTPService        = "_http._tcp.local."
+	mdnsTalusService       = "_talus._tcp.local."
+	mdnsDNSSDMeta          = "_services._dns-sd._udp.local."
+	mdnsInstanceHTTP       = "Talus._http._tcp.local."
+	mdnsInstanceTalus      = "Talus._talus._tcp.local."
+	mdnsInstanceHTTPLower  = "talus._http._tcp.local."
+	mdnsInstanceTalusLower = "talus._talus._tcp.local."
+	mdnsDefaultTTL         = 120
+	mdnsLegacyTTL          = 10
+	mdnsPort               = 5353
 
 	mdnsRefreshInterval = 5 * time.Second
 
-	dnsTypeA   uint16 = 1
-	dnsTypePTR uint16 = 12
-	dnsTypeTXT uint16 = 16
+	dnsTypeA    uint16 = 1
+	dnsTypePTR  uint16 = 12
+	dnsTypeTXT  uint16 = 16
 	dnsTypeAAAA uint16 = 28
-	dnsTypeSRV uint16 = 33
-	dnsTypeANY uint16 = 255
+	dnsTypeSRV  uint16 = 33
+	dnsTypeANY  uint16 = 255
 
 	dnsClassIN         uint16 = 1
 	dnsClassCacheFlush uint16 = 0x8001
 	dnsFlagResponseAA  uint16 = 0x8400
 )
 
-var mdnsGroup = &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: mdnsPort}
+var (
+	mdnsGroup = &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: mdnsPort}
+
+	wireDomainFQDN    = mustEncodeDNSName(mdnsDomainFQDN)
+	wireHTTPService   = mustEncodeDNSName(mdnsHTTPService)
+	wireTalusService  = mustEncodeDNSName(mdnsTalusService)
+	wireDNSSDMeta     = mustEncodeDNSName(mdnsDNSSDMeta)
+	wireInstanceHTTP  = mustEncodeDNSName(mdnsInstanceHTTP)
+	wireInstanceTalus = mustEncodeDNSName(mdnsInstanceTalus)
+)
+
+func mustEncodeDNSName(fqdn string) []byte {
+	b, err := encodeDNSName(fqdn)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
 
 type ManualConnectionInfo struct {
 	PrimaryURL          string `json:"primaryUrl"`
@@ -458,13 +477,6 @@ func buildMDNSTXT(hasPack bool) []string {
 	return txt
 }
 
-type dnsQuestion struct {
-	name    string
-	qtype   uint16
-	qclass  uint16
-	unicast bool
-}
-
 type dnsResourceRecord struct {
 	name  string
 	rtype uint16
@@ -489,9 +501,15 @@ func (r *mdnsResponder) handlePacket(pkt []byte, src net.Addr) ([]byte, bool) {
 	}
 
 	offset := 12
-	var questions []dnsQuestion
+	udpSrc, ok := src.(*net.UDPAddr)
+	legacy := ok && udpSrc.Port != mdnsPort
+	preferUnicast := legacy
+	var nameBuf [256]byte
+	var answers []dnsResourceRecord
+	var additionals []dnsResourceRecord
+
 	for i := 0; i < qdCount; i++ {
-		name, next, err := decodeDNSName(pkt, offset)
+		nameLen, next, err := decodeDNSNameInto(pkt, offset, true, &nameBuf)
 		if err != nil || next+4 > len(pkt) {
 			return nil, false
 		}
@@ -502,37 +520,19 @@ func (r *mdnsResponder) handlePacket(pkt []byte, src net.Addr) ([]byte, bool) {
 		if qclass != dnsClassIN && qclass != dnsTypeANY {
 			continue
 		}
-		questions = append(questions, dnsQuestion{
-			name:    strings.ToLower(name),
-			qtype:   qtype,
-			qclass:  qclass,
-			unicast: (rawClass & 0x8000) != 0,
-		})
-	}
-	if len(questions) == 0 {
-		return nil, false
-	}
-
-	var answers []dnsResourceRecord
-	var additionals []dnsResourceRecord
-	udpSrc, ok := src.(*net.UDPAddr)
-	legacy := ok && udpSrc.Port != mdnsPort
-	preferUnicast := legacy
-
-	for _, q := range questions {
-		if q.unicast {
+		if (rawClass & 0x8000) != 0 {
 			preferUnicast = true
 		}
-		switch q.name {
+		switch string(nameBuf[:nameLen]) {
 		case mdnsDomainFQDN:
-			if q.qtype == dnsTypeA || q.qtype == dnsTypeANY {
+			if qtype == dnsTypeA || qtype == dnsTypeANY {
 				answers = append(answers, r.aRecords(mdnsDefaultTTL)...)
 			}
-			if q.qtype == dnsTypeAAAA || q.qtype == dnsTypeANY {
+			if qtype == dnsTypeAAAA || qtype == dnsTypeANY {
 				answers = append(answers, r.aaaaRecords(mdnsDefaultTTL)...)
 			}
 		case mdnsHTTPService:
-			if q.qtype == dnsTypePTR || q.qtype == dnsTypeANY {
+			if qtype == dnsTypePTR || qtype == dnsTypeANY {
 				if rr, err := ptrRecord(mdnsHTTPService, mdnsInstanceHTTP, mdnsDefaultTTL); err == nil {
 					answers = append(answers, rr)
 					additionals = append(additionals, r.serviceInstanceRecords(mdnsInstanceHTTP, mdnsDefaultTTL)...)
@@ -540,7 +540,7 @@ func (r *mdnsResponder) handlePacket(pkt []byte, src net.Addr) ([]byte, bool) {
 				}
 			}
 		case mdnsTalusService:
-			if q.qtype == dnsTypePTR || q.qtype == dnsTypeANY {
+			if qtype == dnsTypePTR || qtype == dnsTypeANY {
 				if rr, err := ptrRecord(mdnsTalusService, mdnsInstanceTalus, mdnsDefaultTTL); err == nil {
 					answers = append(answers, rr)
 					additionals = append(additionals, r.serviceInstanceRecords(mdnsInstanceTalus, mdnsDefaultTTL)...)
@@ -548,7 +548,7 @@ func (r *mdnsResponder) handlePacket(pkt []byte, src net.Addr) ([]byte, bool) {
 				}
 			}
 		case mdnsDNSSDMeta:
-			if q.qtype == dnsTypePTR || q.qtype == dnsTypeANY {
+			if qtype == dnsTypePTR || qtype == dnsTypeANY {
 				if rr, err := ptrRecord(mdnsDNSSDMeta, mdnsHTTPService, mdnsDefaultTTL); err == nil {
 					answers = append(answers, rr)
 				}
@@ -556,18 +556,18 @@ func (r *mdnsResponder) handlePacket(pkt []byte, src net.Addr) ([]byte, bool) {
 					answers = append(answers, rr)
 				}
 			}
-		case strings.ToLower(mdnsInstanceHTTP), strings.ToLower(mdnsInstanceTalus):
+		case mdnsInstanceHTTPLower, mdnsInstanceTalusLower:
 			canonical := mdnsInstanceHTTP
-			if q.name == strings.ToLower(mdnsInstanceTalus) {
+			if string(nameBuf[:nameLen]) == mdnsInstanceTalusLower {
 				canonical = mdnsInstanceTalus
 			}
-			if q.qtype == dnsTypeSRV || q.qtype == dnsTypeANY {
+			if qtype == dnsTypeSRV || qtype == dnsTypeANY {
 				if rr, err := srvRecord(canonical, mdnsDomainFQDN, r.port, mdnsDefaultTTL); err == nil {
 					answers = append(answers, rr)
 					additionals = append(additionals, r.aRecords(mdnsDefaultTTL)...)
 				}
 			}
-			if q.qtype == dnsTypeTXT || q.qtype == dnsTypeANY {
+			if qtype == dnsTypeTXT || qtype == dnsTypeANY {
 				answers = append(answers, txtRecord(canonical, r.txt, mdnsDefaultTTL))
 			}
 		}
@@ -665,7 +665,7 @@ func (r *mdnsResponder) serviceInstanceRecords(instance string, ttl uint32) []dn
 }
 
 func ptrRecord(service, instance string, ttl uint32) (dnsResourceRecord, error) {
-	rdata, err := encodeDNSName(instance)
+	rdata, err := lookupOrEncodeDNSName(instance)
 	if err != nil {
 		return dnsResourceRecord{}, err
 	}
@@ -679,7 +679,7 @@ func ptrRecord(service, instance string, ttl uint32) (dnsResourceRecord, error) 
 }
 
 func srvRecord(instance, target string, port uint16, ttl uint32) (dnsResourceRecord, error) {
-	encodedTarget, err := encodeDNSName(target)
+	encodedTarget, err := lookupOrEncodeDNSName(target)
 	if err != nil {
 		return dnsResourceRecord{}, err
 	}
@@ -698,16 +698,25 @@ func srvRecord(instance, target string, port uint16, ttl uint32) (dnsResourceRec
 }
 
 func txtRecord(instance string, kv []string, ttl uint32) dnsResourceRecord {
-	var rdata []byte
+	totalLen := 0
 	for _, entry := range kv {
 		if len(entry) == 0 || len(entry) > 255 {
 			continue
 		}
-		rdata = append(rdata, byte(len(entry)))
-		rdata = append(rdata, []byte(entry)...)
+		totalLen += 1 + len(entry)
 	}
-	if len(rdata) == 0 {
+	var rdata []byte
+	if totalLen == 0 {
 		rdata = []byte{0}
+	} else {
+		rdata = make([]byte, 0, totalLen)
+		for _, entry := range kv {
+			if len(entry) == 0 || len(entry) > 255 {
+				continue
+			}
+			rdata = append(rdata, byte(len(entry)))
+			rdata = append(rdata, entry...)
+		}
 	}
 	return dnsResourceRecord{
 		name:  instance,
@@ -718,8 +727,28 @@ func txtRecord(instance string, kv []string, ttl uint32) dnsResourceRecord {
 	}
 }
 
+func lookupOrEncodeDNSName(fqdn string) ([]byte, error) {
+	switch fqdn {
+	case mdnsDomainFQDN:
+		return wireDomainFQDN, nil
+	case mdnsHTTPService:
+		return wireHTTPService, nil
+	case mdnsTalusService:
+		return wireTalusService, nil
+	case mdnsDNSSDMeta:
+		return wireDNSSDMeta, nil
+	case mdnsInstanceHTTP:
+		return wireInstanceHTTP, nil
+	case mdnsInstanceTalus:
+		return wireInstanceTalus, nil
+	default:
+		return encodeDNSName(fqdn)
+	}
+}
+
 func encodeDNSResponse(id uint16, questionCount int, questions []byte, answers, additionals []dnsResourceRecord) ([]byte, error) {
-	out := make([]byte, 12)
+	estSize := 12 + len(questions) + (len(answers)+len(additionals))*40
+	out := make([]byte, 12, estSize)
 	binary.BigEndian.PutUint16(out[0:2], id)
 	binary.BigEndian.PutUint16(out[2:4], dnsFlagResponseAA)
 	binary.BigEndian.PutUint16(out[4:6], uint16(questionCount))
@@ -729,7 +758,7 @@ func encodeDNSResponse(id uint16, questionCount int, questions []byte, answers, 
 	out = append(out, questions...)
 
 	appendRR := func(rr dnsResourceRecord) error {
-		nameBytes, err := encodeDNSName(rr.name)
+		nameBytes, err := lookupOrEncodeDNSName(rr.name)
 		if err != nil {
 			return err
 		}
@@ -761,14 +790,22 @@ func encodeDNSName(fqdn string) ([]byte, error) {
 	if trimmed == "" {
 		return []byte{0}, nil
 	}
-	labels := strings.Split(trimmed, ".")
-	var out []byte
-	for _, label := range labels {
-		if len(label) == 0 || len(label) > 63 {
-			return nil, fmt.Errorf("invalid DNS label %q", label)
+	if len(trimmed)+2 > 255 {
+		return nil, errors.New("DNS name exceeds 255 bytes")
+	}
+	out := make([]byte, 0, len(trimmed)+2)
+	start := 0
+	for i := 0; i <= len(trimmed); i++ {
+		if i < len(trimmed) && trimmed[i] != '.' {
+			continue
 		}
-		out = append(out, byte(len(label)))
-		out = append(out, []byte(label)...)
+		labelLen := i - start
+		if labelLen == 0 || labelLen > 63 {
+			return nil, fmt.Errorf("invalid DNS label %q", trimmed[start:i])
+		}
+		out = append(out, byte(labelLen))
+		out = append(out, trimmed[start:i]...)
+		start = i + 1
 	}
 	out = append(out, 0)
 	if len(out) > 255 {
@@ -778,18 +815,29 @@ func encodeDNSName(fqdn string) ([]byte, error) {
 }
 
 func decodeDNSName(pkt []byte, start int) (string, int, error) {
-	if start < 0 || start >= len(pkt) {
-		return "", 0, errors.New("DNS name offset out of range")
+	var buf [256]byte
+	n, next, err := decodeDNSNameInto(pkt, start, false, &buf)
+	if err != nil {
+		return "", 0, err
 	}
-	var labels []string
+	if n == 0 {
+		return ".", next, nil
+	}
+	return string(buf[:n]), next, nil
+}
+
+func decodeDNSNameInto(pkt []byte, start int, lower bool, dst *[256]byte) (int, int, error) {
+	if start < 0 || start >= len(pkt) {
+		return 0, 0, errors.New("DNS name offset out of range")
+	}
 	curr := start
 	nextOffset := -1
 	jumps := 0
-	totalLen := 0
+	outLen := 0
 
 	for {
 		if curr >= len(pkt) {
-			return "", 0, errors.New("truncated DNS label")
+			return 0, 0, errors.New("truncated DNS label")
 		}
 		length := int(pkt[curr])
 		if length == 0 {
@@ -801,15 +849,15 @@ func decodeDNSName(pkt []byte, start int) (string, int, error) {
 		// Compression pointer (RFC 1035 section 4.1.4).
 		if length&0xc0 == 0xc0 {
 			if curr+1 >= len(pkt) {
-				return "", 0, errors.New("truncated DNS compression pointer")
+				return 0, 0, errors.New("truncated DNS compression pointer")
 			}
 			jumps++
 			if jumps > 16 {
-				return "", 0, errors.New("DNS compression pointer loop")
+				return 0, 0, errors.New("DNS compression pointer loop")
 			}
 			ptr := ((length & 0x3f) << 8) | int(pkt[curr+1])
 			if ptr >= len(pkt) || ptr == curr {
-				return "", 0, errors.New("invalid DNS compression pointer")
+				return 0, 0, errors.New("invalid DNS compression pointer")
 			}
 			if nextOffset < 0 {
 				nextOffset = curr + 2
@@ -818,21 +866,30 @@ func decodeDNSName(pkt []byte, start int) (string, int, error) {
 			continue
 		}
 		if length&0xc0 != 0 {
-			return "", 0, errors.New("unsupported DNS label bits")
+			return 0, 0, errors.New("unsupported DNS label bits")
 		}
 		curr++
 		if curr+length > len(pkt) {
-			return "", 0, errors.New("DNS label extends past packet")
+			return 0, 0, errors.New("DNS label extends past packet")
 		}
-		totalLen += length + 1
-		if totalLen > 255 {
-			return "", 0, errors.New("decoded DNS name exceeds 255 bytes")
+		if outLen+length+1 > 255 {
+			return 0, 0, errors.New("decoded DNS name exceeds 255 bytes")
 		}
-		labels = append(labels, string(pkt[curr:curr+length]))
+		if lower {
+			for i := 0; i < length; i++ {
+				b := pkt[curr+i]
+				if b >= 'A' && b <= 'Z' {
+					b += 'a' - 'A'
+				}
+				dst[outLen+i] = b
+			}
+		} else {
+			copy(dst[outLen:outLen+length], pkt[curr:curr+length])
+		}
+		outLen += length
+		dst[outLen] = '.'
+		outLen++
 		curr += length
 	}
-	if len(labels) == 0 {
-		return ".", nextOffset, nil
-	}
-	return strings.Join(labels, ".") + ".", nextOffset, nil
+	return outLen, nextOffset, nil
 }
