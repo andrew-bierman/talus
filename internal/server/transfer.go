@@ -26,11 +26,15 @@ const maxPackManifest = 64 << 10
 // decodePackManifest returns the validated manifest and its exact source
 // bytes, which is what a detached signature covers.
 func decodePackManifest(input io.Reader) (packManifest, []byte, error) {
-	data, err := io.ReadAll(io.LimitReader(input, maxPackManifest+1))
+	return decodePackManifestSized(input, -1)
+}
+
+func decodePackManifestSized(input io.Reader, contentLength int64) (packManifest, []byte, error) {
+	data, tooLarge, err := readBoundedResponse(input, contentLength, maxPackManifest)
 	if err != nil {
 		return packManifest{}, nil, err
 	}
-	if len(data) > maxPackManifest {
+	if tooLarge {
 		return packManifest{}, nil, errors.New("trip pack manifest exceeds 64 KiB")
 	}
 	manifest, err := parsePackManifest(data)
@@ -49,7 +53,7 @@ func parsePackManifest(data []byte) (packManifest, error) {
 		return manifest, errors.New("invalid trip pack manifest")
 	}
 	for _, file := range manifest.Files {
-		if file.Bytes <= 0 || !digest.MatchString(file.SHA256) {
+		if file.Bytes <= 0 || !isLowerHexSHA256(file.SHA256) {
 			return manifest, errors.New("invalid trip pack file metadata")
 		}
 	}
@@ -57,9 +61,10 @@ func parsePackManifest(data []byte) (packManifest, error) {
 }
 
 type packShare struct {
-	dir      string
-	manifest packManifest
-	raw      []byte
+	dir         string
+	manifest    packManifest
+	raw         []byte
+	compactJSON []byte
 }
 
 func openPackShare(dir string) (*packShare, error) {
@@ -70,18 +75,31 @@ func openPackShare(dir string) (*packShare, error) {
 	if err := verifyPackFiles(dir, manifest); err != nil {
 		return nil, err
 	}
-	return &packShare{dir: dir, manifest: manifest, raw: raw}, nil
+	compact, err := json.Marshal(manifest)
+	if err != nil {
+		return nil, err
+	}
+	compact = append(compact, '\n')
+	return &packShare{dir: dir, manifest: manifest, raw: raw, compactJSON: compact}, nil
 }
 
 // servePackManifest sends a signed pack's manifest byte for byte, because its
 // detached signature covers those bytes. Unsigned packs keep the compact
 // encoding: Android derives its installed pack version from the served bytes.
 func servePackManifest(w http.ResponseWriter, dir string, manifest packManifest, raw []byte) {
+	servePackManifestBytes(w, dir, manifest, raw, nil)
+}
+
+func servePackManifestBytes(w http.ResponseWriter, dir string, manifest packManifest, raw, compactJSON []byte) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if info, err := os.Stat(filepath.Join(dir, packSigFilename)); err == nil && info.Mode().IsRegular() && len(raw) > 0 {
 		_, _ = w.Write(raw)
+		return
+	}
+	if len(compactJSON) > 0 {
+		_, _ = w.Write(compactJSON)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(manifest)
@@ -109,7 +127,7 @@ func (s *packShare) wrap(fallback http.Handler) http.Handler {
 	router := http.NewServeMux()
 	router.Handle("/", fallback)
 	router.HandleFunc("GET /trip-pack/manifest.json", func(w http.ResponseWriter, r *http.Request) {
-		servePackManifest(w, s.dir, s.manifest, s.raw)
+		servePackManifestBytes(w, s.dir, s.manifest, s.raw, s.compactJSON)
 	})
 	router.HandleFunc("GET /trip-pack/"+packSigFilename, func(w http.ResponseWriter, r *http.Request) {
 		servePackSignature(w, r, s.dir)
@@ -172,7 +190,7 @@ func fetchPack(ctx context.Context, manifestAddress, out string) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("manifest request: %s", resp.Status)
 	}
-	manifest, data, err := decodePackManifest(resp.Body)
+	manifest, data, err := decodePackManifestSized(resp.Body, resp.ContentLength)
 	if err != nil {
 		return err
 	}
@@ -250,10 +268,21 @@ func fetchPack(ctx context.Context, manifestAddress, out string) error {
 			}(i, file, assetURL)
 		}
 		wg.Wait()
+		var canceledErr error
 		for _, err := range errs {
-			if err != nil {
-				return err
+			if err == nil {
+				continue
 			}
+			if ctx.Err() == nil && errors.Is(err, context.Canceled) {
+				if canceledErr == nil {
+					canceledErr = err
+				}
+				continue
+			}
+			return err
+		}
+		if canceledErr != nil {
+			return canceledErr
 		}
 	}
 	if err = lock.Sync(); err != nil {
@@ -333,11 +362,15 @@ func fetchPackFile(ctx context.Context, client *http.Client, address, stage stri
 	}
 	offset := info.Size()
 	if offset == expected.Bytes {
-		observed, err := describePackFile(stage, expected.Name)
-		if err != nil {
-			return err
+		hash := sha256.New()
+		n, hashErr := copyContext(ctx, hash, file)
+		if hashErr != nil {
+			return hashErr
 		}
-		if observed == expected {
+		var sum [sha256.Size]byte
+		var hexSum [sha256.Size * 2]byte
+		hex.Encode(hexSum[:], hash.Sum(sum[:0]))
+		if n == expected.Bytes && string(hexSum[:]) == expected.SHA256 {
 			return file.Sync()
 		}
 	}
@@ -394,7 +427,7 @@ func fetchPackFile(ctx context.Context, client *http.Client, address, stage stri
 		return err
 	}
 	if offset > 0 {
-		prefixed, err := copyBuffered(hash, io.LimitReader(file, offset))
+		prefixed, err := copyContext(ctx, hash, io.LimitReader(file, offset))
 		if err != nil {
 			return err
 		}
@@ -403,7 +436,7 @@ func fetchPackFile(ctx context.Context, client *http.Client, address, stage stri
 		}
 	}
 	remaining := expected.Bytes - offset
-	written, err := copyBuffered(io.MultiWriter(file, hash), io.LimitReader(resp.Body, remaining))
+	written, err := copyContext(ctx, io.MultiWriter(file, hash), io.LimitReader(resp.Body, remaining))
 	if err != nil {
 		return err
 	}
@@ -414,11 +447,14 @@ func fetchPackFile(ctx context.Context, client *http.Client, address, stage stri
 	if _, err = io.ReadFull(resp.Body, extra[:]); err != io.EOF {
 		return errors.New("asset response exceeded the expected length or did not finish")
 	}
+	var sum [sha256.Size]byte
+	var hexSum [sha256.Size * 2]byte
+	hex.Encode(hexSum[:], hash.Sum(sum[:0]))
+	if string(hexSum[:]) != expected.SHA256 {
+		return fmt.Errorf("checksum or file size mismatch: %s", expected.Name)
+	}
 	if err = file.Sync(); err != nil {
 		return err
-	}
-	if hex.EncodeToString(hash.Sum(nil)) != expected.SHA256 {
-		return fmt.Errorf("checksum or file size mismatch: %s", expected.Name)
 	}
 	return nil
 }

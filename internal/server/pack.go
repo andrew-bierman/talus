@@ -135,25 +135,36 @@ func runPack(ctx context.Context, args []string) error {
 	}
 }
 
+var errInvalidSearchBounds = errors.New("bbox must be west,south,east,north in WGS84")
+
 func parseSearchBounds(value string) (*[4]float64, error) {
 	if value == "" {
 		return nil, nil
 	}
-	parts := strings.Split(value, ",")
 	var bounds [4]float64
-	invalid := errors.New("bbox must be west,south,east,north in WGS84")
-	if len(parts) != len(bounds) {
-		return nil, invalid
-	}
-	for i, part := range parts {
+	rest := value
+	for i := range 3 {
+		part, after, ok := strings.Cut(rest, ",")
+		if !ok {
+			return nil, errInvalidSearchBounds
+		}
 		number, err := strconv.ParseFloat(part, 64)
 		if err != nil {
-			return nil, invalid
+			return nil, errInvalidSearchBounds
 		}
 		bounds[i] = number
+		rest = after
 	}
+	if strings.IndexByte(rest, ',') >= 0 {
+		return nil, errInvalidSearchBounds
+	}
+	number, err := strconv.ParseFloat(rest, 64)
+	if err != nil {
+		return nil, errInvalidSearchBounds
+	}
+	bounds[3] = number
 	if !(bounds[0] >= -180 && bounds[2] <= 180 && bounds[1] >= -90 && bounds[3] <= 90 && bounds[0] <= bounds[2] && bounds[1] <= bounds[3]) {
-		return nil, invalid
+		return nil, errInvalidSearchBounds
 	}
 	return &bounds, nil
 }
@@ -211,6 +222,11 @@ func buildPack(ctx context.Context, root, id, source, out string, manifest *pack
 			return
 		}
 		defer input.Close()
+		if info, statErr := input.Stat(); statErr == nil && info.Mode().IsRegular() && info.Size() != item.Bytes {
+			mapErr = errors.New("source archive failed its checksum")
+			cancel()
+			return
+		}
 		mapFile, err := os.OpenFile(mapPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 		if err != nil {
 			mapErr = err
@@ -225,7 +241,10 @@ func buildPack(ctx context.Context, root, id, source, out string, manifest *pack
 			cancel()
 			return
 		}
-		if n != item.Bytes || hex.EncodeToString(hash.Sum(nil)) != item.SHA256 {
+		var sum [sha256.Size]byte
+		var hexSum [sha256.Size * 2]byte
+		hex.Encode(hexSum[:], hash.Sum(sum[:0]))
+		if n != item.Bytes || string(hexSum[:]) != item.SHA256 {
 			mapErr = errors.New("source archive failed its checksum")
 			cancel()
 			return
@@ -327,8 +346,55 @@ func describePackFileWithSync(root, name string, syncFile bool) (packFile, error
 			return result, err
 		}
 	}
-	result.SHA256 = hex.EncodeToString(hash.Sum(nil))
+	var sum [sha256.Size]byte
+	result.SHA256 = hex.EncodeToString(hash.Sum(sum[:0]))
 	return result, nil
+}
+
+func isLowerHexSHA256(s string) bool {
+	if len(s) != sha256.Size*2 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func verifyPackFile(ctx context.Context, root string, expected packFile) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	file, err := os.Open(filepath.Join(root, expected.Name))
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s must be a regular file", expected.Name)
+	}
+	if info.Size() != expected.Bytes || !isLowerHexSHA256(expected.SHA256) {
+		return fmt.Errorf("checksum or file size mismatch: %s", expected.Name)
+	}
+	hash := sha256.New()
+	n, err := copyContext(ctx, hash, file)
+	if err != nil {
+		return err
+	}
+	var sum [sha256.Size]byte
+	var hexSum [sha256.Size * 2]byte
+	hex.Encode(hexSum[:], hash.Sum(sum[:0]))
+	if n != expected.Bytes || string(hexSum[:]) != expected.SHA256 {
+		return fmt.Errorf("checksum or file size mismatch: %s", expected.Name)
+	}
+	return nil
 }
 
 func readPackManifest(root string) (packManifest, error) {
@@ -342,7 +408,11 @@ func readRawPackManifest(root string) (packManifest, []byte, error) {
 		return packManifest{}, nil, err
 	}
 	defer file.Close()
-	return decodePackManifest(file)
+	contentLength := int64(-1)
+	if info, statErr := file.Stat(); statErr == nil && info.Mode().IsRegular() {
+		contentLength = info.Size()
+	}
+	return decodePackManifestSized(file, contentLength)
 }
 
 func verifyPack(root string) error {
@@ -355,13 +425,10 @@ func verifyPack(root string) error {
 
 func verifyPackFiles(root string, manifest packManifest) error {
 	if len(manifest.Files) <= 1 {
+		ctx := context.Background()
 		for _, expected := range manifest.Files {
-			observed, err := describePackFile(root, expected.Name)
-			if err != nil {
+			if err := verifyPackFile(ctx, root, expected); err != nil {
 				return err
-			}
-			if observed != expected {
-				return fmt.Errorf("checksum or file size mismatch: %s", expected.Name)
 			}
 		}
 		return nil
@@ -374,6 +441,9 @@ func verifyPackFiles(root string, manifest packManifest) error {
 	if workers > len(manifest.Files) {
 		workers = len(manifest.Files)
 	}
+
+	verifyCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	errs := make([]error, len(manifest.Files))
 	jobs := make(chan int, len(manifest.Files))
@@ -388,24 +458,27 @@ func verifyPackFiles(root string, manifest packManifest) error {
 		go func() {
 			defer wg.Done()
 			for idx := range jobs {
-				expected := manifest.Files[idx]
-				observed, err := describePackFile(root, expected.Name)
-				if err != nil {
+				if err := verifyPackFile(verifyCtx, root, manifest.Files[idx]); err != nil {
 					errs[idx] = err
-					continue
-				}
-				if observed != expected {
-					errs[idx] = fmt.Errorf("checksum or file size mismatch: %s", expected.Name)
+					cancel()
 				}
 			}
 		}()
 	}
 	wg.Wait()
 
+	var canceledErr error
 	for _, err := range errs {
-		if err != nil {
-			return err
+		if err == nil {
+			continue
 		}
+		if errors.Is(err, context.Canceled) {
+			if canceledErr == nil {
+				canceledErr = err
+			}
+			continue
+		}
+		return err
 	}
-	return nil
+	return canceledErr
 }
