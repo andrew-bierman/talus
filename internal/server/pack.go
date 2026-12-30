@@ -184,41 +184,102 @@ func buildPack(ctx context.Context, root, id, source, out string, manifest *pack
 	if err != nil {
 		return err
 	}
-	input, err := os.Open(filepath.Join(activeRoot, id, item.filename()))
-	if err != nil {
-		return err
-	}
-	defer input.Close()
+	mapSrcPath := filepath.Join(activeRoot, id, item.filename())
 	mapPath := filepath.Join(stage, packMap)
-	mapFile, err := os.OpenFile(mapPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
-	if err != nil {
-		return err
+	searchPath := filepath.Join(stage, packSearch)
+
+	// Copy + verify the basemap archive concurrently with building and hashing
+	// the offline SQLite place index; cancel the sibling immediately on error.
+	buildCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		size      int64
+		mapErr    error
+		count     int
+		search    packFile
+		searchErr error
+		wg        sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		input, err := os.Open(mapSrcPath)
+		if err != nil {
+			mapErr = err
+			cancel()
+			return
+		}
+		defer input.Close()
+		mapFile, err := os.OpenFile(mapPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+		if err != nil {
+			mapErr = err
+			cancel()
+			return
+		}
+		defer mapFile.Close()
+		hash := sha256.New()
+		n, err := copyContext(buildCtx, io.MultiWriter(mapFile, hash), input)
+		if err != nil {
+			mapErr = err
+			cancel()
+			return
+		}
+		if n != item.Bytes || hex.EncodeToString(hash.Sum(nil)) != item.SHA256 {
+			mapErr = errors.New("source archive failed its checksum")
+			cancel()
+			return
+		}
+		if err := mapFile.Sync(); err != nil {
+			mapErr = err
+			cancel()
+			return
+		}
+		if err := mapFile.Close(); err != nil {
+			mapErr = err
+			cancel()
+			return
+		}
+		size = n
+	}()
+	go func() {
+		defer wg.Done()
+		n, err := places.Build(buildCtx, source, searchPath, item.Bounds)
+		if err != nil {
+			searchErr = err
+			cancel()
+			return
+		}
+		sf, err := describePackFile(stage, packSearch)
+		if err != nil {
+			searchErr = err
+			cancel()
+			return
+		}
+		f, err := os.Open(searchPath)
+		if err != nil {
+			searchErr = err
+			cancel()
+			return
+		}
+		syncErr := f.Sync()
+		f.Close()
+		if syncErr != nil {
+			searchErr = syncErr
+			cancel()
+			return
+		}
+		count = n
+		search = sf
+	}()
+	wg.Wait()
+	if mapErr != nil {
+		return mapErr
 	}
-	defer mapFile.Close()
-	hash := sha256.New()
-	size, err := copyContext(ctx, io.MultiWriter(mapFile, hash), input)
-	if err != nil {
-		return err
-	}
-	if size != item.Bytes || fmt.Sprintf("%x", hash.Sum(nil)) != item.SHA256 {
-		return errors.New("source archive failed its checksum")
-	}
-	if err := mapFile.Sync(); err != nil {
-		return err
-	}
-	if err := mapFile.Close(); err != nil {
-		return err
+	if searchErr != nil {
+		return searchErr
 	}
 
-	searchPath := filepath.Join(stage, packSearch)
-	count, err := places.Build(ctx, source, searchPath, item.Bounds)
-	if err != nil {
-		return err
-	}
-	search, err := describePackFile(stage, packSearch)
-	if err != nil {
-		return err
-	}
 	manifest.Map = item
 	manifest.Places.Count = count
 	manifest.Files = []packFile{{Name: packMap, Bytes: size, SHA256: item.SHA256}, search}
@@ -230,16 +291,14 @@ func buildPack(ctx context.Context, root, id, source, out string, manifest *pack
 	if err := os.WriteFile(manifestPath, append(data, '\n'), 0644); err != nil {
 		return err
 	}
-	for _, path := range []string{searchPath, manifestPath} {
-		file, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		syncErr := file.Sync()
-		file.Close()
-		if syncErr != nil {
-			return syncErr
-		}
+	file, err := os.Open(manifestPath)
+	if err != nil {
+		return err
+	}
+	syncErr := file.Sync()
+	file.Close()
+	if syncErr != nil {
+		return syncErr
 	}
 	if err := syncDirectory(stage); err != nil {
 		return err
