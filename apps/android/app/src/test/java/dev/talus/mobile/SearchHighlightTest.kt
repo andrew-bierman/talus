@@ -10,6 +10,26 @@ class SearchHighlightTest {
     fun normalizeSearchQueryTrimsAndCollapsesWhitespace() {
         assertEquals("", normalizeSearchQuery("   \t\n "))
         assertEquals("Turquoise Lake", normalizeSearchQuery("  Turquoise   \t Lake  "))
+        val clean = "Turquoise Lake"
+        assertEquals(clean, normalizeSearchQuery(clean))
+    }
+
+    @Test
+    fun findPrefixMatchRangesAsciiFastPathHandlesOverlapsPunctuationAndCap() {
+        assertEquals(
+            listOf(0..3, 5..5, 10..11, 13..15),
+            findPrefixMatchRanges("Camp-Hale_12 Elbert", "camp CAM h 12 elb"),
+        )
+        // Duplicate query tokens do not consume the 12-unique-token cap, while a 13th unique token is ignored.
+        assertEquals(
+            listOf(0..1),
+            findPrefixMatchRanges("zz pass", "a a b c d e f g h i j k zz"),
+        )
+        assertTrue(findPrefixMatchRanges("zz pass", "a b c d e f g h i j k l zz").isEmpty())
+        assertEquals(
+            listOf("a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"),
+            extractSearchTokens("A a B c d e f g h i j k l m"),
+        )
     }
 
     @Test

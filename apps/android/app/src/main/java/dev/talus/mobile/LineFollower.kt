@@ -119,20 +119,30 @@ internal class FollowLine(val segments: List<List<TrackPoint>>) {
         val low = from - if (reversed) SEARCH_AHEAD_METERS else SEARCH_BEHIND_METERS
         val high = from + if (reversed) SEARCH_BEHIND_METERS else SEARCH_AHEAD_METERS
         val shrink = cos(Math.toRadians(fix.latitude))
-        var best: Nearest? = null
+        var bestEdge = -1
         var bestCost = Double.MAX_VALUE
         var edge = positions.binarySearch(low).let { if (it < 0) (-it - 2).coerceAtLeast(0) else it }
         while (edge < pointCount && positions[edge] <= high) {
-            val near = nearestOn(edge, fix, shrink)
-            val ahead = if (reversed) from - near.position else near.position - from
-            val cost = near.meters + abs(ahead) * if (ahead < 0) BACKWARD_COST else FORWARD_COST
+            val end = ends[edge]
+            val startLongitude = shortestTurn(longitudes[edge] - fix.longitude)
+            val x = startLongitude * shrink
+            val y = latitudes[edge] - fix.latitude
+            val dx = shortestTurn(longitudes[end] - longitudes[edge]) * shrink
+            val dy = latitudes[end] - latitudes[edge]
+            val square = dx * dx + dy * dy
+            val part = if (square == 0.0) 0.0 else (-(x * dx + y * dy) / square).coerceIn(0.0, 1.0)
+            val meters = hypot(x + part * dx, y + part * dy) * METERS_PER_DEGREE
+            val position = positions[edge] + part * (positions[end] - positions[edge])
+            val ahead = if (reversed) from - position else position - from
+            val cost = meters + abs(ahead) * if (ahead < 0) BACKWARD_COST else FORWARD_COST
             if (cost < bestCost) {
-                best = near
+                bestEdge = edge
                 bestCost = cost
             }
             edge++
         }
-        return best?.let { settle(it, fix, shrink) }?.takeIf { it.meters <= SEARCH_WIDTH_METERS }
+        if (bestEdge < 0) return null
+        return settle(nearestOn(bestEdge, fix, shrink), fix, shrink).takeIf { it.meters <= SEARCH_WIDTH_METERS }
     }
 
     /**
@@ -150,17 +160,28 @@ internal class FollowLine(val segments: List<List<TrackPoint>>) {
         var selected: Nearest? = null
         when {
             progress != null -> {
+                var bestEdge = -1
                 var bestDelta = Double.POSITIVE_INFINITY
                 for (edge in 0 until pointCount) {
-                    if (nearestMetersOn(edge, fix, shrink) <= limit) {
-                        val candidate = nearestOn(edge, fix, shrink)
-                        val delta = abs(candidate.position - progress)
+                    val end = ends[edge]
+                    val startLongitude = shortestTurn(longitudes[edge] - fix.longitude)
+                    val x = startLongitude * shrink
+                    val y = latitudes[edge] - fix.latitude
+                    val dx = shortestTurn(longitudes[end] - longitudes[edge]) * shrink
+                    val dy = latitudes[end] - latitudes[edge]
+                    val square = dx * dx + dy * dy
+                    val part = if (square == 0.0) 0.0 else (-(x * dx + y * dy) / square).coerceIn(0.0, 1.0)
+                    val meters = hypot(x + part * dx, y + part * dy) * METERS_PER_DEGREE
+                    if (meters <= limit) {
+                        val position = positions[edge] + part * (positions[end] - positions[edge])
+                        val delta = abs(position - progress)
                         if (delta < bestDelta) {
                             bestDelta = delta
-                            selected = candidate
+                            bestEdge = edge
                         }
                     }
                 }
+                if (bestEdge >= 0) selected = nearestOn(bestEdge, fix, shrink)
             }
             reversed -> {
                 for (edge in pointCount - 1 downTo 0) {
@@ -184,19 +205,35 @@ internal class FollowLine(val segments: List<List<TrackPoint>>) {
 
     /** Walks to the nearest point of this pass, which cost and tolerance may have stopped short of. */
     private fun settle(start: Nearest, fix: GpsFix, shrink: Double): Nearest {
-        var best = start
-        for (step in intArrayOf(-1, 1)) {
-            var last = start
+        var bestEdge = start.edge
+        var bestMeters = start.meters
+        for (dir in 0..1) {
+            val step = if (dir == 0) -1 else 1
+            var lastEdge = start.edge
+            var lastMeters = start.meters
             while (true) {
-                val next = last.edge + step
-                if (next !in 0 until pointCount || ends[minOf(next, last.edge)] == minOf(next, last.edge)) break
-                val near = nearestOn(next, fix, shrink)
-                if (near.meters > last.meters || abs(near.position - start.position) > SAME_PASS_METERS) break
-                if (near.meters < best.meters - CLEARLY_NEARER_METERS) best = near
-                last = near
+                val next = lastEdge + step
+                if (next !in 0 until pointCount || ends[minOf(next, lastEdge)] == minOf(next, lastEdge)) break
+                val end = ends[next]
+                val startLongitude = shortestTurn(longitudes[next] - fix.longitude)
+                val x = startLongitude * shrink
+                val y = latitudes[next] - fix.latitude
+                val dx = shortestTurn(longitudes[end] - longitudes[next]) * shrink
+                val dy = latitudes[end] - latitudes[next]
+                val square = dx * dx + dy * dy
+                val part = if (square == 0.0) 0.0 else (-(x * dx + y * dy) / square).coerceIn(0.0, 1.0)
+                val meters = hypot(x + part * dx, y + part * dy) * METERS_PER_DEGREE
+                val position = positions[next] + part * (positions[end] - positions[next])
+                if (meters > lastMeters || abs(position - start.position) > SAME_PASS_METERS) break
+                if (meters < bestMeters - CLEARLY_NEARER_METERS) {
+                    bestEdge = next
+                    bestMeters = meters
+                }
+                lastEdge = next
+                lastMeters = meters
             }
         }
-        return best
+        return if (bestEdge == start.edge) start else nearestOn(bestEdge, fix, shrink)
     }
 
     /** Distance-only flat-earth projection for zero-allocation scanning in [likelyPass]. */

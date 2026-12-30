@@ -57,16 +57,20 @@ internal typealias CockpitMap = @Composable (pack: InstalledPack, state: ScreenS
 // Counts features drawn from the trip pack basemap source so the offline proof can tell
 // a rendered pack map from an empty canvas.
 private fun renderedPackFeatureCount(map: MapLibreMap, width: Int, height: Int): Int {
-    val packLayers = map.style?.layers.orEmpty().filter { layer ->
-        when (layer) {
+    if (width <= 0 || height <= 0) return 0
+    val layers = map.style?.layers ?: return 0
+    val packLayers = ArrayList<String>(layers.size)
+    for (layer in layers) {
+        val isPack = when (layer) {
             is FillLayer -> layer.sourceId == "pack"
             is LineLayer -> layer.sourceId == "pack"
             is CircleLayer -> layer.sourceId == "pack"
             is SymbolLayer -> layer.sourceId == "pack"
             else -> false
         }
-    }.map { it.id }
-    if (packLayers.isEmpty() || width <= 0 || height <= 0) return 0
+        if (isPack) packLayers.add(layer.id)
+    }
+    if (packLayers.isEmpty()) return 0
     return map.queryRenderedFeatures(RectF(0f, 0f, width.toFloat(), height.toFloat()), *packLayers.toTypedArray()).size
 }
 
@@ -247,11 +251,14 @@ internal fun FullBleedOfflineMap(
         styleRevision,
         if (showLive) savedLines else emptyList(),
     ) { tracksGeoJson(it) }
+    val waypointSourceInput = remember(showLive, waypoints, activeWaypoint?.id) {
+        (if (showLive) waypoints else emptyList()) to activeWaypoint?.id
+    }
     GeoJsonSourceUpdates(
         view,
         WAYPOINTS_SOURCE,
         styleRevision,
-        (if (showLive) waypoints else emptyList()) to activeWaypoint?.id,
+        waypointSourceInput,
     ) { (shown, activeId) -> waypointsGeoJson(shown, activeId) }
 
     val focus = cameraFocus(pack.manifest.bounds, selected, followGps, gpsFix, activeWaypoint, displayedTrack)
