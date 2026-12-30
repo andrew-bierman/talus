@@ -60,12 +60,20 @@ const GF_LOG = new Uint8Array(256);
   }
 })();
 
+const UTF8_ENCODER = new TextEncoder();
+const RS_GENERATOR_CACHE = new Map<number, Uint8Array>();
+// Reusable scratch arrays for zero-allocation penalty scoring (max v14 size = 73).
+const PENALTY_RUN_LEN = new Uint8Array(80);
+const PENALTY_RUN_DARK = new Uint8Array(80);
+
 function gfMul(a: number, b: number): number {
   if (a === 0 || b === 0) return 0;
   return GF_EXP[GF_LOG[a]! + GF_LOG[b]!]!;
 }
 
 function rsGenerator(degree: number): Uint8Array {
+  const cached = RS_GENERATOR_CACHE.get(degree);
+  if (cached) return cached;
   let poly = new Uint8Array([1]);
   for (let i = 0; i < degree; i++) {
     const next = new Uint8Array(poly.length + 1);
@@ -76,14 +84,15 @@ function rsGenerator(degree: number): Uint8Array {
     }
     poly = next;
   }
+  RS_GENERATOR_CACHE.set(degree, poly);
   return poly;
 }
 
 function rsRemainder(data: Uint8Array, ecLen: number): Uint8Array {
   const gen = rsGenerator(ecLen);
   const rem = new Uint8Array(ecLen);
-  for (const byte of data) {
-    const factor = byte ^ rem[0]!;
+  for (let i = 0; i < data.length; i++) {
+    const factor = data[i]! ^ rem[0]!;
     rem.copyWithin(0, 1);
     rem[ecLen - 1] = 0;
     if (factor !== 0) {
@@ -109,29 +118,26 @@ function chooseVersion(byteLength: number): number {
 function buildCodewords(version: number, payload: Uint8Array): Uint8Array {
   const [totalCodewords, ecLen, g1, d1, g2, d2] = LEVEL_L_BLOCKS[version - 1]!;
   const totalData = g1 * d1 + g2 * d2;
-  const bits: number[] = [];
+  const dataBytes = new Uint8Array(totalData);
+  let bitPos = 0;
   const pushBits = (value: number, width: number) => {
-    for (let i = width - 1; i >= 0; i--) bits.push((value >>> i) & 1);
+    for (let i = width - 1; i >= 0; i--) {
+      if ((value >>> i) & 1) {
+        dataBytes[bitPos >>> 3]! |= 1 << (7 - (bitPos & 7));
+      }
+      bitPos++;
+    }
   };
 
   pushBits(0b0100, 4); // Byte mode
   pushBits(payload.length, version <= 9 ? 8 : 16);
-  for (const b of payload) pushBits(b, 8);
+  for (let i = 0; i < payload.length; i++) pushBits(payload[i]!, 8);
 
   const capacityBits = totalData * 8;
-  const terminator = Math.min(4, capacityBits - bits.length);
-  pushBits(0, terminator);
-  while (bits.length % 8 !== 0) bits.push(0);
-
-  const dataBytes = new Uint8Array(totalData);
-  for (let i = 0; i < bits.length / 8; i++) {
-    let val = 0;
-    for (let b = 0; b < 8; b++) val = (val << 1) | bits[i * 8 + b]!;
-    dataBytes[i] = val;
-  }
-  const pads = [0xec, 0x11];
-  for (let i = bits.length / 8, p = 0; i < totalData; i++, p ^= 1) {
-    dataBytes[i] = pads[p]!;
+  bitPos += Math.min(4, capacityBits - bitPos);
+  const usedBytes = (bitPos + 7) >>> 3;
+  for (let i = usedBytes, p = 0; i < totalData; i++, p ^= 1) {
+    dataBytes[i] = p === 0 ? 0xec : 0x11;
   }
 
   const dataBlocks: Uint8Array[] = [];
@@ -195,75 +201,85 @@ function versionBits(version: number): number {
   return (version << 12) | rem;
 }
 
-function writeFormatModules(modules: boolean[][], isFunc: boolean[][], size: number, mask: number) {
+function writeFormatModulesFlat(modules: Uint8Array, isFunc: Uint8Array | null, size: number, mask: number) {
   // Level L format indicator in ISO/IEC 18004 is 01.
   const bits = formatBits(0b01, mask);
-  const bit = (i: number) => Boolean((bits >>> i) & 1);
-  const set = (r: number, c: number, v: boolean) => {
-    modules[r]![c] = v;
-    isFunc[r]![c] = true;
+  const set = (r: number, c: number, v: number) => {
+    const idx = r * size + c;
+    modules[idx] = v;
+    if (isFunc) isFunc[idx] = 1;
   };
-  for (let i = 0; i <= 5; i++) set(8, i, bit(14 - i));
-  set(8, 7, bit(8));
-  set(8, 8, bit(7));
-  set(7, 8, bit(6));
-  for (let i = 9; i < 15; i++) set(14 - i, 8, bit(14 - i));
+  for (let i = 0; i <= 5; i++) set(8, i, (bits >>> (14 - i)) & 1);
+  set(8, 7, (bits >>> 8) & 1);
+  set(8, 8, (bits >>> 7) & 1);
+  set(7, 8, (bits >>> 6) & 1);
+  for (let i = 9; i < 15; i++) set(14 - i, 8, (bits >>> (14 - i)) & 1);
 
-  for (let i = 0; i < 8; i++) set(8, size - 1 - i, bit(i));
-  for (let i = 8; i < 15; i++) set(size - 15 + i, 8, bit(i));
-  set(size - 8, 8, true); // Fixed dark module
+  for (let i = 0; i < 8; i++) set(8, size - 1 - i, (bits >>> i) & 1);
+  for (let i = 8; i < 15; i++) set(size - 15 + i, 8, (bits >>> i) & 1);
+  set(size - 8, 8, 1); // Fixed dark module
 }
 
-function penaltyScore(modules: boolean[][], size: number): number {
+function scoreFlatLine(grid: Uint8Array, start: number, stride: number, size: number): number {
   let score = 0;
-  const finderLike = (history: number[]) =>
-    (history[0] === 1 && history[1] === 1 && history[2] === 3 && history[3] === 1 && history[4] === 1 && (history[5]! >= 4 || history[6]! >= 4));
+  let runColor = grid[start]!;
+  let runLen = 1;
+  let runCount = 0;
 
-  const scoreLine = (get: (i: number) => boolean) => {
-    let runColor = get(0);
-    let runLen = 1;
-    const runs: { dark: boolean; len: number }[] = [];
-    for (let i = 1; i < size; i++) {
-      const c = get(i);
-      if (c === runColor) runLen++;
-      else {
-        runs.push({ dark: runColor, len: runLen });
-        if (runLen >= 5) score += 3 + (runLen - 5);
-        runColor = c;
-        runLen = 1;
-      }
+  for (let i = 1, pos = start + stride; i < size; i++, pos += stride) {
+    const c = grid[pos]!;
+    if (c === runColor) {
+      runLen++;
+    } else {
+      PENALTY_RUN_DARK[runCount] = runColor;
+      PENALTY_RUN_LEN[runCount] = runLen;
+      runCount++;
+      if (runLen >= 5) score += 3 + (runLen - 5);
+      runColor = c;
+      runLen = 1;
     }
-    runs.push({ dark: runColor, len: runLen });
-    if (runLen >= 5) score += 3 + (runLen - 5);
+  }
+  PENALTY_RUN_DARK[runCount] = runColor;
+  PENALTY_RUN_LEN[runCount] = runLen;
+  runCount++;
+  if (runLen >= 5) score += 3 + (runLen - 5);
 
-    for (let i = 0; i + 4 < runs.length; i++) {
-      if (!runs[i]!.dark) continue;
-      const a = runs[i]!.len;
-      const b = runs[i + 1]!.len;
-      const c = runs[i + 2]!.len;
-      const d = runs[i + 3]!.len;
-      const e = runs[i + 4]!.len;
-      if (a === b && b === d && d === e && c === 3 * a) {
-        const before = i > 0 ? runs[i - 1]!.len : 4 * a;
-        const after = i + 5 < runs.length ? runs[i + 5]!.len : 4 * a;
-        if (finderLike([1, 1, 3, 1, 1, Math.floor(before / a), Math.floor(after / a)])) score += 40;
-      }
+  for (let i = 0; i + 4 < runCount; i++) {
+    if (!PENALTY_RUN_DARK[i]) continue;
+    const a = PENALTY_RUN_LEN[i]!;
+    const b = PENALTY_RUN_LEN[i + 1]!;
+    const c = PENALTY_RUN_LEN[i + 2]!;
+    const d = PENALTY_RUN_LEN[i + 3]!;
+    const e = PENALTY_RUN_LEN[i + 4]!;
+    if (a === b && b === d && d === e && c === 3 * a) {
+      const before = i > 0 ? PENALTY_RUN_LEN[i - 1]! : 4 * a;
+      const after = i + 5 < runCount ? PENALTY_RUN_LEN[i + 5]! : 4 * a;
+      if (before >= 4 * a || after >= 4 * a) score += 40;
     }
-  };
+  }
+  return score;
+}
 
-  for (let r = 0; r < size; r++) scoreLine(c => modules[r]![c]!);
-  for (let c = 0; c < size; c++) scoreLine(r => modules[r]![c]!);
+function penaltyScoreFlat(grid: Uint8Array, size: number): number {
+  let score = 0;
+  for (let r = 0; r < size; r++) score += scoreFlatLine(grid, r * size, 1, size);
+  for (let c = 0; c < size; c++) score += scoreFlatLine(grid, c, size, size);
 
   for (let r = 0; r < size - 1; r++) {
+    const rowOff = r * size;
+    const nextOff = rowOff + size;
     for (let c = 0; c < size - 1; c++) {
-      const v = modules[r]![c]!;
-      if (v === modules[r]![c + 1] && v === modules[r + 1]![c] && v === modules[r + 1]![c + 1]) score += 3;
+      const v = grid[rowOff + c]!;
+      if (v === grid[rowOff + c + 1] && v === grid[nextOff + c] && v === grid[nextOff + c + 1]) {
+        score += 3;
+      }
     }
   }
 
   let dark = 0;
-  for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) if (modules[r]![c]) dark++;
-  const pct = (dark * 100) / (size * size);
+  const total = size * size;
+  for (let i = 0; i < total; i++) dark += grid[i]!;
+  const pct = (dark * 100) / total;
   score += Math.floor(Math.abs(pct - 50) / 5) * 10;
   return score;
 }
@@ -271,17 +287,19 @@ function penaltyScore(modules: boolean[][], size: number): number {
 export function encodeQR(text: string): QRCodeMatrix {
   const trimmed = text.trim();
   if (!trimmed) throw new Error("QR payload cannot be empty.");
-  const payload = new TextEncoder().encode(trimmed);
+  const payload = UTF8_ENCODER.encode(trimmed);
   const version = chooseVersion(payload.length);
   const size = 17 + version * 4;
   const codewords = buildCodewords(version, payload);
 
-  const baseModules = Array.from({ length: size }, () => Array<boolean>(size).fill(false));
-  const isFunc = Array.from({ length: size }, () => Array<boolean>(size).fill(false));
+  const totalCells = size * size;
+  const baseModules = new Uint8Array(totalCells);
+  const isFunc = new Uint8Array(totalCells);
   const setFunc = (r: number, c: number, dark: boolean) => {
     if (r < 0 || c < 0 || r >= size || c >= size) return;
-    baseModules[r]![c] = dark;
-    isFunc[r]![c] = true;
+    const idx = r * size + c;
+    baseModules[idx] = dark ? 1 : 0;
+    isFunc[idx] = 1;
   };
 
   const placeFinder = (top: number, left: number) => {
@@ -315,7 +333,7 @@ export function encodeQR(text: string): QRCodeMatrix {
     }
   }
 
-  writeFormatModules(baseModules, isFunc, size, 0);
+  writeFormatModulesFlat(baseModules, isFunc, size, 0);
   if (version >= 7) {
     const vBits = versionBits(version);
     for (let i = 0; i < 18; i++) {
@@ -335,15 +353,17 @@ export function encodeQR(text: string): QRCodeMatrix {
     if (right === 6) right = 5;
     for (let step = 0; step < size; step++) {
       const r = upward ? size - 1 - step : step;
+      const rowOff = r * size;
       for (let dx = 0; dx <= 1; dx++) {
         const c = right - dx;
-        if (isFunc[r]![c]) continue;
-        let dark = false;
+        const idx = rowOff + c;
+        if (isFunc[idx]) continue;
+        let dark = 0;
         if (bitIdx < totalBits) {
-          dark = Boolean((codewords[bitIdx >>> 3]! >>> (7 - (bitIdx & 7))) & 1);
+          dark = (codewords[bitIdx >>> 3]! >>> (7 - (bitIdx & 7))) & 1;
           bitIdx++;
         }
-        baseModules[r]![c] = dark;
+        baseModules[idx] = dark;
       }
     }
     upward = !upward;
@@ -351,23 +371,40 @@ export function encodeQR(text: string): QRCodeMatrix {
 
   let bestMask = 0;
   let bestScore = Infinity;
-  let bestGrid = baseModules;
+  let candidate = new Uint8Array(totalCells);
+  let bestFlat = new Uint8Array(totalCells);
 
   for (let mask = 0; mask < 8; mask++) {
-    const candidate = baseModules.map((row, r) =>
-      row.map((val, c) => (isFunc[r]![c] ? val : val !== maskBit(mask, r, c))),
-    );
-    const funcCopy = isFunc.map(row => [...row]);
-    writeFormatModules(candidate, funcCopy, size, mask);
-    const score = penaltyScore(candidate, size);
+    for (let r = 0; r < size; r++) {
+      const rowOff = r * size;
+      for (let c = 0; c < size; c++) {
+        const idx = rowOff + c;
+        const val = baseModules[idx]!;
+        candidate[idx] = isFunc[idx] ? val : maskBit(mask, r, c) ? val ^ 1 : val;
+      }
+    }
+    writeFormatModulesFlat(candidate, null, size, mask);
+    const score = penaltyScoreFlat(candidate, size);
     if (score < bestScore) {
       bestScore = score;
       bestMask = mask;
-      bestGrid = candidate;
+      const swap = bestFlat;
+      bestFlat = candidate;
+      candidate = swap;
     }
   }
 
-  return { version, size, mask: bestMask, modules: bestGrid };
+  const modules: boolean[][] = new Array(size);
+  for (let r = 0; r < size; r++) {
+    const row = new Array<boolean>(size);
+    const rowOff = r * size;
+    for (let c = 0; c < size; c++) {
+      row[c] = bestFlat[rowOff + c] === 1;
+    }
+    modules[r] = row;
+  }
+
+  return { version, size, mask: bestMask, modules };
 }
 
 // Compiles a QR matrix into a single SVG path string with a quiet-zone margin.

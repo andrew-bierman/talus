@@ -19,6 +19,10 @@ function QrModalBody({ target, onClose }: { target: QRTarget; onClose(): void })
   const [index, setIndex] = useState("0");
 
   const selected = target.urls[Number(index)] ?? target.urls[0];
+  const urlOptions = useMemo(
+    () => target.urls.map((item, idx) => ({ value: String(idx), label: item.label })),
+    [target.urls],
+  );
   const encoded = useMemo(() => {
     if (!selected) return null;
     try {
@@ -60,7 +64,7 @@ function QrModalBody({ target, onClose }: { target: QRTarget; onClose(): void })
               compact
               value={index}
               onChange={setIndex}
-              options={target.urls.map((item, idx) => ({ value: String(idx), label: item.label }))}
+              options={urlOptions}
             />
           </div>
         )}
