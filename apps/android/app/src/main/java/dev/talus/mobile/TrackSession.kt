@@ -22,6 +22,7 @@ private const val FIX_FRESH_MS = 15_000L
 private const val START_FIX_MAX_AGE_MS = 60_000L
 private const val COARSE_ACCURACY_METERS = 50f
 private const val BUZZ_MS = 400L
+private val LOCATION_PROVIDERS = arrayOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
 
 internal data class RecordingSnapshot(
     val active: Boolean = false,
@@ -245,11 +246,11 @@ internal class TrackSession(
             runCatching { manager.removeUpdates(listener) }
             return
         }
-        for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+        val availableProviders = runCatching { manager.allProviders }.getOrDefault(emptyList())
+        for (provider in LOCATION_PROVIDERS) {
+            if (provider !in availableProviders) continue
             runCatching {
-                if (manager.allProviders.contains(provider)) {
-                    manager.requestLocationUpdates(provider, 400L, 0f, listener, Looper.getMainLooper())
-                }
+                manager.requestLocationUpdates(provider, 400L, 0f, listener, Looper.getMainLooper())
             }
         }
     }

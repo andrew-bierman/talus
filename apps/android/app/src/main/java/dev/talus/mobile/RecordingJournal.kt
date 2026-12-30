@@ -1,9 +1,12 @@
 package dev.talus.mobile
 
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStreamReader
 import java.time.Instant
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -11,6 +14,7 @@ import java.util.concurrent.TimeUnit.MILLISECONDS
 
 private const val JOURNAL_PREFIX = ".recording-"
 private const val SYNC_AFTER_MS = 30_000L
+private const val JOURNAL_READ_BUFFER_BYTES = 64 * 1024
 
 internal data class JournaledRecording(
     val name: String,
@@ -36,20 +40,20 @@ internal class RecordingJournal(
 ) {
     private var out: FileOutputStream? = null
     /** Lines a full device refused. They go out first, in order, as soon as it takes writes again. */
-    private val unwritten = ArrayDeque<String>()
+    private val unwritten = ArrayDeque<ByteArray>()
     private var unsyncedSince: Long? = null
     private var nextSync: ScheduledFuture<*>? = null
     private var torn = false
 
     init {
-        write(JSONObject().put("name", name).put("startedAt", Instant.now().toString()).toString())
+        write(encodeJournalHeaderLine(name, Instant.now().toString()))
     }
 
     @Synchronized
-    fun append(point: TrackPoint) = write(point.toJournalLine())
+    fun append(point: TrackPoint) = write(point.toJournalLineBytes())
 
-    private fun write(line: String) {
-        unwritten += line
+    private fun write(lineBytes: ByteArray) {
+        unwritten += lineBytes
         writePending()
         if (unsyncedSince == null) {
             scheduleSync()
@@ -71,7 +75,15 @@ internal class RecordingJournal(
             }
             while (unwritten.isNotEmpty()) {
                 // After a failed write, end the line it may have torn so that the next can still be read.
-                stream.write(((if (torn) "\n" else "") + unwritten.first() + "\n").encodeToByteArray())
+                val line = unwritten.first()
+                if (torn) {
+                    val prefixed = ByteArray(1 + line.size)
+                    prefixed[0] = '\n'.code.toByte()
+                    line.copyInto(prefixed, destinationOffset = 1)
+                    stream.write(prefixed)
+                } else {
+                    stream.write(line)
+                }
                 torn = false
                 unwritten.removeFirst()
             }
@@ -124,8 +136,10 @@ internal class RecordingJournal(
             var name = ""
             var startedAt: Instant? = null
             val points = mutableListOf<TrackPoint>()
-            file.useLines { lines ->
-                for (line in lines) {
+            BufferedReader(InputStreamReader(FileInputStream(file), Charsets.UTF_8), JOURNAL_READ_BUFFER_BYTES).use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isBlank()) continue
                     val json = runCatching { JSONObject(line) }.getOrNull() ?: continue
                     val point = runCatching { json.toJournaledPoint() }.getOrNull()
                     if (point != null) {
@@ -150,14 +164,57 @@ internal class RecordingJournal(
 
 private fun JSONObject.optInstant(key: String): Instant? = runCatching { Instant.parse(getString(key)) }.getOrNull()
 
-private fun TrackPoint.toJournalLine(): String = JSONObject()
-    .put("lat", latitude)
-    .put("lon", longitude)
-    .apply {
-        elevationMeters?.let { put("ele", it) }
-        timeIso?.let { put("time", it) }
+private fun StringBuilder.appendJournalJsonString(value: String) {
+    append('"')
+    for (i in 0 until value.length) {
+        val ch = value[i]
+        when (ch) {
+            '"' -> append("\\\"")
+            '\\' -> append("\\\\")
+            '\b' -> append("\\b")
+            '\u000C' -> append("\\f")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            else -> if (ch.code < 0x20) {
+                val hex = "0123456789abcdef"
+                val code = ch.code
+                append("\\u00")
+                append(hex[(code ushr 4) and 0xF])
+                append(hex[code and 0xF])
+            } else {
+                append(ch)
+            }
+        }
     }
-    .toString()
+    append('"')
+}
+
+private fun encodeJournalHeaderLine(name: String, startedAtIso: String): ByteArray =
+    buildString(name.length + startedAtIso.length + 32) {
+        append("""{"name":""")
+        appendJournalJsonString(name)
+        append(""","startedAt":""")
+        appendJournalJsonString(startedAtIso)
+        append("}\n")
+    }.encodeToByteArray()
+
+private fun TrackPoint.toJournalLineBytes(): ByteArray =
+    buildString(96) {
+        append("""{"lat":""")
+        append(latitude)
+        append(""","lon":""")
+        append(longitude)
+        elevationMeters?.let {
+            append(""","ele":""")
+            append(it)
+        }
+        timeIso?.let {
+            append(""","time":""")
+            appendJournalJsonString(it)
+        }
+        append("}\n")
+    }.encodeToByteArray()
 
 private fun JSONObject.toJournaledPoint(): TrackPoint = TrackPoint(
     latitude = getDouble("lat"),
