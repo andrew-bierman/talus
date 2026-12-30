@@ -54,7 +54,10 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -332,6 +335,22 @@ internal fun AppleSearchCapsule(
     }
 }
 
+private fun buildHighlightedPlaceName(
+    name: String,
+    query: String,
+    highlightColor: Color,
+): AnnotatedString {
+    val ranges = findPrefixMatchRanges(name, query)
+    if (ranges.isEmpty()) return AnnotatedString(name)
+    return buildAnnotatedString {
+        append(name)
+        val style = SpanStyle(color = highlightColor, fontWeight = FontWeight.Bold)
+        for (range in ranges) {
+            addStyle(style, range.first, range.last + 1)
+        }
+    }
+}
+
 @Composable
 internal fun AppleSearchDropdownCard(
     results: List<Place>,
@@ -340,6 +359,8 @@ internal fun AppleSearchDropdownCard(
     selected: Place?,
     filterInBounds: Boolean,
     palette: ApplePalette,
+    query: String = "",
+    gpsFix: GpsFix? = null,
     onRetry: () -> Unit,
     onToggleBounds: () -> Unit,
     onSelectPlace: (Place) -> Unit,
@@ -362,7 +383,7 @@ internal fun AppleSearchDropdownCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = if (searching) "Searching…" else "Matching places (${results.size})",
+                    text = if (searching && results.isEmpty()) "Searching…" else "Matching places (${results.size})",
                     style = TextStyle(
                         color = palette.label,
                         fontSize = 14.sp,
@@ -459,6 +480,16 @@ internal fun AppleSearchDropdownCard(
                         }
                         val isSelected = selected == place
                         val category = place.category.replace('_', ' ').ifBlank { "place" }
+                        val highlightedName = remember(place.name, query, palette.blue) {
+                            buildHighlightedPlaceName(place.name, query, palette.blue)
+                        }
+                        val subtitle = remember(category, gpsFix, place.latitude, place.longitude) {
+                            if (gpsFix != null) {
+                                "$category · ${formatPlaceDistanceBearing(gpsFix, place)}"
+                            } else {
+                                category
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -470,7 +501,7 @@ internal fun AppleSearchDropdownCard(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = place.name,
+                                    text = highlightedName,
                                     color = palette.label,
                                     fontSize = 15.sp,
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
@@ -479,10 +510,14 @@ internal fun AppleSearchDropdownCard(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = category,
-                                    color = palette.secondaryLabel,
-                                    fontSize = 12.sp,
+                                    text = subtitle,
+                                    style = TextStyle(
+                                        color = palette.secondaryLabel,
+                                        fontSize = 12.sp,
+                                        fontFeatureSettings = "tnum",
+                                    ),
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             Row(
