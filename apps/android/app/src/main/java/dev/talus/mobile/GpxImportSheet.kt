@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -67,7 +68,8 @@ internal fun GpxImportSheet(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.semantics { heading() },
                 )
-                Text(text = importSummary(import), color = palette.secondaryLabel, fontSize = 14.sp)
+                val summaryText = remember(import) { importSummary(import) }
+                Text(text = summaryText, color = palette.secondaryLabel, fontSize = 14.sp)
                 if (import.lines.isNotEmpty()) {
                     LazyColumn(
                         modifier = Modifier
@@ -77,6 +79,7 @@ internal fun GpxImportSheet(
                             .background(palette.groupedCard),
                     ) {
                         items(import.lines) { line ->
+                            val distanceLabel = remember(line.distanceMeters) { formatDistance(line.distanceMeters) }
                             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp)) {
                                 Text(
                                     text = line.name,
@@ -86,7 +89,7 @@ internal fun GpxImportSheet(
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(text = formatDistance(line.distanceMeters), color = palette.secondaryLabel, fontSize = 12.sp)
+                                Text(text = distanceLabel, color = palette.secondaryLabel, fontSize = 12.sp)
                             }
                         }
                     }
@@ -132,10 +135,23 @@ internal fun GpxImportSheet(
     }
 }
 
-internal fun importSummary(import: GpxImport): String = listOfNotNull(
-    counted(import.lines.size, "track").takeIf { import.lines.isNotEmpty() },
-    counted(import.waypoints.size, "waypoint").takeIf { import.waypoints.isNotEmpty() },
-).joinToString(" and ")
+internal fun importSummary(import: GpxImport): String {
+    val lineCount = import.lines.size
+    val waypointCount = import.waypoints.size
+    return when {
+        lineCount > 0 && waypointCount > 0 ->
+            "${counted(lineCount, "track")} and ${counted(waypointCount, "waypoint")}"
+        lineCount > 0 -> counted(lineCount, "track")
+        waypointCount > 0 -> counted(waypointCount, "waypoint")
+        else -> ""
+    }
+}
 
-private fun counted(count: Int, noun: String): String =
-    String.format(Locale.US, "%,d %s", count, if (count == 1) noun else "${noun}s")
+private fun counted(count: Int, noun: String): String {
+    val label = if (count == 1) noun else "${noun}s"
+    return if (count in 0..999) {
+        "$count $label"
+    } else {
+        String.format(Locale.US, "%,d %s", count, label)
+    }
+}

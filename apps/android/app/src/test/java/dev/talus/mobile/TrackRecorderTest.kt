@@ -1,5 +1,6 @@
 package dev.talus.mobile
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -443,6 +444,78 @@ class TrackRecorderTest {
         assertNull(recovered.points[1].elevationMeters)
         assertNull(recovered.points[1].timeIso)
         journal.delete()
+    }
+
+    @Test
+    fun gpsLocationGeoJsonHandlesNullPropertiesAndNonFiniteValues() {
+        val empty = JSONObject(gpsLocationGeoJson(null))
+        assertEquals("FeatureCollection", empty.getString("type"))
+        assertEquals(0, empty.getJSONArray("features").length())
+
+        val full = JSONObject(
+            gpsLocationGeoJson(
+                GpsFix(39.2508, -106.2925, elevationMeters = 3094.0, accuracyMeters = 4.5f),
+            ),
+        )
+        val feature = full.getJSONArray("features").getJSONObject(0)
+        assertEquals("Feature", feature.getString("type"))
+        val coords = feature.getJSONObject("geometry").getJSONArray("coordinates")
+        assertEquals(-106.2925, coords.getDouble(0), 1e-9)
+        assertEquals(39.2508, coords.getDouble(1), 1e-9)
+        val props = feature.getJSONObject("properties")
+        assertEquals(3094.0, props.getDouble("ele"), 1e-9)
+        assertEquals(4.5, props.getDouble("accuracy"), 1e-6)
+
+        val nonFinite = JSONObject(
+            gpsLocationGeoJson(
+                GpsFix(39.2508, -106.2925, elevationMeters = Double.NaN, accuracyMeters = Float.POSITIVE_INFINITY),
+            ),
+        )
+        val nonFiniteProps = nonFinite.getJSONArray("features").getJSONObject(0).getJSONObject("properties")
+        assertEquals(0, nonFiniteProps.length())
+    }
+
+    @Test
+    fun tracksGeoJsonHandlesEmptySinglePointAndMultiSegmentTracks() {
+        assertEquals(0, JSONObject(tracksGeoJson(emptyList())).getJSONArray("features").length())
+        assertEquals(0, JSONObject(tracksGeoJson(listOf(listOf(emptyList())))).getJSONArray("features").length())
+
+        val p1 = TrackPoint(39.0, -106.0)
+        val p2 = TrackPoint(39.1, -106.1)
+        val p3 = TrackPoint(39.2, -106.2)
+        val singlePoint = JSONObject(tracksGeoJson(listOf(listOf(emptyList(), listOf(p1), emptyList()))))
+        val spFeatures = singlePoint.getJSONArray("features")
+        assertEquals(2, spFeatures.length())
+        assertEquals("start", spFeatures.getJSONObject(0).getJSONObject("properties").getString("role"))
+        assertEquals("end", spFeatures.getJSONObject(1).getJSONObject("properties").getString("role"))
+
+        val multi = JSONObject(tracksGeoJson(listOf(listOf(emptyList(), listOf(p1), emptyList(), listOf(p2, p3), emptyList()))))
+        val features = multi.getJSONArray("features")
+        assertEquals(3, features.length())
+        assertEquals("LineString", features.getJSONObject(0).getJSONObject("geometry").getString("type"))
+        val startCoords = features.getJSONObject(1).getJSONObject("geometry").getJSONArray("coordinates")
+        val endCoords = features.getJSONObject(2).getJSONObject("geometry").getJSONArray("coordinates")
+        assertEquals(39.0, startCoords.getDouble(1), 1e-9)
+        assertEquals(39.2, endCoords.getDouble(1), 1e-9)
+    }
+
+    @Test
+    fun trackFileSlugAndFormattersMatchLocaleIndependentOutput() {
+        assertEquals("weston-pass-recovered", trackFileSlug("Weston Pass (recovered)"))
+        assertEquals("track", trackFileSlug("---!!!---"))
+        assertEquals("a".repeat(35) + "-", trackFileSlug("a".repeat(35) + "-b"))
+        assertEquals("a".repeat(35), trackFileSlug("a".repeat(35) + "---"))
+
+        assertEquals("0 m (0.00 mi)", formatDistance(0.0))
+        assertEquals("999 m (0.62 mi)", formatDistance(999.0))
+        assertEquals("1.00 km (0.62 mi)", formatDistance(1_000.0))
+        assertEquals("11.12 km (6.91 mi)", formatDistance(11_119.5))
+        assertEquals("0 m", formatCompactDistance(0.0))
+        assertEquals("1.89 km", formatCompactDistance(1_890.0))
+        assertEquals("39.2508°N, 106.2925°W", formatCoordinate(39.2508, -106.2925))
+        assertEquals("0.0000°N, 0.0000°E", formatCoordinate(0.0, 0.0))
+        assertEquals("12.3457°S, 45.0005°E", formatCoordinate(-12.34567, 45.0005))
+        assertEquals("Trail (3)", unusedName("Trail", setOf("Trail", "Trail (2)")))
     }
 
     private fun waitUntil(condition: () -> Boolean) {

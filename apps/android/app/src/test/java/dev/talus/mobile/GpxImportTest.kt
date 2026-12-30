@@ -206,4 +206,15 @@ class GpxImportTest {
             .map { it.getJSONObject("properties").getString("role") to it.getJSONObject("geometry").getJSONArray("coordinates").getDouble(1) }
         assertEquals(listOf("start" to 10.0, "end" to 11.0, "start" to 20.0, "end" to 21.0), ends)
     }
+
+    @Test
+    fun importSummaryHandlesSingularPluralAndThousands() {
+        val line = ImportedLine("Loop", listOf(listOf(TrackPoint(1.0, 2.0))))
+        val wpt = GpxWaypoint("Camp", "", "Camp", TrackPoint(1.0, 2.0))
+        assertEquals("1 track", importSummary(GpxImport(listOf(line), emptyList())))
+        assertEquals("1 waypoint", importSummary(GpxImport(emptyList(), listOf(wpt))))
+        assertEquals("2 tracks and 1 waypoint", importSummary(GpxImport(listOf(line, line), listOf(wpt))))
+        assertEquals("1 track and 1,234 waypoints", importSummary(GpxImport(listOf(line), List(1_234) { wpt })))
+        assertEquals("", importSummary(GpxImport(emptyList(), emptyList())))
+    }
 }

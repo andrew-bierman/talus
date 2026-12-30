@@ -1,7 +1,5 @@
 package dev.talus.mobile
 
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
@@ -26,6 +24,11 @@ private const val METERS_PER_MILE = 1_609.344
 
 /** Same as `minimumSampleDisplacementMeters` on iOS. */
 private const val MIN_POINT_SPACING_METERS = 2.0
+private const val EMPTY_FEATURE_COLLECTION_JSON = """{"type":"FeatureCollection","features":[]}"""
+private val TRACK_ID_STAMP_FORMAT: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US).withZone(ZoneOffset.UTC)
+private val LOCAL_TIME_FORMAT: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMM d HH:mm", Locale.US)
 
 internal data class GpsFix(
     val latitude: Double,
@@ -196,14 +199,8 @@ internal class TrackRecorder(
             "Could not create offline tracks directory."
         }
         val cleanName = name.trim().ifEmpty { defaultTrackName(now = now) }
-        val stamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US)
-            .withZone(ZoneOffset.UTC)
-            .format(now)
-        val slug = cleanName.lowercase(Locale.US)
-            .replace(Regex("[^a-z0-9]+"), "-")
-            .trim('-')
-            .take(36)
-            .ifEmpty { "track" }
+        val stamp = TRACK_ID_STAMP_FORMAT.format(now)
+        val slug = trackFileSlug(cleanName)
         var candidateId = "$stamp-$slug"
         var suffix = 2
         while (trackFile(candidateId).exists()) {
@@ -332,8 +329,35 @@ internal class TrackRecorder(
     }
 }
 
+internal fun trackFileSlug(cleanName: String): String {
+    val out = StringBuilder(minOf(cleanName.length, 36))
+    var pendingDash = false
+    for (i in 0 until cleanName.length) {
+        val raw = cleanName[i]
+        val mapped = when {
+            raw in 'a'..'z' || raw in '0'..'9' -> raw
+            raw in 'A'..'Z' -> (raw.code + 32).toChar()
+            else -> '\u0000'
+        }
+        if (mapped != '\u0000') {
+            if (pendingDash && out.isNotEmpty()) {
+                if (out.length < 36) out.append('-')
+                pendingDash = false
+            }
+            if (out.length < 36) {
+                out.append(mapped)
+            } else {
+                break
+            }
+        } else if (out.isNotEmpty()) {
+            pendingDash = true
+        }
+    }
+    return if (out.isEmpty()) "track" else out.toString()
+}
+
 internal fun formatLocalTime(time: Instant, zone: ZoneId = ZoneId.systemDefault()): String =
-    DateTimeFormatter.ofPattern("MMM d HH:mm", Locale.US).withZone(zone).format(time)
+    LOCAL_TIME_FORMAT.withZone(zone).format(time)
 
 internal fun haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
     val dLat = Math.toRadians(lat2 - lat1)
@@ -359,12 +383,35 @@ internal fun totalDistanceMeters(points: List<TrackPoint>): Double {
 }
 
 internal fun formatDistance(meters: Double): String {
-    val miles = meters / METERS_PER_MILE
-    return if (meters >= 1_000.0) {
-        String.format(Locale.US, "%.2f km (%.2f mi)", meters / 1_000.0, miles)
-    } else {
-        String.format(Locale.US, "%.0f m (%.2f mi)", meters, miles)
+    if (!meters.isFinite() || meters < 0.0 || meters >= 1e9) {
+        val miles = meters / METERS_PER_MILE
+        return if (meters >= 1_000.0) {
+            String.format(Locale.US, "%.2f km (%.2f mi)", meters / 1_000.0, miles)
+        } else {
+            String.format(Locale.US, "%.0f m (%.2f mi)", meters, miles)
+        }
     }
+    val milesScaled = Math.round((meters / METERS_PER_MILE) * 100.0)
+    return buildString(24) {
+        if (meters >= 1_000.0) {
+            appendFixed2(Math.round((meters / 1_000.0) * 100.0))
+            append(" km (")
+        } else {
+            append(Math.round(meters))
+            append(" m (")
+        }
+        appendFixed2(milesScaled)
+        append(" mi)")
+    }
+}
+
+internal fun StringBuilder.appendFixed2(scaled: Long) {
+    val whole = scaled / 100L
+    val frac = scaled % 100L
+    append(whole)
+    append('.')
+    append(('0'.code + (frac / 10L).toInt()).toChar())
+    append(('0'.code + (frac % 10L).toInt()).toChar())
 }
 
 /** Locale-independent fixed-point ASCII decimal formatting without per-point `String.format` overhead. */
@@ -430,65 +477,85 @@ internal fun Appendable.appendGpx11(name: String, segments: List<List<TrackPoint
 }
 
 internal fun gpsLocationGeoJson(fix: GpsFix?): String {
-    val features = JSONArray()
-    if (fix != null) {
-        features.put(
-            JSONObject()
-                .put("type", "Feature")
-                .put(
-                    "geometry",
-                    JSONObject()
-                        .put("type", "Point")
-                        .put("coordinates", JSONArray().put(fix.longitude).put(fix.latitude)),
-                )
-                .put(
-                    "properties",
-                    JSONObject().apply {
-                        fix.elevationMeters?.let { put("ele", it) }
-                        fix.accuracyMeters?.let { put("accuracy", it.toDouble()) }
-                    },
-                ),
-        )
+    if (fix == null) return EMPTY_FEATURE_COLLECTION_JSON
+    return buildString(144) {
+        append("""{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[""")
+        append(fix.longitude)
+        append(',')
+        append(fix.latitude)
+        append("""]},"properties":{""")
+        var hasProp = false
+        val ele = fix.elevationMeters
+        if (ele != null && ele.isFinite()) {
+            append("\"ele\":")
+            append(ele)
+            hasProp = true
+        }
+        val acc = fix.accuracyMeters
+        if (acc != null && acc.isFinite()) {
+            if (hasProp) append(',')
+            append("\"accuracy\":")
+            append(acc.toDouble())
+        }
+        append("}}]}")
     }
-    return JSONObject()
-        .put("type", "FeatureCollection")
-        .put("features", features)
-        .toString()
 }
 
 internal fun trackGeoJson(segments: List<List<TrackPoint>>): String = tracksGeoJson(listOf(segments))
 
 /** For each track, one line per segment plus its start and end. Written directly, because a long track is large. */
-internal fun tracksGeoJson(tracks: List<List<List<TrackPoint>>>): String = buildString {
-    fun coordinates(point: TrackPoint) {
-        append('[').append(point.longitude).append(',').append(point.latitude).append(']')
-    }
-    fun feature(geometry: String, properties: String, writeCoordinates: () -> Unit) {
-        if (last() != '[') append(',')
-        append("""{"type":"Feature","properties":$properties,"geometry":{"type":"$geometry","coordinates":""")
-        writeCoordinates()
-        append("}}")
-    }
-    append("""{"type":"FeatureCollection","features":[""")
-    for (segments in tracks) {
-        for (segment in segments) {
-            if (segment.size < 2) continue
-            feature("LineString", """{"kind":"line"}""") {
-                append('[')
-                segment.forEachIndexed { index, point ->
-                    if (index > 0) append(',')
-                    coordinates(point)
-                }
-                append(']')
+internal fun tracksGeoJson(tracks: List<List<List<TrackPoint>>>): String {
+    var totalPoints = 0
+    var segmentCount = 0
+    for (t in 0 until tracks.size) {
+        val segments = tracks[t]
+        for (s in 0 until segments.size) {
+            val size = segments[s].size
+            if (size > 0) {
+                totalPoints += size
+                segmentCount++
             }
         }
-        val drawn = segments.filter { it.isNotEmpty() }
-        if (drawn.isNotEmpty()) {
-            feature("Point", """{"kind":"point","role":"start"}""") { coordinates(drawn.first().first()) }
-            feature("Point", """{"kind":"point","role":"end"}""") { coordinates(drawn.last().last()) }
-        }
     }
-    append("]}")
+    if (totalPoints == 0) return EMPTY_FEATURE_COLLECTION_JSON
+    val estimatedCapacity = (64L + segmentCount.toLong() * 112L + tracks.size.toLong() * 224L + totalPoints.toLong() * 28L)
+        .coerceAtMost(Int.MAX_VALUE / 2L)
+        .toInt()
+    return buildString(estimatedCapacity) {
+        append("""{"type":"FeatureCollection","features":[""")
+        var hasFeature = false
+        for (t in 0 until tracks.size) {
+            val segments = tracks[t]
+            var firstPoint: TrackPoint? = null
+            var lastPoint: TrackPoint? = null
+            for (s in 0 until segments.size) {
+                val segment = segments[s]
+                if (segment.isEmpty()) continue
+                if (firstPoint == null) firstPoint = segment[0]
+                lastPoint = segment[segment.size - 1]
+                if (segment.size < 2) continue
+                if (hasFeature) append(',')
+                hasFeature = true
+                append("""{"type":"Feature","properties":{"kind":"line"},"geometry":{"type":"LineString","coordinates":[""")
+                for (i in 0 until segment.size) {
+                    if (i > 0) append(',')
+                    val point = segment[i]
+                    append('[').append(point.longitude).append(',').append(point.latitude).append(']')
+                }
+                append("]}}")
+            }
+            if (firstPoint != null && lastPoint != null) {
+                if (hasFeature) append(',')
+                hasFeature = true
+                append("""{"type":"Feature","properties":{"kind":"point","role":"start"},"geometry":{"type":"Point","coordinates":[""")
+                append(firstPoint.longitude).append(',').append(firstPoint.latitude)
+                append("""]}},{"type":"Feature","properties":{"kind":"point","role":"end"},"geometry":{"type":"Point","coordinates":[""")
+                append(lastPoint.longitude).append(',').append(lastPoint.latitude)
+                append("]}}")
+            }
+        }
+        append("]}")
+    }
 }
 
 /** Escapes markup and drops characters XML 1.0 forbids, which would make the whole GPX file unreadable. */
