@@ -1,6 +1,8 @@
 package dev.talus.mobile
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -115,14 +117,16 @@ internal class TalusApiClient(
         }
         val manifest = TripManifest.decode(manifestBytes)
         val rigOrigin = URI(manifestUri.scheme, null, manifestUri.host, manifestUri.port, "/", null, null)
-        val ready = runCatching { getHealth(rigOrigin).isReady }.getOrNull()
-        val rigPacks = runCatching { listRigPacks(rigOrigin) }.getOrDefault(emptyList())
-        RemotePackPreview(
-            manifestUri = manifestUri,
-            manifest = manifest,
-            rigReady = ready,
-            availableRigPacks = rigPacks,
-        )
+        coroutineScope {
+            val readyDeferred = async { runCatching { getHealth(rigOrigin).isReady }.getOrNull() }
+            val packsDeferred = async { runCatching { listRigPacks(rigOrigin) }.getOrDefault(emptyList()) }
+            RemotePackPreview(
+                manifestUri = manifestUri,
+                manifest = manifest,
+                rigReady = readyDeferred.await(),
+                availableRigPacks = packsDeferred.await(),
+            )
+        }
     }
 
     private fun <T> httpGet(uri: URI, block: (HttpURLConnection) -> T): T {
@@ -153,8 +157,9 @@ internal class TalusApiClient(
         }
 
         fun validateHttpUri(uri: URI): URI {
+            val scheme = uri.scheme
             require(
-                uri.scheme?.lowercase() in listOf("http", "https") &&
+                (scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)) &&
                     !uri.host.isNullOrBlank() &&
                     uri.userInfo == null &&
                     uri.fragment == null,
@@ -230,8 +235,8 @@ internal fun networkFailure(uri: URI, error: IOException): IOException {
 }
 
 internal fun InputStream.readLimited(maxBytes: Int): ByteArray {
-    val output = ByteArrayOutputStream()
-    val buffer = ByteArray(8 * 1024)
+    val output = ByteArrayOutputStream(minOf(maxBytes, 16 * 1024).coerceAtLeast(32))
+    val buffer = ByteArray(minOf(maxBytes + 1, 32 * 1024).coerceAtLeast(1))
     while (output.size() <= maxBytes) {
         val count = read(buffer, 0, minOf(buffer.size, maxBytes + 1 - output.size()))
         if (count < 0) break
