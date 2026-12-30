@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -637,5 +638,365 @@ func TestRestoredBackupHoldsAcknowledgedWritesAndNoFailedJob(t *testing.T) {
 	jobs, err := readJobRecords(restored)
 	if err != nil || len(jobs) != 1 || jobs[0].Status != "succeeded" {
 		t.Fatalf("restored jobs = %+v, %v, want only the earlier finished backup", jobs, err)
+	}
+}
+
+func TestUserAPIIdempotencyKeyReplayConflictConcurrencyAndRestart(t *testing.T) {
+	library, state := t.TempDir(), t.TempDir()
+	newHandler := func() http.Handler {
+		opts := defaultServeOptions(library)
+		opts.StateDir = state
+		return handlerWithOptions(library, "", nil, opts)
+	}
+
+	ts := httptest.NewServer(newHandler())
+	defer ts.Close()
+
+	// 1. Invalid key rejected with 422 before creating anything.
+	badReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/user/waypoints", strings.NewReader(`{"name":"Bad","lat":39.25,"lon":-106.29}`))
+	badReq.Header.Set("Content-Type", "application/json")
+	badReq.Header.Set("Idempotency-Key", "bad key with space")
+	badResp, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid key status = %d, want 422", badResp.StatusCode)
+	}
+
+	// 2. Failed 422 request must NOT be cached under the key.
+	failReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/user/waypoints", strings.NewReader(`{"name":"OOB","lat":999,"lon":-106.29}`))
+	failReq.Header.Set("Content-Type", "application/json")
+	failReq.Header.Set("Idempotency-Key", "retry-after-fix-1")
+	failResp, err := http.DefaultClient.Do(failReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failResp.Body.Close()
+	if failResp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid payload status = %d, want 422", failResp.StatusCode)
+	}
+
+	payload := `{"name":"Camp Alpha","lat":39.25,"lon":-106.29,"category":"camp"}`
+	req1, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/user/waypoints", strings.NewReader(payload))
+	req1.Header.Set("Content-Type", "application/json")
+	req1.Header.Set("Idempotency-Key", "retry-after-fix-1")
+	resp1, err := http.DefaultClient.Do(req1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w1 UserWaypoint
+	if err := json.NewDecoder(resp1.Body).Decode(&w1); err != nil {
+		resp1.Body.Close()
+		t.Fatal(err)
+	}
+	resp1.Body.Close()
+	if resp1.StatusCode != http.StatusCreated || w1.ID == "" {
+		t.Fatalf("first create = %d %+v", resp1.StatusCode, w1)
+	}
+	if resp1.Header.Get("Idempotency-Replayed") != "" {
+		t.Fatalf("first create should not be marked replayed")
+	}
+
+	// 3. Exact replay returns identical record + Idempotency-Replayed: true.
+	req2, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/user/waypoints", strings.NewReader(payload))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("Idempotency-Key", "retry-after-fix-1")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w2 UserWaypoint
+	if err := json.NewDecoder(resp2.Body).Decode(&w2); err != nil {
+		resp2.Body.Close()
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusCreated || w2.ID != w1.ID || resp2.Header.Get("Idempotency-Replayed") != "true" {
+		t.Fatalf("replay = %d %+v (replayed=%q), want id=%s", resp2.StatusCode, w2, resp2.Header.Get("Idempotency-Replayed"), w1.ID)
+	}
+
+	// 4. Same key with different payload returns 409 Conflict.
+	conflictReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/user/waypoints", strings.NewReader(`{"name":"Different Camp","lat":39.25,"lon":-106.29}`))
+	conflictReq.Header.Set("Content-Type", "application/json")
+	conflictReq.Header.Set("Idempotency-Key", "retry-after-fix-1")
+	conflictResp, err := http.DefaultClient.Do(conflictReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conflictResp.Body.Close()
+	if conflictResp.StatusCode != http.StatusConflict {
+		t.Fatalf("conflict status = %d, want 409", conflictResp.StatusCode)
+	}
+
+	// 5. Concurrent identical retries with a new key create exactly one row.
+	const workers = 6
+	ids := make([]string, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := range workers {
+		go func(idx int) {
+			defer wg.Done()
+			req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/user/waypoints", strings.NewReader(`{"name":"Concurrent Pass","lat":39.26,"lon":-106.30,"category":"pass"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", "concurrent-key-1")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				errs[idx] = err
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusCreated {
+				errs[idx] = fmt.Errorf("status=%d", resp.StatusCode)
+				return
+			}
+			var got UserWaypoint
+			if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+				errs[idx] = err
+				return
+			}
+			ids[idx] = got.ID
+		}(i)
+	}
+	wg.Wait()
+	for i := range workers {
+		if errs[i] != nil {
+			t.Fatalf("worker %d: %v", i, errs[i])
+		}
+		if ids[i] == "" || ids[i] != ids[0] {
+			t.Fatalf("concurrent ids = %v, want all equal", ids)
+		}
+	}
+
+	// 6. Restart with a fresh handler/store still replays from SQLite.
+	ts2 := httptest.NewServer(newHandler())
+	defer ts2.Close()
+	reqRestart, _ := http.NewRequest(http.MethodPost, ts2.URL+"/api/user/waypoints", strings.NewReader(payload))
+	reqRestart.Header.Set("Content-Type", "application/json")
+	reqRestart.Header.Set("Idempotency-Key", "retry-after-fix-1")
+	respRestart, err := http.DefaultClient.Do(reqRestart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w3 UserWaypoint
+	if err := json.NewDecoder(respRestart.Body).Decode(&w3); err != nil {
+		respRestart.Body.Close()
+		t.Fatal(err)
+	}
+	respRestart.Body.Close()
+	if respRestart.StatusCode != http.StatusCreated || w3.ID != w1.ID || respRestart.Header.Get("Idempotency-Replayed") != "true" {
+		t.Fatalf("post-restart replay = %d %+v, want %s", respRestart.StatusCode, w3, w1.ID)
+	}
+
+	var list struct{ Waypoints []UserWaypoint }
+	userDataJSON(t, ts2.URL, http.MethodGet, "/api/user/waypoints", nil, &list)
+	if len(list.Waypoints) != 2 {
+		t.Fatalf("total waypoints = %d, want exactly 2", len(list.Waypoints))
+	}
+}
+
+func TestUserAPIIdempotencyKeyMultipartDifferentBoundary(t *testing.T) {
+	library, state := t.TempDir(), t.TempDir()
+	opts := defaultServeOptions(library)
+	opts.StateDir = state
+	ts := httptest.NewServer(handlerWithOptions(library, "", nil, opts))
+	defer ts.Close()
+
+	sendMultipart := func(content string) (*http.Response, UserDocument) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		_ = mw.WriteField("title", "Field Guide")
+		part, err := mw.CreateFormFile("file", "guide.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = part.Write([]byte(content))
+		_ = mw.Close()
+
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/user/documents", &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("Idempotency-Key", "doc-upload-1")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc UserDocument
+		if resp.StatusCode == http.StatusCreated {
+			if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+				resp.Body.Close()
+				t.Fatal(err)
+			}
+		}
+		resp.Body.Close()
+		return resp, doc
+	}
+
+	r1, d1 := sendMultipart("# Trail Notes\n")
+	if r1.StatusCode != http.StatusCreated || d1.ID == "" {
+		t.Fatalf("first multipart = %d %+v", r1.StatusCode, d1)
+	}
+	r2, d2 := sendMultipart("# Trail Notes\n")
+	if r2.StatusCode != http.StatusCreated || d2.ID != d1.ID || r2.Header.Get("Idempotency-Replayed") != "true" {
+		t.Fatalf("second multipart = %d %+v (replayed=%q), want %s", r2.StatusCode, d2, r2.Header.Get("Idempotency-Replayed"), d1.ID)
+	}
+	r3, _ := sendMultipart("# Different Notes\n")
+	if r3.StatusCode != http.StatusConflict {
+		t.Fatalf("mutated multipart = %d, want 409", r3.StatusCode)
+	}
+}
+
+func TestUserAPIReadOnlyFallbackServesExistingAndLegacyDB(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("chmod read-only test requires non-root user")
+	}
+
+	library, state := t.TempDir(), t.TempDir()
+	opts := defaultServeOptions(library)
+	opts.StateDir = state
+
+	// Populate user.sqlite cleanly via a writable store, including an idempotent waypoint.
+	tsWrite := httptest.NewServer(handlerWithOptions(library, "", nil, opts))
+	payload := `{"name":"ReadOnly Camp","lat":39.25,"lon":-106.29,"category":"camp"}`
+	req, _ := http.NewRequest(http.MethodPost, tsWrite.URL+"/api/user/waypoints", strings.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", "ro-replay-key")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created UserWaypoint
+	_ = json.NewDecoder(resp.Body).Decode(&created)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("seed waypoint status = %d", resp.StatusCode)
+	}
+	var createdDoc UserDocument
+	userDataJSON(t, tsWrite.URL, http.MethodPost, "/api/user/documents", map[string]any{
+		"title":    "RO Manual",
+		"filename": "ro.md",
+		"text":     "Stay hydrated.",
+	}, &createdDoc)
+	tsWrite.Close()
+
+	// Checkpoint and close WAL cleanly so all rows live in user.sqlite, then lock down permissions.
+	dbFile := filepath.Join(state, userDBFilename)
+	seedStore := newUserStore(state)
+	db, err := seedStore.openWritable(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA wal_checkpoint(TRUNCATE);`); err != nil {
+		t.Fatal(err)
+	}
+	_ = seedStore.Close()
+	_ = os.Remove(dbFile + "-wal")
+	_ = os.Remove(dbFile + "-shm")
+
+	if err := os.Chmod(dbFile, 0444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(state, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(state, 0755)
+		_ = os.Chmod(dbFile, 0644)
+	})
+
+	tsRO := httptest.NewServer(handlerWithOptions(library, "", nil, opts))
+	defer tsRO.Close()
+
+	// Reads succeed cleanly on read-only user.sqlite.
+	var list struct{ Waypoints []UserWaypoint }
+	userDataJSON(t, tsRO.URL, http.MethodGet, "/api/user/waypoints", nil, &list)
+	if len(list.Waypoints) != 1 || list.Waypoints[0].ID != created.ID {
+		t.Fatalf("RO waypoints = %+v, want %s", list.Waypoints, created.ID)
+	}
+	var docs struct{ Documents []UserDocument }
+	userDataJSON(t, tsRO.URL, http.MethodGet, "/api/user/documents", nil, &docs)
+	if len(docs.Documents) != 1 || docs.Documents[0].ID != createdDoc.ID {
+		t.Fatalf("RO documents = %+v, want %s", docs.Documents, createdDoc.ID)
+	}
+	dlResp, err := http.Get(tsRO.URL + "/api/user/documents/" + createdDoc.ID + "/download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dlBody, _ := io.ReadAll(dlResp.Body)
+	dlResp.Body.Close()
+	if dlResp.StatusCode != http.StatusOK || string(dlBody) != "Stay hydrated." {
+		t.Fatalf("RO download = %d %q", dlResp.StatusCode, dlBody)
+	}
+	gpxResp, err := http.Get(tsRO.URL + "/api/user/export.gpx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gpxBody, _ := io.ReadAll(gpxResp.Body)
+	gpxResp.Body.Close()
+	if gpxResp.StatusCode != http.StatusOK || !strings.Contains(string(gpxBody), "ReadOnly Camp") {
+		t.Fatalf("RO export.gpx = %d %q", gpxResp.StatusCode, gpxBody)
+	}
+
+	// Replaying an already-committed Idempotency-Key still succeeds even while read-only.
+	replayReq, _ := http.NewRequest(http.MethodPost, tsRO.URL+"/api/user/waypoints", strings.NewReader(payload))
+	replayReq.Header.Set("Content-Type", "application/json")
+	replayReq.Header.Set("Idempotency-Key", "ro-replay-key")
+	replayResp, err := http.DefaultClient.Do(replayReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replayed UserWaypoint
+	_ = json.NewDecoder(replayResp.Body).Decode(&replayed)
+	replayResp.Body.Close()
+	if replayResp.StatusCode != http.StatusCreated || replayed.ID != created.ID || replayResp.Header.Get("Idempotency-Replayed") != "true" {
+		t.Fatalf("RO idempotency replay = %d %+v", replayResp.StatusCode, replayed)
+	}
+
+	// New writes fail cleanly with 503 Service Unavailable.
+	writeReq, _ := http.NewRequest(http.MethodPost, tsRO.URL+"/api/user/waypoints", strings.NewReader(`{"name":"New","lat":39.25,"lon":-106.29}`))
+	writeReq.Header.Set("Content-Type", "application/json")
+	writeResp, err := http.DefaultClient.Do(writeReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeResp.Body.Close()
+	if writeResp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("RO write status = %d, want 503", writeResp.StatusCode)
+	}
+
+	// Legacy read-only user.sqlite (no waypoints.category column, no idempotency_keys table).
+	legacyState := t.TempDir()
+	legacyDBPath := filepath.Join(legacyState, userDBFilename)
+	legacyDB, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: legacyDBPath, RawQuery: "mode=rwc"}).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacyDB.Exec(`
+		CREATE TABLE waypoints (id TEXT PRIMARY KEY, name TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, notes TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+		INSERT INTO waypoints(id, name, lat, lon, notes, created_at) VALUES ('wpt-legacy', 'Legacy Spring', 39.25, -106.29, 'old schema', '2026-01-01T00:00:00Z');
+	`); err != nil {
+		legacyDB.Close()
+		t.Fatal(err)
+	}
+	legacyDB.Close()
+	if err := os.Chmod(legacyDBPath, 0444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(legacyState, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(legacyState, 0755)
+		_ = os.Chmod(legacyDBPath, 0644)
+	})
+	legacyOpts := defaultServeOptions(library)
+	legacyOpts.StateDir = legacyState
+	tsLegacy := httptest.NewServer(handlerWithOptions(library, "", nil, legacyOpts))
+	defer tsLegacy.Close()
+	var legacyList struct{ Waypoints []UserWaypoint }
+	userDataJSON(t, tsLegacy.URL, http.MethodGet, "/api/user/waypoints", nil, &legacyList)
+	if len(legacyList.Waypoints) != 1 || legacyList.Waypoints[0].ID != "wpt-legacy" || legacyList.Waypoints[0].Category != "" {
+		t.Fatalf("legacy RO waypoints = %+v", legacyList.Waypoints)
 	}
 }

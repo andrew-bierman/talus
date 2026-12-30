@@ -70,7 +70,7 @@ CREATE TABLE places (
   longitude REAL NOT NULL,
   latitude REAL NOT NULL
 );
-CREATE VIRTUAL TABLE place_search USING fts5(name, category, content='places', content_rowid='id', prefix='2 3');
+CREATE VIRTUAL TABLE place_search USING fts5(name, category, content='places', content_rowid='id', tokenize='unicode61 remove_diacritics 2', prefix='2 3');
 CREATE VIRTUAL TABLE place_bounds USING rtree(id, west, east, south, north);
 `
 

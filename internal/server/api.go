@@ -34,8 +34,10 @@ func registerAPIWithOptions(router *chi.Mux, root string, services map[string]st
 	config := huma.DefaultConfig("Talus API", "0.1.0")
 	config.DocsPath = ""     // The bundled docs work without an internet connection.
 	config.CreateHooks = nil // Preserve the existing inventory JSON shape.
-	api := humachi.New(router, config)
 	stateDir := resolveStateDir(root, opts.StateDir)
+	userStore := newUserStore(stateDir)
+	router.Use(userIdempotencyMiddleware(userStore, opts.Now))
+	api := humachi.New(router, config)
 	engines := newEngineStore(root, stateDir, services, opts.Now)
 	cfg.engines = engines
 
@@ -71,7 +73,7 @@ func registerAPIWithOptions(router *chi.Mux, root string, services map[string]st
 	registerSearchAPI(api, cfg, stateDir)
 	registerRouteAPI(api, root, services, cfg)
 	registerOperatorRoutes(api, root, services, opts, cfg, acquirer)
-	userStore := registerUserDataRoutes(api, root, opts)
+	registerUserDataRoutes(api, userStore, opts)
 	registerEnginesAPI(api, engines, userStore, opts)
 	registerGPXExportRoute(api, userStore, opts.Now)
 	registerAssistantAPI(api, cfg, stateDir, userStore, opts.Now)

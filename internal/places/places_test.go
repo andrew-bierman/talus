@@ -606,3 +606,58 @@ func BenchmarkBuild(b *testing.B) {
 		_ = os.Remove(out)
 	}
 }
+
+func TestFindMatchesDiacriticsInsensitiveNFCAndNFD(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "diacritics.geojson")
+	// Mix NFC precomposed and NFD combining-mark spellings across Latin accents.
+	geojson := `{"type":"FeatureCollection","features":[
+		{"type":"Feature","geometry":{"type":"Point","coordinates":[-105.2425,38.4410]},"properties":{"name":"Cañon City","place":"town"}},
+		{"type":"Feature","geometry":{"type":"Point","coordinates":[-105.3100,38.4900]},"properties":{"name":"Can\u0303on Creek","natural":"spring"}},
+		{"type":"Feature","geometry":{"type":"Point","coordinates":[-106.3100,39.2400]},"properties":{"name":"Peña Blanca Pass","natural":"saddle"}},
+		{"type":"Feature","geometry":{"type":"Point","coordinates":[-106.3200,39.2500]},"properties":{"name":"San José Camp","tourism":"camp_site"}},
+		{"type":"Feature","geometry":{"type":"Point","coordinates":[-106.3300,39.2600]},"properties":{"name":"Café Montréal","amenity":"cafe"}}
+	]}`
+	if err := os.WriteFile(src, []byte(geojson), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "search.sqlite")
+	count, err := Build(ctx, src, dbPath, [4]float64{-107.0, 38.0, -105.0, 40.0})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if count != 5 {
+		t.Fatalf("Build count = %d, want 5", count)
+	}
+
+	cases := []struct {
+		query     string
+		wantNames []string
+	}{
+		{"canon", []string{"Cañon City", "Can\u0303on Creek"}},
+		{"cañon", []string{"Cañon City", "Can\u0303on Creek"}},
+		{"can\u0303on", []string{"Cañon City", "Can\u0303on Creek"}},
+		{"ca", []string{"Café Montréal", "Can\u0303on Creek", "Cañon City", "San José Camp"}},
+		{"pena blanca", []string{"Peña Blanca Pass"}},
+		{"peña", []string{"Peña Blanca Pass"}},
+		{"san jose", []string{"San José Camp"}},
+		{"montreal", []string{"Café Montréal"}},
+		{"cafe", []string{"Café Montréal"}},
+	}
+	for _, tc := range cases {
+		hits, err := Find(ctx, dbPath, tc.query, nil)
+		if err != nil {
+			t.Fatalf("Find(%q): %v", tc.query, err)
+		}
+		got := make(map[string]bool, len(hits))
+		for _, h := range hits {
+			got[h.Name] = true
+		}
+		for _, want := range tc.wantNames {
+			if !got[want] {
+				t.Errorf("Find(%q) = %+v, missing %q", tc.query, hits, want)
+			}
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -13,6 +14,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
@@ -38,6 +41,9 @@ const (
 	maxDocumentFilenameBytes = 120
 	maxMultipartMemory       = 4 << 20
 
+	maxIdempotencyKeyBytes = 128
+	idempotencyTTL         = 7 * 24 * time.Hour
+
 	// Huma's 5 s default rejects multi-megabyte uploads over slow rig Wi-Fi.
 	largeUploadReadTimeout = 5 * time.Minute
 )
@@ -45,7 +51,11 @@ const (
 // The driver replaces a connection whose query was interrupted, for example by a
 // client that hung up, so these settings belong in the DSN and not on one connection.
 // synchronous=FULL: an acknowledged waypoint must survive a power cut.
-const userDBOptions = "mode=rwc&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)"
+const (
+	userDBOptions          = "mode=rwc&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)"
+	userDBReadOnlyOptions  = "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
+	userDBImmutableOptions = "mode=ro&immutable=1&_pragma=query_only(1)"
+)
 
 const userDataSchema = `
 PRAGMA user_version = 1;
@@ -89,6 +99,18 @@ CREATE TABLE IF NOT EXISTS advisories (
 	body TEXT NOT NULL,
 	issued_at TEXT NOT NULL,
 	expires_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+	key TEXT NOT NULL,
+	method TEXT NOT NULL,
+	path TEXT NOT NULL,
+	request_hash TEXT NOT NULL,
+	status_code INTEGER NOT NULL,
+	content_type TEXT NOT NULL,
+	response_body BLOB NOT NULL,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (key, method, path)
 );
 `
 
@@ -136,10 +158,28 @@ func (e errValidation) Error() string { return e.msg }
 
 var errUserItemNotFound = errors.New("item not found")
 
+type idempotencyLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+type idempotencyRecord struct {
+	RequestHash  string
+	StatusCode   int
+	ContentType  string
+	ResponseBody []byte
+	CreatedAt    string
+}
+
 type userStore struct {
-	mu       sync.Mutex
-	stateDir string
-	db       *sql.DB
+	mu            sync.Mutex
+	stateDir      string
+	db            *sql.DB
+	roDB          *sql.DB
+	roHasCategory bool
+
+	idempMu    sync.Mutex
+	idempLocks map[string]*idempotencyLockEntry
 }
 
 func newUserStore(stateDir string) *userStore {
@@ -184,72 +224,159 @@ func (s *userStore) openWritable(ctx context.Context) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if s.roDB != nil {
+		_ = s.roDB.Close()
+		s.roDB = nil
+	}
 	s.db = db
 	return db, nil
 }
 
-func ensureWaypointCategoryColumn(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, `PRAGMA table_info(waypoints);`)
+func tableHasColumn(ctx context.Context, db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(`+table+`);`)
 	if err != nil {
-		return err
+		return false, err
 	}
-	hasCategory := false
+	defer rows.Close()
 	for rows.Next() {
 		var cid, notNull, pk int
 		var name, colType string
 		var dflt sql.NullString
 		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
-			rows.Close()
-			return err
+			return false, err
 		}
-		if strings.EqualFold(name, "category") {
-			hasCategory = true
+		if strings.EqualFold(name, column) {
+			return true, nil
 		}
 	}
-	if err := rows.Close(); err != nil {
+	return false, rows.Err()
+}
+
+func ensureWaypointCategoryColumn(ctx context.Context, db *sql.DB) error {
+	hasCategory, err := tableHasColumn(ctx, db, "waypoints", "category")
+	if err != nil || hasCategory {
 		return err
-	}
-	if hasCategory {
-		return nil
 	}
 	_, err = db.ExecContext(ctx, `ALTER TABLE waypoints ADD COLUMN category TEXT NOT NULL DEFAULT '';`)
 	return err
 }
 
-// openForRead initializes the DB if writable, or returns (nil, nil) if the DB
-// file does not exist yet on a read-only mount so GET endpoints degrade cleanly.
-func (s *userStore) openForRead(ctx context.Context) (*sql.DB, error) {
+func probeSQLiteReadOnly(ctx context.Context, path, rawQuery string) (*sql.DB, error) {
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: rawQuery}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(2)
+	var dummy int
+	err = db.QueryRowContext(ctx, `SELECT 1 FROM sqlite_master LIMIT 1;`).Scan(&dummy)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func (s *userStore) openReadOnly(ctx context.Context, path string) (*sql.DB, bool, error) {
 	s.mu.Lock()
 	if s.db != nil {
 		db := s.db
 		s.mu.Unlock()
-		return db, nil
+		return db, true, nil
+	}
+	if s.roDB != nil {
+		db, hasCat := s.roDB, s.roHasCategory
+		s.mu.Unlock()
+		return db, hasCat, nil
+	}
+	s.mu.Unlock()
+
+	db, err := probeSQLiteReadOnly(ctx, path, userDBReadOnlyOptions)
+	if err != nil {
+		// On a read-only directory SQLite cannot create -shm for a WAL DB unless immutable=1 is set.
+		db, err = probeSQLiteReadOnly(ctx, path, userDBImmutableOptions)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	hasCat, catErr := tableHasColumn(ctx, db, "waypoints", "category")
+	if catErr != nil {
+		_ = db.Close()
+		return nil, false, catErr
+	}
+
+	s.mu.Lock()
+	if s.db != nil {
+		existing := s.db
+		s.mu.Unlock()
+		_ = db.Close()
+		return existing, true, nil
+	}
+	if s.roDB != nil {
+		existing, existingCat := s.roDB, s.roHasCategory
+		s.mu.Unlock()
+		_ = db.Close()
+		return existing, existingCat, nil
+	}
+	s.roDB = db
+	s.roHasCategory = hasCat
+	s.mu.Unlock()
+	return db, hasCat, nil
+}
+
+// openForRead initializes the DB if writable, falls back to read-only access
+// when an existing user.sqlite resides on a read-only mount, or returns
+// (nil, nil) if the DB file does not exist yet on a read-only mount so GET
+// endpoints degrade cleanly.
+func (s *userStore) openForRead(ctx context.Context) (*sql.DB, error) {
+	db, _, err := s.openForReadMeta(ctx)
+	return db, err
+}
+
+func (s *userStore) openForReadMeta(ctx context.Context) (*sql.DB, bool, error) {
+	s.mu.Lock()
+	if s.db != nil {
+		db := s.db
+		s.mu.Unlock()
+		return db, true, nil
 	}
 	s.mu.Unlock()
 
 	path, err := s.dbPath()
 	if err != nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
 		db, openErr := s.openWritable(ctx)
 		if openErr != nil {
 			// Uninitialized read-only container without state volume: return empty lists cleanly.
-			return nil, nil
+			return nil, false, nil
 		}
-		return db, nil
+		return db, true, nil
 	}
-	return s.openWritable(ctx)
+	db, openErr := s.openWritable(ctx)
+	if openErr == nil {
+		return db, true, nil
+	}
+	roDB, hasCat, roErr := s.openReadOnly(ctx, path)
+	if roErr == nil {
+		return roDB, hasCat, nil
+	}
+	return nil, false, openErr
 }
 
 func (s *userStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.db == nil {
-		return nil
+	var err error
+	if s.db != nil {
+		err = errors.Join(err, s.db.Close())
+		s.db = nil
 	}
-	err := s.db.Close()
-	s.db = nil
+	if s.roDB != nil {
+		err = errors.Join(err, s.roDB.Close())
+		s.roDB = nil
+	}
 	return err
 }
 
@@ -311,11 +438,15 @@ func normalizeWaypointCategory(raw string) (string, error) {
 }
 
 func (s *userStore) listWaypoints(ctx context.Context) ([]UserWaypoint, error) {
-	db, err := s.openForRead(ctx)
+	db, hasCategory, err := s.openForReadMeta(ctx)
 	if err != nil || db == nil {
 		return []UserWaypoint{}, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT id, name, lat, lon, notes, category, created_at FROM waypoints ORDER BY created_at DESC, id DESC`)
+	query := `SELECT id, name, lat, lon, notes, category, created_at FROM waypoints ORDER BY created_at DESC, id DESC`
+	if !hasCategory {
+		query = `SELECT id, name, lat, lon, notes, '' AS category, created_at FROM waypoints ORDER BY created_at DESC, id DESC`
+	}
+	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -1129,9 +1260,262 @@ func decodeJSONDocumentBytes(dataField, dataBase64Field, textField string) ([]by
 	return out[:n], nil
 }
 
-func registerUserDataRoutes(api huma.API, root string, opts serveOptions) *userStore {
-	stateDir := resolveStateDir(root, opts.StateDir)
-	store := newUserStore(stateDir)
+func (s *userStore) acquireIdempotencyLock(key, method, path string) func() {
+	flightKey := method + "\x00" + path + "\x00" + key
+	s.idempMu.Lock()
+	if s.idempLocks == nil {
+		s.idempLocks = make(map[string]*idempotencyLockEntry)
+	}
+	entry, ok := s.idempLocks[flightKey]
+	if !ok {
+		entry = &idempotencyLockEntry{}
+		s.idempLocks[flightKey] = entry
+	}
+	entry.refs++
+	s.idempMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		s.idempMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(s.idempLocks, flightKey)
+		}
+		s.idempMu.Unlock()
+	}
+}
+
+func (s *userStore) lookupIdempotencyKey(ctx context.Context, key, method, path string, now time.Time) (idempotencyRecord, bool, error) {
+	db, err := s.openForRead(ctx)
+	if err != nil || db == nil {
+		return idempotencyRecord{}, false, err
+	}
+	var rec idempotencyRecord
+	err = db.QueryRowContext(ctx,
+		`SELECT request_hash, status_code, content_type, response_body, created_at FROM idempotency_keys WHERE key = ? AND method = ? AND path = ?`,
+		key, method, path,
+	).Scan(&rec.RequestHash, &rec.StatusCode, &rec.ContentType, &rec.ResponseBody, &rec.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return idempotencyRecord{}, false, nil
+	}
+	if err != nil {
+		// Older read-only databases may not have an idempotency_keys table yet.
+		if strings.Contains(err.Error(), "no such table") {
+			return idempotencyRecord{}, false, nil
+		}
+		return idempotencyRecord{}, false, err
+	}
+	if created, parseErr := parseRFC3339UTC(rec.CreatedAt); parseErr == nil && !created.Add(idempotencyTTL).After(now.UTC()) {
+		return idempotencyRecord{}, false, nil
+	}
+	return rec, true, nil
+}
+
+func (s *userStore) saveIdempotencyKey(ctx context.Context, key, method, path, requestHash string, statusCode int, contentType string, body []byte, now time.Time) error {
+	db, err := s.openWritable(ctx)
+	if err != nil {
+		return err
+	}
+	nowUTC := now.UTC()
+	cutoff := nowUTC.Add(-idempotencyTTL).Format(time.RFC3339)
+	_, _ = db.ExecContext(ctx, `DELETE FROM idempotency_keys WHERE created_at <= ?`, cutoff)
+	_, err = db.ExecContext(ctx,
+		`INSERT OR REPLACE INTO idempotency_keys(key, method, path, request_hash, status_code, content_type, response_body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		key, method, path, requestHash, statusCode, contentType, body, nowUTC.Format(time.RFC3339),
+	)
+	return err
+}
+
+func validateIdempotencyKey(raw string) (string, error) {
+	key := strings.TrimSpace(raw)
+	if key == "" {
+		return "", nil
+	}
+	if len(key) > maxIdempotencyKeyBytes {
+		return "", errValidation{"Idempotency-Key must be at most 128 printable ASCII characters"}
+	}
+	for i := 0; i < len(key); i++ {
+		b := key[i]
+		if b < 0x21 || b > 0x7E {
+			return "", errValidation{"Idempotency-Key must contain only printable ASCII characters without spaces"}
+		}
+	}
+	return key, nil
+}
+
+func idempotentUserPostLimit(path string) (int64, bool) {
+	switch path {
+	case "/api/user/waypoints", "/api/user/advisories":
+		return 1 << 20, true
+	case "/api/user/tracks":
+		return maxGPXTrackBytes + (1 << 20), true
+	case "/api/user/documents":
+		return 24 << 20, true
+	default:
+		return 0, false
+	}
+}
+
+func hashIdempotentRequest(r *http.Request, body []byte) string {
+	h := sha256.New()
+	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if mediaType, params, err := mime.ParseMediaType(ct); err == nil && strings.EqualFold(mediaType, "multipart/form-data") && params["boundary"] != "" {
+		mr := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+		parsedAny := false
+		for {
+			part, partErr := mr.NextPart()
+			if errors.Is(partErr, io.EOF) {
+				if parsedAny {
+					return hex.EncodeToString(h.Sum(nil))
+				}
+				break
+			}
+			if partErr != nil {
+				break
+			}
+			parsedAny = true
+			_, _ = h.Write([]byte(part.FormName()))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(part.FileName()))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(part.Header.Get("Content-Type")))
+			_, _ = h.Write([]byte{0})
+			_, _ = io.Copy(h, part)
+			_, _ = h.Write([]byte{0})
+			_ = part.Close()
+		}
+		h.Reset()
+	}
+	_, _ = h.Write(body)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+type idempotencyRecorder struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func newIdempotencyRecorder() *idempotencyRecorder {
+	return &idempotencyRecorder{header: make(http.Header)}
+}
+
+func (r *idempotencyRecorder) Header() http.Header { return r.header }
+
+func (r *idempotencyRecorder) WriteHeader(code int) {
+	if r.status == 0 {
+		r.status = code
+	}
+}
+
+func (r *idempotencyRecorder) Write(p []byte) (int, error) {
+	if r.status == 0 {
+		r.status = http.StatusOK
+	}
+	return r.body.Write(p)
+}
+
+func writeUserProblem(w http.ResponseWriter, code int, detail string) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"title":  http.StatusText(code),
+		"status": code,
+		"detail": detail,
+	})
+}
+
+func userIdempotencyMiddleware(store *userStore, nowFn func() time.Time) func(http.Handler) http.Handler {
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				next.ServeHTTP(w, r)
+				return
+			}
+			maxBytes, ok := idempotentUserPostLimit(r.URL.Path)
+			if !ok {
+				next.ServeHTTP(w, r)
+				return
+			}
+			rawKey := r.Header.Get("Idempotency-Key")
+			if rawKey == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			key, err := validateIdempotencyKey(rawKey)
+			if err != nil {
+				writeUserProblem(w, http.StatusUnprocessableEntity, err.Error())
+				return
+			}
+			if key == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+
+			body, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+			if err != nil {
+				writeUserProblem(w, http.StatusUnprocessableEntity, "failed to read request body")
+				return
+			}
+			if int64(len(body)) > maxBytes {
+				writeUserProblem(w, http.StatusRequestEntityTooLarge, "request body exceeds maximum allowed size")
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			r.ContentLength = int64(len(body))
+			reqHash := hashIdempotentRequest(r, body)
+
+			unlock := store.acquireIdempotencyLock(key, r.Method, r.URL.Path)
+			defer unlock()
+
+			now := nowFn()
+			if rec, found, lookupErr := store.lookupIdempotencyKey(r.Context(), key, r.Method, r.URL.Path, now); lookupErr == nil && found {
+				if rec.RequestHash != reqHash {
+					writeUserProblem(w, http.StatusConflict, "Idempotency-Key was already used with a different request payload")
+					return
+				}
+				ct := rec.ContentType
+				if ct == "" {
+					ct = "application/json"
+				}
+				w.Header().Set("Content-Type", ct)
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Idempotency-Key", key)
+				w.Header().Set("Idempotency-Replayed", "true")
+				w.WriteHeader(rec.StatusCode)
+				_, _ = w.Write(rec.ResponseBody)
+				return
+			}
+
+			rec := newIdempotencyRecorder()
+			next.ServeHTTP(rec, r)
+			status := rec.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+			for k, vals := range rec.header {
+				w.Header()[k] = append([]string(nil), vals...)
+			}
+			if status >= 200 && status < 300 {
+				ct := rec.header.Get("Content-Type")
+				if ct == "" {
+					ct = "application/json"
+				}
+				_ = store.saveIdempotencyKey(r.Context(), key, r.Method, r.URL.Path, reqHash, status, ct, rec.body.Bytes(), now)
+				w.Header().Set("Idempotency-Key", key)
+			}
+			w.WriteHeader(status)
+			_, _ = w.Write(rec.body.Bytes())
+		})
+	}
+}
+
+func registerUserDataRoutes(api huma.API, store *userStore, opts serveOptions) *userStore {
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now

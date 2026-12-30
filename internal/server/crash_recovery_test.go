@@ -293,3 +293,120 @@ func TestSavedUserDataIsFlushedOnEveryCommit(t *testing.T) {
 		t.Fatalf("synchronous = %d, %v, want 2 (FULL)", level, err)
 	}
 }
+
+func TestRecoverCleansUnlockedPackAndCollectionBuildButKeepsLocked(t *testing.T) {
+	root, state := t.TempDir(), t.TempDir()
+	packsRoot := filepath.Join(state, packsSubdirName)
+	versionsRoot := filepath.Join(root, versionsDirName)
+	mustMkdir(t, packsRoot)
+	mustMkdir(t, versionsRoot)
+
+	abandoned := []string{
+		mustMkdir(t, filepath.Join(packsRoot, ".pack-crashed-1")),
+		mustMkdir(t, filepath.Join(root, ".pack-crashed-2")),
+		mustMkdir(t, filepath.Join(versionsRoot, ".collection-build-crashed-1")),
+		mustMkdir(t, filepath.Join(root, ".collection-build-crashed-2")),
+		mustMkdir(t, filepath.Join(state, ".restore-crashed-1")),
+	}
+	for _, dir := range abandoned {
+		mustWrite(t, filepath.Join(dir, "partial.bin"), "stale")
+	}
+
+	lockedPack, discardPack, err := makeLockedStaging(packsRoot, ".pack-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(discardPack)
+	lockedCollection, discardCollection, err := makeLockedStaging(versionsRoot, ".collection-build-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(discardCollection)
+	lockedRestore, discardRestore, err := makeLockedStaging(state, ".restore-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(discardRestore)
+
+	if err := recoverInterruptedSwaps(root, state); err != nil {
+		t.Fatalf("recoverInterruptedSwaps: %v", err)
+	}
+	for _, dir := range abandoned {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("recovery left abandoned staging behind: %s (%v)", dir, err)
+		}
+	}
+	for _, live := range []string{lockedPack, lockedCollection, lockedRestore} {
+		if _, err := os.Stat(live); err != nil {
+			t.Errorf("recovery removed actively locked staging %s: %v", live, err)
+		}
+	}
+}
+
+func TestBuildPackAndCollectionCleanUnlockedSiblingsAndKeepLocked(t *testing.T) {
+	source, _, _ := createTestFlatLibrary(t, "Locked Staging", -1061_000_000)
+	packParent := t.TempDir()
+	abandonedPack := mustMkdir(t, filepath.Join(packParent, ".pack-abandoned"))
+	lockedPack, discardPack, err := makeLockedStaging(packParent, ".pack-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(discardPack)
+
+	pointsPath := filepath.Join(t.TempDir(), "places.geojson")
+	mustWrite(t, pointsPath, `{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[-106.29,39.25]},"properties":{"name":"Leadville","place":"town"}}]}`)
+	inv, err := scan(source)
+	if err != nil || len(inv.Entries) == 0 {
+		t.Fatalf("scan: %v", err)
+	}
+	var basemapID string
+	for _, e := range inv.Entries {
+		if e.Format == "" {
+			basemapID = e.ID
+			break
+		}
+	}
+	if basemapID == "" {
+		t.Fatalf("no PMTiles basemap entry in %+v", inv.Entries)
+	}
+	packOut := filepath.Join(packParent, "leadville-pack")
+	manifest := packManifest{Version: 1}
+	if err := buildPack(t.Context(), source, basemapID, pointsPath, packOut, &manifest); err != nil {
+		t.Fatalf("buildPack: %v", err)
+	}
+	if _, err := os.Stat(abandonedPack); !os.IsNotExist(err) {
+		t.Errorf("buildPack left abandoned .pack- staging behind: %v", err)
+	}
+	if _, err := os.Stat(lockedPack); err != nil {
+		t.Errorf("buildPack removed locked sibling .pack- staging: %v", err)
+	}
+
+	colParent := t.TempDir()
+	abandonedCol := mustMkdir(t, filepath.Join(colParent, ".collection-build-abandoned"))
+	lockedCol, discardCol, err := makeLockedStaging(colParent, ".collection-build-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(discardCol)
+
+	colOut := filepath.Join(colParent, "bundle")
+	if _, err := buildCollectionFromLibrary(buildCollectionInput{
+		FromLibrary: source,
+		ID:          "leadville",
+		Version:     "1.0.0",
+		Title:       "Leadville",
+		Vintage:     "2026-12-24",
+		Source:      "https://example.org/c",
+		License:     "ODbL-1.0",
+		Attribution: "OSM",
+		OutDir:      colOut,
+	}); err != nil {
+		t.Fatalf("buildCollectionFromLibrary: %v", err)
+	}
+	if _, err := os.Stat(abandonedCol); !os.IsNotExist(err) {
+		t.Errorf("buildCollection left abandoned .collection-build- staging behind: %v", err)
+	}
+	if _, err := os.Stat(lockedCol); err != nil {
+		t.Errorf("buildCollection removed locked sibling .collection-build- staging: %v", err)
+	}
+}
