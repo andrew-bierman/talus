@@ -91,8 +91,20 @@ func TestBuildSlicedPackSinglePassSourceVerificationRejectsTamperedArchive(t *te
 	t.Setenv("TALUS_SLICE_NO_PMTILES_CLI", "1")
 	ctx := context.Background()
 	_, source, info := fixture(t)
+	origBytes, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Append payload bytes past the 127-byte PMTiles header so tampering
+	// preserves header bounds and file length while breaking the SHA-256.
+	extendedSource := filepath.Join(t.TempDir(), "extended.pmtiles")
+	payload := append(append([]byte(nil), origBytes...), bytes.Repeat([]byte("tile-payload-"), 32)...)
+	if err := os.WriteFile(extendedSource, payload, 0644); err != nil {
+		t.Fatal(err)
+	}
+
 	library := t.TempDir()
-	item, err := importArchive(library, source, info, "")
+	item, err := importArchive(library, extendedSource, info, "")
 	if err != nil {
 		t.Fatal(err)
 	}
