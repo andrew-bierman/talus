@@ -159,6 +159,29 @@ final class TalusUITests: XCTestCase {
         XCTAssertFalse(app.navigationBars["Offline Place Search"].exists, "Choosing a place returns to the map")
     }
 
+    /// Skipped unless the app was built with a pack in `SampleRegion` (scripts/sample-region.sh).
+    func testSampleRegionCanBeTriedWithoutARig() throws {
+        launch()
+        assertAppears(element("root.emptyState"))
+        let sample = app.buttons["root.trySample"]
+        guard sample.waitForExistence(timeout: 2) else {
+            throw XCTSkip("This build carries no sample region")
+        }
+        scroll(to: sample)
+        sample.tap()
+        assertAppears(app.navigationBars["Leadville, Colorado"])
+        assertAppears(element("map.offline"))
+
+        openSheet("toolbar.search", titled: "Offline Place Search")
+        search(for: "Turquoise")
+        assertAppears(app.buttons["search.result.Turquoise Lake"])
+        closeSheet(titled: "Offline Place Search")
+
+        relaunch()
+        assertAppears(app.navigationBars["Leadville, Colorado"])
+        XCTAssertFalse(element("root.emptyState").exists)
+    }
+
     func testPausedDownloadResumesFromStagedBytes() throws {
         let rig = try startServer(stallMapAfterBytes: 192 * 1024)
         launch(["TALUS_UI_TEST_RIG_ADDRESS": rig.baseURL])
