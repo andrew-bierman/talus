@@ -136,6 +136,7 @@ internal class TalusViewModel @JvmOverloads constructor(
     private var inspectJob: Job? = null
     private var downloadJob: Job? = null
     private var searchJob: Job? = null
+    private val searchCache = SearchResultCache(maxEntries = 32)
     private var showJob: Job? = null
     private var importReading: Job? = null
     private var importSaving: Job? = null
@@ -475,6 +476,7 @@ internal class TalusViewModel @JvmOverloads constructor(
                 installed.manifest.assets.joinToString(" ") { "${it.name}=${it.sha256}" },
         )
         searchJob?.cancel()
+        searchCache.clear()
         current.update {
             it.withPack(installed, verified = true, allPacks = allPacks).copy(
                 preview = null,
@@ -509,6 +511,7 @@ internal class TalusViewModel @JvmOverloads constructor(
             next to packs.listInstalled()
         }
         searchJob?.cancel()
+        searchCache.clear()
         current.update { it.withPack(activated, verified = true, allPacks = allPacks).copy(followGps = false) }
     }
 
@@ -518,6 +521,7 @@ internal class TalusViewModel @JvmOverloads constructor(
             val next = packs.delete(packId)
             next to packs.listInstalled()
         }
+        searchCache.clear()
         if (previousActiveId != remainingActive?.id) {
             searchJob?.cancel()
             current.update { it.withPack(remainingActive, remainingActive?.verified == true, allPacks) }
@@ -549,20 +553,52 @@ internal class TalusViewModel @JvmOverloads constructor(
         }
     }
 
-    fun search(query: String) {
+    fun search(query: String, autoSelectFirst: Boolean = true, bypassCache: Boolean = false) {
         val pack = current.value.pack ?: return
+        val normalized = normalizeSearchQuery(query)
+        if (normalized.isEmpty()) {
+            clearSearch()
+            return
+        }
+        val filterInBounds = current.value.filterInBounds
+        if (!bypassCache) {
+            val cached = searchCache.get(pack.id, normalized, filterInBounds)
+            if (cached != null) {
+                searchJob?.cancel()
+                searchProofMessage(
+                    debugBuild = BuildConfig.DEBUG,
+                    proofRequested = ProofSession.requested,
+                    query = normalized,
+                    packId = pack.id,
+                    hitCount = cached.size,
+                    names = cached.map { it.name },
+                )?.let(::proofLogI)
+                current.update { state ->
+                    state.copy(
+                        results = cached,
+                        searched = true,
+                        searching = false,
+                        searchError = null,
+                        selected = if (autoSelectFirst) cached.firstOrNull() ?: state.selected else state.selected,
+                        followGps = if (autoSelectFirst && cached.isNotEmpty()) false else state.followGps,
+                    )
+                }
+                return
+            }
+        }
         // Only the newest query may publish; a slow older one would replace its results.
         searchJob?.cancel()
         current.update { it.copy(searching = true, searchError = null) }
         searchJob = viewModelScope.launch {
             try {
-                val bounds = if (current.value.filterInBounds) pack.manifest.bounds else null
-                val results = placeSearch.find(pack, query, bounds)
+                val bounds = if (filterInBounds) pack.manifest.bounds else null
+                val results = placeSearch.find(pack, normalized, bounds)
                 ensureActive()
+                searchCache.put(pack.id, normalized, filterInBounds, results)
                 searchProofMessage(
                     debugBuild = BuildConfig.DEBUG,
                     proofRequested = ProofSession.requested,
-                    query = query,
+                    query = normalized,
                     packId = pack.id,
                     hitCount = results.size,
                     names = results.map { it.name },
@@ -572,8 +608,8 @@ internal class TalusViewModel @JvmOverloads constructor(
                         results = results,
                         searched = true,
                         searching = false,
-                        selected = results.firstOrNull() ?: state.selected,
-                        followGps = if (results.isNotEmpty()) false else state.followGps,
+                        selected = if (autoSelectFirst) results.firstOrNull() ?: state.selected else state.selected,
+                        followGps = if (autoSelectFirst && results.isNotEmpty()) false else state.followGps,
                     )
                 }
             } catch (cancelled: CancellationException) {
@@ -608,7 +644,7 @@ internal class TalusViewModel @JvmOverloads constructor(
         val next = !current.value.filterInBounds
         current.update { it.copy(filterInBounds = next) }
         if ((current.value.searched || current.value.searching) && query.isNotBlank()) {
-            search(query)
+            search(query, autoSelectFirst = false)
         }
     }
 

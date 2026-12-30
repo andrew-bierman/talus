@@ -70,6 +70,7 @@ import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import org.maplibre.android.MapLibre
@@ -329,6 +330,7 @@ internal fun TalusCockpitScreen(
         mutableStateOf(manifestOverride.ifBlank { model.lastRigAddress })
     }
     var search by rememberSaveable { mutableStateOf("") }
+    var liveSearchRevision by remember { mutableIntStateOf(0) }
     var showSearchOverlay by rememberSaveable { mutableStateOf(false) }
     var showLayersSheet by rememberSaveable { mutableStateOf(false) }
     var activeDrawerTab by rememberSaveable { mutableStateOf<DrawerTab?>(null) }
@@ -403,6 +405,20 @@ internal fun TalusCockpitScreen(
         if (showSearchOverlay && search.isNotBlank() && !state.searched && !state.searching && initialSearchOverride.isBlank()) {
             model.search(search)
         }
+    }
+
+    LaunchedEffect(liveSearchRevision, state.pack?.id) {
+        if (liveSearchRevision == 0 || state.pack == null) return@LaunchedEffect
+        val trimmed = normalizeSearchQuery(search)
+        if (trimmed.isEmpty()) {
+            showSearchOverlay = false
+            model.clearSearch()
+            return@LaunchedEffect
+        }
+        if (trimmed.length < LIVE_SEARCH_MIN_CHARS) return@LaunchedEffect
+        delay(LIVE_SEARCH_DEBOUNCE_MS)
+        showSearchOverlay = true
+        model.search(trimmed, autoSelectFirst = false)
     }
 
     LaunchedEffect(state.completedDownloads) {
@@ -618,19 +634,22 @@ internal fun TalusCockpitScreen(
                 palette = palette,
                 onQueryChange = {
                     search = it
+                    liveSearchRevision++
                     if (it.isBlank()) {
                         showSearchOverlay = false
+                        model.clearSearch()
                     }
                 },
                 onSearch = {
                     if (search.isNotBlank()) {
                         focusManager.clearFocus()
-                        model.search(search)
+                        model.search(search, autoSelectFirst = true)
                         showSearchOverlay = true
                     }
                 },
                 onClearSearch = {
                     search = ""
+                    liveSearchRevision = 0
                     showSearchOverlay = false
                     model.clearSearch()
                     focusManager.clearFocus()
@@ -719,7 +738,9 @@ internal fun TalusCockpitScreen(
                     selected = state.selected,
                     filterInBounds = state.filterInBounds,
                     palette = palette,
-                    onRetry = { model.search(search) },
+                    query = search,
+                    gpsFix = state.gpsFix,
+                    onRetry = { model.search(search, autoSelectFirst = true, bypassCache = true) },
                     onToggleBounds = { model.toggleBoundsFilter(search) },
                     onSelectPlace = { place ->
                         focusManager.clearFocus()
