@@ -109,3 +109,21 @@ public enum CompanionWaypointList {
         return positive < 360 ? positive : 0
     }
 }
+
+extension CompanionSnapshot {
+    /// Evaluates ranked proximity zones, distances, bearings, and optional ETAs for all waypoints in this snapshot.
+    public func proximityTargets(
+        from origin: GeoCoordinate?,
+        speedMetersPerSecond: Double? = nil,
+        config: CompanionProximityConfig = .default,
+        limit: Int = .max
+    ) -> [CompanionProximityTarget] {
+        CompanionProximityEngine.targets(
+            for: self,
+            from: origin,
+            speedMetersPerSecond: speedMetersPerSecond,
+            config: config,
+            limit: limit
+        )
+    }
+}

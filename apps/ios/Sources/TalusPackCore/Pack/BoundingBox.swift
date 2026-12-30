@@ -78,6 +78,10 @@ public struct BoundingBox: Sendable, Equatable, Hashable, Codable {
         longitude >= west && longitude <= east && latitude >= south && latitude <= north
     }
 
+    public func intersects(_ other: BoundingBox) -> Bool {
+        west <= other.east && east >= other.west && south <= other.north && north >= other.south
+    }
+
     public init(from decoder: any Decoder) throws {
         var container = try decoder.unkeyedContainer()
         var values: [Double] = []

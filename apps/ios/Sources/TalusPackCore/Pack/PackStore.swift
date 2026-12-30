@@ -426,4 +426,68 @@ public actor PackStore {
         let index = try PlaceSearchIndex(databaseURL: pack.searchDatabaseURL)
         return try index.find(query: query, bounds: bounds)
     }
+
+    /// Concurrently searches all locally installed trip packs, prioritizing the active pack and skipping corrupt siblings.
+    public func searchAllInstalled(
+        query: String,
+        bounds: BoundingBox? = nil,
+        limit: Int = MultiPackSearchCoordinator.defaultLimit
+    ) async throws -> MultiPackSearchReport {
+        let activeID = try? readActiveVersionID()
+        let packs = try listInstalledPacks(verifyDigests: false)
+        return try await MultiPackSearchCoordinator().search(
+            packs: packs,
+            activePackID: activeID,
+            query: query,
+            bounds: bounds,
+            limit: limit
+        )
+    }
+
+    /// Measures on-device disk usage across active packs, inactive packs, and staging leftovers.
+    public func auditStorage() throws -> PackStorageAuditReport {
+        let activeID = try? readActiveVersionID()
+        return try PackStorageAuditor.audit(rootDirectoryURL: rootDirectoryURL, activeVersionID: activeID)
+    }
+
+    /// Removes unlocked `.partial`, `.repair`, and `.damaged` staging directories, returning total bytes reclaimed.
+    @discardableResult
+    public func reclaimStagingStorage() throws -> Int64 {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: rootDirectoryURL.path) else { return 0 }
+        let entries = try fm.contentsOfDirectory(
+            at: rootDirectoryURL,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+        )
+        var reclaimed: Int64 = 0
+        for entryURL in entries {
+            let values = try? entryURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values?.isDirectory == true, values?.isSymbolicLink != true else { continue }
+            let kind = PackStorageAuditor.classify(directoryName: entryURL.lastPathComponent, activeVersionID: nil)
+            switch kind {
+            case .partialStaging:
+                guard let lock = try? DirectoryLock(directoryURL: entryURL) else { continue }
+                let bytes = PackStorageAuditor.measureDirectoryBytes(at: entryURL)
+                do {
+                    try fm.removeItem(at: entryURL)
+                    reclaimed += bytes
+                } catch {
+                    lock.close()
+                    throw error
+                }
+                lock.close()
+            case .repairStaging, .damagedStaging:
+                let bytes = PackStorageAuditor.measureDirectoryBytes(at: entryURL)
+                try fm.removeItem(at: entryURL)
+                reclaimed += bytes
+            case .activePack, .inactivePack, .orphanDirectory:
+                continue
+            }
+        }
+        if reclaimed > 0 {
+            try? PackDownloader.syncDirectory(at: rootDirectoryURL)
+        }
+        return reclaimed
+    }
 }
