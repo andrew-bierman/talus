@@ -1,5 +1,7 @@
 import { useAtom } from "jotai";
 import { lazy, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { CommandPalette } from "@/components/chrome/CommandPalette";
+import { buildPaletteEntries } from "@/components/chrome/commandPaletteEntries";
 import { Rail, type View } from "@/components/chrome/Rail";
 import { LiquidGlassDefs } from "@/components/liquid";
 import { cx } from "@/components/ui/primitives";
@@ -34,6 +36,7 @@ import {
 } from "./lib/atoms";
 import { contains } from "./lib/geo";
 
+const EMPTY_PALETTE_ENTRIES: ReturnType<typeof buildPaletteEntries> = [];
 const loadLibraryView = () => import("./features/library/LibraryView");
 const loadReferenceView = () => import("./features/rig/ReferenceView");
 // React.lazy remembers a failed download, so trying again needs new components.
@@ -69,6 +72,7 @@ export function App() {
   const [layersOpen, setLayersOpen] = useAtom(layersOpenAtom);
   const [legendOpen, setLegendOpen] = useAtom(legendOpenAtom);
   const [searchPackID, setSearchPackID] = useAtom(searchPackIdAtom);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   const [{ attempt, LibraryView, ReferenceView }, setLazyViews] = useState(() => createLazyViews(0));
   const retryLazyViews = () => setLazyViews(prev => createLazyViews(prev.attempt + 1));
@@ -164,6 +168,17 @@ export function App() {
     measureCtrl.toggle();
   }, [engine, measureCtrl, slicerCtrl]);
 
+  const startBBoxDraw = useCallback(() => {
+    selectView("map");
+    measureCtrl.stop();
+    slicerCtrl.setSliceMode("bbox");
+    setPickMode("");
+    slicerCtrl.setDrawingBBox(true);
+  }, [measureCtrl, selectView, slicerCtrl]);
+
+  const openPalette = useCallback(() => setPaletteOpen(true), []);
+  const togglePalette = useCallback(() => setPaletteOpen(open => !open), []);
+
   const activeDraw = slicerCtrl.drawingBBox && (view === "map" || view === "trips");
   const effectivePreview = useMemo(
     () => (previewOverride && slicerCtrl.sliceMode === "corridor" && slicerCtrl.sliceTarget
@@ -197,6 +212,7 @@ export function App() {
     pickMode, setPickMode, inspection: engine.inspection, setInspection: engine.setInspection,
     routeOpen: routeCtrl.routeOpen, setRouteOpen: routeCtrl.setRouteOpen, searchInputRef,
     onCycleTheme: () => setTheme(current => (current === "day" ? "night" : "day")),
+    onTogglePalette: togglePalette,
   });
 
   const bindDrawHandler = useCallback((bounds: Bounds, complete: boolean) => {
@@ -220,11 +236,70 @@ export function App() {
     routeCtrl.setRouteStop("end", lngLat);
   };
   const crosshairActive = Boolean(pickMode || activeDraw || measureCtrl.active);
+  const paletteEntries = paletteOpen ? buildPaletteEntries(
+    {
+      view,
+      theme,
+      units,
+      terrain3d,
+      waypoints: data.waypoints,
+      packs: data.packs,
+      tracks: data.tracks,
+      catalog: data.catalog,
+      quickRegions: engine.lib.quickRegions,
+      advisories: data.advisories,
+      documents: data.documents,
+    },
+    {
+      selectView,
+      toggleTheme: () => setTheme(current => (current === "day" ? "night" : "day")),
+      toggleUnits: () => setUnits(current => (current === "imperial" ? "metric" : "imperial")),
+      toggleTerrain3d: () => setTerrain3d(current => !current),
+      openLayers: () => {
+        selectView("map");
+        handleLayersOpenChange(true);
+      },
+      toggleMeasure: () => {
+        selectView("map");
+        handleToggleMeasure();
+      },
+      startBBoxDraw,
+      searchPlaces: () => {
+        selectView("map");
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+      },
+      openDirections: () => {
+        selectView("map");
+        routeCtrl.setRouteOpen(true);
+      },
+      showWaypoint: waypoint => {
+        selectView("map");
+        engineRef.current?.jumpTo([waypoint.lon, waypoint.lat], 14.5);
+      },
+      showPack: pack => {
+        selectView("map");
+        setSearchPackID(pack.id);
+        showPreview(pack.bounds, pack.name || pack.id, true);
+      },
+      showTrack: track => {
+        gpxCtrl.loadSavedTrack(track);
+        selectView("map");
+      },
+      showRegion: region => {
+        selectView("map");
+        setPreviewOverride(null);
+        engine.handleRegionJump(region);
+      },
+      openCatalogRegion: () => selectView("library"),
+      showAdvisory: () => selectView("reference"),
+      showDocument: () => selectView("reference"),
+    },
+  ) : EMPTY_PALETTE_ENTRIES;
 
   return (
     <div data-active-view={view} className="relative h-full w-full overflow-hidden bg-[var(--map-bg)]">
       <LiquidGlassDefs />
-      <Rail view={view} onView={selectView} health={computeRigHealth(data.capabilities, data.libraryError)} expiredAdvisories={engine.lib.expiredAdvisories} />
+      <Rail view={view} onView={selectView} health={computeRigHealth(data.capabilities, data.libraryError)} expiredAdvisories={engine.lib.expiredAdvisories} onOpenPalette={openPalette} />
       <main className="relative h-full w-full overflow-hidden bg-[var(--map-bg)]">
         <div
           id="map"
@@ -304,13 +379,7 @@ export function App() {
               activeCollection={data.collections?.active}
               catalog={data.catalog}
               drawnBounds={slicerCtrl.drawnBounds}
-              onStartBBoxDraw={() => {
-                selectView("map");
-                measureCtrl.stop();
-                slicerCtrl.setSliceMode("bbox");
-                setPickMode("");
-                slicerCtrl.setDrawingBBox(true);
-              }}
+              onStartBBoxDraw={startBBoxDraw}
               onPreview={(bounds, title) => {
                 selectView("map");
                 showPreview(bounds, title, true);
@@ -331,6 +400,7 @@ export function App() {
           )}
         </SecondaryFullScreenView>
 
+        <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} entries={paletteEntries} />
         {qrTarget && <QrModal target={qrTarget} onClose={() => setQRTarget(null)} />}
       </main>
     </div>

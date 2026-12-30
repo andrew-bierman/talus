@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { LiquidSurface, LiquidTabBar } from "@/components/liquid";
 
@@ -14,6 +15,7 @@ const ITEMS: { view: View; label: string; fullLabel: string; shortcut: string }[
 ];
 
 const SHORTCUTS: { keys: string; label: string }[] = [
+  { keys: "⌘K", label: "Quick jump" },
   { keys: "/", label: "Search places" },
   { keys: "L", label: "Toggle map layers" },
   { keys: "D", label: "Light / Dark appearance" },
@@ -29,11 +31,12 @@ const HEALTH_LABEL: Record<Health, string> = {
 
 // Floating top-center iOS 26 Liquid Glass capsule navigation with Motion spring pill morphing
 // and Radix/shadcn Popover keyboard-shortcuts sheet.
-export function Rail({ view, onView, health, expiredAdvisories }: {
+export function Rail({ view, onView, health, expiredAdvisories, onOpenPalette }: {
   view: View;
   onView(view: View): void;
   health: Health;
   expiredAdvisories: number;
+  onOpenPalette?(): void;
 }) {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const overSolidSheet = view === "library" || view === "reference";
@@ -85,6 +88,17 @@ export function Rail({ view, onView, health, expiredAdvisories }: {
         />
 
         <span className="mx-0.5 h-4 w-[0.5px] bg-line max-sm:hidden" aria-hidden="true" />
+
+        <button
+          id="rail-palette-btn"
+          type="button"
+          aria-label="Open quick jump"
+          title="Quick jump (⌘K / Ctrl K)"
+          onClick={onOpenPalette}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-fg-2 transition-colors hover:bg-panel-2 hover:text-fg"
+        >
+          <Search size={13.5} strokeWidth={2.2} aria-hidden="true" />
+        </button>
 
         <div className="max-sm:hidden">
           <Popover open={shortcutsOpen} onOpenChange={setShortcutsOpen}>
