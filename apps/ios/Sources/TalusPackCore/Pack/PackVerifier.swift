@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 
 /// Summary of an on-disk trip pack integrity check.
@@ -17,6 +18,28 @@ public struct PackIntegrityReport: Sendable, Equatable {
         self.pmtilesHeader = pmtilesHeader
         self.sqliteQuickCheckOK = sqliteQuickCheckOK
         self.verifiedByteCount = verifiedByteCount
+    }
+}
+
+private final class IndexedVerificationErrorBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var errors: [Int: any Error] = [:]
+
+    func record(_ error: any Error, at index: Int) {
+        lock.lock()
+        errors[index] = error
+        lock.unlock()
+    }
+
+    func firstError(count: Int) -> (any Error)? {
+        lock.lock()
+        defer { lock.unlock() }
+        for index in 0..<count {
+            if let error = errors[index] {
+                return error
+            }
+        }
+        return nil
     }
 }
 
@@ -45,18 +68,40 @@ public enum PackVerifier {
     }
 
     public static func verifyFiles(in directoryURL: URL, manifest: TripPackManifest) throws {
-        for expected in manifest.files {
-            let fileURL = directoryURL.appendingPathComponent(expected.name, isDirectory: false)
-            let observed = try SHA256Digest.describeRegularFile(at: fileURL)
-            if observed.bytes != expected.bytes || observed.sha256 != expected.sha256 {
-                throw PackError.checksumMismatch(
-                    fileName: expected.name,
-                    expectedBytes: expected.bytes,
-                    actualBytes: observed.bytes,
-                    expectedSHA256: expected.sha256,
-                    actualSHA256: observed.sha256
-                )
+        let files = manifest.files
+        if files.count <= 1 {
+            for expected in files {
+                try verifySingleFile(expected, in: directoryURL)
             }
+            return
+        }
+
+        // Hash pack artifacts concurrently while preserving deterministic
+        // manifest-order error reporting (matching Go pack.go).
+        let errorBox = IndexedVerificationErrorBox()
+        DispatchQueue.concurrentPerform(iterations: files.count) { index in
+            do {
+                try verifySingleFile(files[index], in: directoryURL)
+            } catch {
+                errorBox.record(error, at: index)
+            }
+        }
+        if let firstError = errorBox.firstError(count: files.count) {
+            throw firstError
+        }
+    }
+
+    private static func verifySingleFile(_ expected: PackFile, in directoryURL: URL) throws {
+        let fileURL = directoryURL.appendingPathComponent(expected.name, isDirectory: false)
+        let observed = try SHA256Digest.describeRegularFile(at: fileURL)
+        if observed.bytes != expected.bytes || observed.sha256 != expected.sha256 {
+            throw PackError.checksumMismatch(
+                fileName: expected.name,
+                expectedBytes: expected.bytes,
+                actualBytes: observed.bytes,
+                expectedSHA256: expected.sha256,
+                actualSHA256: observed.sha256
+            )
         }
     }
 

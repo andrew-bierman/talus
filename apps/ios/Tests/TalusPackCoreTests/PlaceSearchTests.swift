@@ -100,13 +100,80 @@ struct PlaceSearchTests {
         #expect(matches.first?.category == "town")
     }
 
-    private static func createSampleSearchDatabase(at url: URL, userVersion: Int = 1) throws {
+    @Test("Invalidates cached SQLite handles on atomic file replacement, deletion, and LRU overflow")
+    func cacheInvalidationAndLRUBound() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("talus-cache-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let activeURL = tempDir.appendingPathComponent("search.sqlite", isDirectory: false)
+        try Self.createSampleSearchDatabase(
+            at: activeURL,
+            rows: [("Alpha Pass", "saddle", -106.3, 39.2)]
+        )
+        let index = try PlaceSearchIndex(databaseURL: activeURL)
+        #expect(try index.find(query: "Alpha").map(\.name) == ["Alpha Pass"])
+        // Repeat query exercises warm cached handle + prepared statement.
+        #expect(try index.find(query: "Alpha").map(\.name) == ["Alpha Pass"])
+
+        // Atomically replace search.sqlite with a new index: cache must detect inode/stat change.
+        let stagedURL = tempDir.appendingPathComponent("search-next.sqlite", isDirectory: false)
+        try Self.createSampleSearchDatabase(
+            at: stagedURL,
+            rows: [("Bravo Peak", "peak", -106.35, 39.25)]
+        )
+        try FileManager.default.removeItem(at: activeURL)
+        try FileManager.default.moveItem(at: stagedURL, to: activeURL)
+
+        #expect(try index.find(query: "Alpha").isEmpty)
+        #expect(try index.find(query: "Bravo").map(\.name) == ["Bravo Peak"])
+
+        // Deleting the file must invalidate and fail cleanly.
+        try FileManager.default.removeItem(at: activeURL)
+        #expect(throws: PlaceSearchError.self) {
+            _ = try index.find(query: "Bravo")
+        }
+
+        // Opening more distinct indexes than maxCachedHandles stays bounded and evicted DBs still query.
+        let templateURL = tempDir.appendingPathComponent("template.sqlite", isDirectory: false)
+        try Self.createSampleSearchDatabase(at: templateURL)
+        let templateBytes = try Data(contentsOf: templateURL)
+        var urls: [URL] = []
+        for idx in 0..<(PlaceSearchIndex.maxCachedHandles + 3) {
+            let dbURL = tempDir.appendingPathComponent("lru-\(idx).sqlite", isDirectory: false)
+            try templateBytes.write(to: dbURL)
+            urls.append(dbURL)
+            let lruIndex = try PlaceSearchIndex(databaseURL: dbURL)
+            #expect(try lruIndex.find(query: "Leadville").count == 2)
+            #expect(PlaceSearchIndex.cachedHandleCount <= PlaceSearchIndex.maxCachedHandles)
+        }
+        let firstAgain = try PlaceSearchIndex(databaseURL: urls[0])
+        #expect(try firstAgain.find(query: "Leadville").count == 2)
+    }
+
+    private static func createSampleSearchDatabase(
+        at url: URL,
+        userVersion: Int = 1,
+        rows: [(name: String, category: String, lon: Double, lat: Double)] = [
+            ("Café Leadville", "cafe", -106.3, 39.2),
+            ("Leadville Campground", "camp site", -106.4, 39.2),
+        ]
+    ) throws {
         var db: OpaquePointer?
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX
         guard sqlite3_open_v2(url.path, &db, flags, nil) == SQLITE_OK, let db else {
             throw PlaceSearchError.databaseOpenFailed("could not create sample database")
         }
         defer { sqlite3_close_v2(db) }
+
+        let valuesSQL = rows
+            .map { row in
+                let escapedName = row.name.replacingOccurrences(of: "'", with: "''")
+                let escapedCategory = row.category.replacingOccurrences(of: "'", with: "''")
+                return "('\(escapedName)', '\(escapedCategory)', \(row.lon), \(row.lat))"
+            }
+            .joined(separator: ",\n          ")
 
         let sql = """
         PRAGMA user_version = \(userVersion);
@@ -120,8 +187,7 @@ struct PlaceSearchTests {
         CREATE VIRTUAL TABLE place_search USING fts5(name, category, content='places', content_rowid='id', prefix='2 3');
         CREATE VIRTUAL TABLE place_bounds USING rtree(id, west, east, south, north);
         INSERT INTO places(name, category, longitude, latitude) VALUES
-          ('Café Leadville', 'cafe', -106.3, 39.2),
-          ('Leadville Campground', 'camp site', -106.4, 39.2);
+          \(valuesSQL);
         INSERT INTO place_search(place_search) VALUES ('rebuild');
         INSERT INTO place_bounds SELECT id, longitude, longitude, latitude, latitude FROM places;
         """

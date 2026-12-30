@@ -41,4 +41,38 @@ struct SHA256DigestTests {
             _ = try SHA256Digest.describeRegularFile(at: linkURL)
         }
     }
+
+    @Test("Matches NIST SHA-256 test vectors across block padding boundaries and streaming chunk splits")
+    func matchesNISTVectorsAndChunkedStreaming() {
+        #expect(
+            SHA256Digest.hex(for: Data())
+                == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        )
+        #expect(
+            SHA256Digest.hex(for: Data("abc".utf8))
+                == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        )
+        #expect(
+            SHA256Digest.hex(for: Data("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".utf8))
+                == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        )
+
+        // Exercise 55, 56, 63, 64, and 65 byte boundaries with uneven chunked streaming.
+        for length in [55, 56, 63, 64, 65, 300_000] {
+            let payload = Data((0..<length).map { UInt8($0 & 0xFF) })
+            let whole = SHA256Digest.hex(for: payload)
+
+            var streamed = StreamHasher()
+            var offset = 0
+            let stepSizes = [1, 7, 19, 64, 131, 4096]
+            var stepIndex = 0
+            while offset < payload.count {
+                let take = min(stepSizes[stepIndex % stepSizes.count], payload.count - offset)
+                streamed.update(payload.subdata(in: offset..<(offset + take)))
+                offset += take
+                stepIndex += 1
+            }
+            #expect(streamed.finalizeHex() == whole)
+        }
+    }
 }

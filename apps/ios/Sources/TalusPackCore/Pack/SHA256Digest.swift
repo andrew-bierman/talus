@@ -5,6 +5,9 @@ import CryptoKit
 
 /// Streaming SHA-256 computation and lowercase 64-hex-character validation matching Talus `pack.go`.
 public enum SHA256Digest {
+    private static let readChunkSize = 256 * 1024
+    fileprivate static let hexASCII: [UInt8] = Array("0123456789abcdef".utf8)
+
     public static func isValidLowercaseHex(_ value: String) -> Bool {
         guard value.utf8.count == 64 else { return false }
         for byte in value.utf8 {
@@ -35,7 +38,7 @@ public enum SHA256Digest {
         var totalBytes: Int64 = 0
         while true {
             let count = try drainingAutoreleasePool {
-                let chunk = try handle.read(upToCount: 64 * 1024) ?? Data()
+                let chunk = try handle.read(upToCount: readChunkSize) ?? Data()
                 hasher.update(chunk)
                 return chunk.count
             }
@@ -45,6 +48,16 @@ public enum SHA256Digest {
             totalBytes += Int64(count)
         }
         return (totalBytes, hasher.finalizeHex())
+    }
+
+    fileprivate static func encodeHex<S: Sequence>(_ bytes: S) -> String where S.Element == UInt8 {
+        var utf8: [UInt8] = []
+        utf8.reserveCapacity(64)
+        for byte in bytes {
+            utf8.append(hexASCII[Int(byte >> 4)])
+            utf8.append(hexASCII[Int(byte & 0x0F)])
+        }
+        return String(decoding: utf8, as: UTF8.self)
     }
 
     /// On Darwin `FileHandle` reads are autoreleased, so an undrained loop holds a whole multi-gigabyte pack in memory.
@@ -66,8 +79,7 @@ struct StreamHasher: Sendable {
     }
 
     mutating func finalizeHex() -> String {
-        let digest = inner.finalize()
-        return digest.map { String(format: "%02x", $0) }.joined()
+        SHA256Digest.encodeHex(inner.finalize())
     }
     #else
     private static let roundConstants: [UInt32] = [
@@ -85,62 +97,100 @@ struct StreamHasher: Sendable {
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
     ]
-    private var buffer: [UInt8] = []
+    private var blockBuffer = [UInt8](repeating: 0, count: 64)
+    private var blockFilled = 0
+    private var schedule = [UInt32](repeating: 0, count: 64)
     private var byteCount: UInt64 = 0
 
     mutating func update(_ data: Data) {
+        guard !data.isEmpty else { return }
         byteCount &+= UInt64(data.count)
-        buffer.append(contentsOf: data)
-        var offset = 0
-        while buffer.count - offset >= 64 {
-            compressBlock(from: buffer, offset: offset)
-            offset += 64
-        }
-        if offset > 0 {
-            buffer.removeFirst(offset)
+        data.withUnsafeBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            let total = raw.count
+            var offset = 0
+
+            if blockFilled > 0 {
+                let take = min(64 - blockFilled, total)
+                for idx in 0..<take {
+                    blockBuffer[blockFilled + idx] = base[idx]
+                }
+                blockFilled += take
+                offset += take
+                if blockFilled == 64 {
+                    compressBufferedBlock()
+                    blockFilled = 0
+                }
+            }
+
+            while total - offset >= 64 {
+                compressBlock(base + offset)
+                offset += 64
+            }
+
+            let remaining = total - offset
+            if remaining > 0 {
+                for idx in 0..<remaining {
+                    blockBuffer[idx] = base[offset + idx]
+                }
+                blockFilled = remaining
+            }
         }
     }
 
     mutating func finalizeHex() -> String {
         var copy = self
-        copy.buffer.append(0x80)
-        while copy.buffer.count % 64 != 56 {
-            copy.buffer.append(0x00)
+        let bitLength = copy.byteCount &* 8
+        copy.blockBuffer[copy.blockFilled] = 0x80
+        copy.blockFilled += 1
+        if copy.blockFilled > 56 {
+            for idx in copy.blockFilled..<64 {
+                copy.blockBuffer[idx] = 0
+            }
+            copy.compressBufferedBlock()
+            copy.blockFilled = 0
         }
-        let bitLength = (copy.byteCount &* 8).bigEndian
-        withUnsafeBytes(of: bitLength) { rawBytes in
-            copy.buffer.append(contentsOf: rawBytes)
+        for idx in copy.blockFilled..<56 {
+            copy.blockBuffer[idx] = 0
         }
-        var offset = 0
-        while offset < copy.buffer.count {
-            copy.compressBlock(from: copy.buffer, offset: offset)
-            offset += 64
+        for idx in 0..<8 {
+            copy.blockBuffer[56 + idx] = UInt8((bitLength >> UInt64((7 - idx) * 8)) & 0xFF)
         }
-        var hex = ""
-        hex.reserveCapacity(64)
+        copy.compressBufferedBlock()
+
+        var utf8: [UInt8] = []
+        utf8.reserveCapacity(64)
         for word in copy.state {
-            hex += String(format: "%08x", word)
+            for shift in stride(from: 28, through: 0, by: -4) {
+                utf8.append(SHA256Digest.hexASCII[Int((word >> UInt32(shift)) & 0x0F)])
+            }
         }
-        return hex
+        return String(decoding: utf8, as: UTF8.self)
     }
 
-    private mutating func compressBlock(from bytes: [UInt8], offset: Int) {
-        var words = [UInt32](repeating: 0, count: 64)
+    private mutating func compressBufferedBlock() {
+        let block = blockBuffer
+        block.withUnsafeBufferPointer { ptr in
+            if let base = ptr.baseAddress {
+                compressBlock(base)
+            }
+        }
+    }
+
+    private mutating func compressBlock(_ bytes: UnsafePointer<UInt8>) {
         for index in 0..<16 {
-            let base = offset + index * 4
-            words[index] = (UInt32(bytes[base]) << 24)
+            let base = index * 4
+            schedule[index] = (UInt32(bytes[base]) << 24)
                 | (UInt32(bytes[base + 1]) << 16)
                 | (UInt32(bytes[base + 2]) << 8)
                 | UInt32(bytes[base + 3])
         }
         for index in 16..<64 {
-            let s0 = rotateRight(words[index - 15], by: 7)
-                ^ rotateRight(words[index - 15], by: 18)
-                ^ (words[index - 15] >> 3)
-            let s1 = rotateRight(words[index - 2], by: 17)
-                ^ rotateRight(words[index - 2], by: 19)
-                ^ (words[index - 2] >> 10)
-            words[index] = words[index - 16] &+ s0 &+ words[index - 7] &+ s1
+            let w15 = schedule[index - 15]
+            let w2 = schedule[index - 2]
+            let s0 = rotateRight(w15, by: 7) ^ rotateRight(w15, by: 18) ^ (w15 >> 3)
+            let s1 = rotateRight(w2, by: 17) ^ rotateRight(w2, by: 19) ^ (w2 >> 10)
+            schedule[index] = schedule[index - 16] &+ s0 &+ schedule[index - 7] &+ s1
         }
 
         var a = state[0]
@@ -155,7 +205,7 @@ struct StreamHasher: Sendable {
         for index in 0..<64 {
             let sum1 = rotateRight(e, by: 6) ^ rotateRight(e, by: 11) ^ rotateRight(e, by: 25)
             let choice = (e & f) ^ ((~e) & g)
-            let temp1 = h &+ sum1 &+ choice &+ Self.roundConstants[index] &+ words[index]
+            let temp1 = h &+ sum1 &+ choice &+ Self.roundConstants[index] &+ schedule[index]
             let sum0 = rotateRight(a, by: 2) ^ rotateRight(a, by: 13) ^ rotateRight(a, by: 22)
             let majority = (a & b) ^ (a & c) ^ (b & c)
             let temp2 = sum0 &+ majority
