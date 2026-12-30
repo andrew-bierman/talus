@@ -460,8 +460,12 @@ export const api = {
   advisories: () => optional<{ advisories: Advisory[] | null }>("/api/user/advisories"),
   waypoints: () => optional<{ waypoints: Waypoint[] | null }>("/api/user/waypoints"),
   tracks: () => optional<{ tracks: Track[] | null }>("/api/user/tracks"),
-  search: (params: URLSearchParams) =>
-    request<SearchResponse>(`/api/search?${params}`, {}, "Place search is unavailable."),
+  search: (params: URLSearchParams, signal?: AbortSignal) => {
+    const combined = signal && typeof AbortSignal.any === "function"
+      ? AbortSignal.any([signal, AbortSignal.timeout(READ_TIMEOUT_MS)])
+      : signal;
+    return request<SearchResponse>(`/api/search?${params}`, combined ? { signal: combined } : {}, "Place search is unavailable.");
+  },
   route: (body: { costing: Costing; waypoints: { longitude: number; latitude: number; name: string }[] }) =>
     request<RouteResponse>("/api/route", within(ROUTE_TIMEOUT_MS, json(body)), "Local routing is unavailable."),
   askAssistant: (body: AssistantAsk) =>
