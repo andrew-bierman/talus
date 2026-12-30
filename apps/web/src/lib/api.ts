@@ -435,9 +435,15 @@ async function request<T>(path: string, init: RequestInit = {}, fallback = "Requ
 // includes 503, which the rig sends while its storage is unavailable.
 const ABSENT_STATUSES: ReadonlySet<number> = new Set([404, 501]);
 
-async function optional<T>(path: string): Promise<T | null> {
+function combineReadSignal(signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(READ_TIMEOUT_MS);
+  if (!signal) return timeout;
+  return typeof AbortSignal.any === "function" ? AbortSignal.any([signal, timeout]) : signal;
+}
+
+async function optional<T>(path: string, signal?: AbortSignal): Promise<T | null> {
   try {
-    return await request<T>(path);
+    return await request<T>(path, signal ? { signal: combineReadSignal(signal) } : {});
   } catch (error) {
     if (error instanceof APIError && ABSENT_STATUSES.has(error.status)) return null;
     throw error;
@@ -449,21 +455,21 @@ const within = (ms: number, init: RequestInit): RequestInit => ({ ...init, signa
 const bearer = (token: string): HeadersInit => (token.trim() ? { Authorization: `Bearer ${token.trim()}` } : {});
 
 export const api = {
-  library: () => request<Library>("/api/library", {}, "Library unavailable"),
-  capabilities: () => optional<Capabilities>("/api/capabilities"),
-  engines: () => optional<EnginesResponse>("/api/engines"),
-  discovery: () => optional<Discovery>("/api/discovery"),
-  collections: () => optional<{ active?: CollectionSummary; collections: CollectionSummary[] | null }>("/api/collections"),
-  catalog: () => optional<{ regions: CatalogRegion[] | null }>("/api/catalog"),
-  packs: () => optional<{ packs: Pack[] | null }>("/api/packs"),
-  documents: () => optional<{ documents: UserDocument[] | null }>("/api/user/documents"),
-  advisories: () => optional<{ advisories: Advisory[] | null }>("/api/user/advisories"),
-  waypoints: () => optional<{ waypoints: Waypoint[] | null }>("/api/user/waypoints"),
-  tracks: () => optional<{ tracks: Track[] | null }>("/api/user/tracks"),
+  library: (signal?: AbortSignal) =>
+    request<Library>("/api/library", signal ? { signal: combineReadSignal(signal) } : {}, "Library unavailable"),
+  capabilities: (signal?: AbortSignal) => optional<Capabilities>("/api/capabilities", signal),
+  engines: (signal?: AbortSignal) => optional<EnginesResponse>("/api/engines", signal),
+  discovery: (signal?: AbortSignal) => optional<Discovery>("/api/discovery", signal),
+  collections: (signal?: AbortSignal) =>
+    optional<{ active?: CollectionSummary; collections: CollectionSummary[] | null }>("/api/collections", signal),
+  catalog: (signal?: AbortSignal) => optional<{ regions: CatalogRegion[] | null }>("/api/catalog", signal),
+  packs: (signal?: AbortSignal) => optional<{ packs: Pack[] | null }>("/api/packs", signal),
+  documents: (signal?: AbortSignal) => optional<{ documents: UserDocument[] | null }>("/api/user/documents", signal),
+  advisories: (signal?: AbortSignal) => optional<{ advisories: Advisory[] | null }>("/api/user/advisories", signal),
+  waypoints: (signal?: AbortSignal) => optional<{ waypoints: Waypoint[] | null }>("/api/user/waypoints", signal),
+  tracks: (signal?: AbortSignal) => optional<{ tracks: Track[] | null }>("/api/user/tracks", signal),
   search: (params: URLSearchParams, signal?: AbortSignal) => {
-    const combined = signal && typeof AbortSignal.any === "function"
-      ? AbortSignal.any([signal, AbortSignal.timeout(READ_TIMEOUT_MS)])
-      : signal;
+    const combined = signal ? combineReadSignal(signal) : undefined;
     return request<SearchResponse>(`/api/search?${params}`, combined ? { signal: combined } : {}, "Place search is unavailable.");
   },
   route: (body: { costing: Costing; waypoints: { longitude: number; latitude: number; name: string }[] }) =>
@@ -519,8 +525,12 @@ export const api = {
     request<UserDocument>("/api/user/documents", { method: "POST", body }, "Could not upload offline manual."),
   deleteDocument: (id: string) =>
     request<void>(`/api/user/documents/${encodeURIComponent(id)}`, within(SAVE_TIMEOUT_MS, { method: "DELETE" }), "Could not delete manual."),
-  operatorJobs: async (token: string): Promise<OperatorJob[]> => {
-    const body = await request<{ jobs?: unknown[] | null }>("/api/operator/jobs", { headers: bearer(token) }, "Operator jobs unavailable.");
+  operatorJobs: async (token: string, signal?: AbortSignal): Promise<OperatorJob[]> => {
+    const body = await request<{ jobs?: unknown[] | null }>(
+      "/api/operator/jobs",
+      { headers: bearer(token), ...(signal ? { signal: combineReadSignal(signal) } : {}) },
+      "Operator jobs unavailable.",
+    );
     return (body.jobs ?? []).map(normalizeOperatorJob);
   },
   acquireRegion: async (regionId: string, token: string, options?: { buildRouting?: boolean }): Promise<OperatorJob> => {
@@ -558,10 +568,10 @@ export const api = {
       { method: "DELETE", headers: bearer(token) },
       "Could not delete trip pack.",
     ),
-  jobLogs: async (jobId: string, token: string): Promise<JobLogs> => {
+  jobLogs: async (jobId: string, token: string, signal?: AbortSignal): Promise<JobLogs> => {
     const body = await request<Partial<JobLogs>>(
       `/api/operator/jobs/${encodeURIComponent(jobId)}/logs`,
-      { headers: bearer(token) },
+      { headers: bearer(token), ...(signal ? { signal: combineReadSignal(signal) } : {}) },
       "Job logs are unavailable.",
     );
     return {

@@ -139,7 +139,7 @@ export async function invalidateApplianceQueries(queryClient: QueryClient): Prom
 export function useLibraryQuery() {
   return useQuery<Library>({
     queryKey: queryKeys.library,
-    queryFn: () => api.library(),
+    queryFn: ({ signal }) => api.library(signal),
     // The rig cannot announce that it went away. Without this check a map left
     // open keeps showing a healthy rig until somebody uses it.
     refetchInterval: query => temporaryRetryInterval(query.state.error) || HEARTBEAT_MS,
@@ -149,29 +149,29 @@ export function useLibraryQuery() {
 export function useCapabilitiesQuery() {
   return useQuery<Capabilities | null>({
     queryKey: queryKeys.capabilities,
-    queryFn: () => api.capabilities(),
+    queryFn: ({ signal }) => api.capabilities(signal),
   });
 }
 
 export function useEnginesQuery() {
   return useQuery<EnginesResponse | null>({
     queryKey: queryKeys.engines,
-    queryFn: () => api.engines(),
+    queryFn: ({ signal }) => api.engines(signal),
   });
 }
 
 export function useDiscoveryQuery() {
   return useQuery<Discovery | null>({
     queryKey: queryKeys.discovery,
-    queryFn: () => api.discovery(),
+    queryFn: ({ signal }) => api.discovery(signal),
   });
 }
 
 export function useCollectionsQuery() {
   return useQuery<CollectionsData | null>({
     queryKey: queryKeys.collections,
-    queryFn: async () => {
-      const res = await api.collections();
+    queryFn: async ({ signal }) => {
+      const res = await api.collections(signal);
       return res ? { ...res, collections: res.collections ?? [] } : null;
     },
   });
@@ -180,8 +180,8 @@ export function useCollectionsQuery() {
 export function useCatalogQuery() {
   return useQuery<CatalogRegion[] | null>({
     queryKey: queryKeys.catalog,
-    queryFn: async () => {
-      const res = await api.catalog();
+    queryFn: async ({ signal }) => {
+      const res = await api.catalog(signal);
       return res ? res.regions ?? [] : null;
     },
   });
@@ -190,8 +190,8 @@ export function useCatalogQuery() {
 export function usePacksQuery() {
   return useQuery<Pack[] | null>({
     queryKey: queryKeys.packs,
-    queryFn: async () => {
-      const res = await api.packs();
+    queryFn: async ({ signal }) => {
+      const res = await api.packs(signal);
       return res ? res.packs ?? [] : null;
     },
   });
@@ -200,8 +200,8 @@ export function usePacksQuery() {
 export function useWaypointsQuery() {
   return useQuery<Waypoint[] | null>({
     queryKey: queryKeys.waypoints,
-    queryFn: async () => {
-      const res = await api.waypoints();
+    queryFn: async ({ signal }) => {
+      const res = await api.waypoints(signal);
       return res ? res.waypoints ?? [] : null;
     },
   });
@@ -210,8 +210,8 @@ export function useWaypointsQuery() {
 export function useTracksQuery() {
   return useQuery<Track[] | null>({
     queryKey: queryKeys.tracks,
-    queryFn: async () => {
-      const res = await api.tracks();
+    queryFn: async ({ signal }) => {
+      const res = await api.tracks(signal);
       return res ? res.tracks ?? [] : null;
     },
   });
@@ -220,8 +220,8 @@ export function useTracksQuery() {
 export function useDocumentsQuery() {
   return useQuery<UserDocument[] | null>({
     queryKey: queryKeys.documents,
-    queryFn: async () => {
-      const res = await api.documents();
+    queryFn: async ({ signal }) => {
+      const res = await api.documents(signal);
       return res ? res.documents ?? [] : null;
     },
   });
@@ -230,8 +230,8 @@ export function useDocumentsQuery() {
 export function useAdvisoriesQuery() {
   return useQuery<Advisory[] | null>({
     queryKey: queryKeys.advisories,
-    queryFn: async () => {
-      const res = await api.advisories();
+    queryFn: async ({ signal }) => {
+      const res = await api.advisories(signal);
       return res ? res.advisories ?? [] : null;
     },
   });
@@ -246,7 +246,7 @@ export function useOperatorJobsQuery(
   const forcePoll = Boolean(options?.forcePoll);
   return useQuery<OperatorJob[]>({
     queryKey: queryKeys.operatorJobs(trimmed),
-    queryFn: () => api.operatorJobs(trimmed),
+    queryFn: ({ signal }) => api.operatorJobs(trimmed, signal),
     enabled: trimmed.length > 0,
     refetchInterval: query =>
       unreachableRetryInterval(query.state.error) || operatorJobsPollInterval(query.state.data, pollMs, forcePoll),
@@ -257,7 +257,7 @@ export function useJobLogsQuery(jobId: string | null, token: string, enabled = t
   const trimmed = token.trim();
   return useQuery<JobLogs>({
     queryKey: queryKeys.jobLogs(jobId ?? "", trimmed),
-    queryFn: () => api.jobLogs(jobId ?? "", trimmed),
+    queryFn: ({ signal }) => api.jobLogs(jobId ?? "", trimmed, signal),
     enabled: Boolean(jobId && trimmed.length > 0 && enabled),
     refetchInterval: query =>
       unreachableRetryInterval(query.state.error) || (isJobActive(query.state.data?.status ?? "") ? DEFAULT_JOB_POLL_MS : false),
