@@ -3,6 +3,9 @@
   "version": "apps/ios/project.yml",
   "primary_category": "NAVIGATION",
   "secondary_category": "REFERENCE",
+  "age_rating": {
+    "preset": "4+"
+  },
   "review": {
     "demo_account_required": false
   },
