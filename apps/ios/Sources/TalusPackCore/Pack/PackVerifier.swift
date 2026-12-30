@@ -24,11 +24,24 @@ public struct PackIntegrityReport: Sendable, Equatable {
 private final class IndexedVerificationErrorBox: @unchecked Sendable {
     private let lock = NSLock()
     private var errors: [Int: any Error] = [:]
+    private var earliestFailedIndex = Int.max
 
     func record(_ error: any Error, at index: Int) {
         lock.lock()
         errors[index] = error
+        if index < earliestFailedIndex {
+            earliestFailedIndex = index
+        }
         lock.unlock()
+    }
+
+    /// Returns `true` once an earlier manifest entry has already failed, so later
+    /// workers can stop hashing without breaking deterministic manifest-order reporting.
+    func hasFailureBefore(index: Int) -> Bool {
+        lock.lock()
+        let failedEarlier = earliestFailedIndex < index
+        lock.unlock()
+        return failedEarlier
     }
 
     func firstError(count: Int) -> (any Error)? {
@@ -84,7 +97,11 @@ public enum PackVerifier {
         let errorBox = IndexedVerificationErrorBox()
         DispatchQueue.concurrentPerform(iterations: files.count) { index in
             do {
-                try verifySingleFile(files[index], in: directoryURL)
+                try verifySingleFile(
+                    files[index],
+                    in: directoryURL,
+                    shouldCancel: { errorBox.hasFailureBefore(index: index) }
+                )
             } catch {
                 errorBox.record(error, at: index)
             }
@@ -94,18 +111,19 @@ public enum PackVerifier {
         }
     }
 
-    private static func verifySingleFile(_ expected: PackFile, in directoryURL: URL) throws {
+    private static func verifySingleFile(
+        _ expected: PackFile,
+        in directoryURL: URL,
+        shouldCancel: (@Sendable () -> Bool)? = nil
+    ) throws {
         let fileURL = directoryURL.appendingPathComponent(expected.name, isDirectory: false)
-        let observed = try SHA256Digest.describeRegularFile(at: fileURL)
-        if observed.bytes != expected.bytes || observed.sha256 != expected.sha256 {
-            throw PackError.checksumMismatch(
-                fileName: expected.name,
-                expectedBytes: expected.bytes,
-                actualBytes: observed.bytes,
-                expectedSHA256: expected.sha256,
-                actualSHA256: observed.sha256
-            )
-        }
+        _ = try SHA256Digest.verifyRegularFile(
+            at: fileURL,
+            fileName: expected.name,
+            expectedBytes: expected.bytes,
+            expectedSHA256: expected.sha256,
+            shouldCancel: shouldCancel
+        )
     }
 
     /// Runs full SHA-256 verification plus PMTiles v3 header bounds check and SQLite `PRAGMA quick_check`.

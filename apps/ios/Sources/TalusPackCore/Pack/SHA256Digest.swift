@@ -1,7 +1,39 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 #if canImport(CryptoKit)
 import CryptoKit
 #endif
+
+private func posixOpenReadOnlyNoFollow(_ path: String) -> Int32 {
+    open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+}
+
+private func posixFstatRegularSize(_ fd: Int32) -> (isRegular: Bool, size: Int64)? {
+    var st = stat()
+    guard fstat(fd, &st) == 0 else { return nil }
+    let isRegular = (UInt32(st.st_mode) & UInt32(S_IFMT)) == UInt32(S_IFREG)
+    return (isRegular, Int64(truncatingIfNeeded: st.st_size))
+}
+
+private func posixReadChunk(_ fd: Int32, _ buffer: UnsafeMutableRawPointer, _ count: Int) -> Int {
+    while true {
+        let n = read(fd, buffer, count)
+        if n < 0 && errno == EINTR {
+            continue
+        }
+        return n
+    }
+}
+
+private func posixCloseFile(_ fd: Int32) {
+    _ = close(fd)
+}
 
 /// Streaming SHA-256 computation and lowercase 64-hex-character validation matching Talus `pack.go`.
 public enum SHA256Digest {
@@ -27,27 +59,117 @@ public enum SHA256Digest {
     }
 
     public static func describeRegularFile(at fileURL: URL) throws -> (bytes: Int64, sha256: String) {
-        let values = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        guard values.isSymbolicLink != true, values.isRegularFile == true else {
-            throw PackError.nonRegularFile(fileURL.lastPathComponent)
-        }
-        let handle = try FileHandle(forReadingFrom: fileURL)
-        defer { try? handle.close() }
+        let fd = try openRegularFile(at: fileURL).fd
+        defer { posixCloseFile(fd) }
 
         var hasher = StreamHasher()
+        var buffer = [UInt8](repeating: 0, count: readChunkSize)
         var totalBytes: Int64 = 0
-        while true {
-            let count = try drainingAutoreleasePool {
-                let chunk = try handle.read(upToCount: readChunkSize) ?? Data()
-                hasher.update(chunk)
-                return chunk.count
+        try buffer.withUnsafeMutableBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            while true {
+                let n = posixReadChunk(fd, base, readChunkSize)
+                if n == 0 {
+                    break
+                }
+                if n < 0 {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                hasher.update(bytes: UnsafeRawBufferPointer(start: base, count: n))
+                totalBytes += Int64(n)
             }
-            if count == 0 {
-                break
-            }
-            totalBytes += Int64(count)
         }
         return (totalBytes, hasher.finalizeHex())
+    }
+
+    /// Streams and verifies a regular file with a single reusable 256 KiB buffer,
+    /// failing fast at `fstat` on byte-size or digest-format mismatch and stopping
+    /// between chunks when `shouldCancel` reports an earlier manifest failure.
+    /// Returns `true` when verified, or `false` if cancelled early.
+    static func verifyRegularFile(
+        at fileURL: URL,
+        fileName: String,
+        expectedBytes: Int64,
+        expectedSHA256: String,
+        shouldCancel: (@Sendable () -> Bool)? = nil
+    ) throws -> Bool {
+        if shouldCancel?() == true {
+            return false
+        }
+        let opened = try openRegularFile(at: fileURL, fileName: fileName)
+        defer { posixCloseFile(opened.fd) }
+
+        if opened.size != expectedBytes || !isValidLowercaseHex(expectedSHA256) {
+            throw PackError.checksumMismatch(
+                fileName: fileName,
+                expectedBytes: expectedBytes,
+                actualBytes: opened.size,
+                expectedSHA256: expectedSHA256,
+                actualSHA256: ""
+            )
+        }
+
+        var hasher = StreamHasher()
+        var buffer = [UInt8](repeating: 0, count: readChunkSize)
+        var totalBytes: Int64 = 0
+        var cancelled = false
+        try buffer.withUnsafeMutableBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            while true {
+                if shouldCancel?() == true {
+                    cancelled = true
+                    return
+                }
+                let n = posixReadChunk(opened.fd, base, readChunkSize)
+                if n == 0 {
+                    break
+                }
+                if n < 0 {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                hasher.update(bytes: UnsafeRawBufferPointer(start: base, count: n))
+                totalBytes += Int64(n)
+            }
+        }
+        if cancelled {
+            return false
+        }
+        let actualSHA256 = hasher.finalizeHex()
+        if totalBytes != expectedBytes || actualSHA256 != expectedSHA256 {
+            throw PackError.checksumMismatch(
+                fileName: fileName,
+                expectedBytes: expectedBytes,
+                actualBytes: totalBytes,
+                expectedSHA256: expectedSHA256,
+                actualSHA256: actualSHA256
+            )
+        }
+        return true
+    }
+
+    private static func openRegularFile(at fileURL: URL, fileName: String? = nil) throws -> (fd: Int32, size: Int64) {
+        let label = fileName ?? fileURL.lastPathComponent
+        let fd = posixOpenReadOnlyNoFollow(fileURL.path)
+        if fd < 0 {
+            let code = errno
+            if code == ELOOP || code == EISDIR {
+                throw PackError.nonRegularFile(label)
+            }
+            if code == ENOENT {
+                throw CocoaError(.fileReadNoSuchFile)
+            }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+        guard let statInfo = posixFstatRegularSize(fd) else {
+            let code = errno
+            posixCloseFile(fd)
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+        guard statInfo.isRegular else {
+            posixCloseFile(fd)
+            throw PackError.nonRegularFile(label)
+        }
+        return (fd, statInfo.size)
     }
 
     fileprivate static func encodeHex<S: Sequence>(_ bytes: S) -> String where S.Element == UInt8 {
@@ -59,15 +181,6 @@ public enum SHA256Digest {
         }
         return String(decoding: utf8, as: UTF8.self)
     }
-
-    /// On Darwin `FileHandle` reads are autoreleased, so an undrained loop holds a whole multi-gigabyte pack in memory.
-    private static func drainingAutoreleasePool<R>(_ body: () throws -> R) throws -> R {
-        #if canImport(ObjectiveC)
-        return try autoreleasepool(invoking: body)
-        #else
-        return try body()
-        #endif
-    }
 }
 
 struct StreamHasher: Sendable {
@@ -76,6 +189,11 @@ struct StreamHasher: Sendable {
 
     mutating func update(_ data: Data) {
         inner.update(data: data)
+    }
+
+    mutating func update(bytes: UnsafeRawBufferPointer) {
+        guard !bytes.isEmpty else { return }
+        inner.update(bufferPointer: bytes)
     }
 
     mutating func finalizeHex() -> String {
@@ -104,37 +222,41 @@ struct StreamHasher: Sendable {
 
     mutating func update(_ data: Data) {
         guard !data.isEmpty else { return }
-        byteCount &+= UInt64(data.count)
         data.withUnsafeBytes { raw in
-            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
-            let total = raw.count
-            var offset = 0
+            update(bytes: raw)
+        }
+    }
 
-            if blockFilled > 0 {
-                let take = min(64 - blockFilled, total)
-                for idx in 0..<take {
-                    blockBuffer[blockFilled + idx] = base[idx]
-                }
-                blockFilled += take
-                offset += take
-                if blockFilled == 64 {
-                    compressBufferedBlock()
-                    blockFilled = 0
-                }
-            }
+    mutating func update(bytes raw: UnsafeRawBufferPointer) {
+        guard !raw.isEmpty, let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+        byteCount &+= UInt64(raw.count)
+        let total = raw.count
+        var offset = 0
 
-            while total - offset >= 64 {
-                compressBlock(base + offset)
-                offset += 64
+        if blockFilled > 0 {
+            let take = min(64 - blockFilled, total)
+            for idx in 0..<take {
+                blockBuffer[blockFilled + idx] = base[idx]
             }
+            blockFilled += take
+            offset += take
+            if blockFilled == 64 {
+                compressBufferedBlock()
+                blockFilled = 0
+            }
+        }
 
-            let remaining = total - offset
-            if remaining > 0 {
-                for idx in 0..<remaining {
-                    blockBuffer[idx] = base[offset + idx]
-                }
-                blockFilled = remaining
+        while total - offset >= 64 {
+            compressBlock(base + offset)
+            offset += 64
+        }
+
+        let remaining = total - offset
+        if remaining > 0 {
+            for idx in 0..<remaining {
+                blockBuffer[idx] = base[offset + idx]
             }
+            blockFilled = remaining
         }
     }
 
