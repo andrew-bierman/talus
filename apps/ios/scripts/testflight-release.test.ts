@@ -95,8 +95,11 @@ describe("archive-testflight.sh", () => {
 printf "%s\\n" "$*" >> "$CALLS"
 while [ $# -gt 0 ]; do
   if [ "$1" = -archivePath ] && [ "\${SAMPLE:-1}" = 1 ]; then
-    mkdir -p "$2/Products/Applications/TalusIOS.app/SampleRegion"
-    echo "{}" > "$2/Products/Applications/TalusIOS.app/SampleRegion/manifest.json"
+    app=TalusIOS.app/SampleRegion
+    case "$2" in *TalusMac.xcarchive) app=Talus.app/Contents/Resources/SampleRegion ;; esac
+    case "$2" in *"\${NO_SAMPLE_IN:-none}".xcarchive) shift; continue ;; esac
+    mkdir -p "$2/Products/Applications/$app"
+    echo "{}" > "$2/Products/Applications/$app/manifest.json"
   fi
   shift
 done
@@ -160,6 +163,10 @@ done
     expect(run.stderr).toContain("carries no sample region");
     expect(run.calls).toHaveLength(1);
     expect(archive([], { SAMPLE: "0" }).code).toBe(0);
+    const mac = archive(["--platform", "both", "--upload"], { ...asc, MARKETING_VERSION: "0.2.1", NO_SAMPLE_IN: "TalusMac" });
+    expect(mac.code).not.toBe(0);
+    expect(mac.stderr).toContain("carries no sample region");
+    expect(archive(["--platform", "both", "--upload"], { ...asc, MARKETING_VERSION: "0.2.1" }).code).toBe(0);
   });
 
   test("stops before the export when the archive holds another version", () => {
