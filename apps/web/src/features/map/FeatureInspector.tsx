@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import type { LngLat } from "@/lib/api";
 import { formatLngLat, type Units } from "@/lib/geo";
 import type { FeatureInspection } from "@/lib/inspector";
@@ -13,9 +13,11 @@ const KIND_LABEL: Record<FeatureInspection["kind"], string> = {
   poi: "Place",
 };
 
+const ELEVATION_INT_FORMAT = new Intl.NumberFormat();
+
 function formatElevationUnits(elev: { meters: number; feet: number }, units: Units): string {
-  const ft = `${elev.feet.toLocaleString()} ft`;
-  const m = `${elev.meters.toLocaleString()} m`;
+  const ft = `${ELEVATION_INT_FORMAT.format(elev.feet)} ft`;
+  const m = `${ELEVATION_INT_FORMAT.format(elev.meters)} m`;
   return units === "imperial" ? `${ft} · ${m}` : `${m} · ${ft}`;
 }
 
@@ -28,11 +30,11 @@ interface FeatureInspectorProps {
 }
 
 // Frosted-glass Place / Parcel / Trail Inspector sheet.
-export function FeatureInspector(props: FeatureInspectorProps) {
+export const FeatureInspector = memo(function FeatureInspector(props: FeatureInspectorProps) {
   const { inspection } = props;
   const inspectionKey = `${inspection.kind}:${inspection.title}:${inspection.lngLat[0]}:${inspection.lngLat[1]}`;
   return <FeatureInspectorBody key={inspectionKey} {...props} />;
-}
+});
 
 function FeatureInspectorBody({ inspection, units, onClose, onRouteTo, onSaveWaypoint }: FeatureInspectorProps) {
   const [saved, setSaved] = useState(false);

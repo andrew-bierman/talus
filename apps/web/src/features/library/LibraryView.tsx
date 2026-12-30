@@ -1,7 +1,6 @@
 import { ChevronRight } from "lucide-react";
 import { useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
 import type { Bounds, CatalogRegion, CollectionSummary, LibraryEntry } from "@/lib/api";
-import { roleLabel } from "@/lib/geo";
 import { groupArchivesByRegion } from "./CoverageMiniMap";
 import { OfflineRegionCatalogSection } from "./LibraryCatalogSections";
 import {
@@ -10,30 +9,12 @@ import {
   RigStorageAndFilterBar,
   type CatalogFilter,
 } from "./LibraryInstalledSections";
+import { filterCatalogRegions, filterLibraryEntries, normalizeLibrarySearch } from "./libraryFilter";
 import { useLibraryOperator } from "./useLibraryOperator";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cx, Message, StatusDot } from "@/components/ui/primitives";
 import { useReturnFocus } from "@/lib/a11y";
-
-function filterLibraryEntries(entries: LibraryEntry[], filter: CatalogFilter, normalizedQuery: string): LibraryEntry[] {
-  if (filter === "available") return [];
-  if (!normalizedQuery) return entries;
-  return entries.filter(entry =>
-    `${entry.title} ${entry.id} ${roleLabel(entry.role, entry.format)} ${entry.license}`.toLowerCase().includes(normalizedQuery),
-  );
-}
-
-function filterCatalogRegions(catalog: CatalogRegion[] | null, filter: CatalogFilter, normalizedQuery: string): CatalogRegion[] | null {
-  if (!catalog) return null;
-  return catalog.filter(region => {
-    if (filter === "installed" && !region.installed) return false;
-    if (filter === "available" && region.installed) return false;
-    if (!normalizedQuery) return true;
-    const dsText = (region.datasets ?? []).map(ds => `${ds.role} ${roleLabel(ds.role)} ${ds.title}`).join(" ");
-    return `${region.name} ${region.subtitle} ${region.id} ${dsText}`.toLowerCase().includes(normalizedQuery);
-  });
-}
 
 // Inset grouped Library & Offline Region Catalog with responsive 2-column tablet/desktop grid.
 export function LibraryView({
@@ -66,7 +47,7 @@ export function LibraryView({
   useReturnFocus(viewRef);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<CatalogFilter>("all");
-  const normalizedQuery = query.trim().toLowerCase();
+  const normalizedQuery = useMemo(() => normalizeLibrarySearch(query.trim()), [query]);
 
   const filteredEntries = useMemo(
     () => filterLibraryEntries(entries, filter, normalizedQuery),
