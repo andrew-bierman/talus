@@ -75,7 +75,7 @@ TMPDIR="$HOME/.cache/talus-ios/tmp" nice -n 10 xcodebuild \
   build
 
 # 5. Capture iPhone 6.9" and iPad 13" screenshots and add frames and captions, into
-#    ~/.cache/talus-ios-screenshots/framed/ (needs a trip pack: scripts/leadville-trip-pack.sh)
+#    docs/app-store/screenshots/ (needs a trip pack: scripts/leadville-trip-pack.sh)
 ./scripts/app_store_screenshots.sh
 ```
 
@@ -137,7 +137,9 @@ It needs its own repository secrets, which are named and encoded differently fro
 | `APP_STORE_CONNECT_ISSUER_ID` | Same as `ASC_ISSUER_ID` |
 | `APP_STORE_CONNECT_API_KEY_BASE64` | The `.p8` file, base64-encoded |
 
-The config sets only the bundle ID, version and categories so far. Before the first submission, add the description, subtitle, keywords, privacy and support URLs and review notes to it, and commit the framed screenshots to `docs/app-store/screenshots/iphone-6-9` and `ipad-13`.
+The config holds the listing copy, categories, review notes and the framed screenshots in `docs/app-store/screenshots/`. It also answers the age rating as 4+. Pricing, content rights and the review contact are left out on purpose: set them by hand in App Store Connect.
+
+`./scripts/app_store_screenshots.sh` makes the iPhone and iPad screenshots. Run `./scripts/capture-watch-screenshots.sh` after it for the Apple Watch ones, which App Store Connect requires because the app embeds a watch app.
 
 ## App Review Notes Template (Guideline 2.1 Hardware Companion)
 

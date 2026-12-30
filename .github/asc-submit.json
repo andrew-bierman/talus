@@ -3,7 +3,6 @@
   "version": "apps/ios/project.yml",
   "primary_category": "NAVIGATION",
   "secondary_category": "REFERENCE",
-  "free_pricing": true,
   "age_rating": {
     "preset": "4+"
   },
@@ -12,19 +11,21 @@
   },
   "metadata": {
     "subtitle": "Offline Trail & Field Maps",
-    "promotional_text": "Explore offline topographic maps, search places without cell service, and record GPS tracks across backcountry routes on iPhone and iPad.",
-    "keywords": "offline,maps,GPS,navigation,trail,backcountry,topo,hiking,overland,GPX,tracks,elevation,compass",
-    "description": "Talus Field Maps is an offline-first navigation companion for backcountry travel, hiking, and overlanding on iPhone and iPad.\n\n- Offline Topographic & 3D Terrain Maps: Download regional map packs right to your device for crisp contours, hillshade, and trails anywhere—zero signal needed.\n- Offline Search & Routing: Find trails, peaks, campsites, and landmarks, inspect elevation profiles, and plan multi-stop routes without cell coverage.\n- GPS Track Recording: Record your route in the background while navigating, save waypoints and field notes, and export standard GPX tracks.\n- Private Local Sync: Transfer regional trip packs over local Wi-Fi from your own Talus server with no cloud accounts, no subscriptions, and no tracking.",
+    "promotional_text": "Carry your own maps: search places, pin waypoints and record GPS tracks with no cell service, using trip packs from your own Talus server.",
+    "keywords": "offline,maps,GPS,navigation,trail,backcountry,hiking,overland,GPX,tracks,waypoints,self-hosted",
+    "description": "Talus Field Maps is an offline-first field companion for backcountry travel, hiking and overlanding.\n\nTalus is a companion to the free, open source Talus server that you run yourself. You need one to download map trip packs to your device.\n\n- Offline maps: copy a regional trip pack from your Talus server over local Wi-Fi, then pan and zoom it with no signal.\n- Offline place search: find towns, lakes, passes, camps and other named places from an index stored on your device.\n- Waypoints: mark camps, water and hazards, and see distance and bearing to each.\n- GPS tracks: record your route in the background, import and export GPX files, and follow a saved track there or back.\n- Checked before you leave: every pack file is verified against its SHA-256 checksum.\n- Apple Watch: see your nearest waypoints and start or stop a recording from your wrist.\n\nNo account, no subscription and no tracking.",
     "copyright": "© 2026 Bierman Collective LLC",
     "privacy_url": "https://biermancollective.com/privacy-policy",
-    "support_url": "https://github.com/andrew-bierman/talus/issues"
+    "support_url": "https://github.com/andrew-bierman/talus/issues",
+    "review_notes": "No account or login is required.\n\nTalus is a companion to a self-hosted open source map server (https://github.com/andrew-bierman/talus). Maps and place search come from a trip pack that the user downloads from their own server. Without one, the app shows its library screen; GPS waypoints and tracks are reached from a pack's map.\n\nBackground location: used only to go on recording a GPS track that the user started. It ends when the user taps Finish. Location data stays on the device."
   },
   "screenshots_dir": "docs/app-store/screenshots",
   "platforms": {
     "ios": {
       "screenshots": {
         "iphone-6-9": "APP_IPHONE_67",
-        "ipad-13": "APP_IPAD_PRO_3GEN_129"
+        "ipad-13": "APP_IPAD_PRO_3GEN_129",
+        "watch": "APP_WATCH_SERIES_10"
       }
     }
   }
