@@ -814,7 +814,15 @@ class PackStoreTest {
         return header
     }
 
-    private fun createSearchDatabase(target: File): ByteArray {
+    private fun createSearchDatabase(
+        target: File,
+        rows: List<Triple<String, String, Pair<Double, Double>>> = listOf(
+            Triple("Leadville", "town", -106.2925 to 39.2508),
+            Triple("Leadville Ranger District", "information", -106.2861 to 39.2422),
+            Triple("Leadville Distant Outpost", "camp site", -106.5200 to 39.3800),
+            Triple("Twin Lakes", "water", -106.3817 to 39.0825),
+        ),
+    ): ByteArray {
         if (target.exists()) target.delete()
         BundledSQLiteDriver().open(target.absolutePath).use { conn ->
             conn.execSQL("PRAGMA user_version = 1")
@@ -834,12 +842,6 @@ class PackStoreTest {
             )
             conn.execSQL("CREATE VIRTUAL TABLE place_bounds USING rtree(id, west, east, south, north)")
 
-            val rows = listOf(
-                Triple("Leadville", "town", -106.2925 to 39.2508),
-                Triple("Leadville Ranger District", "information", -106.2861 to 39.2422),
-                Triple("Leadville Distant Outpost", "camp site", -106.5200 to 39.3800),
-                Triple("Twin Lakes", "water", -106.3817 to 39.0825),
-            )
             for ((name, category, coords) in rows) {
                 conn.prepare("INSERT INTO places(name, category, longitude, latitude) VALUES (?, ?, ?, ?)").use { stmt ->
                     stmt.bindText(1, name)
@@ -853,6 +855,58 @@ class PackStoreTest {
             conn.execSQL("INSERT INTO place_bounds SELECT id, longitude, longitude, latitude, latitude FROM places")
         }
         return target.readBytes()
+    }
+
+    @Test
+    fun searchCacheInvalidatesOnFileReplacementAndStaysBounded() = runBlocking {
+        val store = PackStore(temporary.newFolder("search-cache-store"))
+        val packDir = temporary.newFolder("search-cache-pack")
+        val searchFile = File(packDir, SEARCH_FILE)
+        val initialBytes = createSearchDatabase(
+            searchFile,
+            listOf(Triple("Alpha Pass", "saddle", -106.30 to 39.20)),
+        )
+        val manifest = TripManifest.decode(manifestJson("Cache Test", mapPayload, initialBytes).encodeToByteArray())
+        val pack = InstalledPack(packDir, manifest, "cache-test", initialBytes.size.toLong(), verified = true, isActive = true)
+
+        assertEquals(listOf("Alpha Pass"), store.search(pack, "Alpha").map { it.name })
+        // Repeat query exercises cached connection + prepared statement.
+        assertEquals(listOf("Alpha Pass"), store.search(pack, "Alpha").map { it.name })
+
+        // Replace search.sqlite atomically with new contents: cache must detect file identity change.
+        val staged = File(packDir, "search-next.sqlite")
+        createSearchDatabase(
+            staged,
+            listOf(
+                Triple("Bravo Summit", "peak", -106.31 to 39.21),
+                Triple("Bravo Far", "peak", -106.52 to 39.38),
+            ),
+        )
+        java.nio.file.Files.move(
+            staged.toPath(),
+            searchFile.toPath(),
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+        )
+
+        assertTrue(store.search(pack, "Alpha").isEmpty())
+        assertEquals(listOf("Bravo Far", "Bravo Summit"), store.search(pack, "Bravo").map { it.name }.sorted())
+        val tightBounds = GeoBounds(-106.35, 39.18, -106.25, 39.25)
+        assertEquals(listOf("Bravo Summit"), store.search(pack, "Bravo", tightBounds).map { it.name })
+
+        // Opening more distinct packs than MAX_ENTRIES keeps cache bounded and evicted packs still query cleanly.
+        val templateBytes = createSearchDatabase(temporary.newFile("lru-template.sqlite"))
+        val templateManifest = TripManifest.decode(manifestJson("LRU", mapPayload, templateBytes).encodeToByteArray())
+        val packs = (0 until SearchIndexCache.MAX_ENTRIES + 3).map { idx ->
+            val dir = temporary.newFolder("lru-pack-$idx")
+            File(dir, SEARCH_FILE).writeBytes(templateBytes)
+            InstalledPack(dir, templateManifest, "lru-$idx", templateBytes.size.toLong(), verified = true, isActive = false)
+        }
+        for (p in packs) {
+            assertEquals(3, store.search(p, "Leadville").size)
+            assertTrue(SearchIndexCache.cachedCount() <= SearchIndexCache.MAX_ENTRIES)
+        }
+        assertEquals(3, store.search(packs.first(), "Leadville").size)
     }
 
     private fun manifestJson(title: String, mapBytes: ByteArray, searchBytes: ByteArray) = """
