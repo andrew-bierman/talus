@@ -621,6 +621,21 @@ func readCollectionManifest(dir string) (CollectionManifest, error) {
 	return decodeCollectionManifest(file)
 }
 
+const largeCopyBufSize = 256 << 10
+
+var largeCopyBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, largeCopyBufSize)
+		return &buf
+	},
+}
+
+func copyBuffered(dst io.Writer, src io.Reader) (int64, error) {
+	bufPtr := largeCopyBufPool.Get().(*[]byte)
+	defer largeCopyBufPool.Put(bufPtr)
+	return io.CopyBuffer(dst, src, *bufPtr)
+}
+
 func hashRegularFile(path string) (int64, string, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -635,11 +650,11 @@ func hashRegularFile(path string) (int64, string, error) {
 	}
 	defer file.Close()
 	h := sha256.New()
-	n, err := io.Copy(h, file)
+	n, err := copyBuffered(h, file)
 	if err != nil {
 		return 0, "", err
 	}
-	return n, fmt.Sprintf("%x", h.Sum(nil)), nil
+	return n, hex.EncodeToString(h.Sum(nil)), nil
 }
 
 type fileHasher func(path string) (int64, string, error)
@@ -1146,7 +1161,7 @@ func copyAndSyncFile(src, dst string) (int64, string, error) {
 	}
 	defer out.Close()
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(out, h), in)
+	n, err := copyBuffered(io.MultiWriter(out, h), in)
 	if err != nil {
 		return 0, "", err
 	}
@@ -1156,7 +1171,7 @@ func copyAndSyncFile(src, dst string) (int64, string, error) {
 	if err := out.Close(); err != nil {
 		return 0, "", err
 	}
-	return n, fmt.Sprintf("%x", h.Sum(nil)), nil
+	return n, hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func writeCollectionManifestFile(dir string, manifest CollectionManifest) error {
@@ -1657,46 +1672,99 @@ func rsyncCollection(ctx context.Context, sourceDir, partialDir string, manifest
 	return nil
 }
 
+type resumableCopyItem struct {
+	relPath        string
+	srcPath        string
+	dstPath        string
+	expectedBytes  int64
+	expectedSHA256 string
+}
+
 func resumableCopyCollection(ctx context.Context, sourceDir, partialDir string, manifest CollectionManifest) (int64, error) {
-	var transferred int64
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+
+	items := make([]resumableCopyItem, 0, len(manifest.Artifacts)+len(manifest.Dependencies))
+	seen := make(map[string]struct{}, len(manifest.Artifacts)+len(manifest.Dependencies))
 	for _, art := range manifest.Artifacts {
-		if err := ctx.Err(); err != nil {
-			return transferred, err
-		}
+		seen[art.Path] = struct{}{}
 		srcPath := filepath.Join(sourceDir, art.Path)
 		if _, err := os.Lstat(srcPath); os.IsNotExist(err) && art.Optional {
 			continue
 		}
-		dstPath := filepath.Join(partialDir, art.Path)
-		n, err := resumableCopyFile(srcPath, dstPath, art.Bytes, art.SHA256)
-		if err != nil {
-			return transferred, fmt.Errorf("%s: %w", art.Path, err)
-		}
-		transferred += n
+		items = append(items, resumableCopyItem{
+			relPath:        art.Path,
+			srcPath:        srcPath,
+			dstPath:        filepath.Join(partialDir, art.Path),
+			expectedBytes:  art.Bytes,
+			expectedSHA256: art.SHA256,
+		})
 	}
 	for _, dep := range manifest.Dependencies {
 		if dep.Kind != "artifact" || dep.ArtifactPath == "" {
 			continue
 		}
+		if _, dup := seen[dep.ArtifactPath]; dup {
+			continue
+		}
+		seen[dep.ArtifactPath] = struct{}{}
 		srcPath := filepath.Join(sourceDir, dep.ArtifactPath)
 		info, err := os.Lstat(srcPath)
 		if os.IsNotExist(err) {
 			continue
 		}
 		if err != nil {
-			return transferred, err
+			return 0, err
 		}
-		dstPath := filepath.Join(partialDir, dep.ArtifactPath)
-		n, err := resumableCopyFile(srcPath, dstPath, info.Size(), dep.SHA256)
-		if err != nil {
-			return transferred, fmt.Errorf("%s: %w", dep.ArtifactPath, err)
-		}
-		transferred += n
+		items = append(items, resumableCopyItem{
+			relPath:        dep.ArtifactPath,
+			srcPath:        srcPath,
+			dstPath:        filepath.Join(partialDir, dep.ArtifactPath),
+			expectedBytes:  info.Size(),
+			expectedSHA256: dep.SHA256,
+		})
 	}
-	return transferred, nil
+
+	var transferred atomic.Int64
+	if err := parallelIndex(len(items), func(i int) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		item := items[i]
+		n, err := resumableCopyFileWithSync(item.srcPath, item.dstPath, item.expectedBytes, item.expectedSHA256, false)
+		transferred.Add(n)
+		if err != nil {
+			return fmt.Errorf("%s: %w", item.relPath, err)
+		}
+		return nil
+	}); err != nil {
+		return transferred.Load(), err
+	}
+
+	dirSet := make(map[string]struct{}, len(items))
+	dirs := make([]string, 0, len(items))
+	for _, item := range items {
+		dir := filepath.Dir(item.dstPath)
+		if _, ok := dirSet[dir]; !ok {
+			dirSet[dir] = struct{}{}
+			dirs = append(dirs, dir)
+		}
+	}
+	slices.Sort(dirs)
+	for _, dir := range dirs {
+		if err := syncDirectory(dir); err != nil {
+			return transferred.Load(), err
+		}
+	}
+	return transferred.Load(), nil
 }
 
 func resumableCopyFile(srcPath, dstPath string, expectedBytes int64, expectedSHA256 string) (int64, error) {
+	return resumableCopyFileWithSync(srcPath, dstPath, expectedBytes, expectedSHA256, true)
+}
+
+func resumableCopyFileWithSync(srcPath, dstPath string, expectedBytes int64, expectedSHA256 string, syncParent bool) (int64, error) {
 	src, err := os.Open(srcPath)
 	if err != nil {
 		return 0, err
@@ -1741,8 +1809,20 @@ func resumableCopyFile(srcPath, dstPath string, expectedBytes int64, expectedSHA
 		// must be compared too: re-signing keeps the size but changes the content.
 		srcHash := sha256.New()
 		dstHash := sha256.New()
-		_, err1 := io.CopyN(srcHash, src, offset)
-		_, err2 := io.CopyN(dstHash, dst, offset)
+		var err1, err2 error
+		if offset >= 64<<10 {
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, err2 = copyBuffered(dstHash, io.LimitReader(dst, offset))
+			}()
+			_, err1 = copyBuffered(srcHash, io.LimitReader(src, offset))
+			wg.Wait()
+		} else {
+			_, err1 = copyBuffered(srcHash, io.LimitReader(src, offset))
+			_, err2 = copyBuffered(dstHash, io.LimitReader(dst, offset))
+		}
 		if err1 != nil || err2 != nil || !bytes.Equal(srcHash.Sum(nil), dstHash.Sum(nil)) {
 			offset = 0
 		}
@@ -1761,15 +1841,17 @@ func resumableCopyFile(srcPath, dstPath string, expectedBytes int64, expectedSHA
 	if _, err := dst.Seek(offset, io.SeekStart); err != nil {
 		return 0, err
 	}
-	written, err := io.Copy(dst, src)
+	written, err := copyBuffered(dst, src)
 	if err != nil {
 		return written, err
 	}
 	if err := dst.Sync(); err != nil {
 		return written, err
 	}
-	if err := syncDirectory(filepath.Dir(dstPath)); err != nil {
-		return written, err
+	if syncParent {
+		if err := syncDirectory(filepath.Dir(dstPath)); err != nil {
+			return written, err
+		}
 	}
 	return written, nil
 }

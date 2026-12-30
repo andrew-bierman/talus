@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -264,11 +265,11 @@ func describePackFile(root, name string) (packFile, error) {
 		return result, fmt.Errorf("%s must be a regular file", name)
 	}
 	hash := sha256.New()
-	result.Bytes, err = io.Copy(hash, file)
+	result.Bytes, err = copyBuffered(hash, file)
 	if err != nil {
 		return result, err
 	}
-	result.SHA256 = fmt.Sprintf("%x", hash.Sum(nil))
+	result.SHA256 = hex.EncodeToString(hash.Sum(nil))
 	return result, nil
 }
 
