@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -220,14 +223,38 @@ func fetchPack(ctx context.Context, manifestAddress, out string) error {
 		return err
 	}
 
-	for _, file := range manifest.Files {
-		assetURL := packSiblingURL(manifestURL, file.Name)
-		if err = fetchPackFile(ctx, client, assetURL.String(), stage, file); err != nil {
-			return fmt.Errorf("%s: %w", file.Name, err)
+	// Download and verify pack assets concurrently; each fetchPackFile verifies
+	// exact byte length and SHA-256 in flight, avoiding a second full-file disk
+	// pass after transfer completes.
+	if len(manifest.Files) <= 1 {
+		for _, file := range manifest.Files {
+			assetURL := packSiblingURL(manifestURL, file.Name)
+			if err = fetchPackFile(ctx, client, assetURL.String(), stage, file); err != nil {
+				return fmt.Errorf("%s: %w", file.Name, err)
+			}
 		}
-	}
-	if err = verifyPackFiles(stage, manifest); err != nil {
-		return err
+	} else {
+		fetchCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		errs := make([]error, len(manifest.Files))
+		var wg sync.WaitGroup
+		wg.Add(len(manifest.Files))
+		for i, file := range manifest.Files {
+			assetURL := packSiblingURL(manifestURL, file.Name).String()
+			go func(idx int, expected packFile, address string) {
+				defer wg.Done()
+				if err := fetchPackFile(fetchCtx, client, address, stage, expected); err != nil {
+					errs[idx] = fmt.Errorf("%s: %w", expected.Name, err)
+					cancel()
+				}
+			}(i, file, assetURL)
+		}
+		wg.Wait()
+		for _, err := range errs {
+			if err != nil {
+				return err
+			}
+		}
 	}
 	if err = lock.Sync(); err != nil {
 		return err
@@ -320,9 +347,6 @@ func fetchPackFile(ctx context.Context, client *http.Client, address, stage stri
 		}
 		offset = 0
 	}
-	if _, err = file.Seek(offset, io.SeekStart); err != nil {
-		return err
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return err
@@ -365,13 +389,38 @@ func fetchPackFile(ctx context.Context, client *http.Client, address, stage stri
 	if resp.ContentLength >= 0 && resp.ContentLength != expected.Bytes-offset {
 		return errors.New("unexpected asset length")
 	}
-	if _, err = io.CopyN(file, resp.Body, expected.Bytes-offset); err != nil {
+	hash := sha256.New()
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	if _, err = io.ReadFull(resp.Body, make([]byte, 1)); err != io.EOF {
+	if offset > 0 {
+		prefixed, err := copyBuffered(hash, io.LimitReader(file, offset))
+		if err != nil {
+			return err
+		}
+		if prefixed != offset {
+			return io.ErrUnexpectedEOF
+		}
+	}
+	remaining := expected.Bytes - offset
+	written, err := copyBuffered(io.MultiWriter(file, hash), io.LimitReader(resp.Body, remaining))
+	if err != nil {
+		return err
+	}
+	if written != remaining {
+		return io.ErrUnexpectedEOF
+	}
+	var extra [1]byte
+	if _, err = io.ReadFull(resp.Body, extra[:]); err != io.EOF {
 		return errors.New("asset response exceeded the expected length or did not finish")
 	}
-	return file.Sync()
+	if err = file.Sync(); err != nil {
+		return err
+	}
+	if hex.EncodeToString(hash.Sum(nil)) != expected.SHA256 {
+		return fmt.Errorf("checksum or file size mismatch: %s", expected.Name)
+	}
+	return nil
 }
 
 func writePackMetadata(stage, path string, data []byte) error {
