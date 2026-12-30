@@ -95,6 +95,22 @@ else
   unset token
 fi
 
+# Validate provenance metadata on both fresh fetches and offline rebuilds so
+# signed URLs, missing STAC items, or mixed-CRS crops are never published.
+if grep -q -E 'sig=|token' "$stage/source.txt" "$stage/stac-items.json"; then
+  echo "NAIP provenance check failed: signed URL or token found in metadata" >&2
+  exit 1
+fi
+if ! jq -e 'type == "array" and length > 0 and (map(.epsg) | unique | length) == 1 and
+  all(.[]; (.id | type == "string" and length > 0) and
+    (.year | type == "number" and . >= 2010) and
+    (.gsd | type == "number" and . > 0) and
+    (.href | type == "string" and startswith("https://naipeuwest.blob.core.windows.net/") and (contains("?") | not)))' \
+  "$stage/stac-items.json" >/dev/null; then
+  echo "NAIP provenance check failed: invalid stac-items.json metadata" >&2
+  exit 1
+fi
+
 gdalinfo -json -stats "$stage/naip-z17.tif" > "$stage/raster-info.json"
 if ! jq -e '(.bands | length) == 3 and .size[0] > 3000 and .size[1] > 3000 and
   all(.bands[]; .type == "Byte" and .maximum > .minimum and .mean > 0)' \
@@ -102,7 +118,6 @@ if ! jq -e '(.bands | length) == 3 and .size[0] > 3000 and .size[1] > 3000 and
   echo "Unexpected Leadville NAIP raster properties" >&2
   exit 1
 fi
-rm "$stage/raster-info.json"
 
 gdal_translate -q -of MBTiles -co 'NAME=Leadville NAIP' -co TILE_FORMAT=JPEG -co QUALITY=85 \
   "$stage/naip-z17.tif" "$stage/naip.mbtiles"
@@ -114,7 +129,51 @@ pmtiles verify "$stage/naip.pmtiles"
   cd "$stage"
   sha256sum naip-z17.tif naip.pmtiles > SHA256SUMS
 )
-rm -f "$stage"/*.mbtiles "$stage"/*.aux.xml
+tif_sha=$(awk '$2 == "naip-z17.tif" { print $1 }' "$stage/SHA256SUMS")
+pmtiles_sha=$(awk '$2 == "naip.pmtiles" { print $1 }' "$stage/SHA256SUMS")
+tif_bytes=$(wc -c < "$stage/naip-z17.tif" | tr -d '[:space:]')
+pmtiles_bytes=$(wc -c < "$stage/naip.pmtiles" | tr -d '[:space:]')
+jq -n \
+  --arg stac "$stac/collections/naip" \
+  --argjson bounds "$bbox_json" \
+  --slurpfile items "$stage/stac-items.json" \
+  --slurpfile raster "$stage/raster-info.json" \
+  --arg tif_sha "$tif_sha" \
+  --argjson tif_bytes "$tif_bytes" \
+  --arg pmtiles_sha "$pmtiles_sha" \
+  --argjson pmtiles_bytes "$pmtiles_bytes" \
+  '{
+    schemaVersion: 1,
+    dataset: "leadville-naip",
+    bounds: $bounds,
+    source: {
+      stacCollection: $stac,
+      acquisitionYear: $items[0][0].year,
+      epsg: $items[0][0].epsg,
+      gsdMeters: $items[0][0].gsd,
+      itemIds: ($items[0] | map(.id))
+    },
+    raster: {
+      width: $raster[0].size[0],
+      height: $raster[0].size[1],
+      bands: ($raster[0].bands | length),
+      dtype: $raster[0].bands[0].type
+    },
+    artifacts: {
+      "naip-z17.tif": { bytes: $tif_bytes, sha256: $tif_sha },
+      "naip.pmtiles": { bytes: $pmtiles_bytes, sha256: $pmtiles_sha }
+    }
+  }' > "$stage/provenance.json"
+if ! jq -e '.schemaVersion == 1 and .dataset == "leadville-naip" and
+  (.source.itemIds | length > 0) and
+  (.artifacts["naip-z17.tif"].sha256 | test("^[0-9a-f]{64}$")) and
+  (.artifacts["naip.pmtiles"].sha256 | test("^[0-9a-f]{64}$")) and
+  (.artifacts["naip-z17.tif"].bytes > 0) and
+  (.artifacts["naip.pmtiles"].bytes > 0)' "$stage/provenance.json" >/dev/null; then
+  echo "NAIP provenance receipt validation failed" >&2
+  exit 1
+fi
+rm -f "$stage/raster-info.json" "$stage"/*.mbtiles "$stage"/*.aux.xml
 mv -T --no-clobber "$stage" "$output"
 if [ -d "$stage" ]; then
   echo "NAIP output already exists: $output" >&2
