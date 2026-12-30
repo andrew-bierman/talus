@@ -294,12 +294,8 @@ func buildSlicedPack(ctx context.Context, opts slicePackOptions) (packManifest, 
 	defer discardStage()
 
 	srcArchivePath := filepath.Join(activeRoot, sourceItem.ID, sourceItem.filename())
-	if err := verifyFlatArchive(activeRoot, sourceItem); err != nil {
-		return manifest, fmt.Errorf("source archive failed verification: %w", err)
-	}
-
 	dstMapPath := filepath.Join(stage, packMap)
-	mapEntry, err := extractOrClipPMTilesSlice(ctx, srcArchivePath, dstMapPath, sourceItem, effectiveBounds)
+	mapEntry, mapSynced, err := extractOrClipPMTilesSliceWithSourceCheck(ctx, srcArchivePath, dstMapPath, sourceItem, effectiveBounds, true)
 	if err != nil {
 		return manifest, err
 	}
@@ -342,7 +338,12 @@ func buildSlicedPack(ctx context.Context, opts slicePackOptions) (packManifest, 
 	if err := os.WriteFile(manifestPath, append(rawManifest, '\n'), 0644); err != nil {
 		return manifest, err
 	}
-	for _, p := range []string{dstMapPath, dstSearchPath, manifestPath} {
+	syncPaths := make([]string, 0, 3)
+	if !mapSynced {
+		syncPaths = append(syncPaths, dstMapPath)
+	}
+	syncPaths = append(syncPaths, dstSearchPath, manifestPath)
+	for _, p := range syncPaths {
 		f, err := os.Open(p)
 		if err != nil {
 			return manifest, err
@@ -353,8 +354,9 @@ func buildSlicedPack(ctx context.Context, opts slicePackOptions) (packManifest, 
 			return manifest, syncErr
 		}
 	}
-	// Read the pack back as a client will, so an unusable one is never published.
-	if err := verifyPack(stage); err != nil {
+	// Read manifest.json back as a client will and confirm the staged asset
+	// files match the manifest without re-hashing gigabytes we just computed.
+	if err := verifyStagedPackMetadata(stage, manifest); err != nil {
 		return manifest, err
 	}
 	if err := os.Chmod(stage, 0755); err != nil {
@@ -369,10 +371,44 @@ func buildSlicedPack(ctx context.Context, opts slicePackOptions) (packManifest, 
 	return manifest, syncDirectory(parent)
 }
 
+func verifyStagedPackMetadata(stage string, expected packManifest) error {
+	loaded, err := readPackManifest(stage)
+	if err != nil {
+		return err
+	}
+	if len(loaded.Files) != len(expected.Files) {
+		return errors.New("staged pack manifest file count mismatch")
+	}
+	for i, file := range loaded.Files {
+		if file != expected.Files[i] {
+			return fmt.Errorf("staged pack manifest mismatch: %s", file.Name)
+		}
+		info, err := os.Stat(filepath.Join(stage, file.Name))
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Size() != file.Bytes {
+			return fmt.Errorf("checksum or file size mismatch: %s", file.Name)
+		}
+	}
+	return nil
+}
+
 func extractOrClipPMTilesSlice(ctx context.Context, srcPath, dstPath string, base entry, targetBounds [4]float64) (entry, error) {
+	sliced, _, err := extractOrClipPMTilesSliceWithSourceCheck(ctx, srcPath, dstPath, base, targetBounds, false)
+	return sliced, err
+}
+
+func extractOrClipPMTilesSliceWithSourceCheck(ctx context.Context, srcPath, dstPath string, base entry, targetBounds [4]float64, verifySource bool) (entry, bool, error) {
 	extracted := false
 	if os.Getenv("TALUS_SLICE_NO_PMTILES_CLI") != "1" {
 		if pmtilesBin, err := exec.LookPath("pmtiles"); err == nil {
+			if verifySource {
+				if err := verifyFlatArchiveFile(srcPath, base); err != nil {
+					return entry{}, false, fmt.Errorf("source archive failed verification: %w", err)
+				}
+				verifySource = false
+			}
 			bboxArg := fmt.Sprintf("%.7f,%.7f,%.7f,%.7f", targetBounds[0], targetBounds[1], targetBounds[2], targetBounds[3])
 			cmd := exec.CommandContext(ctx, pmtilesBin, "extract", srcPath, dstPath, "--bbox="+bboxArg)
 			if err := cmd.Run(); err == nil {
@@ -387,17 +423,54 @@ func extractOrClipPMTilesSlice(ctx context.Context, srcPath, dstPath string, bas
 	}
 
 	if !extracted {
-		// Single-pass fallback copy: stamp clipped WGS84 bounds into the 127-byte
-		// PMTiles v3 header in memory and hash the output stream while writing it,
-		// avoiding a second full-file read of dstPath.
+		// Single-pass fallback copy: verify the source archive (when requested),
+		// stamp clipped WGS84 bounds into the 127-byte PMTiles v3 header in
+		// memory, and hash the output stream while writing it, avoiding
+		// separate full-file read passes of srcPath and dstPath.
+		if verifySource {
+			info, err := os.Lstat(srcPath)
+			if err != nil {
+				return entry{}, false, fmt.Errorf("source archive failed verification: %w", err)
+			}
+			if !info.Mode().IsRegular() {
+				return entry{}, false, fmt.Errorf("source archive failed verification: %s is not a regular file", srcPath)
+			}
+			if info.Size() != base.Bytes {
+				return entry{}, false, fmt.Errorf("source archive failed verification: %w", errors.New("size or SHA-256 mismatch"))
+			}
+		}
 		in, err := os.Open(srcPath)
 		if err != nil {
-			return entry{}, err
+			return entry{}, false, err
 		}
 		defer in.Close()
+
+		var origHeader [127]byte
+		if _, err := io.ReadFull(in, origHeader[:]); err != nil {
+			if verifySource {
+				return entry{}, false, fmt.Errorf("source archive failed verification: %w", err)
+			}
+			return entry{}, false, fmt.Errorf("read PMTiles header: %w", err)
+		}
+		if verifySource {
+			srcBounds, err := archiveBounds(bytes.NewReader(origHeader[:]), base.Bytes)
+			if err != nil {
+				return entry{}, false, fmt.Errorf("source archive failed verification: %w", err)
+			}
+			if srcBounds != base.Bounds {
+				return entry{}, false, fmt.Errorf("source archive failed verification: %w", errors.New("coverage differs from archive contents"))
+			}
+		}
+
+		header := origHeader
+		for i, deg := range targetBounds {
+			e7 := int32(math.Round(deg * 1e7))
+			binary.LittleEndian.PutUint32(header[102+i*4:], uint32(e7))
+		}
+
 		out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 		if err != nil {
-			return entry{}, err
+			return entry{}, false, err
 		}
 		committed := false
 		defer func() {
@@ -407,68 +480,98 @@ func extractOrClipPMTilesSlice(ctx context.Context, srcPath, dstPath string, bas
 			}
 		}()
 
-		var header [127]byte
-		if _, err := io.ReadFull(in, header[:]); err != nil {
-			return entry{}, fmt.Errorf("read PMTiles header: %w", err)
-		}
-		for i, deg := range targetBounds {
-			e7 := int32(math.Round(deg * 1e7))
-			binary.LittleEndian.PutUint32(header[102+i*4:], uint32(e7))
+		dstHash := sha256.New()
+		dst := io.MultiWriter(out, dstHash)
+		if _, err := dst.Write(header[:]); err != nil {
+			return entry{}, false, err
 		}
 
-		h := sha256.New()
-		dst := io.MultiWriter(out, h)
-		if _, err := dst.Write(header[:]); err != nil {
-			return entry{}, err
+		var copied int64
+		if verifySource {
+			srcHash := sha256.New()
+			_, _ = srcHash.Write(origHeader[:])
+			copied, err = copyContext(ctx, io.MultiWriter(out, srcHash, dstHash), in)
+			if err != nil {
+				return entry{}, false, err
+			}
+			size := int64(len(header)) + copied
+			if size != base.Bytes || hex.EncodeToString(srcHash.Sum(nil)) != base.SHA256 {
+				return entry{}, false, fmt.Errorf("source archive failed verification: %w", errors.New("size or SHA-256 mismatch"))
+			}
+		} else {
+			copied, err = copyContext(ctx, dst, in)
+			if err != nil {
+				return entry{}, false, err
+			}
 		}
-		copied, err := copyContext(ctx, dst, in)
-		if err != nil {
-			return entry{}, err
-		}
+
 		size := int64(len(header)) + copied
 		observedBounds, err := archiveBounds(bytes.NewReader(header[:]), size)
 		if err != nil {
-			return entry{}, err
+			return entry{}, false, err
 		}
 		if err := out.Sync(); err != nil {
-			return entry{}, err
+			return entry{}, false, err
 		}
 		if err := out.Close(); err != nil {
-			return entry{}, err
+			return entry{}, false, err
 		}
 		committed = true
 
-		sumHex := fmt.Sprintf("%x", h.Sum(nil))
+		sumHex := hex.EncodeToString(dstHash.Sum(nil))
 		sliced := base
 		sliced.ID = sumHex
 		sliced.SHA256 = sumHex
 		sliced.Bytes = size
 		sliced.Bounds = observedBounds
-		return sliced, nil
+		return sliced, true, nil
 	}
 
 	f, err := os.Open(dstPath)
 	if err != nil {
-		return entry{}, err
+		return entry{}, false, err
 	}
 	defer f.Close()
 	h := sha256.New()
-	size, err := io.Copy(h, f)
+	size, err := copyBuffered(h, f)
 	if err != nil {
-		return entry{}, err
+		return entry{}, false, err
 	}
 	observedBounds, err := archiveBounds(f, size)
 	if err != nil {
-		return entry{}, err
+		return entry{}, false, err
 	}
-	sumHex := fmt.Sprintf("%x", h.Sum(nil))
+	sumHex := hex.EncodeToString(h.Sum(nil))
 
 	sliced := base
 	sliced.ID = sumHex
 	sliced.SHA256 = sumHex
 	sliced.Bytes = size
 	sliced.Bounds = observedBounds
-	return sliced, nil
+	return sliced, false, nil
+}
+
+func verifyFlatArchiveFile(path string, item entry) error {
+	size, sum, err := hashRegularFile(path)
+	if err != nil {
+		return err
+	}
+	if sum != item.SHA256 || size != item.Bytes {
+		return errors.New("size or SHA-256 mismatch")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	bounds, err := item.coverage(file)
+	if err != nil {
+		return err
+	}
+	if bounds != item.Bounds {
+		return errors.New("coverage differs from archive contents")
+	}
+	return nil
 }
 
 func buildSlicedSearchIndex(

@@ -164,20 +164,29 @@ type stopSignal struct{ syscall.Signal }
 
 func (s stopSignal) Error() string { return "stopped by signal: " + s.String() }
 
-// copyContext is io.Copy that stops between chunks once ctx is done.
+// copyContext is io.Copy that stops between chunks once ctx is done,
+// reusing a pooled 256 KiB buffer instead of allocating per 8 MiB chunk.
 func copyContext(ctx context.Context, dst io.Writer, src io.Reader) (int64, error) {
+	const chunk = 8 << 20
+	bufPtr := largeCopyBufPool.Get().(*[]byte)
+	defer largeCopyBufPool.Put(bufPtr)
+	buf := *bufPtr
+
 	var total int64
+	var lr io.LimitedReader
 	for {
 		if err := ctx.Err(); err != nil {
 			return total, err
 		}
-		n, err := io.CopyN(dst, src, 8<<20)
+		lr.R = src
+		lr.N = chunk
+		n, err := io.CopyBuffer(dst, &lr, buf)
 		total += n
-		if err == io.EOF {
-			return total, nil
-		}
 		if err != nil {
 			return total, err
+		}
+		if lr.N > 0 {
+			return total, nil
 		}
 	}
 }
