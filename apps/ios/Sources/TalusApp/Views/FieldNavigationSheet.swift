@@ -27,6 +27,9 @@ public struct FieldNavigationSheet: View {
     @State private var pendingDeletion: PendingDeletion?
     @State private var isChoosingFile = false
     @State private var foldDivision: TalusFoldDivision?
+    @State private var waypointFilterQuery = ""
+    @State private var waypointFilterCategory: WaypointCategory?
+    @State private var trackFilterQuery = ""
 
     private static let gpxTypes: [UTType] = [UTType(importedAs: "com.topografix.gpx"), .xml]
 
@@ -677,23 +680,123 @@ public struct FieldNavigationSheet: View {
     // MARK: - Saved Waypoints Grid
 
     private var savedWaypointsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let hasFilter = !waypointFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || waypointFilterCategory != nil
+        let filteredWaypoints = FieldCollectionFilter.filterWaypoints(
+            model.waypoints,
+            query: waypointFilterQuery,
+            category: waypointFilterCategory
+        )
+        let categoryCounts = FieldCollectionFilter.countWaypointsByCategory(model.waypoints)
+
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Saved Waypoints")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                TalusBadge("\(model.waypoints.count)", monospaced: true)
+                TalusBadge(
+                    hasFilter ? "\(filteredWaypoints.count)/\(model.waypoints.count)" : "\(model.waypoints.count)",
+                    monospaced: true
+                )
             }
 
-            if usesTwoPaneSplit {
-                VStack(spacing: 12) {
-                    ForEach(model.waypoints) { waypoint in
+            if model.waypoints.count > 1 || hasFilter {
+                collectionFilterField(
+                    placeholder: "Filter pins by name or note…",
+                    text: $waypointFilterQuery,
+                    identifier: "field.waypoints.filter"
+                )
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        let allSelected = waypointFilterCategory == nil
+                        Button {
+                            waypointFilterCategory = nil
+                        } label: {
+                            Text("All (\(model.waypoints.count))")
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .foregroundStyle(allSelected ? TalusTheme.pine : .primary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    allSelected ? TalusTheme.activeChipFill : TalusTheme.glassTint,
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(
+                                            allSelected ? TalusTheme.pine.opacity(0.35) : TalusTheme.glassStroke,
+                                            lineWidth: 1
+                                        )
+                                )
+                                .talusHitTarget()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(allSelected ? .isSelected : [])
+
+                        ForEach(WaypointCategory.allCases) { category in
+                            let count = categoryCounts[category, default: 0]
+                            if count > 0 || waypointFilterCategory == category {
+                                let isSelected = waypointFilterCategory == category
+                                Button {
+                                    waypointFilterCategory = isSelected ? nil : category
+                                } label: {
+                                    Label("\(category.displayTitle) (\(count))", systemImage: category.systemImageName)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                        .foregroundStyle(isSelected ? TalusTheme.pine : .primary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            isSelected ? TalusTheme.activeChipFill : TalusTheme.glassTint,
+                                            in: Capsule()
+                                        )
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(
+                                                    isSelected ? TalusTheme.pine.opacity(0.35) : TalusTheme.glassStroke,
+                                                    lineWidth: 1
+                                                )
+                                        )
+                                        .talusHitTarget()
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
+            if filteredWaypoints.isEmpty && hasFilter {
+                HStack {
+                    Text("No waypoints match your filter.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Clear Filter") {
+                        waypointFilterQuery = ""
+                        waypointFilterCategory = nil
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(12)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+            } else if usesTwoPaneSplit {
+                LazyVStack(spacing: 12) {
+                    ForEach(filteredWaypoints) { waypoint in
                         waypointCard(waypoint)
                     }
                 }
             } else {
                 adaptiveCardGrid {
-                    ForEach(model.waypoints) { waypoint in
+                    ForEach(filteredWaypoints) { waypoint in
                         waypointCard(waypoint)
                     }
                 }
@@ -782,28 +885,92 @@ public struct FieldNavigationSheet: View {
     // MARK: - Recorded GPX 1.1 Tracks Grid
 
     private var savedTracksSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let hasFilter = !trackFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let filteredTracks = FieldCollectionFilter.filterTracks(model.savedTracks, query: trackFilterQuery)
+
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Saved GPX 1.1 Tracks")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                TalusBadge("\(model.savedTracks.count)", monospaced: true)
+                TalusBadge(
+                    hasFilter ? "\(filteredTracks.count)/\(model.savedTracks.count)" : "\(model.savedTracks.count)",
+                    monospaced: true
+                )
             }
 
-            if usesTwoPaneSplit {
-                VStack(spacing: 12) {
-                    ForEach(model.savedTracks) { track in
+            if model.savedTracks.count > 1 || hasFilter {
+                collectionFilterField(
+                    placeholder: "Filter saved tracks…",
+                    text: $trackFilterQuery,
+                    identifier: "field.tracks.filter"
+                )
+            }
+
+            if filteredTracks.isEmpty && hasFilter {
+                HStack {
+                    Text("No tracks match \"\(trackFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines))\".")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Clear Filter") {
+                        trackFilterQuery = ""
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(12)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+            } else if usesTwoPaneSplit {
+                LazyVStack(spacing: 12) {
+                    ForEach(filteredTracks) { track in
                         trackCard(track)
                     }
                 }
             } else {
                 adaptiveCardGrid {
-                    ForEach(model.savedTracks) { track in
+                    ForEach(filteredTracks) { track in
                         trackCard(track)
                     }
                 }
             }
         }
+    }
+
+    private func collectionFilterField(
+        placeholder: String,
+        text: Binding<String>,
+        identifier: String
+    ) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField(placeholder, text: text)
+                .font(.subheadline)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier(identifier)
+            if !text.wrappedValue.isEmpty {
+                Button {
+                    text.wrappedValue = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .talusHitTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear filter")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(TalusTheme.glassStroke, lineWidth: 1)
+        )
     }
 
     private func trackCard(_ track: GPXTrack) -> some View {
