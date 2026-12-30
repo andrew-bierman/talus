@@ -165,7 +165,10 @@ func verifyRigBackup(ctx context.Context, path string) error {
 		return err
 	}
 	defer os.RemoveAll(work)
-	manifest, err := extractRigBackup(ctx, path, work)
+	manifest, err := extractRigBackupWithOptions(ctx, path, work, backupExtractOptions{
+		syncFiles:   false,
+		writeLedger: false,
+	})
 	if err != nil {
 		return err
 	}
@@ -258,11 +261,23 @@ func readBackupManifest(entries *tar.Reader) (backupManifest, error) {
 	return manifest, nil
 }
 
+type backupExtractOptions struct {
+	syncFiles   bool
+	writeLedger bool
+}
+
 // extractRigBackup writes the archive's user.sqlite and jobs.json into dir and
 // returns the manifest they were checked against. It accepts nothing beyond the
 // files createRigBackup writes, so no name from the archive can leave dir.
 func extractRigBackup(ctx context.Context, path, dir string) (backupManifest, error) {
-	manifest, err := extractBackupEntries(ctx, path, dir)
+	return extractRigBackupWithOptions(ctx, path, dir, backupExtractOptions{
+		syncFiles:   true,
+		writeLedger: true,
+	})
+}
+
+func extractRigBackupWithOptions(ctx context.Context, path, dir string, opts backupExtractOptions) (backupManifest, error) {
+	manifest, err := extractBackupEntries(ctx, path, dir, opts)
 	if err == nil {
 		err = verifyUserDatabaseFile(ctx, filepath.Join(dir, userDBFilename))
 	}
@@ -272,7 +287,7 @@ func extractRigBackup(ctx context.Context, path, dir string) (backupManifest, er
 	return manifest, nil
 }
 
-func extractBackupEntries(ctx context.Context, path, dir string) (backupManifest, error) {
+func extractBackupEntries(ctx context.Context, path, dir string, opts backupExtractOptions) (backupManifest, error) {
 	archive, err := openBackupArchive(path)
 	if err != nil {
 		return backupManifest{}, err
@@ -301,7 +316,13 @@ func extractBackupEntries(ctx context.Context, path, dir string) (backupManifest
 		if header.Size != file.Bytes {
 			return archive.manifest, fmt.Errorf("%s has %d bytes, manifest says %d", file.Name, header.Size, file.Bytes)
 		}
-		if err := extractBackupFile(ctx, archive.entries, file, filepath.Join(dir, file.Name)); err != nil {
+		if file.Name == backupLedgerName && !opts.writeLedger {
+			if err := verifyBackupStream(ctx, archive.entries, file); err != nil {
+				return archive.manifest, fmt.Errorf("%s: %w", file.Name, err)
+			}
+			continue
+		}
+		if err := extractBackupFile(ctx, archive.entries, file, filepath.Join(dir, file.Name), opts.syncFiles); err != nil {
 			return archive.manifest, fmt.Errorf("%s: %w", file.Name, err)
 		}
 	}
@@ -322,7 +343,19 @@ func extractBackupEntries(ctx context.Context, path, dir string) (backupManifest
 	return archive.manifest, nil
 }
 
-func extractBackupFile(ctx context.Context, src io.Reader, want backupManifestFile, dest string) error {
+func verifyBackupStream(ctx context.Context, src io.Reader, want backupManifestFile) error {
+	hash := sha256.New()
+	size, err := copyContext(ctx, hash, src)
+	if err != nil {
+		return err
+	}
+	if size != want.Bytes || hex.EncodeToString(hash.Sum(nil)) != want.SHA256 {
+		return errors.New("size or SHA-256 does not match the manifest")
+	}
+	return nil
+}
+
+func extractBackupFile(ctx context.Context, src io.Reader, want backupManifestFile, dest string, syncFile bool) error {
 	out, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
@@ -336,8 +369,10 @@ func extractBackupFile(ctx context.Context, src io.Reader, want backupManifestFi
 	if size != want.Bytes || hex.EncodeToString(hash.Sum(nil)) != want.SHA256 {
 		return errors.New("size or SHA-256 does not match the manifest")
 	}
-	if err := out.Sync(); err != nil {
-		return err
+	if syncFile {
+		if err := out.Sync(); err != nil {
+			return err
+		}
 	}
 	return out.Close()
 }
@@ -374,7 +409,10 @@ func restoreRigBackup(ctx context.Context, stateDir, path string, withLedger, dr
 		}
 		defer discard()
 	}
-	manifest, err := extractRigBackup(ctx, path, work)
+	manifest, err := extractRigBackupWithOptions(ctx, path, work, backupExtractOptions{
+		syncFiles:   !dryRun,
+		writeLedger: withLedger,
+	})
 	if err != nil {
 		return err
 	}
