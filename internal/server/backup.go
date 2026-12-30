@@ -2,6 +2,7 @@ package server
 
 import (
 	"archive/tar"
+	"bufio"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -81,33 +82,31 @@ func createRigBackup(ctx context.Context, store *userStore, stateDir, jobID stri
 		return result, fmt.Errorf("read job ledger: %w", err)
 	}
 	ledger = withoutJobRecord(ledger, jobID)
-	ledgerPath := filepath.Join(work, "jobs.json")
-	if err := os.WriteFile(ledgerPath, ledger, 0600); err != nil {
+
+	userDBFile, err := describeBackupFile(snapshot, userDBFilename)
+	if err != nil {
 		return result, err
 	}
-
-	manifest := backupManifest{CreatedAt: now.UTC().Format(time.RFC3339)}
-	for _, name := range []string{userDBFilename, "jobs.json"} {
-		file, err := describeBackupFile(filepath.Join(work, name), name)
-		if err != nil {
-			return result, err
-		}
-		manifest.Files = append(manifest.Files, file)
+	jobsSum := sha256.Sum256(ledger)
+	manifest := backupManifest{
+		CreatedAt: now.UTC().Format(time.RFC3339),
+		Files: []backupManifestFile{
+			userDBFile,
+			{Name: "jobs.json", Bytes: int64(len(ledger)), SHA256: hex.EncodeToString(jobsSum[:])},
+		},
 	}
 	manifestJSON, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return result, err
 	}
-	manifestPath := filepath.Join(work, "manifest.json")
-	if err := os.WriteFile(manifestPath, append(manifestJSON, '\n'), 0600); err != nil {
-		return result, err
-	}
+	manifestBytes := append(manifestJSON, '\n')
 
 	tmpArchive := filepath.Join(work, "backup.tar.gz")
-	if err := writeBackupArchive(tmpArchive, now, []string{"manifest.json", userDBFilename, "jobs.json"}, work); err != nil {
-		return result, err
-	}
-	digest, size, err := hashFile(tmpArchive)
+	digest, size, err := writeBackupArchiveHashed(tmpArchive, now, []backupArchiveEntry{
+		{name: "manifest.json", data: manifestBytes},
+		{name: userDBFilename, path: snapshot},
+		{name: "jobs.json", data: ledger},
+	})
 	if err != nil {
 		return result, err
 	}
@@ -156,46 +155,98 @@ func describeBackupFile(path, name string) (backupManifestFile, error) {
 	return backupManifestFile{Name: name, Bytes: size, SHA256: digest}, nil
 }
 
+var backupCopyBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 256<<10)
+		return &buf
+	},
+}
+
+type backupArchiveEntry struct {
+	name string
+	path string
+	data []byte
+}
+
+type backupCountingWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *backupCountingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
 func hashFile(path string) (digest string, size int64, err error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", 0, err
 	}
 	defer f.Close()
+	bufPtr := backupCopyBufPool.Get().(*[]byte)
+	defer backupCopyBufPool.Put(bufPtr)
 	h := sha256.New()
-	size, err = io.Copy(h, f)
+	size, err = io.CopyBuffer(h, f, *bufPtr)
 	if err != nil {
 		return "", 0, err
 	}
 	return hex.EncodeToString(h.Sum(nil)), size, nil
 }
 
-func writeBackupArchive(dest string, modTime time.Time, names []string, dir string) error {
+func writeBackupArchiveHashed(dest string, modTime time.Time, entries []backupArchiveEntry) (digest string, size int64, err error) {
 	out, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return err
+		return "", 0, err
 	}
-	gz := gzip.NewWriter(out)
+	cw := &backupCountingWriter{w: out}
+	h := sha256.New()
+	bw := bufio.NewWriterSize(io.MultiWriter(cw, h), 64<<10)
+	gz := gzip.NewWriter(bw)
 	tw := tar.NewWriter(gz)
-	for _, name := range names {
-		if err := addBackupEntry(tw, filepath.Join(dir, name), name, modTime); err != nil {
-			out.Close()
-			return err
+	for _, entry := range entries {
+		if entry.path != "" {
+			if err := addBackupEntry(tw, entry.path, entry.name, modTime); err != nil {
+				out.Close()
+				return "", 0, err
+			}
+		} else {
+			if err := addBackupBytesEntry(tw, entry.name, entry.data, modTime); err != nil {
+				out.Close()
+				return "", 0, err
+			}
 		}
 	}
 	if err := tw.Close(); err != nil {
 		out.Close()
-		return err
+		return "", 0, err
 	}
 	if err := gz.Close(); err != nil {
 		out.Close()
-		return err
+		return "", 0, err
+	}
+	if err := bw.Flush(); err != nil {
+		out.Close()
+		return "", 0, err
 	}
 	if err := out.Sync(); err != nil {
 		out.Close()
+		return "", 0, err
+	}
+	if err := out.Close(); err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), cw.n, nil
+}
+
+func addBackupBytesEntry(tw *tar.Writer, name string, data []byte, modTime time.Time) error {
+	header := &tar.Header{Name: name, Mode: 0600, Size: int64(len(data)), ModTime: modTime.UTC(), Typeflag: tar.TypeReg}
+	if err := tw.WriteHeader(header); err != nil {
 		return err
 	}
-	return out.Close()
+	_, err := tw.Write(data)
+	return err
 }
 
 func addBackupEntry(tw *tar.Writer, path, name string, modTime time.Time) error {
@@ -212,7 +263,9 @@ func addBackupEntry(tw *tar.Writer, path, name string, modTime time.Time) error 
 	if err := tw.WriteHeader(header); err != nil {
 		return err
 	}
-	_, err = io.Copy(tw, f)
+	bufPtr := backupCopyBufPool.Get().(*[]byte)
+	defer backupCopyBufPool.Put(bufPtr)
+	_, err = io.CopyBuffer(tw, f, *bufPtr)
 	return err
 }
 
