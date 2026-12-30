@@ -175,6 +175,43 @@ func TestOperatorBackupEndpointAuthAndSuccess(t *testing.T) {
 	}
 }
 
+func TestWriteBackupArchiveHashedSinglePassParity(t *testing.T) {
+	dir := t.TempDir()
+	largePayload := make([]byte, 300<<10)
+	for i := range largePayload {
+		largePayload[i] = byte((i * 31) % 251)
+	}
+	filePath := filepath.Join(dir, "large.bin")
+	if err := os.WriteFile(filePath, largePayload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	inlinePayload := []byte("{\"ok\":true}\n")
+	archivePath := filepath.Join(dir, "singlepass.tar.gz")
+	now := time.Date(2026, 12, 29, 6, 0, 0, 0, time.UTC)
+
+	digest, size, err := writeBackupArchiveHashed(archivePath, now, []backupArchiveEntry{
+		{name: "manifest.json", data: inlinePayload},
+		{name: "large.bin", path: filePath},
+	})
+	if err != nil {
+		t.Fatalf("writeBackupArchiveHashed: %v", err)
+	}
+	wantDigest, wantSize, err := hashFile(archivePath)
+	if err != nil {
+		t.Fatalf("hashFile: %v", err)
+	}
+	if digest != wantDigest || size != wantSize {
+		t.Fatalf("single-pass (digest=%s, size=%d) != disk (digest=%s, size=%d)", digest, size, wantDigest, wantSize)
+	}
+	entries := readTarGzEntries(t, archivePath)
+	if string(entries["manifest.json"]) != string(inlinePayload) {
+		t.Fatalf("manifest.json mismatch: %q", string(entries["manifest.json"]))
+	}
+	if len(entries["large.bin"]) != len(largePayload) || entries["large.bin"][0] != largePayload[0] || entries["large.bin"][len(largePayload)-1] != largePayload[len(largePayload)-1] {
+		t.Fatalf("large.bin content mismatch (len=%d want=%d)", len(entries["large.bin"]), len(largePayload))
+	}
+}
+
 func readTarGzEntries(t *testing.T, path string) map[string][]byte {
 	t.Helper()
 	f, err := os.Open(path)
