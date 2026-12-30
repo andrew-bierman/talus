@@ -514,7 +514,7 @@ internal fun AppleFieldDrawerContent(
                                             waypointQuery = ""
                                             waypointCategoryName = null
                                         }
-                                        .padding(start = 12.dp, vertical = 4.dp),
+                                        .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
                                 )
                             }
                         }
@@ -729,7 +729,7 @@ internal fun AppleFieldDrawerContent(
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier
                                         .clickable(role = Role.Button) { trackQuery = "" }
-                                        .padding(start = 12.dp, vertical = 4.dp),
+                                        .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
                                 )
                             }
                         }
