@@ -1,5 +1,5 @@
 import { Download } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { isJobActive, isJobCompleted, type Bounds, type CatalogDataset, type CatalogRegion, type JobLogs, type OperatorJob } from "@/lib/api";
 import { formatBounds, formatBytes, parseBounds, roleLabel } from "@/lib/geo";
 import { CoverageMiniMap } from "./CoverageMiniMap";
@@ -28,16 +28,29 @@ function parseBoundsOrNull(text: string): Bounds | null {
   }
 }
 
-function resolveActiveCustomJob(
+const CUSTOM_SLUG_NON_ALNUM_RE = /[^a-z0-9]+/g;
+const CUSTOM_SLUG_EDGE_DASH_RE = /^-+|-+$/g;
+const CUSTOM_SLUG_TRAIL_DASH_RE = /-+$/;
+
+export function resolveActiveCustomJob(
   jobs: Record<string, OperatorJob>,
   lastCustomJobID: string | null,
   catalogIDs: Set<string>,
 ): OperatorJob | null {
   if (lastCustomJobID && jobs[lastCustomJobID]) return jobs[lastCustomJobID]!;
-  const nonCatalog = Object.values(jobs)
-    .filter(job => (job.kind === "acquire" || !job.kind) && (!job.regionId || !catalogIDs.has(job.regionId)))
-    .sort((a, b) => (a.startedAt || a.id).localeCompare(b.startedAt || b.id));
-  return nonCatalog[nonCatalog.length - 1] ?? null;
+  let latest: OperatorJob | null = null;
+  let latestKey = "";
+  for (const job of Object.values(jobs)) {
+    if ((job.kind && job.kind !== "acquire") || (job.regionId && catalogIDs.has(job.regionId))) {
+      continue;
+    }
+    const key = job.startedAt || job.id;
+    if (latest === null || latestKey.localeCompare(key) <= 0) {
+      latest = job;
+      latestKey = key;
+    }
+  }
+  return latest;
 }
 
 export function OfflineRegionCatalogSection({
@@ -96,7 +109,12 @@ export function OfflineRegionCatalogSection({
       return;
     }
     op.setCustomError("");
-    const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 46).replace(/-+$/, "");
+    const slug = title
+      .toLowerCase()
+      .replace(CUSTOM_SLUG_NON_ALNUM_RE, "-")
+      .replace(CUSTOM_SLUG_EDGE_DASH_RE, "")
+      .slice(0, 46)
+      .replace(CUSTOM_SLUG_TRAIL_DASH_RE, "");
     void op.startCustomAcquire({
       ...(slug.length >= 3 ? { id: slug } : {}),
       title,
@@ -350,7 +368,7 @@ export function CustomRegionForm({
   );
 }
 
-export function RegionRow({ region, job, logs, logsOpen, busy, error, onPreview, onAcquire, onCancel, onRetry, onToggleLogs }: {
+export const RegionRow = memo(function RegionRow({ region, job, logs, logsOpen, busy, error, onPreview, onAcquire, onCancel, onRetry, onToggleLogs }: {
   region: CatalogRegion;
   job: OperatorJob | null;
   logs: JobLogs | null;
@@ -403,9 +421,9 @@ export function RegionRow({ region, job, logs, logsOpen, busy, error, onPreview,
       </div>
     </li>
   );
-}
+});
 
-function RegionCardBody({
+const RegionCardBody = memo(function RegionCardBody({
   region,
   job,
   logs,
@@ -424,11 +442,14 @@ function RegionCardBody({
   onRetry(): void;
   onToggleLogs(): void;
 }) {
-  const installedLayers = new Set(region.installedLayers ?? []);
+  const installedLayers = useMemo(() => new Set(region.installedLayers ?? []), [region.installedLayers]);
   const hasAnyInstalled = region.installed || installedLayers.size > 0;
-  const boundsLine = hasAnyInstalled
-    ? `${formatBounds(region.bounds)} · est. ${formatBytes(region.estimatedBytes)}`
-    : formatBounds(region.bounds);
+  const boundsLine = useMemo(
+    () => (hasAnyInstalled
+      ? `${formatBounds(region.bounds)} · est. ${formatBytes(region.estimatedBytes)}`
+      : formatBounds(region.bounds)),
+    [hasAnyInstalled, region.bounds, region.estimatedBytes],
+  );
 
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1.5">
@@ -465,7 +486,7 @@ function RegionCardBody({
       {error && <p role="alert" className="region-acquire-error m-0 text-[12px] leading-snug text-danger-fg">{error}</p>}
     </div>
   );
-}
+});
 
 function RegionCoverageBadge({ installed, partialCount, estimatedBytes }: {
   installed: boolean;
@@ -477,7 +498,7 @@ function RegionCoverageBadge({ installed, partialCount, estimatedBytes }: {
   return <span className="num text-[12px] text-fg-3">~{formatBytes(estimatedBytes)}</span>;
 }
 
-function RegionDatasetsSummary({ datasets, installedLayers }: {
+const RegionDatasetsSummary = memo(function RegionDatasetsSummary({ datasets, installedLayers }: {
   datasets: CatalogDataset[];
   installedLayers: Set<string>;
 }) {
@@ -501,9 +522,9 @@ function RegionDatasetsSummary({ datasets, installedLayers }: {
       })}
     </p>
   );
-}
+});
 
-export function JobProgressBox({ label, job, logs, logsOpen, onCancel, onRetry, onToggleLogs }: {
+export const JobProgressBox = memo(function JobProgressBox({ label, job, logs, logsOpen, onCancel, onRetry, onToggleLogs }: {
   label: string;
   job: OperatorJob;
   logs: JobLogs | null;
@@ -559,9 +580,9 @@ export function JobProgressBox({ label, job, logs, logsOpen, onCancel, onRetry, 
       {logsOpen && <JobLogsTail text={logText} />}
     </div>
   );
-}
+});
 
-function JobLogsTail({ text }: { text: string }) {
+const JobLogsTail = memo(function JobLogsTail({ text }: { text: string }) {
   const ref = useRef<HTMLPreElement>(null);
   const followTail = useRef(true);
   useEffect(() => {
@@ -580,4 +601,4 @@ function JobLogsTail({ text }: { text: string }) {
       {text}
     </pre>
   );
-}
+});

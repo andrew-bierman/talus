@@ -1,5 +1,5 @@
 import { Check, Compass, Droplets, Fuel, MapPin, Mountain, Pencil, Search, Tent, TriangleAlert, X } from "lucide-react";
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import { memo, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Waypoint, WaypointCategory, WaypointPatch } from "@/lib/api";
 import { categoryColor, categoryLabel, normalizeWaypointCategory, WAYPOINT_CATEGORIES } from "@/lib/waypointMeta";
 import { handleRadioGroupKeyDown } from "@/lib/a11y";
@@ -33,7 +33,7 @@ export function WaypointCategoryIcon({ category, size = 12.5 }: { category: Wayp
   }
 }
 
-export function WaypointCategoryPicker({
+export const WaypointCategoryPicker = memo(function WaypointCategoryPicker({
   value,
   onChange,
   idPrefix = "waypoint-cat",
@@ -84,9 +84,9 @@ export function WaypointCategoryPicker({
       })}
     </div>
   );
-}
+});
 
-export function WaypointForm({
+export const WaypointForm = memo(function WaypointForm({
   hidden,
   pickedCoordsText,
   picking,
@@ -162,9 +162,9 @@ export function WaypointForm({
       </div>
     </form>
   );
-}
+});
 
-export function WaypointListBody({
+export const WaypointListBody = memo(function WaypointListBody({
   waypoints,
   filterQuery,
   filterCategory,
@@ -193,6 +193,15 @@ export function WaypointListBody({
   );
   const categoryCounts = useMemo(() => waypointCategoryCounts(waypoints ?? []), [waypoints]);
 
+  const categoryOptions = useMemo<{ value: WaypointCategoryFilter; count: number }[]>(
+    () => [
+      { value: "all", count: categoryCounts.all },
+      ...WAYPOINT_CATEGORIES.map(item => ({ value: item.id, count: categoryCounts[item.id] })),
+      { value: "uncategorized", count: categoryCounts.uncategorized },
+    ],
+    [categoryCounts],
+  );
+
   if (waypoints === null) {
     return <p className="m-0 px-1 text-[12.5px] text-fg-3">The waypoint store is not enabled on this rig.</p>;
   }
@@ -203,11 +212,6 @@ export function WaypointListBody({
   const showControls = waypoints.length > 1;
   const filterActive = waypointFilterActive(filterQuery, filterCategory);
   const shown = visibleWaypoints?.length ?? 0;
-  const categoryOptions: { value: WaypointCategoryFilter; count: number }[] = [
-    { value: "all", count: categoryCounts.all },
-    ...WAYPOINT_CATEGORIES.map(item => ({ value: item.id, count: categoryCounts[item.id] })),
-    { value: "uncategorized", count: categoryCounts.uncategorized },
-  ];
 
   return (
     <>
@@ -290,19 +294,19 @@ export function WaypointListBody({
             <WaypointRow
               key={waypoint.id}
               waypoint={waypoint}
-              onFly={() => onFly(waypoint)}
-              onRouteTo={() => onRouteTo(waypoint)}
+              onFly={onFly}
+              onRouteTo={onRouteTo}
               onUpdate={onUpdate}
-              onDelete={() => onDelete(waypoint)}
+              onDelete={onDelete}
             />
           ))}
         </ul>
       )}
     </>
   );
-}
+});
 
-function WaypointRow({
+const WaypointRow = memo(function WaypointRow({
   waypoint,
   onFly,
   onRouteTo,
@@ -310,10 +314,10 @@ function WaypointRow({
   onDelete,
 }: {
   waypoint: Waypoint;
-  onFly(): void;
-  onRouteTo(): void;
+  onFly(waypoint: Waypoint): void;
+  onRouteTo(waypoint: Waypoint): void;
   onUpdate?(waypoint: Waypoint, patch: WaypointPatch): Promise<boolean>;
-  onDelete(): Promise<DeleteOutcome>;
+  onDelete(waypoint: Waypoint): Promise<DeleteOutcome>;
 }) {
   const [editing, setEditing] = useState(false);
   const cat = normalizeWaypointCategory(waypoint.category);
@@ -330,7 +334,7 @@ function WaypointRow({
         >
           <WaypointCategoryIcon category={cat} size={12.5} />
         </span>
-        <button type="button" className="waypoint-fly min-w-0 flex-1 text-left" onClick={onFly}>
+        <button type="button" className="waypoint-fly min-w-0 flex-1 text-left" onClick={() => onFly(waypoint)}>
           <span className="flex items-center gap-1.5">
             <span className="truncate text-[13.5px] font-medium tracking-[-0.01em] text-fg">{waypoint.name}</span>
             {catText && (
@@ -355,8 +359,8 @@ function WaypointRow({
             <Pencil size={12.5} />
           </button>
         )}
-        <button type="button" className={cx("btn btn-sm btn-ghost px-2.5", HIDE_WHILE_CONFIRMING)} onClick={onRouteTo}>Go</button>
-        <ConfirmDelete kind="waypoint" id={waypoint.id} name={waypoint.name} onDelete={onDelete} />
+        <button type="button" className={cx("btn btn-sm btn-ghost px-2.5", HIDE_WHILE_CONFIRMING)} onClick={() => onRouteTo(waypoint)}>Go</button>
+        <ConfirmDelete kind="waypoint" id={waypoint.id} name={waypoint.name} onDelete={() => onDelete(waypoint)} />
       </div>
 
       {editing && onUpdate && (
@@ -371,7 +375,7 @@ function WaypointRow({
       )}
     </li>
   );
-}
+});
 
 function WaypointInlineEditor({
   waypoint,

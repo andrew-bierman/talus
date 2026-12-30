@@ -1,21 +1,28 @@
+import { memo, useMemo } from "react";
 import { elevationSparkline, formatDistance, formatDuration, formatElevation, type Units } from "@/lib/geo";
 import type { GpxTelemetry } from "@/lib/gpx";
 
-export function GpxTelemetrySummary({ telemetry, units }: { telemetry: GpxTelemetry; units: Units }) {
-  const sparkline = elevationSparkline(telemetry.elevationProfile, 320, 44);
+export const GpxTelemetrySummary = memo(function GpxTelemetrySummary({ telemetry, units }: { telemetry: GpxTelemetry; units: Units }) {
+  const sparkline = useMemo(
+    () => elevationSparkline(telemetry.elevationProfile, 320, 44),
+    [telemetry.elevationProfile],
+  );
   const hasElevation = telemetry.minElevationM !== null && telemetry.maxElevationM !== null;
-  const metrics: { id: string; label: string; value: string }[] = [
-    { id: "distance", label: "Distance", value: formatDistance(telemetry.distanceKm, units) },
-  ];
-  if (hasElevation) {
-    metrics.push(
-      { id: "ascent", label: "Climb", value: `+${formatElevation(telemetry.ascentM, units)}` },
-      { id: "descent", label: "Descent", value: `−${formatElevation(telemetry.descentM, units)}` },
-    );
-  }
-  if (telemetry.durationSeconds !== null) {
-    metrics.push({ id: "duration", label: "Time", value: formatDuration(telemetry.durationSeconds) });
-  }
+  const metrics = useMemo(() => {
+    const rows: { id: string; label: string; value: string }[] = [
+      { id: "distance", label: "Distance", value: formatDistance(telemetry.distanceKm, units) },
+    ];
+    if (hasElevation) {
+      rows.push(
+        { id: "ascent", label: "Climb", value: `+${formatElevation(telemetry.ascentM, units)}` },
+        { id: "descent", label: "Descent", value: `−${formatElevation(telemetry.descentM, units)}` },
+      );
+    }
+    if (telemetry.durationSeconds !== null) {
+      rows.push({ id: "duration", label: "Time", value: formatDuration(telemetry.durationSeconds) });
+    }
+    return rows;
+  }, [hasElevation, telemetry.ascentM, telemetry.descentM, telemetry.distanceKm, telemetry.durationSeconds, units]);
 
   return (
     <div id="gpx-telemetry" className="rounded-[12px] bg-panel-2 p-2.5">
@@ -59,4 +66,4 @@ export function GpxTelemetrySummary({ telemetry, units }: { telemetry: GpxTeleme
       )}
     </div>
   );
-}
+});
