@@ -754,9 +754,10 @@ func verifyCollectionDirWithPreverified(dir string, hashFile fileHasher, preveri
 		if known, ok := preverified[art.Path]; ok && known.size == info.Size() {
 			size, sum = known.size, known.sum
 		} else {
-			size, sum, err = hashFile(full)
-			if err != nil {
-				return err
+			var hashErr error
+			size, sum, hashErr = hashFile(full)
+			if hashErr != nil {
+				return hashErr
 			}
 		}
 		if size != art.Bytes || sum != art.SHA256 {
