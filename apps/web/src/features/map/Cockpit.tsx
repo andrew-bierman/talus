@@ -1,9 +1,17 @@
 import { ArrowLeftRight, Crosshair, Download, Navigation, Route as RouteIcon, Scissors, Search, X } from "lucide-react";
-import { useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
-import { api, type Bounds, type Capability, type Costing, type LngLat, type Pack, type RouteResponse, type SearchMatch } from "@/lib/api";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
+import { api, type Bounds, type Capability, type Costing, type LngLat, type Pack, type RouteResponse, type SearchMatch, type SearchResponse } from "@/lib/api";
 import { shortRegionLabel, type QuickRegion, type Units } from "@/lib/geo";
 import { keyManeuvers, RouteComparisonSection, RouteStopsList, RouteSummaryBlock, type PickMode, type RouteStopDraft } from "./RouteBuilderParts";
 import { ROUTE_COSTING_OPTIONS } from "./routeCompare";
+import {
+  buildSearchParams,
+  highlightMatchSegments,
+  LIVE_SEARCH_DEBOUNCE_MS,
+  nextSearchSelection,
+  SearchResponseCache,
+  shouldTriggerLiveSearch,
+} from "./searchModel";
 import { CloseButton, cx, Message, Segmented } from "@/components/ui/primitives";
 import { useReturnFocus } from "@/lib/a11y";
 
@@ -20,6 +28,7 @@ interface KeyedSearchMatch {
 
 interface ScopedSearchState {
   pack: string;
+  query: string;
   results: KeyedSearchMatch[] | null;
   credit: { text: string; href: string } | null;
   status: { text: string; error: boolean };
@@ -104,8 +113,12 @@ export function SearchOmnibox({
   const fallbackRef = useRef<HTMLInputElement>(null);
   const inputRef = externalInputRef ?? fallbackRef;
   const version = useRef(0);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const cacheRef = useRef<SearchResponseCache | null>(null);
   const [inView, setInView] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
 
   const regionalPacks = useMemo(() => packs?.filter(pack => pack.id !== "default") ?? [], [packs]);
   const selectedPack = regionalPacks.some(pack => pack.id === packID) ? packID : "";
@@ -113,52 +126,175 @@ export function SearchOmnibox({
 
   const [state, setState] = useState<ScopedSearchState>({
     pack: selectedPack,
+    query: "",
     results: null,
     credit: null,
     status: EMPTY_STATUS,
   });
 
+  useEffect(() => () => {
+    if (debounceRef.current !== null) clearTimeout(debounceRef.current);
+    abortRef.current?.abort();
+  }, []);
+
   const results = state.pack === selectedPack ? state.results : null;
+  const matchedQuery = state.pack === selectedPack ? state.query : "";
   const credit = state.pack === selectedPack ? state.credit : null;
   const status = state.pack === selectedPack ? state.status : EMPTY_STATUS;
   const hasOutput = Boolean(results || status.text);
+  const safeActiveIndex = results && activeIndex >= 0 && activeIndex < results.length ? activeIndex : -1;
 
-  function resetResults(nextStatus = EMPTY_STATUS) {
-    version.current++;
-    setState({ pack: selectedPack, results: null, credit: null, status: nextStatus });
+  function getCache(): SearchResponseCache {
+    if (!cacheRef.current) cacheRef.current = new SearchResponseCache();
+    return cacheRef.current;
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  function cancelPending() {
+    if (debounceRef.current !== null) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    abortRef.current?.abort();
+    abortRef.current = null;
+  }
+
+  function resetResults(nextStatus = EMPTY_STATUS) {
+    cancelPending();
+    version.current++;
+    setActiveIndex(-1);
+    setState({ pack: selectedPack, query: "", results: null, credit: null, status: nextStatus });
+  }
+
+  function applySearchBody(targetPack: string, body: SearchResponse) {
+    const nextCredit = body.attribution
+      ? { text: `${body.attribution}${body.license ? ` · ${body.license}` : ""}`, href: body.source }
+      : null;
+    const nextStatus = body.results.length
+      ? { text: `${body.count} match${body.count === 1 ? "" : "es"} for “${body.query}”`, error: false }
+      : { text: `No offline matches for “${body.query}”.`, error: false };
+    setActiveIndex(-1);
+    setState({
+      pack: targetPack,
+      query: body.query,
+      results: keySearchMatches(body.results),
+      credit: nextCredit,
+      status: nextStatus,
+    });
+  }
+
+  async function executeSearch(
+    rawQuery: string,
+    options: { targetPack: string; useViewBounds: boolean; allowCache: boolean; keepPrevious?: boolean },
+  ) {
+    const query = rawQuery.trim();
+    if (!query) return;
+    cancelPending();
+    const bounds = options.useViewBounds ? getViewBounds() : null;
+    const params = buildSearchParams(query, options.targetPack, bounds);
+    const cacheKey = params.toString();
+
+    if (options.allowCache) {
+      const cached = getCache().get(cacheKey);
+      if (cached) {
+        version.current++;
+        applySearchBody(options.targetPack, cached);
+        return;
+      }
+    }
+
+    const current = ++version.current;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    if (!options.keepPrevious) {
+      setActiveIndex(-1);
+      setState({
+        pack: options.targetPack,
+        query,
+        results: null,
+        credit: null,
+        status: { text: "Searching offline places…", error: false },
+      });
+    }
+
+    try {
+      const body = await api.search(params, controller.signal);
+      if (current !== version.current) return;
+      getCache().set(cacheKey, body);
+      applySearchBody(options.targetPack, body);
+    } catch (error) {
+      if (current !== version.current) return;
+      if (error instanceof Error && error.name === "AbortError") return;
+      setActiveIndex(-1);
+      setState({
+        pack: options.targetPack,
+        query,
+        results: null,
+        credit: null,
+        status: { text: error instanceof Error ? error.message : "Place search is unavailable.", error: true },
+      });
+    }
+  }
+
+  function handleQueryChange(nextValue: string) {
+    if (debounceRef.current !== null) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    const trimmed = nextValue.trim();
+    if (!trimmed) {
+      resetResults();
+      return;
+    }
+    if (!shouldTriggerLiveSearch(trimmed)) return;
+    debounceRef.current = setTimeout(() => {
+      debounceRef.current = null;
+      void executeSearch(trimmed, {
+        targetPack: selectedPack,
+        useViewBounds: inView,
+        allowCache: true,
+        keepPrevious: hasOutput,
+      });
+    }, LIVE_SEARCH_DEBOUNCE_MS);
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const query = String(new FormData(event.currentTarget).get("q") ?? "").trim();
     if (!query) {
       resetResults({ text: "Enter a place name, trail, or peak to search.", error: true });
       return;
     }
-    const current = ++version.current;
-    const targetPack = selectedPack;
-    setState({ pack: targetPack, results: null, credit: null, status: { text: "Searching offline places…", error: false } });
-    const params = new URLSearchParams({ q: query, limit: "12" });
-    if (targetPack) params.set("pack", targetPack);
-    const bounds = inView ? getViewBounds() : null;
-    if (bounds) params.set("bbox", bounds.join(","));
-    try {
-      const body = await api.search(params);
-      if (current !== version.current) return;
-      const nextCredit = body.attribution
-        ? { text: `${body.attribution}${body.license ? ` · ${body.license}` : ""}`, href: body.source }
-        : null;
-      const nextStatus = body.results.length
-        ? { text: `${body.count} match${body.count === 1 ? "" : "es"} for “${body.query}”`, error: false }
-        : { text: `No offline matches for “${body.query}”.`, error: false };
-      setState({ pack: targetPack, results: keySearchMatches(body.results), credit: nextCredit, status: nextStatus });
-    } catch (error) {
-      if (current !== version.current) return;
-      setState({
-        pack: targetPack,
-        results: null,
-        credit: null,
-        status: { text: error instanceof Error ? error.message : "Place search is unavailable.", error: true },
+    // Bypass cache on explicit form submit so retrying after server recovery hits the rig.
+    void executeSearch(query, {
+      targetPack: selectedPack,
+      useViewBounds: inView,
+      allowCache: false,
+    });
+  }
+
+  function handlePackChange(nextPack: string) {
+    onPackIDChange(nextPack);
+    const currentQuery = inputRef.current?.value.trim() ?? "";
+    if (currentQuery && (hasOutput || shouldTriggerLiveSearch(currentQuery))) {
+      void executeSearch(currentQuery, {
+        targetPack: nextPack,
+        useViewBounds: inView,
+        allowCache: true,
+        keepPrevious: false,
+      });
+    }
+  }
+
+  function handleToggleInView() {
+    const nextInView = !inView;
+    setInView(nextInView);
+    const currentQuery = inputRef.current?.value.trim() ?? "";
+    if (currentQuery && (hasOutput || shouldTriggerLiveSearch(currentQuery))) {
+      void executeSearch(currentQuery, {
+        targetPack: selectedPack,
+        useViewBounds: nextInView,
+        allowCache: true,
+        keepPrevious: hasOutput,
       });
     }
   }
@@ -170,6 +306,33 @@ export function SearchOmnibox({
     inputRef.current?.focus();
   }
 
+  function handleInputKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "ArrowDown" && results && results.length > 0) {
+      event.preventDefault();
+      setActiveIndex(prev => nextSearchSelection(prev, results.length, 1));
+      return;
+    }
+    if (event.key === "ArrowUp" && results && results.length > 0) {
+      event.preventDefault();
+      setActiveIndex(prev => nextSearchSelection(prev, results.length, -1));
+      return;
+    }
+    if (event.key === "Enter" && safeActiveIndex >= 0 && results?.[safeActiveIndex]) {
+      event.preventDefault();
+      onSelect(results[safeActiveIndex].match);
+      return;
+    }
+    if (event.key === "Escape") {
+      if (hasOutput || (inputRef.current?.value ?? "") !== "") {
+        event.preventDefault();
+        clear();
+      } else {
+        setFocused(false);
+        inputRef.current?.blur();
+      }
+    }
+  }
+
   async function pin(match: SearchMatch) {
     const current = version.current;
     const outcome = await onPin(match);
@@ -178,6 +341,7 @@ export function SearchOmnibox({
 
   const expanded = hasOutput || (focused && regionalPacks.length > 0);
   const placeholder = searchPlaceholder(activePackObj, activeRegionLabel, capability);
+  const activeHitID = safeActiveIndex >= 0 ? `search-hit-${safeActiveIndex}` : undefined;
 
   return (
     <div
@@ -203,7 +367,10 @@ export function SearchOmnibox({
           autoComplete="off"
           placeholder={placeholder}
           aria-label="Search offline places"
+          aria-activedescendant={activeHitID}
           onFocus={() => setFocused(true)}
+          onChange={event => handleQueryChange(event.currentTarget.value)}
+          onKeyDown={handleInputKeyDown}
           className="h-9 min-w-0 flex-1 border-0 bg-transparent px-1 text-[13.5px] tracking-[-0.01em] text-fg outline-none placeholder:text-fg-3 [&::-webkit-search-cancel-button]:hidden"
         />
 
@@ -212,7 +379,7 @@ export function SearchOmnibox({
             id="search-pack"
             aria-label="Active search pack"
             value={selectedPack}
-            onChange={event => onPackIDChange(event.currentTarget.value)}
+            onChange={event => handlePackChange(event.currentTarget.value)}
             className="sr-only"
             tabIndex={-1}
           >
@@ -244,7 +411,7 @@ export function SearchOmnibox({
             inView ? "bg-accent text-accent-fg" : "text-fg-2 hover:bg-panel-2 hover:text-fg",
           )}
           title="Limit results to current map view"
-          onClick={() => setInView(current => !current)}
+          onClick={handleToggleInView}
         >
           <Crosshair size={14} />
           <span className="sr-only">Within current view</span>
@@ -270,9 +437,12 @@ export function SearchOmnibox({
         <SearchResultsSheet
           regionalPacks={regionalPacks}
           selectedPack={selectedPack}
-          onPackIDChange={onPackIDChange}
+          onPackIDChange={handlePackChange}
           status={status}
           results={results}
+          matchedQuery={matchedQuery}
+          activeIndex={safeActiveIndex}
+          onActiveIndexChange={setActiveIndex}
           credit={credit}
           onSelect={onSelect}
           onRouteStop={onRouteStop}
@@ -283,12 +453,31 @@ export function SearchOmnibox({
   );
 }
 
+function HighlightedPlaceName({ name, query, keyPrefix }: { name: string; query: string; keyPrefix: string }) {
+  const segments = highlightMatchSegments(name, query);
+  let offset = 0;
+  return (
+    <>
+      {segments.map(segment => {
+        const segKey = `${keyPrefix}:${offset}`;
+        offset += segment.text.length;
+        return segment.matched
+          ? <mark key={segKey} className="rounded-[3px] bg-accent-soft px-0.5 text-fg">{segment.text}</mark>
+          : <span key={segKey}>{segment.text}</span>;
+      })}
+    </>
+  );
+}
+
 function SearchResultsSheet({
   regionalPacks,
   selectedPack,
   onPackIDChange,
   status,
   results,
+  matchedQuery,
+  activeIndex,
+  onActiveIndexChange,
   credit,
   onSelect,
   onRouteStop,
@@ -299,11 +488,22 @@ function SearchResultsSheet({
   onPackIDChange(packID: string): void;
   status: { text: string; error: boolean };
   results: KeyedSearchMatch[] | null;
+  matchedQuery: string;
+  activeIndex: number;
+  onActiveIndexChange(index: number): void;
   credit: { text: string; href: string } | null;
   onSelect(match: SearchMatch): void;
   onRouteStop(stop: "start" | "end", match: SearchMatch): void;
   onPin(match: SearchMatch): void;
 }) {
+  const activeItemRef = useRef<HTMLLIElement | null>(null);
+
+  useEffect(() => {
+    if (activeIndex >= 0) {
+      activeItemRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [activeIndex]);
+
   return (
     <div className="float-panel liquid-surface overflow-hidden">
       {regionalPacks.length > 0 && (
@@ -349,22 +549,37 @@ function SearchResultsSheet({
 
       {results && results.length > 0 && (
         <ul id="search-results" className="m-0 max-h-72 list-none divide-y divide-line overflow-y-auto p-0">
-          {results.map(({ key, match }) => (
-            <li key={key} className="flex items-center gap-2 px-3.5 py-2.5 transition-colors hover:bg-panel-2/60">
-              <button type="button" className="search-hit min-w-0 flex-1 text-left" onClick={() => onSelect(match)}>
-                <span className="block truncate text-[13.5px] font-semibold tracking-[-0.01em] text-fg">{match.name}</span>
-                <span className="block truncate text-[11.5px] text-fg-3">
-                  {match.category || "place"} · <span className="num">{match.latitude.toFixed(4)}, {match.longitude.toFixed(4)}</span>
-                  {!match.inBounds && " · outside map"}
-                </span>
-              </button>
-              <div className="flex shrink-0 items-center gap-1">
-                <button type="button" className="btn btn-sm btn-subtle px-2 text-[11px]" onClick={() => onRouteStop("start", match)}>From</button>
-                <button type="button" className="btn btn-sm btn-ghost px-2 text-[11px]" onClick={() => onRouteStop("end", match)}>To</button>
-                <button type="button" className="btn btn-sm btn-subtle px-2 text-[11px]" title="Save as waypoint" onClick={() => onPin(match)}>Pin</button>
-              </div>
-            </li>
-          ))}
+          {results.map(({ key, match }, idx) => {
+            const isActive = idx === activeIndex;
+            return (
+              <li
+                key={key}
+                id={`search-hit-${idx}`}
+                ref={isActive ? activeItemRef : null}
+                data-active={isActive ? "true" : undefined}
+                onMouseEnter={() => onActiveIndexChange(idx)}
+                className={cx(
+                  "flex items-center gap-2 px-3.5 py-2.5 transition-colors",
+                  isActive ? "bg-panel-2" : "hover:bg-panel-2/60",
+                )}
+              >
+                <button type="button" className="search-hit min-w-0 flex-1 text-left" onClick={() => onSelect(match)}>
+                  <span className="block truncate text-[13.5px] font-semibold tracking-[-0.01em] text-fg">
+                    <HighlightedPlaceName name={match.name} query={matchedQuery} keyPrefix={key} />
+                  </span>
+                  <span className="block truncate text-[11.5px] text-fg-3">
+                    {match.category || "place"} · <span className="num">{match.latitude.toFixed(4)}, {match.longitude.toFixed(4)}</span>
+                    {!match.inBounds && " · outside map"}
+                  </span>
+                </button>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button type="button" className="btn btn-sm btn-subtle px-2 text-[11px]" onClick={() => onRouteStop("start", match)}>From</button>
+                  <button type="button" className="btn btn-sm btn-ghost px-2 text-[11px]" onClick={() => onRouteStop("end", match)}>To</button>
+                  <button type="button" className="btn btn-sm btn-subtle px-2 text-[11px]" title="Save as waypoint" onClick={() => onPin(match)}>Pin</button>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
 
