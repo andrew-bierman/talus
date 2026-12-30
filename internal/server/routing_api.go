@@ -87,6 +87,96 @@ var costingNotes = map[string]string{
 	"pedestrian":   "Valhalla pedestrian costing on OpenStreetMap paths and roads; terrain steepness and snowpack are unmodeled.",
 }
 
+type valhallaLocation struct {
+	Lat  float64 `json:"lat"`
+	Lon  float64 `json:"lon"`
+	Type string  `json:"type"`
+}
+
+type valhallaDirectionsOptions struct {
+	Units string `json:"units"`
+}
+
+type valhallaAutoCostingOptions struct {
+	UseTracks      float64 `json:"use_tracks"`
+	UseHighways    float64 `json:"use_highways"`
+	UseTolls       float64 `json:"use_tolls"`
+	IncludeUnpaved bool    `json:"include_unpaved"`
+	ExcludeUnpaved bool    `json:"exclude_unpaved"`
+}
+
+type valhallaCostingOptions struct {
+	Auto *valhallaAutoCostingOptions `json:"auto,omitempty"`
+}
+
+type valhallaRouteRequest struct {
+	Locations         []valhallaLocation        `json:"locations"`
+	Costing           string                    `json:"costing"`
+	DirectionsOptions valhallaDirectionsOptions `json:"directions_options"`
+	CostingOptions    *valhallaCostingOptions   `json:"costing_options,omitempty"`
+}
+
+type valhallaLatLon struct {
+	Lat float64 `json:"lat"`
+	Lon float64 `json:"lon"`
+}
+
+type valhallaHeightRequest struct {
+	Range bool             `json:"range"`
+	Shape []valhallaLatLon `json:"shape"`
+}
+
+var overlandValhallaCostingOptions = valhallaCostingOptions{
+	Auto: &valhallaAutoCostingOptions{
+		UseTracks:      0.9,
+		UseHighways:    0.15,
+		UseTolls:       0.0,
+		IncludeUnpaved: true,
+		ExcludeUnpaved: false,
+	},
+}
+
+func readBoundedResponse(r io.Reader, contentLength, maxBytes int64) ([]byte, bool, error) {
+	if contentLength > maxBytes {
+		return nil, true, nil
+	}
+	initCap := 4096
+	if contentLength > 0 {
+		// +1 lets the trailing EOF read land without triggering slice growth.
+		initCap = int(contentLength) + 1
+	}
+	if int64(initCap) > maxBytes+1 {
+		initCap = int(maxBytes + 1)
+	}
+	b := make([]byte, 0, initCap)
+	lr := io.LimitReader(r, maxBytes+1)
+	for {
+		n, err := lr.Read(b[len(b):cap(b)])
+		b = b[:len(b)+n]
+		if err != nil {
+			if err == io.EOF {
+				if int64(len(b)) > maxBytes {
+					return nil, true, nil
+				}
+				return b, false, nil
+			}
+			return nil, false, err
+		}
+		if len(b) == cap(b) {
+			if int64(len(b)) > maxBytes {
+				return nil, true, nil
+			}
+			newCap := cap(b) * 2
+			if int64(newCap) > maxBytes+1 {
+				newCap = int(maxBytes + 1)
+			}
+			grown := make([]byte, len(b), newCap)
+			copy(grown, b)
+			b = grown
+		}
+	}
+}
+
 func valhallaEndpoints(configured string) (statusURL, routeURL string, err error) {
 	statusURL, routeURL, _, err = valhallaServiceURLs(configured)
 	return statusURL, routeURL, err
@@ -101,7 +191,7 @@ func valhallaServiceURLs(configured string) (statusURL, routeURL, heightURL stri
 		return "", "", "", errors.New("invalid Valhalla service URL")
 	}
 	cleanPath := strings.TrimRight(parsed.Path, "/")
-	for _, suffix := range []string{"/status", "/route", "/height"} {
+	for _, suffix := range [3]string{"/status", "/route", "/height"} {
 		if strings.HasSuffix(cleanPath, suffix) {
 			cleanPath = strings.TrimSuffix(cleanPath, suffix)
 			break
@@ -146,11 +236,6 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 		if len(input.Body.Waypoints) < 2 || len(input.Body.Waypoints) > 20 {
 			return nil, huma.Error400BadRequest("supply between 2 and 20 waypoints")
 		}
-		type valhallaLocation struct {
-			Lat  float64 `json:"lat"`
-			Lon  float64 `json:"lon"`
-			Type string  `json:"type"`
-		}
 		locations := make([]valhallaLocation, 0, len(input.Body.Waypoints))
 		for _, wp := range input.Body.Waypoints {
 			if math.IsNaN(wp.Longitude) || math.IsInf(wp.Longitude, 0) || math.IsNaN(wp.Latitude) || math.IsInf(wp.Latitude, 0) ||
@@ -160,26 +245,17 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 			locations = append(locations, valhallaLocation{Lat: wp.Latitude, Lon: wp.Longitude, Type: "break"})
 		}
 
-		valhallaCosting := costing
-		reqMap := map[string]any{
-			"locations":          locations,
-			"directions_options": map[string]string{"units": "kilometers"},
+		routeReq := valhallaRouteRequest{
+			Locations:         locations,
+			Costing:           costing,
+			DirectionsOptions: valhallaDirectionsOptions{Units: "kilometers"},
 		}
 		if costing == "overland_4x4" {
-			valhallaCosting = "auto"
-			reqMap["costing_options"] = map[string]any{
-				"auto": map[string]any{
-					"use_tracks":      0.9,
-					"use_highways":    0.15,
-					"use_tolls":       0.0,
-					"include_unpaved": true,
-					"exclude_unpaved": false,
-				},
-			}
+			routeReq.Costing = "auto"
+			routeReq.CostingOptions = &overlandValhallaCostingOptions
 		}
-		reqMap["costing"] = valhallaCosting
 
-		payload, err := json.Marshal(reqMap)
+		payload, err := json.Marshal(routeReq)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("failed to encode route request")
 		}
@@ -201,11 +277,11 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 			return nil, huma.Error503ServiceUnavailable("Local Valhalla routing engine is unreachable")
 		}
 		defer resp.Body.Close()
-		rawBody, err := io.ReadAll(io.LimitReader(resp.Body, maxValhallaResponseBytes+1))
+		rawBody, tooLarge, err := readBoundedResponse(resp.Body, resp.ContentLength, maxValhallaResponseBytes)
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, huma.Error503ServiceUnavailable(routingTimeoutDetail)
 		}
-		if err != nil || len(rawBody) > maxValhallaResponseBytes {
+		if err != nil || tooLarge {
 			return nil, huma.Error502BadGateway("Invalid response from local Valhalla routing engine")
 		}
 
@@ -260,20 +336,23 @@ func registerRouteAPI(api huma.API, root string, services map[string]string, cfg
 			return nil, huma.Error502BadGateway("Malformed route payload from local Valhalla engine")
 		}
 
-		var coordinates [][2]float64
-		maneuvers := []routeManeuver{}
+		totalShapeLen := 0
+		totalManeuvers := 0
+		for _, leg := range vResp.Trip.Legs {
+			totalShapeLen += len(leg.Shape)
+			totalManeuvers += len(leg.Maneuvers)
+		}
+		coordinates := make([][2]float64, 0, totalShapeLen/4)
+		maneuvers := make([]routeManeuver, 0, totalManeuvers)
 		legInputs := make([]routeLegInput, 0, len(vResp.Trip.Legs))
 		legEnds := make([]int, 0, len(vResp.Trip.Legs))
 		for legIndex, leg := range vResp.Trip.Legs {
 			legInput := routeLegInput{LengthKm: leg.Summary.Length, TimeSec: leg.Summary.Time, Elevation: leg.Elevation}
-			decoded, err := decodePolyline6(leg.Shape)
-			if err != nil || len(decoded) == 0 {
+			var decodedCount int
+			coordinates, decodedCount, err = decodePolyline6Into(coordinates, leg.Shape, legIndex > 0)
+			if err != nil || decodedCount == 0 {
 				return nil, huma.Error502BadGateway("Invalid route geometry from local Valhalla engine")
 			}
-			if legIndex > 0 && len(coordinates) > 0 && coordinates[len(coordinates)-1] == decoded[0] {
-				decoded = decoded[1:]
-			}
-			coordinates = append(coordinates, decoded...)
 			legEnds = append(legEnds, len(coordinates)-1)
 			for _, m := range leg.Maneuvers {
 				maneuvers = append(maneuvers, routeManeuver{
@@ -370,57 +449,79 @@ func isValhallaCoverageError(code int, detail string) bool {
 	return containsAny(lower, "suitable edges", "no path", "unconnected", "outside", "island", "exceeds the max distance", "no data found")
 }
 
+func nextPolylineDelta(encoded string, index int) (int64, int, error) {
+	var result uint64
+	var shift uint
+	for {
+		if index >= len(encoded) {
+			return 0, index, errors.New("truncated polyline varint")
+		}
+		b := int(encoded[index]) - 63
+		index++
+		if b < 0 {
+			return 0, index, errors.New("invalid polyline byte")
+		}
+		if shift > 60 {
+			return 0, index, errors.New("polyline varint overflow")
+		}
+		result |= uint64(b&0x1f) << shift
+		shift += 5
+		if b < 0x20 {
+			break
+		}
+	}
+	if result&1 != 0 {
+		return ^int64(result >> 1), index, nil
+	}
+	return int64(result >> 1), index, nil
+}
+
+// decodePolyline6Into appends decoded precision-6 [lon, lat] pairs directly
+// into dst without per-leg intermediate slice copies. When dedupFirst is true,
+// the first decoded point is omitted if it equals dst's current last point.
+func decodePolyline6Into(dst [][2]float64, encoded string, dedupFirst bool) ([][2]float64, int, error) {
+	if encoded == "" {
+		return dst, 0, errors.New("empty polyline")
+	}
+	var lat, lon int64
+	index := 0
+	decodedCount := 0
+	for index < len(encoded) {
+		var dLat, dLon int64
+		var err error
+		dLat, index, err = nextPolylineDelta(encoded, index)
+		if err != nil {
+			return dst, decodedCount, err
+		}
+		dLon, index, err = nextPolylineDelta(encoded, index)
+		if err != nil {
+			return dst, decodedCount, err
+		}
+		lat += dLat
+		lon += dLon
+		if lon < -180_000_000 || lon > 180_000_000 || lat < -90_000_000 || lat > 90_000_000 {
+			return dst, decodedCount, errors.New("decoded polyline coordinate out of WGS84 bounds")
+		}
+		pt := [2]float64{float64(lon) / 1e6, float64(lat) / 1e6}
+		if decodedCount == 0 && dedupFirst && len(dst) > 0 && dst[len(dst)-1] == pt {
+			decodedCount = 1
+			continue
+		}
+		dst = append(dst, pt)
+		decodedCount++
+	}
+	return dst, decodedCount, nil
+}
+
 // decodePolyline6 decodes a Valhalla precision-6 encoded polyline into [lon, lat] pairs.
 func decodePolyline6(encoded string) ([][2]float64, error) {
 	if encoded == "" {
 		return nil, errors.New("empty polyline")
 	}
 	coords := make([][2]float64, 0, len(encoded)/4)
-	var lat, lon int64
-	index := 0
-	readDelta := func() (int64, error) {
-		var result uint64
-		var shift uint
-		for {
-			if index >= len(encoded) {
-				return 0, errors.New("truncated polyline varint")
-			}
-			b := int(encoded[index]) - 63
-			index++
-			if b < 0 {
-				return 0, errors.New("invalid polyline byte")
-			}
-			if shift > 60 {
-				return 0, errors.New("polyline varint overflow")
-			}
-			result |= uint64(b&0x1f) << shift
-			shift += 5
-			if b < 0x20 {
-				break
-			}
-		}
-		if result&1 != 0 {
-			return ^int64(result >> 1), nil
-		}
-		return int64(result >> 1), nil
-	}
-	for index < len(encoded) {
-		dLat, err := readDelta()
-		if err != nil {
-			return nil, err
-		}
-		dLon, err := readDelta()
-		if err != nil {
-			return nil, err
-		}
-		lat += dLat
-		lon += dLon
-		lonDeg := float64(lon) / 1e6
-		latDeg := float64(lat) / 1e6
-		if math.Abs(lonDeg) > 180 || math.Abs(latDeg) > 90 {
-			return nil, errors.New("decoded polyline coordinate out of WGS84 bounds")
-		}
-		coords = append(coords, [2]float64{lonDeg, latDeg})
+	coords, _, err := decodePolyline6Into(coords, encoded, false)
+	if err != nil {
+		return nil, err
 	}
 	return coords, nil
 }
@@ -538,7 +639,7 @@ func extractInlineElevationProfile(totalKm float64, elevations []*float64) []ele
 	if len(elevations) < 2 {
 		return nil
 	}
-	var out []elevationPoint
+	out := make([]elevationPoint, 0, len(elevations))
 	denom := float64(len(elevations) - 1)
 	for idx, val := range elevations {
 		if val == nil || math.IsNaN(*val) || math.IsInf(*val, 0) {
@@ -570,25 +671,22 @@ func fetchValhallaHeightProfile(ctx context.Context, client *http.Client, height
 	if len(coordinates) > 96 {
 		step = (len(coordinates) + 95) / 96
 	}
-	type latLon struct {
-		Lat float64 `json:"lat"`
-		Lon float64 `json:"lon"`
-	}
-	shape := make([]latLon, 0, 97)
-	sampledKm := make([]float64, 0, 97)
+	sampleCap := min(len(coordinates), 97)
+	shape := make([]valhallaLatLon, 0, sampleCap)
+	sampledKm := make([]float64, 0, sampleCap)
 	for i := 0; i < len(coordinates); i += step {
-		shape = append(shape, latLon{Lat: coordinates[i][1], Lon: coordinates[i][0]})
+		shape = append(shape, valhallaLatLon{Lat: coordinates[i][1], Lon: coordinates[i][0]})
 		sampledKm = append(sampledKm, distances[i])
 	}
 	last := coordinates[len(coordinates)-1]
 	if shape[len(shape)-1].Lat != last[1] || shape[len(shape)-1].Lon != last[0] {
-		shape = append(shape, latLon{Lat: last[1], Lon: last[0]})
+		shape = append(shape, valhallaLatLon{Lat: last[1], Lon: last[0]})
 		sampledKm = append(sampledKm, distances[len(distances)-1])
 	}
 
-	reqBody, err := json.Marshal(map[string]any{
-		"range": true,
-		"shape": shape,
+	reqBody, err := json.Marshal(valhallaHeightRequest{
+		Range: true,
+		Shape: shape,
 	})
 	if err != nil {
 		return nil
@@ -608,8 +706,8 @@ func fetchValhallaHeightProfile(ctx context.Context, client *http.Client, height
 	if resp.StatusCode != http.StatusOK {
 		return nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
-	if err != nil {
+	raw, tooLarge, err := readBoundedResponse(resp.Body, resp.ContentLength, 512<<10)
+	if err != nil || tooLarge {
 		return nil
 	}
 	var parsed struct {

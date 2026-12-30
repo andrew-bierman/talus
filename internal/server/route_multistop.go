@@ -66,21 +66,39 @@ func mergeInlineElevation(legs []routeLeg, inputs []routeLegInput) []elevationPo
 	if len(legs) == 0 || len(legs) != len(inputs) {
 		return nil
 	}
-	var merged []elevationPoint
-	offset := 0.0
-	for i, leg := range legs {
-		points := extractInlineElevationProfile(leg.DistanceKm, inputs[i].Elevation)
-		if len(points) < 2 {
+	totalPoints := 0
+	for i := range inputs {
+		if len(inputs[i].Elevation) < 2 {
 			return nil
 		}
-		if i > 0 && inputs[i].Elevation[0] != nil {
-			points = points[1:] // First point repeats the previous leg's last point.
-		}
-		for _, p := range points {
+		totalPoints += len(inputs[i].Elevation)
+	}
+	merged := make([]elevationPoint, 0, totalPoints)
+	offset := 0.0
+	for i, leg := range legs {
+		elevations := inputs[i].Elevation
+		denom := float64(len(elevations) - 1)
+		skipFirstValid := i > 0 && elevations[0] != nil
+		legValid := 0
+		for idx, val := range elevations {
+			if val == nil || math.IsNaN(*val) || math.IsInf(*val, 0) {
+				continue
+			}
+			legValid++
+			if legValid == 1 && skipFirstValid {
+				continue
+			}
+			dist := 0.0
+			if denom > 0 && leg.DistanceKm > 0 {
+				dist = math.Round((leg.DistanceKm*float64(idx)/denom)*1000) / 1000
+			}
 			merged = append(merged, elevationPoint{
-				DistanceKm: math.Round((p.DistanceKm+offset)*1000) / 1000,
-				ElevationM: p.ElevationM,
+				DistanceKm: math.Round((dist+offset)*1000) / 1000,
+				ElevationM: math.Round(*val*10) / 10,
 			})
+		}
+		if legValid < 2 {
+			return nil
 		}
 		offset += leg.DistanceKm
 	}
@@ -92,19 +110,27 @@ func mergeInlineElevation(legs []routeLeg, inputs []routeLegInput) []elevationPo
 // scaled to the leg's distance, so stops land exactly on the leg boundaries.
 func distancesAlongRoute(coordinates [][2]float64, legEnds []int, legs []routeLeg) []float64 {
 	out := make([]float64, len(coordinates))
-	point := func(i int) gpxInPoint { return gpxInPoint{Lon: coordinates[i][0], Lat: coordinates[i][1]} }
 	start, offset := 0, 0.0
 	for i, end := range legEnds {
 		length := 0.0
-		for j := start + 1; j <= end; j++ {
-			length += haversineKm(point(j-1), point(j))
-			out[j] = length
-		}
-		for j := start + 1; j <= end; j++ {
-			if length > 0 {
-				out[j] *= legs[i].DistanceKm / length
+		if start < end {
+			prev := gpxInPoint{Lon: coordinates[start][0], Lat: coordinates[start][1]}
+			for j := start + 1; j <= end; j++ {
+				cur := gpxInPoint{Lon: coordinates[j][0], Lat: coordinates[j][1]}
+				length += haversineKm(prev, cur)
+				out[j] = length
+				prev = cur
 			}
-			out[j] += offset
+			if length > 0 {
+				scale := legs[i].DistanceKm / length
+				for j := start + 1; j <= end; j++ {
+					out[j] = out[j]*scale + offset
+				}
+			} else if offset != 0 {
+				for j := start + 1; j <= end; j++ {
+					out[j] += offset
+				}
+			}
 		}
 		offset += legs[i].DistanceKm
 		start = end
