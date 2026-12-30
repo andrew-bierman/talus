@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -391,18 +392,78 @@ func groundPlaces(ctx context.Context, searchPath, question string) (*grounding,
 	terms, dropped := questionTerms(question)
 	g.truncated = dropped
 
+	type lookupSpec struct {
+		query         string
+		allowSingular bool
+	}
+	queries := make([]lookupSpec, 0, len(terms)+1)
+	if all := strings.Join(terms, " "); len(terms) > 1 && len(all) <= 256 {
+		queries = append(queries, lookupSpec{query: all})
+	}
+	for _, term := range terms {
+		queries = append(queries, lookupSpec{query: term, allowSingular: true})
+	}
+
+	type lookupResult struct {
+		items []places.Place
+		err   error
+	}
+	results := make([]lookupResult, len(queries))
+	runSpec := func(runCtx context.Context, spec lookupSpec) lookupResult {
+		items, err := places.FindLimit(runCtx, searchPath, spec.query, nil, maxAssistantPerTerm+1)
+		if err == nil && len(items) == 0 && spec.allowSingular {
+			// The index matches prefixes, so a plural misses its singular.
+			if singular := strings.TrimSuffix(spec.query, "s"); len(singular) > 2 && singular != spec.query {
+				items, err = places.FindLimit(runCtx, searchPath, singular, nil, maxAssistantPerTerm+1)
+			}
+		}
+		return lookupResult{items: items, err: err}
+	}
+
+	if len(queries) <= 1 {
+		for i, spec := range queries {
+			results[i] = runSpec(ctx, spec)
+		}
+	} else {
+		lookupCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		workers := min(4, len(queries))
+		jobs := make(chan int, len(queries))
+		for i := range queries {
+			jobs <- i
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for idx := range jobs {
+					if lookupCtx.Err() != nil {
+						return
+					}
+					res := runSpec(lookupCtx, queries[idx])
+					results[idx] = res
+					if res.err != nil {
+						cancel()
+					}
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
 	type match struct {
 		place      places.Place
 		hits, rank int
 	}
 	var found []*match
 	seen := map[places.Place]*match{}
-	lookup := func(query string) (int, error) {
-		items, err := places.FindLimit(ctx, searchPath, query, nil, maxAssistantPerTerm+1)
-		if err != nil {
-			return 0, err
+	for _, res := range results {
+		if res.err != nil {
+			return nil, res.err
 		}
-		for rank, item := range capped(g, items, maxAssistantPerTerm) {
+		for rank, item := range capped(g, res.items, maxAssistantPerTerm) {
 			if m := seen[item]; m != nil {
 				m.hits++
 				m.rank = min(m.rank, rank)
@@ -411,22 +472,6 @@ func groundPlaces(ctx context.Context, searchPath, question string) (*grounding,
 			m := &match{place: item, hits: 1, rank: rank}
 			seen[item] = m
 			found = append(found, m)
-		}
-		return len(items), nil
-	}
-	if all := strings.Join(terms, " "); len(terms) > 1 && len(all) <= 256 {
-		if _, err := lookup(all); err != nil {
-			return nil, err
-		}
-	}
-	for _, term := range terms {
-		count, err := lookup(term)
-		// The index matches prefixes, so a plural misses its singular.
-		if singular := strings.TrimSuffix(term, "s"); err == nil && count == 0 && len(singular) > 2 && singular != term {
-			_, err = lookup(singular)
-		}
-		if err != nil {
-			return nil, err
 		}
 	}
 	slices.SortStableFunc(found, func(a, b *match) int {
@@ -479,7 +524,7 @@ func haversineKm(a, b gpxInPoint) float64 {
 func (g *grounding) summarizeTrack(track UserTrack) trackSummary {
 	out := trackSummary{Kind: "track", Name: g.clip(track.Name, maxAssistantNameRunes), SavedAt: track.CreatedAt, Points: track.Points}
 	var doc gpxInDoc
-	if err := xml.Unmarshal([]byte(track.GPX), &doc); err != nil {
+	if err := xml.NewDecoder(strings.NewReader(track.GPX)).Decode(&doc); err != nil {
 		g.truncated = true
 		return out
 	}
@@ -499,7 +544,8 @@ func (g *grounding) summarizeTrack(track UserTrack) trackSummary {
 	low, high := math.Inf(1), math.Inf(-1)
 	measured := false
 	for _, points := range lines {
-		var profile []elevationPoint
+		var prevEle float64
+		hasPrevEle := false
 		for i, p := range points {
 			if out.Start == nil {
 				out.Start = &trackPosition{Latitude: p.Lat, Longitude: p.Lon}
@@ -510,13 +556,19 @@ func (g *grounding) summarizeTrack(track UserTrack) trackSummary {
 				measured = true
 			}
 			if ele := p.elevation(); ele != nil {
-				profile = append(profile, elevationPoint{DistanceKm: distance, ElevationM: *ele})
-				low, high = min(low, *ele), max(high, *ele)
+				v := *ele
+				if hasPrevEle {
+					if delta := v - prevEle; delta > 0 {
+						ascent += delta
+					} else {
+						descent -= delta
+					}
+				}
+				prevEle = v
+				hasPrevEle = true
+				low, high = min(low, v), max(high, v)
 			}
 		}
-		gain, loss := elevationGainLoss(profile)
-		ascent += gain
-		descent += loss
 	}
 	rounded := func(v float64) *float64 { v = roundTenth(v); return &v }
 	if measured {
@@ -566,15 +618,42 @@ func groundTracks(ctx context.Context, store *userStore, trackID string) (*groun
 	return g, nil
 }
 
+func termStems(terms []string) []string {
+	if len(terms) == 0 {
+		return nil
+	}
+	stems := make([]string, len(terms))
+	for i, term := range terms {
+		if len(term) > 3 {
+			stems[i] = strings.TrimSuffix(term, "s")
+		} else {
+			stems[i] = term
+		}
+	}
+	return stems
+}
+
 // termScore counts the question terms that start a word of the text.
 func termScore(terms []string, text string) int {
-	words := splitWords(strings.ToLower(text))
-	score := 0
-	for _, term := range terms {
-		stem := term
-		if len(term) > 3 {
-			stem = strings.TrimSuffix(term, "s")
+	return termScoreFields(termStems(terms), text)
+}
+
+func termScoreFields(stems []string, fields ...string) int {
+	if len(stems) == 0 {
+		return 0
+	}
+	var words []string
+	for _, field := range fields {
+		if field == "" {
+			continue
 		}
+		words = append(words, splitWords(strings.ToLower(field))...)
+	}
+	if len(words) == 0 {
+		return 0
+	}
+	score := 0
+	for _, stem := range stems {
 		if slices.ContainsFunc(words, func(word string) bool { return strings.HasPrefix(word, stem) }) {
 			score++
 		}
@@ -594,23 +673,43 @@ func groundNotes(ctx context.Context, store *userStore, question string, now tim
 	}
 	g := &grounding{}
 	terms, _ := questionTerms(question)
-	slices.SortStableFunc(advisories, func(a, b UserAdvisory) int {
-		if a.Expired != b.Expired {
-			if a.Expired {
+	stems := termStems(terms)
+
+	type scoredAdvisory struct {
+		item  UserAdvisory
+		score int
+	}
+	scoredAdvisories := make([]scoredAdvisory, len(advisories))
+	for i, item := range advisories {
+		scoredAdvisories[i] = scoredAdvisory{item: item, score: termScoreFields(stems, item.Title, item.Body)}
+	}
+	slices.SortStableFunc(scoredAdvisories, func(a, b scoredAdvisory) int {
+		if a.item.Expired != b.item.Expired {
+			if a.item.Expired {
 				return 1
 			}
 			return -1
 		}
-		if diff := termScore(terms, b.Title+" "+b.Body) - termScore(terms, a.Title+" "+a.Body); diff != 0 {
+		if diff := b.score - a.score; diff != 0 {
 			return diff
 		}
-		return strings.Compare(b.ExpiresAt, a.ExpiresAt)
-	})
-	slices.SortStableFunc(waypoints, func(a, b UserWaypoint) int {
-		return termScore(terms, b.Name+" "+b.Notes+" "+b.Category) - termScore(terms, a.Name+" "+a.Notes+" "+a.Category)
+		return strings.Compare(b.item.ExpiresAt, a.item.ExpiresAt)
 	})
 
-	for _, item := range capped(g, advisories, maxAssistantAdvisories) {
+	type scoredWaypoint struct {
+		item  UserWaypoint
+		score int
+	}
+	scoredWaypoints := make([]scoredWaypoint, len(waypoints))
+	for i, item := range waypoints {
+		scoredWaypoints[i] = scoredWaypoint{item: item, score: termScoreFields(stems, item.Name, item.Notes, item.Category)}
+	}
+	slices.SortStableFunc(scoredWaypoints, func(a, b scoredWaypoint) int {
+		return b.score - a.score
+	})
+
+	for _, entry := range capped(g, scoredAdvisories, maxAssistantAdvisories) {
+		item := entry.item
 		title, status := g.clip(item.Title, maxAssistantNameRunes), "current"
 		source := assistantSource{Kind: "advisory", ID: item.ID, Title: title}
 		if item.Expired {
@@ -622,7 +721,8 @@ func groundNotes(ctx context.Context, store *userStore, question string, now tim
 			"body": g.clip(item.Body, maxAssistantDetailRunes), "issuedAt": item.IssuedAt, "expiresAt": item.ExpiresAt,
 		})
 	}
-	for _, item := range capped(g, waypoints, maxAssistantWaypoints) {
+	for _, entry := range capped(g, scoredWaypoints, maxAssistantWaypoints) {
+		item := entry.item
 		name := g.clip(item.Name, maxAssistantNameRunes)
 		lat, lon := item.Lat, item.Lon
 		g.add(assistantSource{Kind: "waypoint", ID: item.ID, Title: name, Latitude: &lat, Longitude: &lon}, map[string]any{
@@ -683,38 +783,58 @@ func registerAssistantAPI(api huma.API, cfg serverConfig, stateDir string, store
 			return nil, huma.Error503ServiceUnavailable("Local assistant is busy with another question")
 		}
 
-		tagsCtx, cancel := context.WithTimeout(ctx, assistantTagsTimeout)
-		model, problem, err := a.selectModel(tagsCtx)
-		cancel()
-		if err != nil {
-			return nil, assistantError(err)
-		}
-		if model == "" {
+		// Overlap the local Ollama /api/tags probe with local SQLite/GPX grounding,
+		// while preserving selectModel error precedence if Ollama is unavailable.
+		groundCtx, cancelGround := context.WithCancel(ctx)
+		defer cancelGround()
+
+		var (
+			g         = &grounding{}
+			groundErr error
+			groundWG  sync.WaitGroup
+		)
+		groundWG.Add(1)
+		go func() {
+			defer groundWG.Done()
+			switch input.Body.Topic {
+			case "places":
+				packID := strings.TrimSpace(input.Body.PackID)
+				if cfg.pack == nil && (packID == "" || packID == "default") {
+					break // No trip pack at all is an empty data set, not a failure.
+				}
+				_, searchPath, packErr := resolveSearchPack(cfg, stateDir, packID)
+				if packErr != nil {
+					groundErr = packErr
+					return
+				}
+				if g, groundErr = groundPlaces(groundCtx, searchPath, question); groundErr != nil {
+					groundErr = huma.Error503ServiceUnavailable("Local trip-pack search query failed")
+				}
+			case "gpx":
+				if g, groundErr = groundTracks(groundCtx, store, strings.TrimSpace(input.Body.TrackID)); groundErr != nil {
+					groundErr = mapUserStoreError(groundErr)
+				}
+			case "notes":
+				if g, groundErr = groundNotes(groundCtx, store, question, now()); groundErr != nil {
+					groundErr = mapUserStoreError(groundErr)
+				}
+			}
+		}()
+
+		tagsCtx, cancelTags := context.WithTimeout(ctx, assistantTagsTimeout)
+		model, problem, modelErr := a.selectModel(tagsCtx)
+		cancelTags()
+		if modelErr != nil || model == "" {
+			cancelGround()
+			groundWG.Wait()
+			if modelErr != nil {
+				return nil, assistantError(modelErr)
+			}
 			return nil, huma.Error503ServiceUnavailable(problem)
 		}
-
-		g := &grounding{}
-		switch input.Body.Topic {
-		case "places":
-			packID := strings.TrimSpace(input.Body.PackID)
-			if cfg.pack == nil && (packID == "" || packID == "default") {
-				break // No trip pack at all is an empty data set, not a failure.
-			}
-			_, searchPath, packErr := resolveSearchPack(cfg, stateDir, packID)
-			if packErr != nil {
-				return nil, packErr
-			}
-			if g, err = groundPlaces(ctx, searchPath, question); err != nil {
-				return nil, huma.Error503ServiceUnavailable("Local trip-pack search query failed")
-			}
-		case "gpx":
-			if g, err = groundTracks(ctx, store, strings.TrimSpace(input.Body.TrackID)); err != nil {
-				return nil, mapUserStoreError(err)
-			}
-		case "notes":
-			if g, err = groundNotes(ctx, store, question, now()); err != nil {
-				return nil, mapUserStoreError(err)
-			}
+		groundWG.Wait()
+		if groundErr != nil {
+			return nil, groundErr
 		}
 
 		body := assistantAnswerBody{

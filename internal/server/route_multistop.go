@@ -1,6 +1,9 @@
 package server
 
-import "math"
+import (
+	"math"
+	"sort"
+)
 
 // routeLeg summarizes one stop-to-stop segment of a multi-stop route.
 type routeLeg struct {
@@ -112,34 +115,73 @@ func distancesAlongRoute(coordinates [][2]float64, legEnds []int, legs []routeLe
 	return out
 }
 
-// elevationAt interpolates the profile linearly and clamps outside its range.
+// elevationAt interpolates the profile linearly in O(log N) and clamps outside its range.
 func elevationAt(profile []elevationPoint, km float64) float64 {
 	if km <= profile[0].DistanceKm {
 		return profile[0].ElevationM
 	}
-	for i := 1; i < len(profile); i++ {
-		a, b := profile[i-1], profile[i]
-		if km <= b.DistanceKm {
-			span := b.DistanceKm - a.DistanceKm
-			if span <= 0 {
-				return b.ElevationM
-			}
-			return a.ElevationM + (b.ElevationM-a.ElevationM)*(km-a.DistanceKm)/span
-		}
+	last := len(profile) - 1
+	if km >= profile[last].DistanceKm {
+		return profile[last].ElevationM
 	}
-	return profile[len(profile)-1].ElevationM
+	i := sort.Search(len(profile), func(i int) bool {
+		return profile[i].DistanceKm >= km
+	})
+	if i <= 0 {
+		return profile[0].ElevationM
+	}
+	a, b := profile[i-1], profile[i]
+	span := b.DistanceKm - a.DistanceKm
+	if span <= 0 {
+		return b.ElevationM
+	}
+	return a.ElevationM + (b.ElevationM-a.ElevationM)*(km-a.DistanceKm)/span
 }
 
 // sliceElevation returns the profile between two distances, with interpolated
 // end points so adjacent slices share a boundary and their totals add up.
 func sliceElevation(profile []elevationPoint, fromKm, toKm float64) []elevationPoint {
-	out := []elevationPoint{{DistanceKm: fromKm, ElevationM: elevationAt(profile, fromKm)}}
-	for _, p := range profile {
-		if p.DistanceKm > fromKm && p.DistanceKm < toKm {
-			out = append(out, p)
-		}
+	startIdx := sort.Search(len(profile), func(i int) bool {
+		return profile[i].DistanceKm > fromKm
+	})
+	endIdx := startIdx
+	if toKm > fromKm && startIdx < len(profile) {
+		endIdx = startIdx + sort.Search(len(profile)-startIdx, func(i int) bool {
+			return profile[startIdx+i].DistanceKm >= toKm
+		})
 	}
+	out := make([]elevationPoint, 0, (endIdx-startIdx)+2)
+	out = append(out, elevationPoint{DistanceKm: fromKm, ElevationM: elevationAt(profile, fromKm)})
+	out = append(out, profile[startIdx:endIdx]...)
 	return append(out, elevationPoint{DistanceKm: toKm, ElevationM: elevationAt(profile, toKm)})
+}
+
+func elevationGainLossRange(profile []elevationPoint, fromKm, toKm float64) (gain, loss float64) {
+	prev := elevationAt(profile, fromKm)
+	startIdx := sort.Search(len(profile), func(i int) bool {
+		return profile[i].DistanceKm > fromKm
+	})
+	endIdx := startIdx
+	if toKm > fromKm && startIdx < len(profile) {
+		endIdx = startIdx + sort.Search(len(profile)-startIdx, func(i int) bool {
+			return profile[startIdx+i].DistanceKm >= toKm
+		})
+	}
+	for i := startIdx; i < endIdx; i++ {
+		next := profile[i].ElevationM
+		if delta := next - prev; delta > 0 {
+			gain += delta
+		} else {
+			loss -= delta
+		}
+		prev = next
+	}
+	if delta := elevationAt(profile, toKm) - prev; delta > 0 {
+		gain += delta
+	} else {
+		loss -= delta
+	}
+	return gain, loss
 }
 
 func elevationGainLoss(points []elevationPoint) (gain, loss float64) {
@@ -168,7 +210,7 @@ func annotateLegElevation(legs []routeLeg, profile []elevationPoint) (totalAscen
 		if i == len(legs)-1 {
 			end = max(end, profile[len(profile)-1].DistanceKm)
 		}
-		gain, loss := elevationGainLoss(sliceElevation(profile, start, end))
+		gain, loss := elevationGainLossRange(profile, start, end)
 		gain, loss = roundTenth(gain), roundTenth(loss)
 		legs[i].AscentMeters, legs[i].DescentMeters = gain, loss
 		sumGain += gain
