@@ -173,8 +173,8 @@ final class TalusUITests: XCTestCase {
         assertAppears(element("map.offline"))
 
         openSheet("toolbar.search", titled: "Offline Place Search")
-        search(for: "Turquoise")
-        assertAppears(app.buttons["search.result.Turquoise Lake"])
+        search(for: "Leadville")
+        assertAppears(app.buttons["search.result.Leadville Junction"])
         closeSheet(titled: "Offline Place Search")
 
         relaunch()
