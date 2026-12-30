@@ -121,6 +121,40 @@ public actor PackStore {
         return packs
     }
 
+    /// Copies a trip pack that is already on this device, such as the sample region inside the app, into the
+    /// store and activates it. The copy is verified like a download, and the source is left untouched.
+    @discardableResult
+    public func installPack(from sourceURL: URL) throws -> InstalledPack {
+        let manifest = try PackVerifier.readManifest(in: sourceURL)
+        let versionID = SHA256Digest.hex(for: try manifest.canonicalJSONData())
+        let destinationURL = rootDirectoryURL.appendingPathComponent(versionID, isDirectory: true)
+        try FileManager.default.createDirectory(at: rootDirectoryURL, withIntermediateDirectories: true)
+
+        if try !Self.holdsVerifiedPack(at: destinationURL, manifest: manifest) {
+            // Hidden, so it is neither listed as a pack nor mistaken for a download that can be resumed.
+            let stagingURL = rootDirectoryURL.appendingPathComponent(".\(versionID).install", isDirectory: true)
+            try? FileManager.default.removeItem(at: stagingURL)
+            defer { try? FileManager.default.removeItem(at: stagingURL) }
+            try FileManager.default.createDirectory(at: stagingURL, withIntermediateDirectories: true)
+            for name in [TripPackConstants.manifestFileName] + manifest.files.map(\.name) {
+                try FileManager.default.copyItem(
+                    at: sourceURL.appendingPathComponent(name, isDirectory: false),
+                    to: stagingURL.appendingPathComponent(name, isDirectory: false)
+                )
+            }
+            try PackVerifier.verifyFiles(in: stagingURL, manifest: manifest)
+            try promoteRepairedPack(from: stagingURL, to: destinationURL)
+        }
+
+        try PackDownloader.writeSyncedFileAtomically(
+            data: Data(versionID.utf8),
+            pendingName: Self.activePendingFileName,
+            targetURL: rootDirectoryURL.appendingPathComponent(Self.activePointerFileName, isDirectory: false),
+            in: rootDirectoryURL
+        )
+        return InstalledPack(versionID: versionID, directoryURL: destinationURL, manifest: manifest)
+    }
+
     /// Atomically switches the `active` pack pointer to an already-installed pack after verifying its files.
     @discardableResult
     public func activatePack(versionID: String, verifyDigests: Bool = true) throws -> InstalledPack {

@@ -192,7 +192,11 @@ public struct TalusRootView: View {
                     TalusEmptyPackOnboardingView(
                         onboardingColumns: onboardingColumns,
                         maxWidth: layoutPolicy.onboardingMaxWidth,
-                        onConnectRig: { model.activeSheet = .rigConnection }
+                        onConnectRig: { model.activeSheet = .rigConnection },
+                        onTrySample: model.sampleRegionURL == nil ? nil : {
+                            Task { await model.installSampleRegion() }
+                        },
+                        isInstallingSample: model.isInstallingSample
                     )
                 }
             }

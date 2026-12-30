@@ -5,6 +5,9 @@ struct TalusEmptyPackOnboardingView: View {
     let onboardingColumns: [GridItem]
     let maxWidth: CGFloat
     let onConnectRig: () -> Void
+    /// `nil` in a build without a bundled sample region.
+    let onTrySample: (() -> Void)?
+    let isInstallingSample: Bool
 
     var body: some View {
         ScrollView {
@@ -50,6 +53,26 @@ struct TalusEmptyPackOnboardingView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("root.connectRig")
+
+                if let onTrySample {
+                    Button(action: onTrySample) {
+                        Label(
+                            isInstallingSample ? "Opening Sample Region…" : "Try the Sample Region",
+                            systemImage: "map"
+                        )
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isInstallingSample)
+                    .accessibilityIdentifier("root.trySample")
+
+                    Text("No rig yet? Leadville, Colorado is included in the app, with its offline map and place search.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(maxWidth: maxWidth, alignment: .leading)
             .padding(24)

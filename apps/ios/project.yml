@@ -39,6 +39,10 @@ targets:
           - TalusCarPlay.entitlements
       - path: AppHost/PrivacyInfo.xcprivacy
         buildPhase: resources
+      # A folder reference: the app offers whatever trip pack is in it at build time (scripts/sample-region.sh).
+      - path: SampleRegion
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: TalusIOSPackage
         product: TalusApp
@@ -109,6 +113,9 @@ targets:
           - TalusMac.entitlements
           - TalusCarPlay.entitlements
       - path: AppHost/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: SampleRegion
+        type: folder
         buildPhase: resources
     dependencies:
       - package: TalusIOSPackage

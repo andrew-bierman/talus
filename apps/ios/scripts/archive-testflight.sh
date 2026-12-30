@@ -250,6 +250,13 @@ run_platform_archive() {
     echo "==> Archived ${scheme} ${archived} (${CURRENT_PROJECT_VERSION:-$(project_setting CURRENT_PROJECT_VERSION)})"
   fi
 
+  # App Review has no rig, so an upload without the sample region cannot be tried (scripts/sample-region.sh).
+  if [[ "${UPLOAD_MODE}" -eq 1 && "${scheme}" == "TalusIOS" &&
+    ! -s "${archive_out}/Products/Applications/TalusIOS.app/SampleRegion/manifest.json" ]]; then
+    echo "ERROR: The archive carries no sample region. Run scripts/sample-region.sh first." >&2
+    exit 1
+  fi
+
   if [[ "${ARCHIVE_ONLY}" -eq 1 ]]; then
     echo "==> Done (archive-only). Release archive: ${archive_out}"
     return 0

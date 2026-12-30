@@ -88,7 +88,21 @@ describe("archive-testflight.sh", () => {
   const calls = join(scratch, "xcodebuild.log");
   const key = join(scratch, "AuthKey.p8");
   mkdirSync(bin);
-  writeFileSync(join(bin, "xcodebuild"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$CALLS"\n', { mode: 0o755 });
+  // Stands in for an archive: with SAMPLE=1 the app in it carries the sample region.
+  writeFileSync(
+    join(bin, "xcodebuild"),
+    `#!/bin/bash
+printf "%s\\n" "$*" >> "$CALLS"
+while [ $# -gt 0 ]; do
+  if [ "$1" = -archivePath ] && [ "\${SAMPLE:-1}" = 1 ]; then
+    mkdir -p "$2/Products/Applications/TalusIOS.app/SampleRegion"
+    echo "{}" > "$2/Products/Applications/TalusIOS.app/SampleRegion/manifest.json"
+  fi
+  shift
+done
+`,
+    { mode: 0o755 },
+  );
   const generated = join(scratch, "xcodegen.log");
   writeFileSync(join(bin, "xcodegen"), '#!/bin/bash\nprintf "%s" "${ENABLE_CARPLAY-unset}" > "$GENERATED"\n', { mode: 0o755 });
   writeFileSync(join(bin, "plutil"), '#!/bin/bash\n[ "$1" = -extract ] && echo "$ARCHIVED"\nexit 0\n', { mode: 0o755 });
@@ -138,6 +152,14 @@ describe("archive-testflight.sh", () => {
     expect(run.calls[1]).toContain("-exportArchive");
     expect(run.calls[1]).toContain(`-allowProvisioningUpdates -authenticationKeyPath ${key}`);
     expect(readFileSync(join(scratch, "out/ExportOptions.plist"), "utf8")).toContain("<string>upload</string>");
+  });
+
+  test("does not upload an archive without the sample region", () => {
+    const run = archive(["--unsigned-archive", "--upload"], { ...asc, MARKETING_VERSION: "0.2.1", SAMPLE: "0" });
+    expect(run.code).not.toBe(0);
+    expect(run.stderr).toContain("carries no sample region");
+    expect(run.calls).toHaveLength(1);
+    expect(archive([], { SAMPLE: "0" }).code).toBe(0);
   });
 
   test("stops before the export when the archive holds another version", () => {

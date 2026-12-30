@@ -141,13 +141,26 @@ The config holds the listing copy, categories, review notes and the framed scree
 
 `./scripts/app_store_screenshots.sh` makes the iPhone and iPad screenshots. Run `./scripts/capture-watch-screenshots.sh` after it for the Apple Watch ones, which App Store Connect requires because the app embeds a watch app.
 
-## App Review Notes Template (Guideline 2.1 Hardware Companion)
+## Sample Region and App Review (Guideline 2.1)
 
-Because Talus pairs with a self-hosted offline map appliance, include clear demo instructions in **App Store Review Information -> Notes** so Apple reviewers can verify full app functionality without physical vehicle hardware:
+App Review has no Talus server, so the app ships a small sample region: **Try the Sample Region** on the first screen
+installs the Leadville pack (about 3 MB, ODbL, attribution in its manifest) from the app bundle. Datasets stay out of
+Git, so build it before an archive:
 
-1. Host a read-only verified sample trip pack over HTTPS (for example `https://<demo-host>/trip-pack/manifest.json` serving a small public-domain / ODbL regional PMTiles + `search.sqlite` pack).
-2. In **App Review Notes**, provide:
-   - *"Talus is a self-hosted offline map companion for overlanders. No account or login is required."*
-   - *"To test without a local hardware appliance: tap **Connect Rig**, paste `https://<demo-host>/trip-pack/manifest.json` into **Optional manifest URL override**, and tap **Download & Verify Trip Pack**."*
-   - *"Background location: Talus uses it only to go on recording a GPS track that the user started. To test: tap **Field Navigation**, then **Record GPX Track**, allow location while using the app, and lock the screen or open another app while moving. On return, the point count has grown and the track line follows the way taken. **Finish & Save GPX 1.1** ends background use. Location data stays on the device."*
-   - *"Once verified, enable Airplane Mode, reopen Talus, pan/zoom the offline vector map, tap **Search Places** to search indexed points of interest offline, and tap **Pack Integrity** to run on-device SHA-256 and SQLite verification."*
+```sh
+# Needs a talus binary at the repository root (bun run build), pmtiles and osmium.
+apps/ios/scripts/sample-region.sh
+# Or copy a pack that was built elsewhere:
+apps/ios/scripts/sample-region.sh <pack-dir>
+```
+
+The TestFlight workflow builds it on each upload, and `archive-testflight.sh --upload` refuses an archive without it.
+Xcode Cloud does not build it, so do not submit an Xcode Cloud build.
+
+The review notes are `review.review_notes` in `.github/asc-submit.json`. To show the download from a rig as well,
+serve a trip pack with `talus` over HTTPS and add its manifest URL to the notes: **Connect Rig**, **Optional manifest
+URL override**, **Download & Verify Trip Pack**.
+
+To test background location, a reviewer can follow this after opening the sample region:
+
+> Background location: Talus uses it only to go on recording a GPS track that the user started. To test: tap **Field Navigation**, then **Record GPX Track**, allow location while using the app, and lock the screen or open another app while moving. On return, the point count has grown and the track line follows the way taken. **Finish & Save GPX 1.1** ends background use. Location data stays on the device.

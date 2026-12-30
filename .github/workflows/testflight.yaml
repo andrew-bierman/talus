@@ -120,8 +120,53 @@ jobs:
           FORCE_UPLOAD: ${{ inputs.force_upload == true }}
         run: python3 -B scripts/wait-native-clients.py --repo "$GH_REPO" --tag-sha "$GITHUB_SHA" --github-output "$GITHUB_OUTPUT" --force-upload "$FORCE_UPLOAD"
 
+  # The pack the app offers as "Try the Sample Region". Datasets stay out of Git, so build it for each upload.
+  sample-region:
+    needs: preflight
+    if: needs.preflight.outputs.skip_upload != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      PMTILES_VERSION: '1.31.2'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - name: Build talus
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          bun run build
+          ./talus version
+      - name: Install pmtiles and osmium
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq osmium-tool
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL --connect-timeout 20 --max-time 120 --retry 5 --retry-all-errors --retry-max-time 300 \
+            -o "$RUNNER_TEMP/go-pmtiles.tar.gz" \
+            "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_VERSION}/go-pmtiles_${PMTILES_VERSION}_Linux_x86_64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/go-pmtiles.tar.gz" -C "$HOME/.local/bin" pmtiles
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Build the Leadville sample region
+        run: bash apps/ios/scripts/sample-region.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ios-sample-region
+          path: |
+            apps/ios/SampleRegion/manifest.json
+            apps/ios/SampleRegion/map.pmtiles
+            apps/ios/SampleRegion/search.sqlite
+          if-no-files-found: error
+
   upload:
-    needs: [preflight, tests]
+    needs: [preflight, tests, sample-region]
     if: needs.preflight.outputs.skip_upload != 'true' && needs.tests.outputs.skip_upload != 'true'
     runs-on: xcode-27
     timeout-minutes: 60
@@ -167,6 +212,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: ios-sample-region
+          path: apps/ios/SampleRegion
       - name: Install XcodeGen
         timeout-minutes: 7
         run: |

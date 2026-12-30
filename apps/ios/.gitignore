@@ -13,3 +13,6 @@ build/
 *.xcarchive/
 *.ipa
 __pycache__/
+# The bundled sample region is built before an archive; datasets stay out of Git.
+SampleRegion/*
+!SampleRegion/README.md

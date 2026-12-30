@@ -38,6 +38,9 @@ public final class TalusAppModel {
     public private(set) var integrityReport: PackIntegrityReport?
     public private(set) var integrityFailure: String?
     public private(set) var isVerifyingIntegrity = false
+    public private(set) var isInstallingSample = false
+    /// The sample region shipped inside the app, or `nil` in a build that carries none.
+    public let sampleRegionURL: URL?
     /// Version of the stored pack being activated or removed, so its card can show progress and refuse repeat taps.
     public private(set) var busyPackVersionID: String?
     public private(set) var rigHealth: HealthStatus?
@@ -128,7 +131,8 @@ public final class TalusAppModel {
         transport: any HTTPTransport = URLSessionHTTPTransport(),
         rigBrowser: RigBrowser? = nil,
         locationManager: FieldLocationManager? = nil,
-        userDefaults: UserDefaults = .standard
+        userDefaults: UserDefaults = .standard,
+        sampleRegionURL: URL? = TalusAppModel.bundledSampleRegionURL()
     ) {
         let testSession = UITestSession.current
         let defaults = testSession?.defaults ?? userDefaults
@@ -144,6 +148,7 @@ public final class TalusAppModel {
         self.customManifestURL = !envManifest.isEmpty ? envManifest : (savedManifest ?? "")
         self.distanceUnits = savedUnits.flatMap(DistanceUnitSystem.init(rawValue:)) ?? .metric
         self.transport = transport
+        self.sampleRegionURL = sampleRegionURL
         self.rigBrowser = rigBrowser ?? RigBrowser()
 
         let locManager = locationManager ?? FieldLocationManager()
@@ -255,6 +260,32 @@ public final class TalusAppModel {
             adoptActivePack(activated)
             self.installedPacks = try await packStore.listInstalledPacks(verifyDigests: false)
             self.statusBanner = "Activated \(activated.manifest.map.title)."
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    /// The `SampleRegion` folder of the app bundle, when the build put a trip pack in it.
+    public nonisolated static func bundledSampleRegionURL(in bundle: Bundle = .main) -> URL? {
+        guard let folder = bundle.resourceURL?.appendingPathComponent("SampleRegion", isDirectory: true),
+              FileManager.default.fileExists(
+                  atPath: folder.appendingPathComponent(TripPackConstants.manifestFileName).path
+              )
+        else { return nil }
+        return folder
+    }
+
+    /// Installs the bundled sample region, so the app can be tried without a rig.
+    public func installSampleRegion() async {
+        guard let sampleRegionURL, !isInstallingSample else { return }
+        isInstallingSample = true
+        defer { isInstallingSample = false }
+        errorMessage = nil
+        do {
+            let pack = try await packStore.installPack(from: sampleRegionURL)
+            adoptActivePack(pack)
+            self.installedPacks = try await packStore.listInstalledPacks(verifyDigests: false)
+            self.statusBanner = "Opened the sample region, \(pack.manifest.map.title)."
         } catch {
             self.errorMessage = error.localizedDescription
         }
