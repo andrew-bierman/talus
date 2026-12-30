@@ -446,29 +446,89 @@ var gpxEncodingPattern = regexp.MustCompile(`^\x{FEFF}?\s*<\?xml[^>]*?\sencoding
 // declareGPXUTF8 corrects the encoding a GPX document claims. It arrives in a
 // JSON string, so it is UTF-8 by now, whatever the original file was.
 func declareGPXUTF8(raw string) string {
-	loc := gpxEncodingPattern.FindStringSubmatchIndex(raw)
-	if loc == nil || strings.EqualFold(raw[loc[2]:loc[3]], "utf-8") {
+	// Skip regex scanning on documents without an XML prolog, and bound any
+	// match strictly to the prolog so multi-MiB GPX payloads are never scanned.
+	i := 0
+	if strings.HasPrefix(raw, "\xef\xbb\xbf") {
+		i = 3
+	}
+	for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\r' || raw[i] == '\n') {
+		i++
+	}
+	if !strings.HasPrefix(raw[i:], "<?xml") {
+		return raw
+	}
+	endRel := strings.IndexByte(raw[i:], '>')
+	if endRel < 0 {
+		return raw
+	}
+	prefix := raw[:i+endRel+1]
+	loc := gpxEncodingPattern.FindStringSubmatchIndex(prefix)
+	if loc == nil || strings.EqualFold(prefix[loc[2]:loc[3]], "utf-8") {
 		return raw
 	}
 	return raw[:loc[2]] + "UTF-8" + raw[loc[3]:]
 }
 
+// canonicalGPXElement maps the few GPX element names inspected during validation
+// to constant lowercase strings without allocating via strings.ToLower.
+func canonicalGPXElement(local string) string {
+	switch len(local) {
+	case 3:
+		if strings.EqualFold(local, "gpx") {
+			return "gpx"
+		}
+		if strings.EqualFold(local, "wpt") {
+			return "wpt"
+		}
+		if strings.EqualFold(local, "trk") {
+			return "trk"
+		}
+		if strings.EqualFold(local, "rte") {
+			return "rte"
+		}
+	case 4:
+		if strings.EqualFold(local, "name") {
+			return "name"
+		}
+	case 5:
+		if strings.EqualFold(local, "trkpt") {
+			return "trkpt"
+		}
+		if strings.EqualFold(local, "rtept") {
+			return "rtept"
+		}
+	case 8:
+		if strings.EqualFold(local, "metadata") {
+			return "metadata"
+		}
+	}
+	return ""
+}
+
 func parseAndValidateGPX(raw string) (derivedName string, bounds [4]float64, points int, err error) {
+	_, derivedName, bounds, points, err = parseAndValidateGPXNormalized(raw)
+	return derivedName, bounds, points, err
+}
+
+func parseAndValidateGPXNormalized(raw string) (normalized, derivedName string, bounds [4]float64, points int, err error) {
 	bounds = [4]float64{180, 90, -180, -90}
 	if len(raw) == 0 {
-		return "", bounds, 0, errValidation{"GPX document is required"}
+		return "", "", bounds, 0, errValidation{"GPX document is required"}
 	}
 	if len(raw) > maxGPXTrackBytes {
-		return "", bounds, 0, errValidation{"GPX document exceeds 8 MiB limit"}
+		return "", "", bounds, 0, errValidation{"GPX document exceeds 8 MiB limit"}
 	}
 	if !utf8.ValidString(raw) {
-		return "", bounds, 0, errValidation{"GPX document must be valid UTF-8 XML"}
+		return "", "", bounds, 0, errValidation{"GPX document must be valid UTF-8 XML"}
 	}
 
-	dec := xml.NewDecoder(strings.NewReader(declareGPXUTF8(raw)))
+	normalized = declareGPXUTF8(raw)
+	dec := xml.NewDecoder(strings.NewReader(normalized))
 	seenRoot := false
 	depth := 0
-	var stack []string
+	var stackBuf [16]string
+	stack := stackBuf[:0]
 
 	for {
 		tok, decErr := dec.Token()
@@ -476,14 +536,14 @@ func parseAndValidateGPX(raw string) (derivedName string, bounds [4]float64, poi
 			break
 		}
 		if decErr != nil {
-			return "", bounds, 0, errValidation{"invalid GPX XML syntax"}
+			return "", "", bounds, 0, errValidation{"invalid GPX XML syntax"}
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			local := strings.ToLower(t.Name.Local)
+			local := canonicalGPXElement(t.Name.Local)
 			if depth == 0 {
 				if seenRoot || local != "gpx" {
-					return "", bounds, 0, errValidation{"expected a single <gpx> root element"}
+					return "", "", bounds, 0, errValidation{"expected a single <gpx> root element"}
 				}
 				seenRoot = true
 			}
@@ -493,17 +553,19 @@ func parseAndValidateGPX(raw string) (derivedName string, bounds [4]float64, poi
 			if local == "wpt" || local == "rtept" || local == "trkpt" {
 				var latStr, lonStr string
 				for _, attr := range t.Attr {
-					switch strings.ToLower(attr.Name.Local) {
-					case "lat":
+					if len(attr.Name.Local) != 3 {
+						continue
+					}
+					if strings.EqualFold(attr.Name.Local, "lat") {
 						latStr = strings.TrimSpace(attr.Value)
-					case "lon":
+					} else if strings.EqualFold(attr.Name.Local, "lon") {
 						lonStr = strings.TrimSpace(attr.Value)
 					}
 				}
 				lat, latErr := strconv.ParseFloat(latStr, 64)
 				lon, lonErr := strconv.ParseFloat(lonStr, 64)
 				if latErr != nil || lonErr != nil || !validWGS84Point(lat, lon) {
-					return "", bounds, 0, errValidation{fmt.Sprintf("invalid WGS84 coordinate on <%s>", local)}
+					return "", "", bounds, 0, errValidation{fmt.Sprintf("invalid WGS84 coordinate on <%s>", local)}
 				}
 				bounds[0] = min(bounds[0], lon)
 				bounds[1] = min(bounds[1], lat)
@@ -529,12 +591,12 @@ func parseAndValidateGPX(raw string) (derivedName string, bounds [4]float64, poi
 	}
 
 	if !seenRoot || depth != 0 {
-		return "", bounds, 0, errValidation{"incomplete GPX document"}
+		return "", "", bounds, 0, errValidation{"incomplete GPX document"}
 	}
 	if points == 0 {
-		return "", bounds, 0, errValidation{"GPX document contains no waypoints, route points, or track points"}
+		return "", "", bounds, 0, errValidation{"GPX document contains no waypoints, route points, or track points"}
 	}
-	return derivedName, bounds, points, nil
+	return normalized, derivedName, bounds, points, nil
 }
 
 const recentTracksOrder = `ORDER BY created_at DESC, id DESC`
@@ -566,7 +628,7 @@ func (s *userStore) queryTracks(ctx context.Context, clauses string, args ...any
 }
 
 func (s *userStore) createTrack(ctx context.Context, name, gpx string) (UserTrack, error) {
-	derivedName, bounds, points, err := parseAndValidateGPX(gpx)
+	normalizedGPX, derivedName, bounds, points, err := parseAndValidateGPXNormalized(gpx)
 	if err != nil {
 		return UserTrack{}, err
 	}
@@ -584,7 +646,7 @@ func (s *userStore) createTrack(ctx context.Context, name, gpx string) (UserTrac
 	item := UserTrack{
 		ID:        newRecordID("trk"),
 		Name:      name,
-		GPX:       declareGPXUTF8(gpx),
+		GPX:       normalizedGPX,
 		Bounds:    bounds,
 		Points:    points,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
