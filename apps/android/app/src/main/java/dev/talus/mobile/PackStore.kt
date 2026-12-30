@@ -636,12 +636,12 @@ private fun localOverlay(role: OverlayRole, file: File): LocalOverlayLayer? {
     if (!file.name.endsWith(".pmtiles", ignoreCase = true)) {
         return LocalOverlayLayer(role, file, isVectorPmtiles = false, isRasterPmtiles = false)
     }
-    val tileType = pmtilesTileType(file)
+    val info = pmtilesInfo(file)
     if (role == OverlayRole.HILLSHADE || role == OverlayRole.IMAGERY) {
-        if (tileType !in RASTER_TILE_TYPES) return null
+        if (info.tileType !in RASTER_TILE_TYPES) return null
         return LocalOverlayLayer(role, file, isVectorPmtiles = false, isRasterPmtiles = true)
     }
-    val sourceLayer = if (tileType == 1) pmtilesVectorLayers(file).firstOrNull() else null
+    val sourceLayer = if (info.tileType == 1) info.vectorLayers.firstOrNull() else null
     return sourceLayer?.let {
         LocalOverlayLayer(role, file, isVectorPmtiles = true, isRasterPmtiles = false, sourceLayer = it)
     }
@@ -650,57 +650,119 @@ private fun localOverlay(role: OverlayRole, file: File): LocalOverlayLayer? {
 /** PMTiles v3 tile types MapLibre draws as raster: PNG, JPEG, WebP, and AVIF. */
 internal val RASTER_TILE_TYPES = 2..5
 
-internal fun pmtilesTileType(file: File): Int = runCatching {
-    RandomAccessFile(file, "r").use { raf ->
-        if (raf.length() < 127) return@use 0
-        val header = ByteArray(127)
-        raf.readFully(header)
-        if (header.copyOfRange(0, 7).decodeToString() != "PMTiles" || header[7].toInt() != 3) return@use 0
-        header[99].toInt() and 0xff
-    }
-}.getOrDefault(0)
+internal data class PmtilesInspectInfo(
+    val tileType: Int,
+    val vectorLayers: Set<String>,
+)
 
-internal fun pmtilesVectorLayers(file: File): Set<String> = runCatching {
-    RandomAccessFile(file, "r").use { raf ->
-        if (raf.length() < 127) return@use emptySet()
-        val header = ByteArray(127)
-        raf.readFully(header)
-        val magic = header.copyOfRange(0, 7).decodeToString()
-        val version = header[7].toInt()
-        if (magic != "PMTiles" || version != 3) return@use emptySet()
-        val buffer = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
-        val jsonOffset = buffer.getLong(24)
-        val jsonLength = buffer.getLong(32)
-        val internalCompression = header[97].toInt()
-        if (jsonOffset < 127 || jsonLength <= 0 || jsonLength > MAX_PMTILES_METADATA_BYTES) return@use emptySet()
-        if (jsonOffset + jsonLength > raf.length()) return@use emptySet()
+private val EMPTY_PMTILES_INFO = PmtilesInspectInfo(0, emptySet())
+private const val PMTILES_INFO_CACHE_MAX = 32
 
-        raf.seek(jsonOffset)
-        val raw = ByteArray(jsonLength.toInt())
-        raf.readFully(raw)
-        val decoded = when (internalCompression) {
-            1 -> raw
-            2 -> GZIPInputStream(ByteArrayInputStream(raw)).use { it.readLimited(MAX_PMTILES_METADATA_BYTES) }
-            else -> return@use emptySet()
+private data class CachedPmtilesInfo(
+    val identity: SearchFileIdentity,
+    val info: PmtilesInspectInfo,
+)
+
+private val pmtilesInfoLock = Any()
+private val pmtilesInfoCache = LinkedHashMap<String, CachedPmtilesInfo>(PMTILES_INFO_CACHE_MAX, 0.75f, true)
+
+/**
+ * Reads PMTiles v3 tile type and vector layer IDs in a single file open, cached by file identity
+ * (`size`, `lastModifiedTime`, `fileKey`) so repeated style rebuilds avoid re-opening and gunzipping archives.
+ */
+internal fun pmtilesInfo(file: File): PmtilesInspectInfo {
+    val before = SearchFileIdentity.read(file) ?: return EMPTY_PMTILES_INFO
+    if (before.size < 127L) return EMPTY_PMTILES_INFO
+    val key = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+    synchronized(pmtilesInfoLock) {
+        val hit = pmtilesInfoCache[key]
+        if (hit != null && hit.identity == before) {
+            return hit.info
         }
-        val metadata = JSONObject(decoded.decodeToString())
-        val vectorLayers = metadata.optJSONArray("vector_layers") ?: return@use emptySet()
-        buildSet {
-            for (i in 0 until vectorLayers.length()) {
-                val id = vectorLayers.optJSONObject(i)?.optString("id").orEmpty()
-                if (id.isNotBlank()) add(id)
+    }
+
+    val info = runCatching {
+        RandomAccessFile(file, "r").use { raf ->
+            val fileLen = raf.length()
+            if (fileLen < 127L) return@use EMPTY_PMTILES_INFO
+            val header = ByteArray(127)
+            raf.readFully(header)
+            if (header[0] != 'P'.code.toByte() ||
+                header[1] != 'M'.code.toByte() ||
+                header[2] != 'T'.code.toByte() ||
+                header[3] != 'i'.code.toByte() ||
+                header[4] != 'l'.code.toByte() ||
+                header[5] != 'e'.code.toByte() ||
+                header[6] != 's'.code.toByte() ||
+                header[7].toInt() != 3
+            ) {
+                return@use EMPTY_PMTILES_INFO
+            }
+            val tileType = header[99].toInt() and 0xff
+            if (tileType in RASTER_TILE_TYPES) {
+                return@use PmtilesInspectInfo(tileType, emptySet())
+            }
+            val buffer = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+            val jsonOffset = buffer.getLong(24)
+            val jsonLength = buffer.getLong(32)
+            val internalCompression = header[97].toInt()
+            if (jsonOffset < 127L || jsonLength <= 0L || jsonLength > MAX_PMTILES_METADATA_BYTES) {
+                return@use PmtilesInspectInfo(tileType, emptySet())
+            }
+            if (jsonOffset > fileLen - jsonLength) {
+                return@use PmtilesInspectInfo(tileType, emptySet())
+            }
+            raf.seek(jsonOffset)
+            val raw = ByteArray(jsonLength.toInt())
+            raf.readFully(raw)
+            val decoded = when (internalCompression) {
+                1 -> raw
+                2 -> GZIPInputStream(ByteArrayInputStream(raw)).use { it.readLimited(MAX_PMTILES_METADATA_BYTES) }
+                else -> return@use PmtilesInspectInfo(tileType, emptySet())
+            }
+            val metadata = JSONObject(decoded.decodeToString())
+            val vectorLayers = metadata.optJSONArray("vector_layers")
+                ?: return@use PmtilesInspectInfo(tileType, emptySet())
+            val layers = buildSet {
+                for (i in 0 until vectorLayers.length()) {
+                    val id = vectorLayers.optJSONObject(i)?.optString("id").orEmpty()
+                    if (id.isNotBlank()) add(id)
+                }
+            }
+            PmtilesInspectInfo(tileType, layers)
+        }
+    }.getOrDefault(EMPTY_PMTILES_INFO)
+
+    // Cache valid raster archives and vector archives with parsed layers (skip caching hostile/corrupt entries).
+    val cacheable = (info.tileType in RASTER_TILE_TYPES) || info.vectorLayers.isNotEmpty()
+    if (cacheable && SearchFileIdentity.read(file) == before) {
+        synchronized(pmtilesInfoLock) {
+            pmtilesInfoCache[key] = CachedPmtilesInfo(before, info)
+            while (pmtilesInfoCache.size > PMTILES_INFO_CACHE_MAX) {
+                val eldestKey = pmtilesInfoCache.entries.firstOrNull()?.key ?: break
+                pmtilesInfoCache.remove(eldestKey)
             }
         }
     }
-}.getOrDefault(emptySet())
+    return info
+}
+
+internal fun pmtilesTileType(file: File): Int = pmtilesInfo(file).tileType
+
+internal fun pmtilesVectorLayers(file: File): Set<String> = pmtilesInfo(file).vectorLayers
 
 internal fun directoryDiskBytes(dir: File): Long =
     if (!dir.exists()) 0L
     else dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
 internal fun formatBytes(bytes: Long): String = when {
-    bytes >= 1_000_000L -> String.format(Locale.US, "%.2f MB", bytes / 1_000_000.0)
-    bytes >= 1_000L -> String.format(Locale.US, "%.0f KB", bytes / 1_000.0)
+    bytes >= 1_000_000L -> {
+        val scaled = (bytes / 10_000L) + if (bytes % 10_000L >= 5_000L) 1L else 0L
+        val whole = scaled / 100L
+        val frac = scaled % 100L
+        "$whole.${frac / 10L}${frac % 10L} MB"
+    }
+    bytes >= 1_000L -> "${(bytes / 1_000L) + if (bytes % 1_000L >= 500L) 1L else 0L} KB"
     else -> "$bytes B"
 }
 
