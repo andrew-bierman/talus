@@ -654,7 +654,7 @@ private struct OfflineCoverageCanvasView: View {
                 TalusBadgeRow {
                     TalusBadge("Local PMTiles", systemImage: "internaldrive.fill", isEmphasized: true)
                     TalusBadge(
-                        ByteCountFormatter.string(fromByteCount: pack.manifest.mapFile.bytes, countStyle: .file),
+                        TalusFormatting.fileBytes(pack.manifest.mapFile.bytes),
                         monospaced: true
                     )
                     if let track = tracks.first, !track.points.isEmpty {
@@ -662,7 +662,9 @@ private struct OfflineCoverageCanvasView: View {
                     }
                 }
                 if let bounds = pack.manifest.map.bounds {
-                    Text(String(format: "W %.3f  S %.3f  E %.3f  N %.3f", bounds.west, bounds.south, bounds.east, bounds.north))
+                    Text(
+                        "W \(GeoMath.formatFixed(bounds.west, decimals: 3))  S \(GeoMath.formatFixed(bounds.south, decimals: 3))  E \(GeoMath.formatFixed(bounds.east, decimals: 3))  N \(GeoMath.formatFixed(bounds.north, decimals: 3))"
+                    )
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)

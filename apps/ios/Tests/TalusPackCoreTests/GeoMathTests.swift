@@ -119,4 +119,18 @@ struct GeoMathTests {
         let combined = GeoMath.formatDistanceAndBearing(from: origin, to: east, units: .metric)
         #expect(combined == "1.11 km · 090° E")
     }
+
+    @Test("Formats signed fixed-point decimals and coordinate pairs with POSIX decimal dots")
+    func formatFixedAndCoordinates() {
+        #expect(GeoMath.formatFixed(0.0, decimals: 0) == "0")
+        #expect(GeoMath.formatFixed(-0.000001, decimals: 4) == "0.0000")
+        #expect(GeoMath.formatFixed(-0.0045, decimals: 4) == "-0.0045")
+        #expect(GeoMath.formatFixed(39.2508, decimals: 5) == "39.25080")
+        #expect(GeoMath.formatFixed(-106.2925, decimals: 2) == "-106.29")
+        #expect(GeoMath.formatFixed(12.345, decimals: 3) == "12.345")
+        #expect(GeoMath.formatFixed(1.234567, decimals: 9) == "1.234567")
+        #expect(GeoMath.formatFixed(12.6, decimals: -2) == "13")
+        #expect(GeoMath.formatCoordinatePair(latitude: 39.2508, longitude: -106.2925, decimals: 4) == "39.2508, -106.2925")
+        #expect(GeoMath.formatCoordinatePair(latitude: 39.2508, longitude: -106.2925) == "39.25080, -106.29250")
+    }
 }

@@ -8,6 +8,7 @@ public struct PackTransferBannerView: View {
     /// Prefix for accessibility identifiers, telling the root copy from the copy in a sheet.
     private let context: String
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(model: TalusAppModel, context: String = "root") {
         self.model = model
@@ -94,9 +95,10 @@ public struct PackTransferBannerView: View {
 
     private func progressBytesBadge(_ progress: TransferProgress) -> some View {
         TalusBadge(
-            "\(ByteCountFormatter.string(fromByteCount: progress.completedBytes, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: progress.totalBytes, countStyle: .file))",
+            "\(TalusFormatting.fileBytes(progress.completedBytes)) / \(TalusFormatting.fileBytes(progress.totalBytes))",
             monospaced: true
         )
+        .contentTransition(reduceMotion ? .identity : .numericText())
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("\(context).transfer.bytes")
     }
@@ -299,7 +301,7 @@ public struct PackStatusSheet: View {
 
             TalusBadgeRow {
                 TalusBadge(
-                    ByteCountFormatter.string(fromByteCount: candidate.manifest.totalBytes, countStyle: .file),
+                    TalusFormatting.fileBytes(candidate.manifest.totalBytes),
                     monospaced: true
                 )
                 TalusBadge("\(candidate.manifest.places.count) places", monospaced: true)
@@ -367,28 +369,25 @@ public struct PackStatusSheet: View {
 
             TalusBadgeRow {
                 TalusBadge(
-                    ByteCountFormatter.string(fromByteCount: pack.manifest.totalBytes, countStyle: .file),
+                    TalusFormatting.fileBytes(pack.manifest.totalBytes),
                     monospaced: true
                 )
                 TalusBadge("\(pack.manifest.places.count) places", monospaced: true)
             }
 
             LabeledContent("Pack Digest") {
-                Text(String(pack.versionID.prefix(16)) + "…")
-                    .font(.caption.monospaced())
+                HStack(spacing: 4) {
+                    Text(String(pack.versionID.prefix(16)) + "…")
+                        .font(.caption.monospaced())
+                    TalusCopyButton(pack.versionID, accessibilityLabel: "Copy pack SHA-256 digest")
+                }
             }
             .font(.caption)
 
             if let bounds = pack.manifest.map.bounds {
                 LabeledContent("Coverage (WGS84)") {
                     Text(
-                        String(
-                            format: "[%.2f, %.2f, %.2f, %.2f]",
-                            bounds.west,
-                            bounds.south,
-                            bounds.east,
-                            bounds.north
-                        )
+                        "[\(GeoMath.formatFixed(bounds.west, decimals: 2)), \(GeoMath.formatFixed(bounds.south, decimals: 2)), \(GeoMath.formatFixed(bounds.east, decimals: 2)), \(GeoMath.formatFixed(bounds.north, decimals: 2))]"
                     )
                     .font(.caption.monospacedDigit())
                 }
@@ -430,7 +429,7 @@ public struct PackStatusSheet: View {
                     }
                     TalusBadge("SQLite \(report.sqliteQuickCheckOK ? "ok" : "error")")
                 }
-                Text("Verified \(ByteCountFormatter.string(fromByteCount: report.verifiedByteCount, countStyle: .file)) across all staged pack files.")
+                Text("Verified \(TalusFormatting.fileBytes(report.verifiedByteCount)) across all staged pack files.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else if let failure = model.integrityFailure {
@@ -478,15 +477,19 @@ public struct PackStatusSheet: View {
                     .lineLimit(1)
                 Spacer()
                 TalusBadge(
-                    ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file),
+                    TalusFormatting.fileBytes(file.bytes),
                     monospaced: true
                 )
             }
-            Text(file.sha256)
-                .font(.caption2.monospaced())
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .lineLimit(2)
+            HStack(alignment: .top, spacing: 8) {
+                Text(file.sha256)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                TalusCopyButton(file.sha256, accessibilityLabel: "Copy \(file.name) SHA-256 digest")
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

@@ -315,7 +315,7 @@ public struct RigConnectionSheet: View {
                 }
             }
             .buttonStyle(.bordered)
-            .disabled(model.rigAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isCheckingRig)
+            .disabled(model.rigAddress.allSatisfy(\.isWhitespace) || model.isCheckingRig)
             .accessibilityIdentifier("rig.check")
         }
         .padding(14)
@@ -359,7 +359,7 @@ public struct RigConnectionSheet: View {
                             .lineLimit(1)
                         TalusBadgeRow {
                             TalusBadge(
-                                ByteCountFormatter.string(fromByteCount: entry.bytes, countStyle: .file),
+                                TalusFormatting.fileBytes(entry.bytes),
                                 monospaced: true
                             )
                             TalusBadge(entry.license)
@@ -378,9 +378,7 @@ public struct RigConnectionSheet: View {
     }
 
     private var hasDownloadAddress: Bool {
-        !(model.rigAddress + model.customManifestURL)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .isEmpty
+        !model.rigAddress.allSatisfy(\.isWhitespace) || !model.customManifestURL.allSatisfy(\.isWhitespace)
     }
 
     private var transferCard: some View {
@@ -389,9 +387,13 @@ public struct RigConnectionSheet: View {
                 .font(.subheadline.weight(.semibold))
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Manifest URL")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack {
+                    Text("Manifest URL")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    TalusCopyButton(model.effectiveManifestURLString, accessibilityLabel: "Copy manifest URL")
+                }
                 Text(model.effectiveManifestURLString)
                     .font(.caption.monospaced())
                     .textSelection(.enabled)

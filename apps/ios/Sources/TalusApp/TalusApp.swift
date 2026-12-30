@@ -24,6 +24,11 @@ public enum TalusAppBuildInfo {
 #if canImport(SwiftUI)
 import Accessibility
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Topographic field palette with neutral Liquid Glass tint budgets (`<= 0.08` surface tint).
 public enum TalusTheme {
@@ -94,6 +99,80 @@ struct TalusBadgeRow<Content: View>: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 content
+            }
+        }
+    }
+}
+
+enum TalusFormatting {
+    /// Formats a byte count with Apple's value-type `.byteCount(style: .file)` without allocating `ByteCountFormatter`.
+    static func fileBytes(_ bytes: Int64) -> String {
+        bytes.formatted(.byteCount(style: .file))
+    }
+}
+
+@MainActor
+enum TalusClipboard {
+    static func copy(_ text: String) {
+        #if canImport(UIKit) && !os(watchOS)
+        UIPasteboard.general.string = text
+        #elseif canImport(AppKit)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #endif
+    }
+}
+
+/// Compact 1-tap copy control with Reduce Motion-aware confirmation and haptic feedback.
+struct TalusCopyButton: View {
+    let value: String
+    let accessibilityLabelText: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var copied = false
+    @State private var feedbackCount = 0
+
+    init(_ value: String, accessibilityLabel: String) {
+        self.value = value
+        self.accessibilityLabelText = accessibilityLabel
+    }
+
+    var body: some View {
+        Button {
+            TalusClipboard.copy(value)
+            feedbackCount += 1
+            if reduceMotion {
+                copied = true
+            } else {
+                withAnimation(.snappy(duration: 0.2)) {
+                    copied = true
+                }
+            }
+        } label: {
+            Label(
+                copied ? "Copied" : "Copy",
+                systemImage: copied ? "checkmark" : "doc.on.doc"
+            )
+            .font(.caption.weight(.medium))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(copied ? TalusTheme.pine : .secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(copied ? "\(accessibilityLabelText), copied" : accessibilityLabelText)
+        .sensoryFeedback(.success, trigger: feedbackCount)
+        .task(id: feedbackCount) {
+            guard feedbackCount > 0 else { return }
+            try? await Task.sleep(for: .seconds(1.8))
+            guard !Task.isCancelled else { return }
+            if reduceMotion {
+                copied = false
+            } else {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    copied = false
+                }
             }
         }
     }

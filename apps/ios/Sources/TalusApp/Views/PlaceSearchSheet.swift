@@ -89,7 +89,7 @@ public struct PlaceSearchSheet: View {
                         .controlSize(.small)
                         .disabled(
                             model.installedPack == nil
-                                || model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                || model.searchQuery.allSatisfy(\.isWhitespace)
                         )
                     }
 
@@ -130,7 +130,7 @@ public struct PlaceSearchSheet: View {
                     Toggle("Limit to map coverage bounds (R-Tree)", isOn: $model.constrainSearchToBounds)
                         .font(.subheadline)
                         .onChange(of: model.constrainSearchToBounds) { _, _ in
-                            if !model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            if !model.searchQuery.allSatisfy(\.isWhitespace) {
                                 submitSearch()
                             }
                         }
@@ -161,9 +161,17 @@ public struct PlaceSearchSheet: View {
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("search.noMatches")
                         } else {
+                            let metadataLayout = dynamicTypeSize.isAccessibilitySize
+                                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                                : AnyLayout(HStackLayout(spacing: 8))
                             ForEach(Array(model.searchResults.enumerated()), id: \.element.id) { index, place in
                                 let navReadout = model.distanceAndBearingReadout(
                                     to: GeoCoordinate(latitude: place.latitude, longitude: place.longitude)
+                                )
+                                let formattedCoord = GeoMath.formatCoordinatePair(
+                                    latitude: place.latitude,
+                                    longitude: place.longitude,
+                                    decimals: 4
                                 )
                                 Button {
                                     model.selectPlace(place)
@@ -176,9 +184,6 @@ public struct PlaceSearchSheet: View {
                                                 .foregroundStyle(.primary)
                                                 .lineLimit(2)
                                                 .fixedSize(horizontal: false, vertical: true)
-                                            let metadataLayout = dynamicTypeSize.isAccessibilitySize
-                                                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                                                : AnyLayout(HStackLayout(spacing: 8))
                                             metadataLayout {
                                                 if !place.category.isEmpty {
                                                     TalusBadge(place.category.capitalized, isEmphasized: true)
@@ -190,7 +195,7 @@ public struct PlaceSearchSheet: View {
                                                         monospaced: true
                                                     )
                                                 } else {
-                                                    Text(String(format: "%.4f, %.4f", place.latitude, place.longitude))
+                                                    Text(formattedCoord)
                                                         .font(.caption.monospacedDigit())
                                                         .foregroundStyle(.secondary)
                                                         .lineLimit(1)
@@ -198,7 +203,7 @@ public struct PlaceSearchSheet: View {
                                                 }
                                             }
                                             if navReadout != nil {
-                                                Text(String(format: "%.4f, %.4f", place.latitude, place.longitude))
+                                                Text(formattedCoord)
                                                     .font(.caption2.monospacedDigit())
                                                     .foregroundStyle(.secondary)
                                                     .lineLimit(1)

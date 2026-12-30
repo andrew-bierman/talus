@@ -132,6 +132,42 @@ public enum GeoMath {
         return "\(whole).\(frac)"
     }
 
+    /// Formats a signed finite floating-point number with `decimals` (`0...6`) ASCII fractional digits using `.` as separator.
+    public static func formatFixed(_ value: Double, decimals: Int) -> String {
+        let clampedDecimals = min(max(decimals, 0), 6)
+        guard value.isFinite, abs(value) < 1e11 else {
+            return String(format: "%.\(clampedDecimals)f", value)
+        }
+        let intScale: Int64
+        switch clampedDecimals {
+        case 0: intScale = 1
+        case 1: intScale = 10
+        case 2: intScale = 100
+        case 3: intScale = 1_000
+        case 4: intScale = 10_000
+        case 5: intScale = 100_000
+        default: intScale = 1_000_000
+        }
+        let scaled = Int64((value * Double(intScale)).rounded(.toNearestOrEven))
+        if clampedDecimals == 0 {
+            return String(scaled)
+        }
+        let sign = scaled < 0 ? "-" : ""
+        let magnitude = scaled < 0 ? -scaled : scaled
+        let whole = magnitude / intScale
+        let frac = magnitude % intScale
+        var digits = String(frac)
+        if digits.count < clampedDecimals {
+            digits = String(repeating: "0", count: clampedDecimals - digits.count) + digits
+        }
+        return "\(sign)\(whole).\(digits)"
+    }
+
+    /// Formats a WGS84 latitude/longitude pair using POSIX decimal dots without Objective-C format bridging.
+    public static func formatCoordinatePair(latitude: Double, longitude: Double, decimals: Int = 5) -> String {
+        "\(formatFixed(latitude, decimals: decimals)), \(formatFixed(longitude, decimals: decimals))"
+    }
+
     /// Formats a distance in meters for compact single-line HUD badges.
     public static func formatDistance(meters: Double, units: DistanceUnitSystem = .metric) -> String {
         let clamped = max(0.0, meters.isFinite ? meters : 0.0)
