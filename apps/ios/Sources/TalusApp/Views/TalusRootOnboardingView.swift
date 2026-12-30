@@ -5,6 +5,9 @@ struct TalusEmptyPackOnboardingView: View {
     let onboardingColumns: [GridItem]
     let maxWidth: CGFloat
     let onConnectRig: () -> Void
+    /// `nil` in a build without a bundled sample region.
+    let onTrySample: (() -> Void)?
+    let isInstallingSample: Bool
 
     var body: some View {
         ScrollView {
@@ -18,6 +21,26 @@ struct TalusEmptyPackOnboardingView: View {
                 Text("Download regional PMTiles basemaps and SQLite place indexes from your Talus appliance over local Wi-Fi. After SHA-256 verification, maps, search, GPS track recording, and waypoints run on device without internet or server access.")
                     .font(.body)
                     .foregroundStyle(TalusTheme.slateInk)
+
+                if let onTrySample {
+                    Button(action: onTrySample) {
+                        Label(
+                            isInstallingSample ? "Opening Sample Region…" : "Try the Sample Region",
+                            systemImage: "map"
+                        )
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isInstallingSample)
+                    .accessibilityIdentifier("root.trySample")
+
+                    Text("No rig yet? Leadville, Colorado is included in the app, with its offline map and place search.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 LazyVGrid(columns: onboardingColumns, alignment: .leading, spacing: 12) {
                     onboardingCard(

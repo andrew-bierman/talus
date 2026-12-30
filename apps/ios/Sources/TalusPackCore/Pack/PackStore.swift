@@ -23,7 +23,7 @@ public struct InstalledPack: Sendable, Equatable, Identifiable {
     }
 
     /// Style layers in `offlineMapLibreStyleJSON()` that draw from the local PMTiles vector source.
-    public static let offlineStyleVectorLayerIDs = ["earth", "landcover", "water", "buildings", "roads"]
+    public static let offlineStyleVectorLayerIDs = ["earth", "landcover", "water", "waterways", "buildings", "roads"]
 
     /// MapLibre Native vector style JSON backed directly by the local `pmtiles://file://...` archive.
     public func offlineMapLibreStyleJSON() -> String {
@@ -43,10 +43,11 @@ public struct InstalledPack: Sendable, Equatable, Identifiable {
           },
           "layers": [
             { "id": "ground", "type": "background", "paint": { "background-color": "#eee8d8" } },
-            { "id": "earth", "type": "fill", "source": "pack", "source-layer": "earth", "paint": { "fill-color": "#eee8d8" } },
-            { "id": "landcover", "type": "fill", "source": "pack", "source-layer": "landcover", "paint": { "fill-color": "#b6c4a7", "fill-opacity": 0.65 } },
-            { "id": "water", "type": "fill", "source": "pack", "source-layer": "water", "paint": { "fill-color": "#8cb4c0" } },
-            { "id": "buildings", "type": "fill", "source": "pack", "source-layer": "buildings", "paint": { "fill-color": "#aea292" } },
+            { "id": "earth", "type": "fill", "source": "pack", "source-layer": "earth", "filter": ["==", ["geometry-type"], "Polygon"], "paint": { "fill-color": "#eee8d8" } },
+            { "id": "landcover", "type": "fill", "source": "pack", "source-layer": "landcover", "filter": ["==", ["geometry-type"], "Polygon"], "paint": { "fill-color": "#b6c4a7", "fill-opacity": 0.65 } },
+            { "id": "water", "type": "fill", "source": "pack", "source-layer": "water", "filter": ["==", ["geometry-type"], "Polygon"], "paint": { "fill-color": "#8cb4c0" } },
+            { "id": "waterways", "type": "line", "source": "pack", "source-layer": "water", "filter": ["==", ["geometry-type"], "LineString"], "paint": { "line-color": "#8cb4c0", "line-width": 1.2 } },
+            { "id": "buildings", "type": "fill", "source": "pack", "source-layer": "buildings", "filter": ["==", ["geometry-type"], "Polygon"], "paint": { "fill-color": "#aea292" } },
             { "id": "roads", "type": "line", "source": "pack", "source-layer": "roads", "paint": { "line-color": "#71523e", "line-width": 1.8 } }
           ]
         }
@@ -119,6 +120,40 @@ public actor PackStore {
             return lhs.versionID < rhs.versionID
         }
         return packs
+    }
+
+    /// Copies a trip pack that is already on this device, such as the sample region inside the app, into the
+    /// store and activates it. The copy is verified like a download, and the source is left untouched.
+    @discardableResult
+    public func installPack(from sourceURL: URL) throws -> InstalledPack {
+        let manifest = try PackVerifier.readManifest(in: sourceURL)
+        let versionID = SHA256Digest.hex(for: try manifest.canonicalJSONData())
+        let destinationURL = rootDirectoryURL.appendingPathComponent(versionID, isDirectory: true)
+        try FileManager.default.createDirectory(at: rootDirectoryURL, withIntermediateDirectories: true)
+
+        if try !Self.holdsVerifiedPack(at: destinationURL, manifest: manifest) {
+            // Hidden, so it is neither listed as a pack nor mistaken for a download that can be resumed.
+            let stagingURL = rootDirectoryURL.appendingPathComponent(".\(versionID).install", isDirectory: true)
+            try? FileManager.default.removeItem(at: stagingURL)
+            defer { try? FileManager.default.removeItem(at: stagingURL) }
+            try FileManager.default.createDirectory(at: stagingURL, withIntermediateDirectories: true)
+            for name in [TripPackConstants.manifestFileName] + manifest.files.map(\.name) {
+                try FileManager.default.copyItem(
+                    at: sourceURL.appendingPathComponent(name, isDirectory: false),
+                    to: stagingURL.appendingPathComponent(name, isDirectory: false)
+                )
+            }
+            try PackVerifier.verifyFiles(in: stagingURL, manifest: manifest)
+            try promoteRepairedPack(from: stagingURL, to: destinationURL)
+        }
+
+        try PackDownloader.writeSyncedFileAtomically(
+            data: Data(versionID.utf8),
+            pendingName: Self.activePendingFileName,
+            targetURL: rootDirectoryURL.appendingPathComponent(Self.activePointerFileName, isDirectory: false),
+            in: rootDirectoryURL
+        )
+        return InstalledPack(versionID: versionID, directoryURL: destinationURL, manifest: manifest)
     }
 
     /// Atomically switches the `active` pack pointer to an already-installed pack after verifying its files.

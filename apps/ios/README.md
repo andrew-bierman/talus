@@ -18,6 +18,7 @@ The Swift package targets the repository's **Swift 6 / SwiftUI / iOS 18+** basel
 - **`TalusPackCoreTests`** (`Tests/TalusPackCoreTests/`): Swift Testing (`import Testing`) suite covering manifest decoding, path-traversal and 64 KiB rejection, PMTiles v3 binary header parsing, HTTP Range interruption/resume, SHA-256 mismatch rejection, `PackStore` active-pack preservation on failed updates, and portable SQLite FTS5/R-Tree search.
 - **`TalusAppTests`** (`Tests/TalusAppTests/`): Swift Testing suite covering adaptive navigation policy (`AdaptiveNavigationTests.swift`), two-column reflow, fold-gutter sizing, and companion model behavior.
 - **`TalusUITests`** (`UITests/TalusUITests.swift`): XCUITest suite running against a loopback `FixtureRigServer` covering empty state, offline relaunch, resumable downloads, GPX recording, and portrait/landscape adaptive layout checks.
+- **Sample region**: **Try the Sample Region** on the first screen installs the trip pack in `SampleRegion/`, so the app can be tried without a rig. `scripts/sample-region.sh` fills that folder before an archive; see [SampleRegion/README.md](SampleRegion/README.md).
 
 ## Adaptive Duo, Foldable & Large-Display Layout
 

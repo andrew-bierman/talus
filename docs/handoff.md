@@ -411,3 +411,9 @@ Plan: [`docs/plans/2026-12-25-1930-feat-follow-a-line-plan.md`](plans/2026-12-25
   - Not run: a real iPhone with the screen locked, and an App Review answer.
 - **Remaining**: the checks on real phones listed above, and the App Store Connect secrets. Without them the TestFlight workflow stops at its first step.
 - No Android SDK or Mac is installed on the build machine. The hosted jobs in `native.yaml` are the proof for the Compose tests, the emulator and Apple.
+
+## Sample region in the Apple app (Issue #169)
+
+- The first screen offers **Try the Sample Region**, which installs the trip pack in `apps/ios/SampleRegion/` (built by `apps/ios/scripts/sample-region.sh`, not in Git). `archive-testflight.sh --upload` refuses an archive without it.
+- Verified on the Mac mini at 3119576 with the Leadville pack built on Linux: `swift test`, three UI tests on an iPhone 18 Pro simulator with MapLibre, and a `TalusMac` build.
+- Not run: the TestFlight workflow's `sample-region` job (needs a version tag) and a real device. Android has no sample region.
