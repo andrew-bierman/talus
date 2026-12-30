@@ -66,6 +66,40 @@ class MapStyleBuilderTest {
         }
     }
 
+    @Test
+    fun pmtilesInfoCachesValidArchivesAndInvalidatesOnChange() {
+        val file = temporary.newFile("cached.pmtiles")
+        file.writeBytes(archive(tileType = 1, metadata = """{"vector_layers":[{"id":"roads"},{"id":"water"}]}"""))
+        val first = pmtilesInfo(file)
+        assertEquals(1, first.tileType)
+        assertEquals(setOf("roads", "water"), first.vectorLayers)
+        // Warm cache hit returns identical values.
+        assertEquals(first, pmtilesInfo(file))
+
+        // Replacing archive with different length/contents invalidates cache cleanly.
+        file.writeBytes(archive(tileType = 4, metadata = "{}"))
+        val updated = pmtilesInfo(file)
+        assertEquals(4, updated.tileType)
+        assertTrue(updated.vectorLayers.isEmpty())
+    }
+
+    @Test
+    fun formatBytesAndBearingProduceExactAsciiOutput() {
+        assertEquals("0 B", formatBytes(0L))
+        assertEquals("999 B", formatBytes(999L))
+        assertEquals("1 KB", formatBytes(1_000L))
+        assertEquals("3 KB", formatBytes(2_500L))
+        assertEquals("1.00 MB", formatBytes(1_000_000L))
+        assertEquals("1.01 MB", formatBytes(1_005_000L))
+        assertEquals("12.35 MB", formatBytes(12_345_678L))
+
+        assertEquals("000° N", formatBearing(0.0))
+        assertEquals("048° NE", formatBearing(48.2))
+        assertEquals("000° N", formatBearing(359.6))
+        assertEquals("270° W", formatBearing(-90.0))
+        assertEquals("000° N", formatBearing(Double.NaN))
+    }
+
     private fun layers(style: String): Map<String, JSONObject> {
         val array = JSONObject(style).getJSONArray("layers")
         return (0 until array.length()).map(array::getJSONObject).associateBy { it.getString("id") }

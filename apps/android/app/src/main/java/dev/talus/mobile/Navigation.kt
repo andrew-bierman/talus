@@ -1,11 +1,10 @@
 package dev.talus.mobile
 
-import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 
-private val COMPASS_POINTS = listOf(
+private val COMPASS_POINTS = arrayOf(
     "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
     "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
 )
@@ -17,21 +16,27 @@ internal fun initialBearingDegrees(lat1: Double, lon1: Double, lat2: Double, lon
     val phi1 = Math.toRadians(lat1)
     val phi2 = Math.toRadians(lat2)
     val dLon = Math.toRadians(lon2 - lon1)
-    val y = sin(dLon) * cos(phi2)
-    val x = cos(phi1) * sin(phi2) - sin(phi1) * cos(phi2) * cos(dLon)
+    val cosPhi2 = cos(phi2)
+    val y = sin(dLon) * cosPhi2
+    val x = cos(phi1) * sin(phi2) - sin(phi1) * cosPhi2 * cos(dLon)
     return (Math.toDegrees(atan2(y, x)) + 360.0) % 360.0
 }
 
 /** 16-wind compass point (`N`, `NNE`, ... `NNW`) for a bearing in degrees. */
 internal fun compassPoint(bearingDegrees: Double): String {
+    if (!bearingDegrees.isFinite()) return COMPASS_POINTS[0]
     val normalized = ((bearingDegrees % 360.0) + 360.0) % 360.0
     return COMPASS_POINTS[((normalized / 22.5) + 0.5).toInt() % COMPASS_POINTS.size]
 }
 
 /** Formats a bearing as a zero-padded whole degree with its compass point, e.g. `302° NW`. */
 internal fun formatBearing(bearingDegrees: Double): String {
+    if (!bearingDegrees.isFinite()) return "000° N"
     val whole = Math.round(((bearingDegrees % 360.0) + 360.0) % 360.0).toInt() % 360
-    return String.format(Locale.US, "%03d° %s", whole, compassPoint(whole.toDouble()))
+    val d2 = whole / 100
+    val d1 = (whole / 10) % 10
+    val d0 = whole % 10
+    return "$d2$d1${d0}° ${compassPoint(whole.toDouble())}"
 }
 
 internal data class NavigationReadout(

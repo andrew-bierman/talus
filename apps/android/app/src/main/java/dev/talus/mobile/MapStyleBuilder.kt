@@ -24,6 +24,87 @@ internal data class MapLayerSettings(
         .toSet(),
 )
 
+private val DEFAULT_VECTOR_LAYERS = setOf(
+    "earth", "landcover", "landuse", "water", "buildings", "boundaries", "roads", "pois",
+)
+
+private fun geometryTypeFilter(geometryType: String): JSONArray =
+    JSONArray().put("==").put(JSONArray().put("geometry-type")).put(geometryType)
+
+private fun getPropertyExpression(property: String): JSONArray =
+    JSONArray().put("get").put(property)
+
+private fun emptyFeatureCollectionObject(): JSONObject =
+    JSONObject().put("type", "FeatureCollection").put("features", JSONArray())
+
+private fun selectedPlaceFeatureCollectionObject(place: Place?): JSONObject {
+    val features = JSONArray()
+    if (place != null) {
+        features.put(
+            JSONObject()
+                .put("type", "Feature")
+                .put(
+                    "geometry",
+                    JSONObject()
+                        .put("type", "Point")
+                        .put("coordinates", JSONArray().put(place.longitude).put(place.latitude)),
+                )
+                .put("properties", JSONObject().put("name", place.name)),
+        )
+    }
+    return JSONObject().put("type", "FeatureCollection").put("features", features)
+}
+
+private fun gpsLocationFeatureCollectionObject(fix: GpsFix?): JSONObject {
+    val features = JSONArray()
+    if (fix != null) {
+        features.put(
+            JSONObject()
+                .put("type", "Feature")
+                .put(
+                    "geometry",
+                    JSONObject()
+                        .put("type", "Point")
+                        .put("coordinates", JSONArray().put(fix.longitude).put(fix.latitude)),
+                )
+                .put(
+                    "properties",
+                    JSONObject().apply {
+                        fix.elevationMeters?.let { put("ele", it) }
+                        fix.accuracyMeters?.let { put("accuracy", it.toDouble()) }
+                    },
+                ),
+        )
+    }
+    return JSONObject().put("type", "FeatureCollection").put("features", features)
+}
+
+private fun waypointsFeatureCollectionObject(waypoints: List<Waypoint>, activeId: String?): JSONObject {
+    val features = JSONArray()
+    for (wp in waypoints) {
+        features.put(
+            JSONObject()
+                .put("type", "Feature")
+                .put(
+                    "geometry",
+                    JSONObject()
+                        .put("type", "Point")
+                        .put("coordinates", JSONArray().put(wp.longitude).put(wp.latitude)),
+                )
+                .put(
+                    "properties",
+                    JSONObject()
+                        .put("id", wp.id)
+                        .put("name", wp.name)
+                        .put("category", wp.category.name)
+                        .put("color", wp.category.colorHex)
+                        .put("active", wp.id == activeId),
+                ),
+        )
+    }
+    return JSONObject().put("type", "FeatureCollection").put("features", features)
+}
+
 internal fun mapStyle(
     file: File,
     settings: MapLayerSettings = MapLayerSettings(),
@@ -35,13 +116,12 @@ internal fun mapStyle(
 ): String {
     val night = settings.theme == MapTheme.NIGHT_CABIN
     val archiveUrl = "pmtiles://${file.toPath().toUri()}"
-    val rasterBasemap = pmtilesTileType(file) in RASTER_TILE_TYPES
+    val pmtiles = pmtilesInfo(file)
+    val rasterBasemap = pmtiles.tileType in RASTER_TILE_TYPES
     val available = if (rasterBasemap) {
         emptySet()
     } else {
-        pmtilesVectorLayers(file).ifEmpty {
-            setOf("earth", "landcover", "landuse", "water", "buildings", "boundaries", "roads", "pois")
-        }
+        pmtiles.vectorLayers.ifEmpty { DEFAULT_VECTOR_LAYERS }
     }
     // A vector layer without a source-layer, or a PMTiles archive read as GeoJSON, cannot be drawn.
     fun shapeOverlay(role: OverlayRole): LocalOverlayLayer? = overlays.firstOrNull {
@@ -56,23 +136,23 @@ internal fun mapStyle(
         )
         .put(
             SELECTED_PLACE_SOURCE,
-            JSONObject().put("type", "geojson").put("data", JSONObject(selectedPlaceGeoJson(selectedPlace))),
+            JSONObject().put("type", "geojson").put("data", selectedPlaceFeatureCollectionObject(selectedPlace)),
         )
         .put(
             GPS_LOCATION_SOURCE,
-            JSONObject().put("type", "geojson").put("data", JSONObject(gpsLocationGeoJson(if (settings.showGpsAndTracks) gpsFix else null))),
+            JSONObject().put("type", "geojson").put("data", gpsLocationFeatureCollectionObject(if (settings.showGpsAndTracks) gpsFix else null)),
         )
         .put(
             ACTIVE_TRACK_SOURCE,
-            JSONObject().put("type", "geojson").put("data", JSONObject(trackGeoJson(emptyList()))),
+            JSONObject().put("type", "geojson").put("data", emptyFeatureCollectionObject()),
         )
         .put(
             SAVED_TRACK_SOURCE,
-            JSONObject().put("type", "geojson").put("data", JSONObject(trackGeoJson(emptyList()))),
+            JSONObject().put("type", "geojson").put("data", emptyFeatureCollectionObject()),
         )
         .put(
             WAYPOINTS_SOURCE,
-            JSONObject().put("type", "geojson").put("data", JSONObject(waypointsGeoJson(if (settings.showGpsAndTracks) waypoints else emptyList(), activeWaypointId))),
+            JSONObject().put("type", "geojson").put("data", waypointsFeatureCollectionObject(if (settings.showGpsAndTracks) waypoints else emptyList(), activeWaypointId)),
         )
 
     val layers = JSONArray()
@@ -85,6 +165,9 @@ internal fun mapStyle(
     )
 
     val basemapLayout = JSONObject().put("visibility", if (settings.showBasemap) "visible" else "none")
+    val polygonFilter = geometryTypeFilter("Polygon")
+    val lineStringFilter = geometryTypeFilter("LineString")
+    val pointFilter = geometryTypeFilter("Point")
 
     fun addBasemapFill(id: String, sourceLayer: String, color: String, opacity: Double = 1.0) {
         if (sourceLayer !in available) return
@@ -96,7 +179,7 @@ internal fun mapStyle(
                 .put("type", "fill")
                 .put("source", "pack")
                 .put("source-layer", sourceLayer)
-                .put("filter", JSONArray("""["==",["geometry-type"],"Polygon"]"""))
+                .put("filter", polygonFilter)
                 .put("layout", basemapLayout)
                 .put("paint", paint),
         )
@@ -110,7 +193,7 @@ internal fun mapStyle(
                 .put("type", "line")
                 .put("source", "pack")
                 .put("source-layer", sourceLayer)
-                .put("filter", JSONArray("""["==",["geometry-type"],"LineString"]"""))
+                .put("filter", lineStringFilter)
                 .put("layout", basemapLayout)
                 .put("paint", JSONObject().put("line-color", color).put("line-width", width)),
         )
@@ -263,7 +346,7 @@ internal fun mapStyle(
                 .put("type", "circle")
                 .put("source", "pack")
                 .put("source-layer", "pois")
-                .put("filter", JSONArray("""["==",["geometry-type"],"Point"]"""))
+                .put("filter", pointFilter)
                 .put("layout", basemapLayout)
                 .put(
                     "paint",
@@ -285,7 +368,7 @@ internal fun mapStyle(
             .put("id", "saved-track-casing")
             .put("type", "line")
             .put("source", SAVED_TRACK_SOURCE)
-            .put("filter", JSONArray("""["==",["geometry-type"],"LineString"]"""))
+            .put("filter", lineStringFilter)
             .put("layout", gpsVis)
             .put("paint", JSONObject().put("line-color", if (night) "#0B0E13" else "#FFFFFF").put("line-width", 6.8)),
     )
@@ -294,7 +377,7 @@ internal fun mapStyle(
             .put("id", "saved-track-line")
             .put("type", "line")
             .put("source", SAVED_TRACK_SOURCE)
-            .put("filter", JSONArray("""["==",["geometry-type"],"LineString"]"""))
+            .put("filter", lineStringFilter)
             .put("layout", gpsVis)
             .put("paint", JSONObject().put("line-color", appleBlue).put("line-width", 4.0)),
     )
@@ -303,7 +386,7 @@ internal fun mapStyle(
             .put("id", "saved-track-points")
             .put("type", "circle")
             .put("source", SAVED_TRACK_SOURCE)
-            .put("filter", JSONArray("""["==",["geometry-type"],"Point"]"""))
+            .put("filter", pointFilter)
             .put("layout", gpsVis)
             .put(
                 "paint",
@@ -321,7 +404,7 @@ internal fun mapStyle(
             .put("id", "active-track-casing")
             .put("type", "line")
             .put("source", ACTIVE_TRACK_SOURCE)
-            .put("filter", JSONArray("""["==",["geometry-type"],"LineString"]"""))
+            .put("filter", lineStringFilter)
             .put("layout", gpsVis)
             .put("paint", JSONObject().put("line-color", if (night) "#0B0E13" else "#FFFFFF").put("line-width", 6.8)),
     )
@@ -330,7 +413,7 @@ internal fun mapStyle(
             .put("id", "active-track-line")
             .put("type", "line")
             .put("source", ACTIVE_TRACK_SOURCE)
-            .put("filter", JSONArray("""["==",["geometry-type"],"LineString"]"""))
+            .put("filter", lineStringFilter)
             .put("layout", gpsVis)
             .put("paint", JSONObject().put("line-color", appleRed).put("line-width", 4.0)),
     )
@@ -339,7 +422,7 @@ internal fun mapStyle(
             .put("id", "active-track-crumbs")
             .put("type", "circle")
             .put("source", ACTIVE_TRACK_SOURCE)
-            .put("filter", JSONArray("""["==",["geometry-type"],"Point"]"""))
+            .put("filter", pointFilter)
             .put("layout", gpsVis)
             .put(
                 "paint",
@@ -381,18 +464,21 @@ internal fun mapStyle(
     )
 
     // Saved waypoints: category-colored pins, with a soft halo on the active navigation target.
+    val activeTrueFilter = JSONArray().put("==").put(getPropertyExpression("active")).put(true)
+    val colorExpr = getPropertyExpression("color")
+    val radiusExpr = JSONArray().put("case").put(activeTrueFilter).put(8.5).put(6.5)
     layers.put(
         JSONObject()
             .put("id", "waypoints-halo")
             .put("type", "circle")
             .put("source", WAYPOINTS_SOURCE)
-            .put("filter", JSONArray("""["==",["get","active"],true]"""))
+            .put("filter", activeTrueFilter)
             .put("layout", gpsVis)
             .put(
                 "paint",
                 JSONObject()
                     .put("circle-radius", 16.0)
-                    .put("circle-color", JSONArray("""["get","color"]"""))
+                    .put("circle-color", colorExpr)
                     .put("circle-opacity", 0.28),
             ),
     )
@@ -405,8 +491,8 @@ internal fun mapStyle(
             .put(
                 "paint",
                 JSONObject()
-                    .put("circle-radius", JSONArray("""["case",["==",["get","active"],true],8.5,6.5]"""))
-                    .put("circle-color", JSONArray("""["get","color"]"""))
+                    .put("circle-radius", radiusExpr)
+                    .put("circle-color", colorExpr)
                     .put("circle-stroke-width", 2.4)
                     .put("circle-stroke-color", if (night) "#0B0E13" else "#FFFFFF"),
             ),
@@ -464,23 +550,5 @@ internal fun mapStyle(
         .toString()
 }
 
-internal fun selectedPlaceGeoJson(place: Place?): String {
-    val features = JSONArray()
-    if (place != null) {
-        features.put(
-            JSONObject()
-                .put("type", "Feature")
-                .put(
-                    "geometry",
-                    JSONObject()
-                        .put("type", "Point")
-                        .put("coordinates", JSONArray().put(place.longitude).put(place.latitude)),
-                )
-                .put("properties", JSONObject().put("name", place.name)),
-        )
-    }
-    return JSONObject()
-        .put("type", "FeatureCollection")
-        .put("features", features)
-        .toString()
-}
+internal fun selectedPlaceGeoJson(place: Place?): String =
+    selectedPlaceFeatureCollectionObject(place).toString()
