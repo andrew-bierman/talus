@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 /// Errors emitted by offline waypoint persistence and GPX 1.1 recording/import stores.
 public enum NavigationStoreError: Error, LocalizedError, Sendable, Equatable {
@@ -153,15 +158,59 @@ public struct FieldWaypoint: Sendable, Equatable, Hashable, Codable, Identifiabl
     }
 }
 
+private struct WaypointFileIdentity: Equatable {
+    let dev: UInt64
+    let ino: UInt64
+    let size: Int64
+    let mtimeSec: Int64
+    let mtimeNsec: Int64
+    let ctimeSec: Int64
+    let ctimeNsec: Int64
+
+    static func read(atPath path: String) -> WaypointFileIdentity? {
+        let fd = open(path, O_RDONLY)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0 else { return nil }
+        #if canImport(Darwin)
+        let mSec = Int64(truncatingIfNeeded: st.st_mtimespec.tv_sec)
+        let mNsec = Int64(truncatingIfNeeded: st.st_mtimespec.tv_nsec)
+        let cSec = Int64(truncatingIfNeeded: st.st_ctimespec.tv_sec)
+        let cNsec = Int64(truncatingIfNeeded: st.st_ctimespec.tv_nsec)
+        #else
+        let mSec = Int64(truncatingIfNeeded: st.st_mtim.tv_sec)
+        let mNsec = Int64(truncatingIfNeeded: st.st_mtim.tv_nsec)
+        let cSec = Int64(truncatingIfNeeded: st.st_ctim.tv_sec)
+        let cNsec = Int64(truncatingIfNeeded: st.st_ctim.tv_nsec)
+        #endif
+        return WaypointFileIdentity(
+            dev: UInt64(truncatingIfNeeded: st.st_dev),
+            ino: UInt64(truncatingIfNeeded: st.st_ino),
+            size: Int64(truncatingIfNeeded: st.st_size),
+            mtimeSec: mSec,
+            mtimeNsec: mNsec,
+            ctimeSec: cSec,
+            ctimeNsec: cNsec
+        )
+    }
+}
+
 /// Concurrency-safe local store persisting field waypoints via atomic `.pending` + `fsync` + `rename`.
 public actor FieldWaypointStore {
     public let directoryURL: URL
+    private let encoder: JSONEncoder
+    private let decoder: JSONDecoder
+    private var cachedIdentity: WaypointFileIdentity?
+    private var cachedWaypoints: [FieldWaypoint]?
 
     private static let storeFileName = "waypoints.json"
     private static let pendingFileName = ".waypoints.json.pending"
 
     public init(directoryURL: URL) {
         self.directoryURL = directoryURL.standardizedFileURL
+        self.encoder = Self.makeEncoder()
+        self.decoder = Self.makeDecoder()
     }
 
     public var waypointsFileURL: URL {
@@ -171,18 +220,33 @@ public actor FieldWaypointStore {
     /// Loads all saved waypoints ordered newest-first, throwing `damagedWaypointFile` when the file is unreadable.
     public func listWaypoints() throws -> [FieldWaypoint] {
         guard FileManager.default.fileExists(atPath: waypointsFileURL.path) else {
+            cachedIdentity = nil
+            cachedWaypoints = nil
             return []
         }
+        let path = waypointsFileURL.path
+        let beforeIdentity = WaypointFileIdentity.read(atPath: path)
+        if let beforeIdentity,
+           cachedIdentity == beforeIdentity,
+           let cachedWaypoints
+        {
+            return cachedWaypoints
+        }
         let data = try Data(contentsOf: waypointsFileURL)
-        guard let decoded = try? Self.makeDecoder().decode([FieldWaypoint].self, from: data) else {
+        guard let decoded = try? decoder.decode([FieldWaypoint].self, from: data) else {
+            cachedIdentity = nil
+            cachedWaypoints = nil
             throw NavigationStoreError.damagedWaypointFile
         }
-        return decoded.sorted { lhs, rhs in
-            if lhs.createdAt != rhs.createdAt {
-                return lhs.createdAt > rhs.createdAt
-            }
-            return lhs.id < rhs.id
+        let sorted = Self.sortedWaypoints(decoded)
+        if let beforeIdentity, WaypointFileIdentity.read(atPath: path) == beforeIdentity {
+            cachedIdentity = beforeIdentity
+            cachedWaypoints = sorted
+        } else {
+            cachedIdentity = nil
+            cachedWaypoints = nil
         }
+        return sorted
     }
 
     /// Pins and atomically persists a new offline waypoint.
@@ -282,13 +346,15 @@ public actor FieldWaypointStore {
 
     /// Copies the damaged file aside, then returns the entries that still decode so new waypoints can be saved.
     private func recoverDamagedFile() throws -> [FieldWaypoint] {
+        cachedIdentity = nil
+        cachedWaypoints = nil
         let backupURL = directoryURL.appendingPathComponent(
             "waypoints-damaged-\(UUID().uuidString.lowercased()).json",
             isDirectory: false
         )
         try FileManager.default.copyItem(at: waypointsFileURL, to: backupURL)
         let data = try Data(contentsOf: waypointsFileURL)
-        let entries = (try? Self.makeDecoder().decode([RecoverableWaypoint].self, from: data)) ?? []
+        let entries = (try? decoder.decode([RecoverableWaypoint].self, from: data)) ?? []
         return entries.compactMap(\.waypoint).filter(\.coordinate.isValid)
     }
 
@@ -302,14 +368,30 @@ public actor FieldWaypointStore {
 
     private func saveAll(_ waypoints: [FieldWaypoint]) throws {
         try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
-        let encoder = Self.makeEncoder()
-        let data = try encoder.encode(waypoints)
+        let sorted = Self.sortedWaypoints(waypoints)
+        let data = try encoder.encode(sorted)
         try PackDownloader.writeSyncedFileAtomically(
             data: data,
             pendingName: Self.pendingFileName,
             targetURL: waypointsFileURL,
             in: directoryURL
         )
+        if let identity = WaypointFileIdentity.read(atPath: waypointsFileURL.path) {
+            cachedIdentity = identity
+            cachedWaypoints = sorted
+        } else {
+            cachedIdentity = nil
+            cachedWaypoints = nil
+        }
+    }
+
+    private static func sortedWaypoints(_ waypoints: [FieldWaypoint]) -> [FieldWaypoint] {
+        waypoints.sorted { lhs, rhs in
+            if lhs.createdAt != rhs.createdAt {
+                return lhs.createdAt > rhs.createdAt
+            }
+            return lhs.id < rhs.id
+        }
     }
 
     private static func sanitizedGPXFileName(_ raw: String) -> String {

@@ -177,4 +177,26 @@ struct FieldWaypointStoreTests {
         #expect(xml.contains("<gpx"))
         #expect(xml.contains("High Pass"))
     }
+
+    @Test("Cached waypoint reads invalidate when file changes externally or is removed")
+    func cacheInvalidatesOnExternalModificationAndRemoval() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = FieldWaypointStore(directoryURL: dir)
+
+        _ = try await store.addWaypoint(name: "First Camp", category: .camp, latitude: 39.2, longitude: -106.3)
+        // Warm cache hit.
+        #expect(try await store.listWaypoints().map(\.name) == ["First Camp"])
+        #expect(try await store.listWaypoints().map(\.name) == ["First Camp"])
+
+        // External write via a second store instance invalidates the first store's cache.
+        let externalStore = FieldWaypointStore(directoryURL: dir)
+        _ = try await externalStore.addWaypoint(name: "Second Camp", category: .water, latitude: 39.25, longitude: -106.35)
+        let refreshed = try await store.listWaypoints()
+        #expect(Set(refreshed.map(\.name)) == ["First Camp", "Second Camp"])
+
+        // External removal clears cache and returns empty.
+        try FileManager.default.removeItem(at: await store.waypointsFileURL)
+        #expect(try await store.listWaypoints().isEmpty)
+    }
 }
