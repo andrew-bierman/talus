@@ -288,20 +288,62 @@ internal fun RigSyncIcon(color: Color) {
 }
 
 /** [name], or the first of `name (2)`, `name (3)`… that is not in [taken]. */
-internal fun unusedName(name: String, taken: Set<String>): String =
-    if (name !in taken) name else generateSequence(2) { it + 1 }.map { "$name ($it)" }.first { it !in taken }
-
-internal fun formatCompactDistance(meters: Double): String =
-    if (meters >= 1_000.0) {
-        String.format(Locale.US, "%.2f km", meters / 1_000.0)
-    } else {
-        String.format(Locale.US, "%.0f m", meters)
+internal fun unusedName(name: String, taken: Set<String>): String {
+    if (name !in taken) return name
+    var suffix = 2
+    while (true) {
+        val candidate = "$name ($suffix)"
+        if (candidate !in taken) return candidate
+        suffix++
     }
+}
+
+internal fun formatCompactDistance(meters: Double): String {
+    if (!meters.isFinite() || meters < 0.0 || meters >= 1e9) {
+        return if (meters >= 1_000.0) {
+            String.format(Locale.US, "%.2f km", meters / 1_000.0)
+        } else {
+            String.format(Locale.US, "%.0f m", meters)
+        }
+    }
+    return if (meters >= 1_000.0) {
+        buildString(12) {
+            appendFixed2(Math.round((meters / 1_000.0) * 100.0))
+            append(" km")
+        }
+    } else {
+        "${Math.round(meters)} m"
+    }
+}
 
 internal fun formatCoordinate(latitude: Double, longitude: Double): String {
-    val latHemi = if (latitude >= 0) "N" else "S"
-    val lonHemi = if (longitude >= 0) "E" else "W"
-    return String.format(Locale.US, "%.4f°%s, %.4f°%s", abs(latitude), latHemi, abs(longitude), lonHemi)
+    val latHemi = if (latitude >= 0) 'N' else 'S'
+    val lonHemi = if (longitude >= 0) 'E' else 'W'
+    val absLat = abs(latitude)
+    val absLon = abs(longitude)
+    if (!absLat.isFinite() || !absLon.isFinite() || absLat >= 1e6 || absLon >= 1e6) {
+        return String.format(Locale.US, "%.4f°%s, %.4f°%s", absLat, latHemi, absLon, lonHemi)
+    }
+    return buildString(24) {
+        appendFixed4(Math.round(absLat * 10_000.0))
+        append('°')
+        append(latHemi)
+        append(", ")
+        appendFixed4(Math.round(absLon * 10_000.0))
+        append('°')
+        append(lonHemi)
+    }
+}
+
+private fun StringBuilder.appendFixed4(scaled: Long) {
+    val whole = scaled / 10_000L
+    val frac = scaled % 10_000L
+    append(whole)
+    append('.')
+    append(('0'.code + ((frac / 1_000L) % 10L).toInt()).toChar())
+    append(('0'.code + ((frac / 100L) % 10L).toInt()).toChar())
+    append(('0'.code + ((frac / 10L) % 10L).toInt()).toChar())
+    append(('0'.code + (frac % 10L).toInt()).toChar())
 }
 
 internal fun categoryColor(category: WaypointCategory): Color = when (category) {

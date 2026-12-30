@@ -479,7 +479,9 @@ internal fun AppleSearchDropdownCard(
                             )
                         }
                         val isSelected = selected == place
-                        val category = place.category.replace('_', ' ').ifBlank { "place" }
+                        val category = remember(place.category) {
+                            place.category.replace('_', ' ').ifBlank { "place" }
+                        }
                         val highlightedName = remember(place.name, query, palette.blue) {
                             buildHighlightedPlaceName(place.name, query, palette.blue)
                         }
@@ -489,6 +491,9 @@ internal fun AppleSearchDropdownCard(
                             } else {
                                 category
                             }
+                        }
+                        val formattedCoordinate = remember(place.latitude, place.longitude) {
+                            formatCoordinate(place.latitude, place.longitude)
                         }
                         Row(
                             modifier = Modifier
@@ -526,7 +531,7 @@ internal fun AppleSearchDropdownCard(
                                 modifier = Modifier.padding(start = 10.dp),
                             ) {
                                 Text(
-                                    text = formatCoordinate(place.latitude, place.longitude),
+                                    text = formattedCoordinate,
                                     style = TextStyle(
                                         color = palette.secondaryLabel,
                                         fontSize = 12.sp,
@@ -840,11 +845,16 @@ internal fun AppleBottomGrabberBar(
                                 .clip(CircleShape)
                                 .background(categoryColor(activeWaypoint.category)),
                         )
-                        val navText = if (gpsFix != null) {
-                            val nav = navigationReadout(gpsFix, activeWaypoint)
-                            "→ ${activeWaypoint.name} · ${nav.summary}"
-                        } else {
-                            "→ ${activeWaypoint.name} (${activeWaypoint.category.label}) · Awaiting GPS fix"
+                        val navText = remember(activeWaypoint, gpsFix) {
+                            if (gpsFix != null) {
+                                val nav = navigationReadout(gpsFix, activeWaypoint)
+                                "→ ${activeWaypoint.name} · ${nav.summary}"
+                            } else {
+                                "→ ${activeWaypoint.name} (${activeWaypoint.category.label}) · Awaiting GPS fix"
+                            }
+                        }
+                        val navDescription = remember(navText) {
+                            "Active waypoint ${navText.removePrefix("→ ")}"
                         }
                         Text(
                             text = navText,
@@ -856,7 +866,7 @@ internal fun AppleBottomGrabberBar(
                             ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.semantics { contentDescription = "Active waypoint ${navText.removePrefix("→ ")}" },
+                            modifier = Modifier.semantics { contentDescription = navDescription },
                         )
                     }
                     Text(
@@ -900,25 +910,34 @@ internal fun AppleBottomGrabberBar(
                             .clip(CircleShape)
                             .background(if (gpsFix != null) palette.blue else palette.green),
                     )
-                    val telemetryLine = when {
-                        followGps && gpsFix == null -> "Waiting for a GPS fix…"
-                        gpsFix != null && displayedTrack != null -> buildString {
-                            append(formatCoordinate(gpsFix.latitude, gpsFix.longitude))
-                            gpsFix.elevationMeters?.let { append(String.format(Locale.US, " · %,.0f m", it)) }
-                            append(" · GPX ${formatCompactDistance(displayedTrack.distanceMeters)}")
-                        }
-                        gpsFix != null -> buildString {
-                            append(formatCoordinate(gpsFix.latitude, gpsFix.longitude))
-                            gpsFix.elevationMeters?.let { append(String.format(Locale.US, " · %,.0f m", it)) }
-                        }
-                        displayedTrack != null ->
-                            "GPX: ${displayedTrack.name} · ${displayedTrack.pointCount} pts · ${formatCompactDistance(displayedTrack.distanceMeters)}"
-                        selected != null ->
-                            "${selected.name} · ${formatCoordinate(selected.latitude, selected.longitude)}"
-                        else -> buildString {
-                            append(formatBytes(pack.diskBytes))
-                            append(if (verified) " · SHA-256 verified" else " · Not verified")
-                            append(" · Apple Maps Topo")
+                    val telemetryLine = remember(
+                        followGps,
+                        gpsFix,
+                        displayedTrack,
+                        selected,
+                        pack.diskBytes,
+                        verified,
+                    ) {
+                        when {
+                            followGps && gpsFix == null -> "Waiting for a GPS fix…"
+                            gpsFix != null && displayedTrack != null -> buildString {
+                                append(formatCoordinate(gpsFix.latitude, gpsFix.longitude))
+                                gpsFix.elevationMeters?.let { append(String.format(Locale.US, " · %,.0f m", it)) }
+                                append(" · GPX ${formatCompactDistance(displayedTrack.distanceMeters)}")
+                            }
+                            gpsFix != null -> buildString {
+                                append(formatCoordinate(gpsFix.latitude, gpsFix.longitude))
+                                gpsFix.elevationMeters?.let { append(String.format(Locale.US, " · %,.0f m", it)) }
+                            }
+                            displayedTrack != null ->
+                                "GPX: ${displayedTrack.name} · ${displayedTrack.pointCount} pts · ${formatCompactDistance(displayedTrack.distanceMeters)}"
+                            selected != null ->
+                                "${selected.name} · ${formatCoordinate(selected.latitude, selected.longitude)}"
+                            else -> buildString {
+                                append(formatBytes(pack.diskBytes))
+                                append(if (verified) " · SHA-256 verified" else " · Not verified")
+                                append(" · Apple Maps Topo")
+                            }
                         }
                     }
                     Text(
