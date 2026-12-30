@@ -44,6 +44,23 @@ var (
 	packSummaryManifestCache fileCache[packManifest]
 )
 
+func isValidPackSlug(id string) bool {
+	if len(id) == 0 || len(id) > 80 {
+		return false
+	}
+	c0 := id[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9')) {
+		return false
+	}
+	for i := 1; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 const sliceSearchSchema = `
 PRAGMA user_version = 1;
 CREATE TABLE places (
@@ -860,7 +877,7 @@ func listAvailablePacks(stateDir string, defaultShare *packShare) ([]PackSummary
 	var sliced []PackSummary
 	for _, e := range entries {
 		name := e.Name()
-		if !e.IsDir() || strings.HasPrefix(name, ".") || !packIDSlugPattern.MatchString(name) {
+		if !e.IsDir() || strings.HasPrefix(name, ".") || !isValidPackSlug(name) {
 			continue
 		}
 		dir := filepath.Join(packsRoot, name)
@@ -1016,7 +1033,7 @@ func serveSlicedPackAsset(w http.ResponseWriter, r *http.Request, stateDir strin
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
 	fileName := strings.TrimSpace(r.PathValue("file"))
-	if !packIDSlugPattern.MatchString(id) || strings.Contains(id, "..") {
+	if !isValidPackSlug(id) || strings.Contains(id, "..") {
 		http.NotFound(w, r)
 		return
 	}
@@ -1037,7 +1054,10 @@ func serveSlicedPackAsset(w http.ResponseWriter, r *http.Request, stateDir strin
 		return
 
 	case packMap, packSearch:
-		manifest, err := readPackManifest(packDir)
+		manifestPath := filepath.Join(packDir, packManifestName)
+		manifest, err := packSummaryManifestCache.get(manifestPath, func() (packManifest, error) {
+			return readPackManifest(packDir)
+		})
 		if err != nil {
 			http.NotFound(w, r)
 			return
