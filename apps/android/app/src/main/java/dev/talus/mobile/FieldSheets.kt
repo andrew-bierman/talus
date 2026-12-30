@@ -690,54 +690,46 @@ internal fun AppleFieldDrawerContent(
                     )
                 }
 
-                LazyColumn(
+                Column(
                     modifier = Modifier
                         .padding(horizontal = 16.dp)
                         .fillMaxWidth()
-                        .heightIn(max = 360.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(palette.groupedCard),
                 ) {
                     if (savedTracks.isEmpty()) {
-                        item {
+                        Text(
+                            text = if (loadingTracks) "Reading saved tracks…" else "No saved GPX tracks yet.",
+                            color = palette.secondaryLabel,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                        )
+                    } else if (filteredTracks.isEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
-                                text = if (loadingTracks) "Reading saved tracks…" else "No saved GPX tracks yet.",
+                                text = "No tracks match \"${trackQuery.trim()}\".",
                                 color = palette.secondaryLabel,
                                 fontSize = 14.sp,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "Clear filter",
+                                color = palette.blue,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clickable(role = Role.Button) { trackQuery = "" }
+                                    .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
                             )
                         }
-                    } else if (filteredTracks.isEmpty()) {
-                        item {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "No tracks match \"${trackQuery.trim()}\".",
-                                    color = palette.secondaryLabel,
-                                    fontSize = 14.sp,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = "Clear filter",
-                                    color = palette.blue,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier
-                                        .clickable(role = Role.Button) { trackQuery = "" }
-                                        .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
-                                )
-                            }
-                        }
                     } else {
-                        itemsIndexed(
-                            items = filteredTracks,
-                            key = { _, track -> track.id },
-                        ) { index, track ->
+                        for ((index, track) in filteredTracks.withIndex()) {
                             if (index > 0) {
                                 HorizontalDivider(
                                     modifier = Modifier.padding(start = 16.dp),
