@@ -426,6 +426,25 @@ class TrackRecorderTest {
         assertTrue(xml, "<name>Zero &amp; Subunit</name>" in xml)
     }
 
+    @Test
+    fun recordingJournalEscapesNamesAndSkipsBlankLinesOnRead() {
+        val dir = temporary.newFolder("journal-escape")
+        val file = RecordingJournal.newFile(dir, "esc")
+        val trickyName = "Rim \"A\" \\ Loop\t#1"
+        val journal = RecordingJournal(file, trickyName, elapsedMs = { 0L }, sync = {})
+        journal.append(TrackPoint(38.5733, -109.5498, 1226.5, "2026-12-29T01:00:00Z"))
+        journal.append(TrackPoint(38.5800, -109.5510, null, null))
+        file.appendText("\n   \n{\"lat\":38.59,\"lon\":\n")
+
+        val recovered = RecordingJournal.read(file)
+        assertEquals(trickyName, recovered.name)
+        assertEquals(2, recovered.points.size)
+        assertEquals(1226.5, recovered.points[0].elevationMeters!!, 0.001)
+        assertNull(recovered.points[1].elevationMeters)
+        assertNull(recovered.points[1].timeIso)
+        journal.delete()
+    }
+
     private fun waitUntil(condition: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
         while (!condition()) {

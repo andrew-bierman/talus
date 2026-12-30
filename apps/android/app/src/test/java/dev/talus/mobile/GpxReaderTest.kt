@@ -103,4 +103,26 @@ class GpxReaderTest {
         assertEquals(4, readGpx(twoSegments.replace("rte", "skip").byteInputStream(), maxPoints = 4).drawnSegments.sumOf { it.size })
         assertThrows(IllegalArgumentException::class.java) { readGpx(twoSegments.byteInputStream(), maxPoints = 4) }
     }
+
+    @Test
+    fun whitespacePaddedValuesAndDrawingProblemBoundary() {
+        val padded = gpx(
+            """
+            <trk>
+              <name>  Mesa Trail  </name>
+              <trkseg>
+                <trkpt lat=" 38.5733 " lon=" -109.5498 ">
+                  <ele>  1226.5  </ele>
+                  <time>  2026-12-01T01:02:03Z  </time>
+                </trkpt>
+              </trkseg>
+            </trk>
+            """,
+        )
+        val doc = read(padded)
+        assertEquals("Mesa Trail", doc.tracks.single().name)
+        assertEquals(TrackPoint(38.5733, -109.5498, 1226.5, "2026-12-01T01:02:03Z"), doc.tracks.single().segments.single().single())
+        assertNull(drawingProblem(MAX_DRAWN_POINTS))
+        assertTrue(drawingProblem(MAX_DRAWN_POINTS + 1)!!.contains("250,000"))
+    }
 }

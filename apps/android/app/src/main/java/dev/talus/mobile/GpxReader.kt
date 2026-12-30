@@ -16,18 +16,18 @@ private const val MAX_TEXT_LENGTH = 4_096
 private const val LEXICAL_HANDLER = "http://xml.org/sax/properties/lexical-handler"
 private const val NOT_GPX = "This file is damaged or is not a GPX file."
 private val gpxNamespaces = setOf("", "http://www.topografix.com/GPX/1/0", "http://www.topografix.com/GPX/1/1")
+private val MAX_DRAWN_POINTS_PROBLEM = "Can't be shown: more than %,d points.".format(Locale.US, MAX_DRAWN_POINTS)
 
-private val pointChildren = setOf("ele", "time")
-private val readChildren = mapOf(
-    "gpx" to setOf("name", "time", "metadata", "trk", "rte", "wpt"),
-    "metadata" to setOf("name", "time"),
-    "trk" to setOf("name", "trkseg"),
-    "trkseg" to setOf("trkpt"),
-    "rte" to setOf("name", "rtept"),
-    "trkpt" to pointChildren,
-    "rtept" to pointChildren,
-    "wpt" to pointChildren + setOf("name", "desc", "type"),
-)
+private fun isReadChild(parent: String, child: String): Boolean = when (parent) {
+    "trkseg" -> child == "trkpt"
+    "trkpt", "rtept" -> child == "ele" || child == "time"
+    "wpt" -> child == "ele" || child == "time" || child == "name" || child == "desc" || child == "type"
+    "trk" -> child == "name" || child == "trkseg"
+    "rte" -> child == "name" || child == "rtept"
+    "gpx" -> child == "name" || child == "time" || child == "metadata" || child == "trk" || child == "rte" || child == "wpt"
+    "metadata" -> child == "name" || child == "time"
+    else -> false
+}
 
 /** One `<trk>` or `<rte>`. Nothing is drawn or measured between two segments. */
 internal data class GpxPath(val name: String, val segments: List<List<TrackPoint>>)
@@ -83,7 +83,7 @@ internal fun summarizeGpx(input: InputStream): GpxSummary {
 }
 
 internal fun drawingProblem(pointCount: Int): String? =
-    "Can't be shown: more than %,d points.".format(Locale.US, MAX_DRAWN_POINTS).takeIf { pointCount > MAX_DRAWN_POINTS }
+    if (pointCount > MAX_DRAWN_POINTS) MAX_DRAWN_POINTS_PROBLEM else null
 
 private abstract class GpxEvents {
     var fileName = ""
@@ -183,7 +183,7 @@ private fun parseGpx(input: InputStream, events: GpxEvents) {
     val parser = checkNotNull(gpxSaxFactory.get()).newSAXParser()
     // Without this handler startDTD is never called and a DOCTYPE would be accepted.
     parser.setProperty(LEXICAL_HANDLER, handler)
-    val buffered = if (input is BufferedInputStream) input else BufferedInputStream(input, 32 * 1024)
+    val buffered = if (input is BufferedInputStream) input else BufferedInputStream(input, 64 * 1024)
     try {
         parser.parse(buffered, handler)
     } catch (error: SAXException) {
@@ -216,7 +216,7 @@ private class GpxHandler(private val events: GpxEvents) : DefaultHandler2() {
         if (parent == null) {
             require(localName == "gpx" && uri in gpxNamespaces) { NOT_GPX }
             namespace = uri
-        } else if (ignoredDepth > 0 || uri != namespace || localName !in readChildren[parent].orEmpty()) {
+        } else if (ignoredDepth > 0 || uri != namespace || !isReadChild(parent, localName)) {
             ignoredDepth++
             return
         }
@@ -242,7 +242,9 @@ private class GpxHandler(private val events: GpxEvents) : DefaultHandler2() {
     }
 
     override fun characters(ch: CharArray, start: Int, length: Int) {
-        if (ignoredDepth == 0) text.appendRange(ch, start, start + length.coerceAtMost(MAX_TEXT_LENGTH - text.length))
+        if (ignoredDepth != 0 || length <= 0) return
+        val remaining = MAX_TEXT_LENGTH - text.length
+        if (remaining > 0) text.append(ch, start, length.coerceAtMost(remaining))
     }
 
     override fun endElement(uri: String, localName: String, qName: String) {
@@ -287,13 +289,26 @@ private class GpxHandler(private val events: GpxEvents) : DefaultHandler2() {
     }
 
     private fun takeTrimmedText(): String {
-        val value = if (text.isEmpty()) "" else text.trim().toString()
+        val len = text.length
+        if (len == 0) return ""
+        var start = 0
+        while (start < len && text[start].isWhitespace()) start++
+        var end = len
+        while (end > start && text[end - 1].isWhitespace()) end--
+        val value = if (start >= end) "" else text.substring(start, end)
         text.setLength(0)
         return value
     }
 
     private fun point() = TrackPoint(latitude, longitude, elevation, time)
 
-    private fun coordinate(attributes: Attributes, name: String): Double =
-        requireNotNull(attributes.getValue("", name)?.trim()?.toDoubleOrNull()) { "A point in this GPX file has no $name." }
+    private fun coordinate(attributes: Attributes, name: String): Double {
+        val raw = attributes.getValue("", name)
+        val trimmed = if (raw != null && raw.isNotEmpty() && (raw[0].isWhitespace() || raw[raw.length - 1].isWhitespace())) {
+            raw.trim()
+        } else {
+            raw
+        }
+        return requireNotNull(trimmed?.toDoubleOrNull()) { "A point in this GPX file has no $name." }
+    }
 }
