@@ -1,14 +1,15 @@
 import { ArrowDown, ArrowUp, ArrowUpDown, Crosshair, Plus, X } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { Costing, LngLat, RouteLeg, RouteResponse } from "@/lib/api";
 import {
-  elevationAtKm,
-  elevationGradeAtKm,
   elevationSparkline,
   formatDistance,
   formatDuration,
   formatElevation,
-  pointAlongPath,
+  prepareElevationProfile,
+  preparePathIndex,
+  sampleElevationAtKm,
+  samplePathAtKm,
   type Units,
 } from "@/lib/geo";
 import { Badge, cx, Message } from "@/components/ui/primitives";
@@ -275,7 +276,10 @@ export function RouteSummaryBlock({
   keyedSteps: { key: string; step: RouteManeuver }[];
   onScrubPoint?(point: LngLat | null): void;
 }) {
-  const keyedLegs = route.legs && route.legs.length > 1 ? keyLegs(route.legs) : [];
+  const keyedLegs = useMemo(
+    () => (route.legs && route.legs.length > 1 ? keyLegs(route.legs) : []),
+    [route.legs],
+  );
 
   return (
     <div id="route-summary" className="flex flex-col gap-2 border-t border-line pt-2.5">
@@ -316,7 +320,10 @@ export function RouteComparisonSection({
   onToggleOverlay(costing: Costing): void;
   onUse(route: RouteResponse): void;
 }) {
-  const entries = compareRouteEntries(routes, activeCosting);
+  const entries = useMemo(
+    () => compareRouteEntries(routes, activeCosting),
+    [routes, activeCosting],
+  );
 
   return (
     <div id="route-compare" className="flex flex-col gap-2 rounded-[12px] bg-panel-2 p-2.5">
@@ -483,14 +490,17 @@ function InteractiveElevationProfile({
     return () => releaseScrub();
   }, [route]);
 
-  const profile = elevationSparkline(route.elevationProfile);
+  const profile = useMemo(() => elevationSparkline(route.elevationProfile), [route.elevationProfile]);
+  const preparedElevation = useMemo(() => prepareElevationProfile(route.elevationProfile), [route.elevationProfile]);
+  const pathIndex = useMemo(() => preparePathIndex(route.geometry.coordinates), [route.geometry.coordinates]);
   if (!profile) return <div id="route-elevation" hidden />;
 
   const activeRatio = scrubState.forRoute === route ? scrubState.ratio : null;
   const totalKm = Math.max(0.001, route.distanceKm);
   const scrubKm = activeRatio !== null ? activeRatio * totalKm : null;
-  const scrubElevM = scrubKm !== null ? elevationAtKm(route.elevationProfile, scrubKm) : null;
-  const scrubGrade = scrubKm !== null ? elevationGradeAtKm(route.elevationProfile, scrubKm) : null;
+  const scrubSample = scrubKm !== null ? sampleElevationAtKm(preparedElevation, scrubKm) : null;
+  const scrubElevM = scrubSample ? scrubSample.elevationM : null;
+  const scrubGrade = scrubSample ? scrubSample.gradePct : null;
 
   const pad = 4;
   const rise = Math.max(10, profile.maxM - profile.minM);
@@ -499,7 +509,7 @@ function InteractiveElevationProfile({
 
   const scrubTo = (ratio: number) => {
     setScrubState({ forRoute: route, ratio });
-    onScrubPoint?.(pointAlongPath(route.geometry.coordinates, ratio * totalKm));
+    onScrubPoint?.(samplePathAtKm(pathIndex, ratio * totalKm));
   };
 
   const handlePointer = (event: PointerEvent<SVGSVGElement>) => {

@@ -94,12 +94,15 @@ export function extend(bounds: Bounds | null, [lon, lat]: LngLat): Bounds {
   return [Math.min(bounds[0], lon), Math.min(bounds[1], lat), Math.max(bounds[2], lon), Math.max(bounds[3], lat)];
 }
 
+const DEG_TO_RAD = Math.PI / 180;
+
 export function haversineKm(a: LngLat, b: LngLat): number {
-  const rad = (deg: number) => (deg * Math.PI) / 180;
-  const dLat = rad(b[1] - a[1]);
-  const dLon = rad(b[0] - a[0]);
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[1])) * Math.cos(rad(b[1])) * Math.sin(dLon / 2) ** 2;
-  return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+  const dLat = (b[1] - a[1]) * DEG_TO_RAD;
+  const dLon = (b[0] - a[0]) * DEG_TO_RAD;
+  const sinLat = Math.sin(dLat * 0.5);
+  const sinLon = Math.sin(dLon * 0.5);
+  const h = sinLat * sinLat + Math.cos(a[1] * DEG_TO_RAD) * Math.cos(b[1] * DEG_TO_RAD) * sinLon * sinLon;
+  return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)));
 }
 
 export function pathKm(points: LngLat[]): number {
@@ -123,6 +126,50 @@ export function formatBearing(deg: number): string {
   const normalized = ((Math.round(deg) % 360) + 360) % 360;
   const point = COMPASS_POINTS[Math.round(normalized / 22.5) % 16]!;
   return `${String(normalized).padStart(3, "0")}° ${point}`;
+}
+
+export interface PathDistanceIndex {
+  readonly points: readonly LngLat[];
+  readonly cumulativeKm: Float64Array;
+  readonly totalKm: number;
+}
+
+// Precomputes cumulative Haversine distances once so repeated elevation/map
+// scrubbing samples positions in O(log N) with zero trigonometry per frame.
+export function preparePathIndex(points: readonly LngLat[]): PathDistanceIndex {
+  const cumulativeKm = new Float64Array(points.length);
+  let total = 0;
+  for (let i = 1; i < points.length; i++) {
+    total += haversineKm(points[i - 1]!, points[i]!);
+    cumulativeKm[i] = total;
+  }
+  return { points, cumulativeKm, totalKm: total };
+}
+
+// Samples the ground point at `km` along a pre-indexed polyline in O(log N).
+export function samplePathAtKm(index: PathDistanceIndex, km: number): LngLat | null {
+  const { points, cumulativeKm, totalKm } = index;
+  const n = points.length;
+  if (n === 0) return null;
+  if (n === 1 || km <= 0) return points[0]!;
+  if (km > totalKm || totalKm <= 0) return points[n - 1]!;
+
+  // Lower bound: first i in [1, n - 1] with cumulativeKm[i] >= km.
+  let lo = 1;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (cumulativeKm[mid]! < km) lo = mid + 1;
+    else hi = mid;
+  }
+  const toDist = cumulativeKm[lo]!;
+  const fromDist = cumulativeKm[lo - 1]!;
+  const leg = toDist - fromDist;
+  if (leg <= 0) return points[lo]!;
+  const from = points[lo - 1]!;
+  const to = points[lo]!;
+  const t = (km - fromDist) / leg;
+  return [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
 }
 
 // Point at a ground distance along a polyline, clamped to its endpoints.
@@ -379,47 +426,93 @@ export function elevationClimb(profile: ElevationPoint[] | undefined): { ascentM
   return { ascentM, descentM };
 }
 
-// Linear-interpolated elevation at a distance along the route, or null outside the profile.
-export function elevationAtKm(profile: ElevationPoint[] | undefined, km: number): number | null {
-  const points = (profile ?? []).filter(p => Number.isFinite(p.distanceKm) && Number.isFinite(p.elevationM));
-  if (points.length === 0) return null;
-  const first = points[0]!;
-  const last = points[points.length - 1]!;
-  if (km <= first.distanceKm) return first.elevationM;
-  if (km >= last.distanceKm) return last.elevationM;
-  for (let i = 1; i < points.length; i++) {
-    const to = points[i]!;
-    if (km <= to.distanceKm) {
-      const from = points[i - 1]!;
-      const span = to.distanceKm - from.distanceKm;
-      return span > 0 ? from.elevationM + ((to.elevationM - from.elevationM) * (km - from.distanceKm)) / span : to.elevationM;
+export interface PreparedElevationProfile {
+  readonly distancesKm: Float64Array;
+  readonly elevationsM: Float64Array;
+  readonly length: number;
+}
+
+export interface ElevationSample {
+  elevationM: number;
+  gradePct: number | null;
+}
+
+// Filters finite elevation samples into typed arrays once per route so
+// interactive profile scrubbing needs zero allocations and runs in O(log M).
+export function prepareElevationProfile(profile: ElevationPoint[] | undefined): PreparedElevationProfile | null {
+  if (!profile || profile.length === 0) return null;
+  let count = 0;
+  for (let i = 0; i < profile.length; i++) {
+    const pt = profile[i]!;
+    if (Number.isFinite(pt.distanceKm) && Number.isFinite(pt.elevationM)) count++;
+  }
+  if (count === 0) return null;
+  const distancesKm = new Float64Array(count);
+  const elevationsM = new Float64Array(count);
+  let out = 0;
+  for (let i = 0; i < profile.length; i++) {
+    const pt = profile[i]!;
+    if (Number.isFinite(pt.distanceKm) && Number.isFinite(pt.elevationM)) {
+      distancesKm[out] = pt.distanceKm;
+      elevationsM[out] = pt.elevationM;
+      out++;
     }
   }
-  return last.elevationM;
+  return { distancesKm, elevationsM, length: count };
+}
+
+// Binary-searches a prepared elevation profile for both interpolated elevation
+// and segment grade in a single O(log M) pass.
+export function sampleElevationAtKm(prepared: PreparedElevationProfile | null, km: number): ElevationSample | null {
+  if (!prepared || prepared.length === 0) return null;
+  const { distancesKm, elevationsM, length } = prepared;
+  if (length === 1) {
+    return { elevationM: elevationsM[0]!, gradePct: null };
+  }
+
+  let segEnd: number;
+  let elevationM: number;
+  if (km <= distancesKm[0]!) {
+    segEnd = 1;
+    elevationM = elevationsM[0]!;
+  } else if (km >= distancesKm[length - 1]!) {
+    segEnd = length - 1;
+    elevationM = elevationsM[length - 1]!;
+  } else {
+    let lo = 1;
+    let hi = length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (distancesKm[mid]! < km) lo = mid + 1;
+      else hi = mid;
+    }
+    segEnd = lo;
+    const fromDist = distancesKm[segEnd - 1]!;
+    const toDist = distancesKm[segEnd]!;
+    const span = toDist - fromDist;
+    const fromElev = elevationsM[segEnd - 1]!;
+    const toElev = elevationsM[segEnd]!;
+    elevationM = span > 0 ? fromElev + ((toElev - fromElev) * (km - fromDist)) / span : toElev;
+  }
+
+  const distM = (distancesKm[segEnd]! - distancesKm[segEnd - 1]!) * 1000;
+  const gradePct = Number.isFinite(distM) && distM > 0
+    ? ((elevationsM[segEnd]! - elevationsM[segEnd - 1]!) / distM) * 100
+    : null;
+  return { elevationM, gradePct };
+}
+
+// Linear-interpolated elevation at a distance along the route, or null outside the profile.
+export function elevationAtKm(profile: ElevationPoint[] | undefined, km: number): number | null {
+  const sample = sampleElevationAtKm(prepareElevationProfile(profile), km);
+  return sample ? sample.elevationM : null;
 }
 
 // Grade in percent at a distance along the route, using the segment that
 // contains it. Clamped to the first or last segment outside the profile.
 export function elevationGradeAtKm(profile: ElevationPoint[] | undefined, km: number): number | null {
-  const points = (profile ?? []).filter(p => Number.isFinite(p.distanceKm) && Number.isFinite(p.elevationM));
-  if (points.length < 2) return null;
-  let from = points[0]!;
-  let to = points[1]!;
-  for (let i = 1; i < points.length; i++) {
-    const candidate = points[i]!;
-    if (km <= candidate.distanceKm) {
-      from = points[i - 1]!;
-      to = candidate;
-      break;
-    }
-    if (i === points.length - 1) {
-      from = points[i - 1]!;
-      to = candidate;
-    }
-  }
-  const distanceM = (to.distanceKm - from.distanceKm) * 1000;
-  if (!Number.isFinite(distanceM) || distanceM <= 0) return null;
-  return ((to.elevationM - from.elevationM) / distanceM) * 100;
+  const sample = sampleElevationAtKm(prepareElevationProfile(profile), km);
+  return sample ? sample.gradePct : null;
 }
 
 // Projects an elevation profile into an SVG path for a width × height viewBox.

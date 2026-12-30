@@ -1,6 +1,6 @@
 import { useAtom } from "jotai";
 import { ChevronDown, Download, Scissors, Search, X } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { api, APIError, readOperatorToken, type Bounds, type LngLat, type Pack, type Track, type Waypoint, type WaypointCategory, type WaypointPatch } from "@/lib/api";
 import { operatorTokenAtom, unitsAtom } from "@/lib/atoms";
 import { boundsMetrics, formatAreaKm2, formatBounds, formatBytes } from "@/lib/geo";
@@ -288,9 +288,12 @@ function SavedPacks(props: SlicerProps) {
     setAuthorizing(false);
   }
 
-  const packs = props.packs ?? [];
-  const visiblePacks = filterAndSortPacks(packs, filterQuery, sort);
-  const totals = packTotals(visiblePacks);
+  const packs = props.packs;
+  const visiblePacks = useMemo(
+    () => filterAndSortPacks(packs ?? [], filterQuery, sort),
+    [packs, filterQuery, sort],
+  );
+  const totals = useMemo(() => packTotals(visiblePacks), [visiblePacks]);
   const hasFilter = filterQuery.trim().length > 0;
 
   return (
@@ -672,6 +675,16 @@ function SavedTracksList({ tracks, onLoad, onDelete }: {
   onLoad(track: Track): void;
   onDelete(track: Track): Promise<DeleteOutcome>;
 }) {
+  const [filterQuery, setFilterQuery] = useState("");
+  const normalizedFilter = filterQuery.trim().toLowerCase();
+  const visibleTracks = useMemo(() => {
+    if (!tracks) return [];
+    if (!normalizedFilter) return tracks;
+    return tracks.filter(track =>
+      track.name.toLowerCase().includes(normalizedFilter) || track.id.toLowerCase().includes(normalizedFilter),
+    );
+  }, [tracks, normalizedFilter]);
+
   if (tracks === null) {
     return <p className="m-0 px-1 text-[12.5px] text-fg-3">The track store is not enabled on this rig.</p>;
   }
@@ -679,25 +692,68 @@ function SavedTracksList({ tracks, onLoad, onDelete }: {
     return <p className="m-0 px-1 text-[12.5px] text-fg-3">No GPX tracks saved on this rig yet.</p>;
   }
   return (
-    <ul id="saved-track-list" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
-      {tracks.map(track => (
-        <li key={track.id} className="track-item group/row flex items-center gap-2.5 px-3.5 py-2.5">
-          <span className="h-[3px] w-3.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
-          <button type="button" className="track-load-btn min-w-0 flex-1 text-left" onClick={() => onLoad(track)}>
-            <span className="block truncate text-[13.5px] font-medium tracking-[-0.01em] text-fg">{track.name}</span>
-            <span className="num block truncate text-[11.5px] text-fg-3">{track.points} pts · {formatBounds(track.bounds)}</span>
-          </button>
-          <button
-            type="button"
-            className={cx("track-download-btn btn btn-sm px-2.5", HIDE_WHILE_CONFIRMING)}
-            aria-label={`Download ${track.name} GPX`}
-            onClick={() => downloadTrackGPX(track)}
-          >
-            GPX
-          </button>
-          <ConfirmDelete kind="track" id={track.id} name={track.name} onDelete={() => onDelete(track)} />
-        </li>
-      ))}
-    </ul>
+    <div className="flex flex-col gap-1.5">
+      {tracks.length > 1 && (
+        <div className="relative min-w-0">
+          <Search
+            size={13}
+            aria-hidden="true"
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-3"
+          />
+          <input
+            id="track-filter"
+            type="search"
+            value={filterQuery}
+            onChange={event => setFilterQuery(event.currentTarget.value)}
+            placeholder="Filter saved tracks"
+            aria-label="Filter saved tracks"
+            autoComplete="off"
+            className="field-input h-8 py-0 pl-8 pr-7 text-[12px]"
+          />
+          {filterQuery && (
+            <button
+              type="button"
+              aria-label="Clear track filter"
+              onClick={() => setFilterQuery("")}
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-fg-3 transition-colors hover:text-fg"
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
+      )}
+      {normalizedFilter && (
+        <div className="num flex items-center justify-between gap-2 px-1 text-[11px] text-fg-3">
+          <span>{visibleTracks.length} of {tracks.length} tracks</span>
+        </div>
+      )}
+      {visibleTracks.length === 0 ? (
+        <div id="track-filter-empty" className="inset-group flex items-center justify-between gap-2 px-3.5 py-3 text-[12.5px] text-fg-3">
+          <span className="min-w-0 truncate">No tracks match “{filterQuery.trim()}”.</span>
+          <button type="button" className="btn btn-sm shrink-0 px-2.5" onClick={() => setFilterQuery("")}>Clear</button>
+        </div>
+      ) : (
+        <ul id="saved-track-list" className="inset-group m-0 flex list-none flex-col divide-y divide-line p-0">
+          {visibleTracks.map(track => (
+            <li key={track.id} className="track-item group/row flex items-center gap-2.5 px-3.5 py-2.5">
+              <span className="h-[3px] w-3.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+              <button type="button" className="track-load-btn min-w-0 flex-1 text-left" onClick={() => onLoad(track)}>
+                <span className="block truncate text-[13.5px] font-medium tracking-[-0.01em] text-fg">{track.name}</span>
+                <span className="num block truncate text-[11.5px] text-fg-3">{track.points} pts · {formatBounds(track.bounds)}</span>
+              </button>
+              <button
+                type="button"
+                className={cx("track-download-btn btn btn-sm px-2.5", HIDE_WHILE_CONFIRMING)}
+                aria-label={`Download ${track.name} GPX`}
+                onClick={() => downloadTrackGPX(track)}
+              >
+                GPX
+              </button>
+              <ConfirmDelete kind="track" id={track.id} name={track.name} onDelete={() => onDelete(track)} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
