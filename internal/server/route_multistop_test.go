@@ -130,3 +130,24 @@ func TestAnnotateLegElevation(t *testing.T) {
 		t.Fatalf("expected (0, 0) for short profile, got (%v, %v)", emptyAsc, emptyDesc)
 	}
 }
+
+func TestElevationBinarySearchEdgeCasesAndParity(t *testing.T) {
+	t.Parallel()
+
+	// Duplicate distance points (zero-span plateau) + multi-leg fractional boundaries.
+	profile := []elevationPoint{
+		{DistanceKm: 0, ElevationM: 2000},
+		{DistanceKm: 1.5, ElevationM: 2150},
+		{DistanceKm: 1.5, ElevationM: 2180},
+		{DistanceKm: 3.0, ElevationM: 2050},
+		{DistanceKm: 5.5, ElevationM: 2400},
+		{DistanceKm: 8.0, ElevationM: 2200},
+	}
+	for _, pair := range [][2]float64{{0, 1.5}, {0.5, 4.0}, {1.5, 5.5}, {3.0, 8.0}, {4.0, 4.0}, {6.0, 10.0}} {
+		wantGain, wantLoss := elevationGainLoss(sliceElevation(profile, pair[0], pair[1]))
+		gotGain, gotLoss := elevationGainLossRange(profile, pair[0], pair[1])
+		if math.Abs(gotGain-wantGain) > 1e-9 || math.Abs(gotLoss-wantLoss) > 1e-9 {
+			t.Errorf("range [%v,%v]: got (%v,%v), want (%v,%v)", pair[0], pair[1], gotGain, gotLoss, wantGain, wantLoss)
+		}
+	}
+}
