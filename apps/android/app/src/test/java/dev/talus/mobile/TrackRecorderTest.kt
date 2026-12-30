@@ -383,6 +383,49 @@ class TrackRecorderTest {
         assertTrue(recorder.listSavedTracks().isEmpty())
     }
 
+    @Test
+    fun listSavedTracksCachesAndInvalidatesOnExternalRewriteAndDelete() {
+        val tracks = temporary.newFolder("cache")
+        val recorder = TrackRecorder(tracks)
+        val saved = recorder.saveTrack("Ridge Pass", listOf(listOf(first.toTrackPoint(), second.toTrackPoint())))
+        val firstPass = recorder.listSavedTracks().single()
+        val secondPass = recorder.listSavedTracks().single()
+        assertEquals(firstPass, secondPass)
+        assertEquals("Ridge Pass", secondPass.name)
+        assertEquals(2, secondPass.pointCount)
+
+        // Rewrite the .gpx file externally with different content and size; summary cache must invalidate.
+        saved.file.writeText(
+            buildString {
+                appendGpx11(
+                    "Updated Summit Loop",
+                    listOf(listOf(first.toTrackPoint())),
+                    Instant.parse("2026-12-29T12:00:00Z").toString(),
+                )
+            },
+        )
+        val refreshed = recorder.listSavedTracks().single()
+        assertEquals("Updated Summit Loop", refreshed.name)
+        assertEquals(1, refreshed.pointCount)
+
+        assertTrue(recorder.deleteTrack(saved.id))
+        assertTrue(recorder.listSavedTracks().isEmpty())
+    }
+
+    @Test
+    fun appendGpx11FormatsNegativeSubUnitAndZeroCoordinatesAccurately() {
+        val points = listOf(
+            TrackPoint(-0.5, -0.000001, elevationMeters = -12.4, timeIso = "2026-12-29T00:00:00Z"),
+            TrackPoint(0.0, 0.0, elevationMeters = 0.0, timeIso = null),
+        )
+        val xml = buildString { appendGpx11("Zero & Subunit", listOf(points), "2026-12-29T00:00:00Z") }
+        assertTrue(xml, """<trkpt lat="-0.500000" lon="-0.000001">""" in xml)
+        assertTrue(xml, "<ele>-12.4</ele>" in xml)
+        assertTrue(xml, """<trkpt lat="0.000000" lon="0.000000">""" in xml)
+        assertTrue(xml, "<ele>0.0</ele>" in xml)
+        assertTrue(xml, "<name>Zero &amp; Subunit</name>" in xml)
+    }
+
     private fun waitUntil(condition: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
         while (!condition()) {

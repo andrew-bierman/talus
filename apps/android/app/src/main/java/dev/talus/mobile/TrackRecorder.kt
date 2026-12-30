@@ -2,17 +2,22 @@ package dev.talus.mobile
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
+import java.io.OutputStreamWriter
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.cos
-import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -92,6 +97,18 @@ internal class TrackRecorder(
 ) {
     private val listingLock = Any()
     private val savingLock = Any()
+    private val summaryCache = HashMap<String, CachedTrackSummary>()
+
+    private data class TrackFileIdentity(
+        val size: Long,
+        val lastModified: FileTime,
+        val fileKey: Any?,
+    )
+
+    private data class CachedTrackSummary(
+        val identity: TrackFileIdentity,
+        val track: SavedTrack,
+    )
 
     /** Journals already here when this recorder was made. Any later one belongs to its own recording. */
     @Volatile
@@ -196,7 +213,10 @@ internal class TrackRecorder(
 
         val targetFile = trackFile(candidateId)
         targetFile.writeAtomically { out ->
-            out.bufferedWriter().apply { appendGpx11(cleanName, segments, now.toString()) }.flush()
+            BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8), 64 * 1024).apply {
+                appendGpx11(cleanName, segments, now.toString())
+                flush()
+            }
         }
 
         SavedTrack(
@@ -228,17 +248,58 @@ internal class TrackRecorder(
     }
 
     fun listSavedTracks(): List<SavedTrack> = synchronized(listingLock) {
-        tracksDirectory.listFiles().orEmpty()
+        val gpxFiles = tracksDirectory.listFiles().orEmpty()
             .filter { it.isFile && it.name.endsWith(".gpx") && !it.name.startsWith(".") }
-            .map(::summarize)
-            .sortedByDescending { it.id }
+        val presentKeys = HashSet<String>(gpxFiles.size * 2)
+        val result = ArrayList<SavedTrack>(gpxFiles.size)
+        for (file in gpxFiles) {
+            val key = file.name
+            presentKeys.add(key)
+            val before = readFileIdentity(file)
+            val cached = if (before != null) summaryCache[key] else null
+            if (cached != null && cached.identity == before) {
+                result.add(cached.track)
+                continue
+            }
+            val track = summarize(file)
+            if (before != null && readFileIdentity(file) == before) {
+                if (summaryCache.size >= MAX_CACHED_TRACK_SUMMARIES && key !in summaryCache) {
+                    summaryCache.clear()
+                }
+                summaryCache[key] = CachedTrackSummary(before, track)
+            } else {
+                summaryCache.remove(key)
+            }
+            result.add(track)
+        }
+        if (summaryCache.size > presentKeys.size) {
+            summaryCache.keys.retainAll(presentKeys)
+        }
+        result.sortByDescending { it.id }
+        result
     }
 
     fun loadTrack(track: SavedTrack): LoadedTrack =
         LoadedTrack(track, trackFile(track.id).inputStream().use { readGpx(it) }.drawnSegments)
 
     /** Whether the track is gone, which it also is when an earlier delete removed it. */
-    fun deleteTrack(trackId: String): Boolean = trackFile(trackId).let { it.delete() || !it.exists() }
+    fun deleteTrack(trackId: String): Boolean {
+        val file = trackFile(trackId)
+        val removed = file.delete() || !file.exists()
+        synchronized(listingLock) {
+            summaryCache.remove(file.name)
+        }
+        return removed
+    }
+
+    private fun readFileIdentity(file: File): TrackFileIdentity? = runCatching {
+        val attrs = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
+        TrackFileIdentity(
+            size = attrs.size(),
+            lastModified = attrs.lastModifiedTime(),
+            fileKey = attrs.fileKey(),
+        )
+    }.getOrNull()
 
     private fun trackFile(trackId: String): File {
         require(trackId.isNotEmpty() && !trackId.startsWith(".") && '/' !in trackId) { "Invalid track identifier." }
@@ -260,6 +321,8 @@ internal class TrackRecorder(
     }
 
     companion object {
+        private const val MAX_CACHED_TRACK_SUMMARIES = 256
+
         /** Named in the phone's own time, because that is the time the person remembers. */
         fun defaultTrackName(
             title: String = "Trail",
@@ -277,7 +340,9 @@ internal fun haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Dou
     val dLon = Math.toRadians(lon2 - lon1)
     val rLat1 = Math.toRadians(lat1)
     val rLat2 = Math.toRadians(lat2)
-    val a = sin(dLat / 2.0).pow(2) + cos(rLat1) * cos(rLat2) * sin(dLon / 2.0).pow(2)
+    val sinLat = sin(dLat * 0.5)
+    val sinLon = sin(dLon * 0.5)
+    val a = sinLat * sinLat + cos(rLat1) * cos(rLat2) * sinLon * sinLon
     val c = 2.0 * asin(sqrt(a.coerceIn(0.0, 1.0)))
     return EARTH_RADIUS_METERS * c
 }
@@ -302,40 +367,66 @@ internal fun formatDistance(meters: Double): String {
     }
 }
 
+/** Locale-independent fixed-point ASCII decimal formatting without per-point `String.format` overhead. */
+private fun Appendable.appendFixedDecimal(value: Double, decimals: Int) {
+    if (!value.isFinite() || abs(value) >= 1e11) {
+        append(String.format(Locale.US, "%.${decimals}f", value))
+        return
+    }
+    val scale = if (decimals == 6) 1_000_000.0 else 10.0
+    val intScale = if (decimals == 6) 1_000_000L else 10L
+    val scaled = Math.rint(value * scale).toLong()
+    if (scaled < 0L) append('-')
+    val absScaled = if (scaled < 0L) -scaled else scaled
+    append((absScaled / intScale).toString())
+    append('.')
+    val frac = absScaled % intScale
+    if (decimals == 6) {
+        var divisor = 100_000L
+        while (divisor >= 1L) {
+            append(('0'.code + ((frac / divisor) % 10L).toInt()).toChar())
+            divisor /= 10L
+        }
+    } else {
+        append(('0'.code + frac.toInt()).toChar())
+    }
+}
+
 /** Written straight to the file: the whole document of a long track would not fit in memory twice. */
 internal fun Appendable.appendGpx11(name: String, segments: List<List<TrackPoint>>, createdAtIso: String) {
     val escapedName = escapeXml(name.trim().ifEmpty { "Talus Track" })
     val escapedCreated = escapeXml(createdAtIso)
-    appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
-    appendLine("""<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="Talus Android">""")
-    appendLine("  <metadata>")
-    appendLine("    <name>$escapedName</name>")
-    appendLine("    <time>$escapedCreated</time>")
-    appendLine("  </metadata>")
-    appendLine("  <trk>")
-    appendLine("    <name>$escapedName</name>")
+    append("""<?xml version="1.0" encoding="UTF-8"?>""").append('\n')
+    append("""<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="Talus Android">""").append('\n')
+    append("  <metadata>\n    <name>").append(escapedName).append("</name>\n    <time>").append(escapedCreated).append("</time>\n  </metadata>\n")
+    append("  <trk>\n    <name>").append(escapedName).append("</name>\n")
     for (points in segments) {
-        appendLine("    <trkseg>")
+        append("    <trkseg>\n")
         for (pt in points) {
-            val latStr = String.format(Locale.US, "%.6f", pt.latitude)
-            val lonStr = String.format(Locale.US, "%.6f", pt.longitude)
+            append("""      <trkpt lat="""")
+            appendFixedDecimal(pt.latitude, 6)
+            append("""" lon="""")
+            appendFixedDecimal(pt.longitude, 6)
             if (pt.elevationMeters == null && pt.timeIso.isNullOrBlank()) {
-                appendLine("""      <trkpt lat="$latStr" lon="$lonStr"/>""")
+                append("\"/>\n")
             } else {
-                appendLine("""      <trkpt lat="$latStr" lon="$lonStr">""")
+                append("\">\n")
                 if (pt.elevationMeters != null) {
-                    appendLine(String.format(Locale.US, "        <ele>%.1f</ele>", pt.elevationMeters))
+                    append("        <ele>")
+                    appendFixedDecimal(pt.elevationMeters, 1)
+                    append("</ele>\n")
                 }
                 if (!pt.timeIso.isNullOrBlank()) {
-                    appendLine("        <time>${escapeXml(pt.timeIso)}</time>")
+                    append("        <time>")
+                    append(escapeXml(pt.timeIso))
+                    append("</time>\n")
                 }
-                appendLine("      </trkpt>")
+                append("      </trkpt>\n")
             }
         }
-        appendLine("    </trkseg>")
+        append("    </trkseg>\n")
     }
-    appendLine("  </trk>")
-    append("</gpx>\n")
+    append("  </trk>\n</gpx>\n")
 }
 
 internal fun gpsLocationGeoJson(fix: GpsFix?): String {
@@ -401,18 +492,29 @@ internal fun tracksGeoJson(tracks: List<List<List<TrackPoint>>>): String = build
 }
 
 /** Escapes markup and drops characters XML 1.0 forbids, which would make the whole GPX file unreadable. */
-internal fun escapeXml(raw: String): String = buildString(raw.length) {
-    var index = 0
-    while (index < raw.length) {
-        val codePoint = raw.codePointAt(index)
-        index += Character.charCount(codePoint)
-        when (codePoint) {
-            '&'.code -> append("&amp;")
-            '<'.code -> append("&lt;")
-            '>'.code -> append("&gt;")
-            '"'.code -> append("&quot;")
-            '\''.code -> append("&apos;")
-            0x9, 0xA, 0xD, in 0x20..0xD7FF, in 0xE000..0xFFFD, in 0x10000..0x10FFFF -> appendCodePoint(codePoint)
+internal fun escapeXml(raw: String): String {
+    var clean = true
+    for (i in 0 until raw.length) {
+        val ch = raw[i].code
+        if (ch < 0x20 || ch >= 0x7F || ch == '&'.code || ch == '<'.code || ch == '>'.code || ch == '"'.code || ch == '\''.code) {
+            clean = false
+            break
+        }
+    }
+    if (clean) return raw
+    return buildString(raw.length) {
+        var index = 0
+        while (index < raw.length) {
+            val codePoint = raw.codePointAt(index)
+            index += Character.charCount(codePoint)
+            when (codePoint) {
+                '&'.code -> append("&amp;")
+                '<'.code -> append("&lt;")
+                '>'.code -> append("&gt;")
+                '"'.code -> append("&quot;")
+                '\''.code -> append("&apos;")
+                0x9, 0xA, 0xD, in 0x20..0xD7FF, in 0xE000..0xFFFD, in 0x10000..0x10FFFF -> appendCodePoint(codePoint)
+            }
         }
     }
 }

@@ -3,6 +3,7 @@ package dev.talus.mobile
 import org.xml.sax.Attributes
 import org.xml.sax.SAXException
 import org.xml.sax.ext.DefaultHandler2
+import java.io.BufferedInputStream
 import java.io.CharConversionException
 import java.io.InputStream
 import java.util.Locale
@@ -173,13 +174,18 @@ private class SummaryEvents : GpxEvents() {
     override fun waypoint(waypoint: GpxWaypoint) = Unit
 }
 
+private val gpxSaxFactory: ThreadLocal<SAXParserFactory> = ThreadLocal.withInitial {
+    SAXParserFactory.newInstance().apply { isNamespaceAware = true }
+}
+
 private fun parseGpx(input: InputStream, events: GpxEvents) {
     val handler = GpxHandler(events)
-    val parser = SAXParserFactory.newInstance().apply { isNamespaceAware = true }.newSAXParser()
+    val parser = checkNotNull(gpxSaxFactory.get()).newSAXParser()
     // Without this handler startDTD is never called and a DOCTYPE would be accepted.
     parser.setProperty(LEXICAL_HANDLER, handler)
+    val buffered = if (input is BufferedInputStream) input else BufferedInputStream(input, 32 * 1024)
     try {
-        parser.parse(input, handler)
+        parser.parse(buffered, handler)
     } catch (error: SAXException) {
         throw IllegalArgumentException(NOT_GPX, error)
     } catch (error: CharConversionException) {
@@ -245,25 +251,45 @@ private class GpxHandler(private val events: GpxEvents) : DefaultHandler2() {
             return
         }
         open.removeAt(open.lastIndex)
-        val value = text.trim().toString()
-        text.setLength(0)
         val parent = open.lastOrNull()
         when (localName) {
-            "trkpt", "rtept" -> events.point(point())
-            "wpt" -> events.waypoint(GpxWaypoint(name, note, type, point()))
-            "ele" -> elevation = value.toDoubleOrNull()?.takeIf { it.isFinite() }
-            "desc" -> note = value
-            "type" -> type = value
-            "name" -> when (parent) {
-                "gpx", "metadata" -> events.fileName = value
-                "wpt" -> name = value
-                else -> events.pathName(value)
+            "trkpt", "rtept" -> {
+                text.setLength(0)
+                events.point(point())
             }
-            "time" -> when (parent) {
-                "gpx", "metadata" -> events.createdAtIso = value
-                else -> time = value.ifEmpty { null }
+            "wpt" -> {
+                text.setLength(0)
+                events.waypoint(GpxWaypoint(name, note, type, point()))
             }
+            "ele" -> {
+                val value = takeTrimmedText()
+                elevation = value.toDoubleOrNull()?.takeIf { it.isFinite() }
+            }
+            "desc" -> note = takeTrimmedText()
+            "type" -> type = takeTrimmedText()
+            "name" -> {
+                val value = takeTrimmedText()
+                when (parent) {
+                    "gpx", "metadata" -> events.fileName = value
+                    "wpt" -> name = value
+                    else -> events.pathName(value)
+                }
+            }
+            "time" -> {
+                val value = takeTrimmedText()
+                when (parent) {
+                    "gpx", "metadata" -> events.createdAtIso = value
+                    else -> time = value.ifEmpty { null }
+                }
+            }
+            else -> text.setLength(0)
         }
+    }
+
+    private fun takeTrimmedText(): String {
+        val value = if (text.isEmpty()) "" else text.trim().toString()
+        text.setLength(0)
+        return value
     }
 
     private fun point() = TrackPoint(latitude, longitude, elevation, time)
