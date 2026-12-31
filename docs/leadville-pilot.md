@@ -52,6 +52,32 @@ scripts/lan-client-verify.sh \
 
 The verifier probes `/health`, `/api/discovery`, `/api/capabilities` (`9/9` ready), `/api/library` plus HTTP `206` `PMTiles v3` header reads for basemap, terrain, and imagery, `/api/search` (cold + warm median latency), `/api/route` (distance, steps, elevation profile, and MVUM disclaimer), advertised Kiwix and Martin endpoints (rejecting accidental loopback URLs on remote LAN targets), and WAN disconnection. It prints a Markdown receipt ready to attach to the issue and writes the full JSON receipt when `--output` is supplied. Pass `--allow-wan` only for a connected dry-run.
 
+### Verified run (2026-12-31, second physical host)
+
+The verifier ran end to end from `macmini-andrew` (Darwin 27.3.0, arm64) against a Linux rig at `192.168.50.150:8095` over the real `192.168.50.0/24` LAN and passed `10/10` checks:
+
+| Check | Result |
+| --- | --- |
+| `health` | ready (33.0 ms) |
+| `discovery` | ok (2.1 ms) |
+| `capabilities` | 9/9 ready (3.2 ms) |
+| `library` | 4 archives, roles=basemap,imagery,mvum,terrain |
+| `pmtiles_range` | 3 PMTiles layers verified through HTTP `206` `PMTiles v3` |
+| `search` | 5 hits, top `Leadville` (cold 1.7 ms, warm 1.0 ms) |
+| `routing` | 19.16 km, 5 steps, 89 elevation points, MVUM disclaimer present |
+| `knowledge_kiwix` | HTTP 200 from the advertised Kiwix URL |
+| `martin` | HTTP 200 from the advertised Martin `/health` |
+| `wan_isolation` | WAN reachable, so the run used `--allow-wan` |
+
+The rig carried the bounded Leadville sample imported with its recorded provenance: the Protomaps basemap (`20261129`), the 3DEP hillshade as `terrain` (DEM `Last-Modified` 2026-11-12), the NAIP crop as `imagery` (capture 2023-09-07), and the USFS MVUM overlay. Routing returned an elevation profile because that Valhalla graph was built with the SRTM tiles `N39W106` and `N39W107`; a graph built with `build_elevation: "False"` returns no profile and fails this check.
+
+Two prerequisites are not automatic and were needed on the rig host:
+
+- **Host firewall.** `ufw` defaults to `deny (incoming)`, so the rig port and the three companion ports must be opened for the client subnet, for example `ufw allow from 192.168.50.0/24 to any port 8095 proto tcp`.
+- **Advertised URLs.** `TALUS_KIWIX_URL`, `TALUS_MARTIN_URL` and `TALUS_ROUTING_URL` must carry the rig's LAN IP. The verifier rejects a loopback URL on a remote target instead of silently passing.
+
+**What is still open for issue #2.** The `wan_isolation` check above passed only through `--allow-wan`, which the verifier itself marks as *not a disconnected field sign-off*: the client uplink was connected to the WAN for the whole run. Closing the gate needs one run on a travel router whose WAN is physically disconnected, or an equivalently WAN-less client segment, so the receipt records `wanDisconnected: true` without the override.
+
 ## Provenance receipts and partial-download checks
 
 - **BLM SMA & USFS MVUM completeness (`scripts/lib/arcgis-acquire.py`)**: Stage 2 of `scripts/prepare-region.sh` verifies every object ID returned by `returnIdsOnly=true`, rejects HTTP `200` ArcGIS `{"error": ...}` payloads, short `Content-Length` reads, and `exceededTransferLimit=true` truncations, bisects oversized batches automatically down to single-object retries, and refuses to write `land.geojson` or `mvum.geojson` if any expected object ID is missing. Verified counts (`blmExpectedIds`, `blmReceivedIds`, `mvumExpectedIds`, `mvumReceivedIds`, `verifiedComplete: true`) are written atomically to `overlay-counts.json`.
