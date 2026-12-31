@@ -209,6 +209,51 @@ curl -fsS \
 | **Surprise storage disconnect (USB cable bumped / SSD unmounted)** | Running `talus serve` stays up without panicking and immediately returns HTTP `503` on `/health` and `/api/library`, and `status: "unavailable"` (`libraryReady: false`) on `/api/operator/services/health`. | Reconnect and remount the SSD at the same mount path (`/mnt/talus-ssd`). Confirm `/health` returns HTTP `200` (no server restart required) and run `talus verify -library /mnt/talus-ssd/library` to verify filesystem integrity after mount recovery. |
 | **Storage exhaustion (`ENOSPC` / `EFBIG` / read-only remount)** | Staging fails mid-write, temp staging workspaces are cleaned up or left outside `active`, `active` stays intact, and a `failed` job is appended to `state/jobs.json` (when state volume remains writable). | Free disk space on the SSD (remove unused inbox bundles, stale `staging/*.partial` workspaces, or obsolete `versions/` entries other than `active` and `previous`), verify `df -h /mnt/talus-ssd` shows `>= 2x–3x` headroom, run `talus verify -library /mnt/talus-ssd/library`, and retry `talus collection sync`. |
 
+## Remaining hardware gates (issue #3)
+
+Two gates in [issue #3](https://github.com/andrew-bierman/talus/issues/3) cannot be closed from a workstation: they need the target low-power hardware, an external power meter, and a real power cut. Every other condition in that issue is already covered by `scripts/fault-drill.sh`, which exercises interrupted transfer, missing storage, digest mismatch, storage exhaustion and restart against a running rig and records the result as a JSON receipt.
+
+### Wall-plug draw and enclosure thermals
+
+Software can only read what the kernel exposes. A battery, board or GPU power rail is **not** wall-plug draw: it excludes the CPU, storage, PSU conversion loss and peripherals. `scripts/field-power-thermal.sh` therefore tags every reading with its kind and records an externally metered value separately, so a board reading can never be reported as wall draw.
+
+```sh
+# 1. Meter the rig's 12V DC or wall draw with a real meter under field load.
+# 2. Record the metered value alongside the software readings.
+scripts/field-power-thermal.sh \
+  --label "leadville-rig-12v" \
+  --duration 300 --interval 5 \
+  --wall-watts 18.4 \
+  --wall-watts-source "inline watt meter, 12V DC at the inlet" \
+  --output ~/.cache/talus-power-receipt.json
+```
+
+The receipt reports the minimum, maximum and mean per sensor over the sampling window, and its `note` field states that `board-watts` readings are kernel rails rather than wall draw. A receipt with `"wallWatts": null` records that no external meter was used and is **not** a power sign-off.
+
+### 12V hard power-pull and USB-SSD disconnect journal replay
+
+`scripts/fault-drill.sh` simulates a power cut with `SIGKILL`, which leaves the page cache and the filesystem consistent. A real 12V pull or a yanked USB-SSD cable does not: the filesystem must replay its journal on the next mount. That step needs a person and a physical rig.
+
+1. Stage and activate a collection on the field SSD, then record the active version:
+   ```sh
+   talus collection list -library /mnt/talus-ssd/library -state /mnt/talus-ssd/state
+   talus collection inspect -library /mnt/talus-ssd/library -state /mnt/talus-ssd/state
+   talus verify -library /mnt/talus-ssd/library
+   ```
+2. Start a transfer that is still in flight, then **cut power** at the 12V inlet. Do not use the shutdown button and do not unmount cleanly.
+3. Restore power and boot normally. The filesystem must replay its journal on the first mount.
+4. After the reboot, confirm the rig returns with the previous collection intact and the interrupted transfer resumable:
+   ```sh
+   talus serve -library /mnt/talus-ssd/library -state /mnt/talus-ssd/state -listen 127.0.0.1:8090
+   curl -fsS http://127.0.0.1:8090/health
+   talus verify -library /mnt/talus-ssd/library
+   talus collection list -library /mnt/talus-ssd/library -state /mnt/talus-ssd/state
+   ```
+   The active collection must still verify, any interrupted job must be reconciled to `failed` in `state/jobs.json`, and re-running the same `talus collection sync` command must resume and promote once the incoming copy verifies.
+5. Repeat with the USB-SSD cable disconnected mid-transfer instead of a power cut. `/health` must return HTTP `503` while the SSD is absent and HTTP `200` after it is re-attached, with no restart of `talus serve`.
+
+Attach the power receipt, the `state/jobs.json` ledger and the post-reboot `talus verify` output to issue #3.
+
 ## Knowledge
 
 Integrate Kiwix Serve first and link the reader from the library. Support an existing Kiwix base URL or an opt-in local container that reads a mounted ZIM collection. Record archive title, language, release date, source URL, archive size and per-content license. Pick a small localized Wikivoyage or Wikipedia subset to prove the flow before curating larger archives. Kiwix documents full replacement updates for ZIM, so budget space for active and replacement archives. Test reading and search with WAN disconnected. Keep external links explicit, since their targets can require internet access. For personal PDFs use the browser viewer and attachment download; EPUB can initially be opened in an existing reader. Store cached forecasts with source issue time and expiry and present expired data as historical. Treat hotspot management and offline AI as optional integrations. Internet-in-a-Box and Fyr are useful comparisons for hotspot and guest discovery, with Kiwix providing an independent reader and file format. [Kiwix catalog and ZIM flavors](https://get.kiwix.org/en/solutions/catalog/), [Kiwix local network serving](https://get.kiwix.org/en/faq-items/how-can-i-access-kiwix-content-on-my-local-network/), [Internet-in-a-Box source](https://github.com/iiab/iiab), [Fyr source](https://github.com/hexagon/fyr).

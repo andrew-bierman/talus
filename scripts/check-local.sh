@@ -10,7 +10,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-GATES="repo-hygiene beads-hygiene bun-workspace search-recipes prep-provenance go-suite docker-compose ios-contracts android-unit browser-headless"
+GATES="repo-hygiene beads-hygiene bun-workspace search-recipes prep-provenance field-hardware go-suite docker-compose ios-contracts android-unit browser-headless"
 
 usage() {
   echo "Usage: scripts/check-local.sh [--only <gate>]"
@@ -306,6 +306,15 @@ gate_prep_provenance() {
     fi
   done
   sh "$REPO_ROOT/scripts/provenance-runtime.test.sh"
+}
+
+gate_field_hardware() {
+  for tool in jq awk; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      skip_with "field hardware guard needs $tool"
+    fi
+  done
+  sh "$REPO_ROOT/scripts/field-power-thermal.test.sh"
 }
 
 gate_go_suite() {
@@ -634,6 +643,7 @@ run_gate "beads-hygiene"    "Beads .beads/issues.jsonl schema & uniqueness check
 run_gate "bun-workspace"    "Bun frozen install, Turborepo compile & Portless dev test" gate_bun_workspace
 run_gate "search-recipes"   "Colorado Photon and FTS5 recipe guards"                    gate_search_recipes
 run_gate "prep-provenance"   "Preparation provenance receipt runtime merge guard"             gate_prep_provenance
+run_gate "field-hardware"    "Field rig power rail and thermal receipt guard"                   gate_field_hardware
 run_gate "go-suite"         "Go vet and full race-detector test suite"                  gate_go_suite
 run_gate "docker-compose"   "Docker Compose v5.8.1 config validation (all profiles)"    gate_docker_compose
 run_gate "ios-contracts"    "iOS Swift 6 hygiene & OpenAPI / Leadville pack parity"     gate_ios_contracts
