@@ -15,7 +15,7 @@ options:
 settings:
   base:
     PRODUCT_BUNDLE_IDENTIFIER: com.biermancollective.talus.app
-    MARKETING_VERSION: "0.0.0"
+    MARKETING_VERSION: "0.23.2"
     CURRENT_PROJECT_VERSION: "2"
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
