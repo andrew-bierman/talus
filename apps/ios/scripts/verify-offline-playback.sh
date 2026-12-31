@@ -206,6 +206,79 @@ offline_report_valid() {
   return 0
 }
 
+# CoreSimulator can answer with a partial or empty payload while another
+# simulator job restarts the service. Read the device list once, retry, and
+# keep a transient hiccup from failing a whole proof run.
+simctl_devices_file() {
+  local out="$1"
+  local attempt=0
+  local attempts="${SIMCTL_LIST_ATTEMPTS:-4}"
+  local pause="${SIMCTL_LIST_RETRY_SECONDS:-2}"
+  while [ "$attempt" -lt "$attempts" ]; do
+    if xcrun simctl list devices -j > "$out.tmp" 2>/dev/null && [ -s "$out.tmp" ] \
+      && python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$out.tmp" 2>/dev/null; then
+      mv "$out.tmp" "$out"
+      return 0
+    fi
+    rm -f "$out.tmp"
+    attempt=$((attempt + 1))
+    [ "$attempt" -ge "$attempts" ] || sleep "$pause"
+  done
+  return 1
+}
+
+run_simctl_listing_self_test() {
+  local root="$CACHE_ROOT/simctl-self-test"
+  local bin_dir="$root/bin"
+  local count_file="$root/count"
+  rm -rf "$root"
+  mkdir -p "$bin_dir"
+  # A service that answers with a partial payload twice, then with valid JSON,
+  # must be retried rather than failing the run.
+  cat > "$bin_dir/xcrun" <<'SH'
+#!/bin/sh
+count_file="$SIMCTL_TEST_COUNT"
+count=0
+[ -f "$count_file" ] && count=$(cat "$count_file")
+count=$((count + 1))
+printf '%s' "$count" > "$count_file"
+if [ "$count" -lt 3 ]; then
+  printf 'CoreSimulator is busy'
+  exit 0
+fi
+printf '{"devices": {}}'
+SH
+  chmod +x "$bin_dir/xcrun"
+  if ! SIMCTL_TEST_COUNT="$count_file" PATH="$bin_dir:$PATH" \
+    SIMCTL_LIST_ATTEMPTS=4 SIMCTL_LIST_RETRY_SECONDS=0 simctl_devices_file "$root/devices.json"; then
+    echo "a partial simulator listing was not retried" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+  if [ ! -f "$root/devices.json" ]; then
+    echo "the retried simulator listing was not written" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+  # A service that never answers with JSON must fail rather than write a broken file.
+  cat > "$bin_dir/xcrun" <<'SH'
+#!/bin/sh
+printf 'CoreSimulator is busy'
+SH
+  chmod +x "$bin_dir/xcrun"
+  if PATH="$bin_dir:$PATH" SIMCTL_LIST_ATTEMPTS=2 SIMCTL_LIST_RETRY_SECONDS=0 \
+    simctl_devices_file "$root/broken.json"; then
+    echo "an unreadable simulator listing was accepted" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+  if [ -f "$root/broken.json" ]; then
+    echo "a broken simulator listing was written" >&2
+    rm -rf "$root"
+    exit 1
+  fi
+  rm -rf "$root"
+}
 run_partial_map_self_test() {
   local root="$CACHE_ROOT/lookup-self-test"
   local many="$root/many"
@@ -327,6 +400,8 @@ JSON
     exit 1
   fi
 
+  run_simctl_listing_self_test
+
   rm -rf "$root"
   echo "iOS offline proof self-test passed"
 }
@@ -396,12 +471,17 @@ echo "==> Running Swift 6 TalusPackCoreTests (including Issue #5 OfflinePlayback
   nice -n 10 swift test
 )
 
+DEVICES_JSON="$CACHE_ROOT/simctl-devices.json"
+if ! simctl_devices_file "$DEVICES_JSON"; then
+  echo "ERROR: Could not read the iOS Simulator device list." >&2
+  exit 1
+fi
+
 if [ -z "$SIMULATOR_UDID" ]; then
-  SIMULATOR_UDID="$(python3 - "$SIMULATOR_NAME" <<'PY'
-import json, subprocess, sys
+  SIMULATOR_UDID="$(python3 - "$SIMULATOR_NAME" "$DEVICES_JSON" <<'PY'
+import json, sys
 target = sys.argv[1]
-raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
-devices = json.loads(raw).get("devices", {})
+devices = json.load(open(sys.argv[2])).get("devices", {})
 candidates = []
 for runtime, items in devices.items():
     if "iOS" not in runtime:
@@ -417,11 +497,11 @@ PY
   )"
 fi
 
-SIMULATOR_RUNTIME="$(python3 - "$SIMULATOR_UDID" <<'PY'
-import json, subprocess, sys
+SIMULATOR_RUNTIME="$(python3 - "$SIMULATOR_UDID" "$DEVICES_JSON" <<'PY'
+import json, sys
 udid = sys.argv[1]
-raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "-j"], text=True)
-for runtime, items in json.loads(raw).get("devices", {}).items():
+devices = json.load(open(sys.argv[2])).get("devices", {})
+for runtime, items in devices.items():
     for d in items:
         if d.get("udid") == udid:
             print(runtime)
