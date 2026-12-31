@@ -21,6 +21,7 @@
 #   --throttle <bytes>   Relay rate in bytes/second before the interruption (default: 262144)
 #   --interrupt-at <n>   Staged map.pmtiles bytes that trigger the interruption (default: 524288)
 #   --skip-build         Reuse existing DerivedData build and skip xcodebuild
+#   --skip-unit-tests    Skip the Swift 6 TalusPackCoreTests suite (it runs in CI)
 #   --dry-run            Validate configuration and exit without invoking Xcode/Simulator
 #   --self-test          Look up a staged partial map in a fixture directory and exit
 #   -h, --help           Show this help message
@@ -43,11 +44,12 @@ WAIT_SECONDS="${TALUS_WAIT_SECONDS:-60}"
 THROTTLE_BYTES_PER_SECOND="${TALUS_RELAY_THROTTLE:-262144}"
 INTERRUPT_AFTER_BYTES="${TALUS_INTERRUPT_AFTER_BYTES:-524288}"
 SKIP_BUILD=0
+SKIP_UNIT_TESTS=0
 DRY_RUN=0
 SELF_TEST=0
 
 usage() {
-  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ "$#" -gt 0 ]; do
@@ -90,6 +92,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --skip-build)
       SKIP_BUILD=1
+      shift
+      ;;
+    --skip-unit-tests)
+      SKIP_UNIT_TESTS=1
       shift
       ;;
     --dry-run)
@@ -464,12 +470,16 @@ fi
 
 mkdir -p "$TMPDIR" "$OUTPUT_DIR" "$DERIVED_DATA"
 
-echo "==> Running Swift 6 TalusPackCoreTests (including Issue #5 OfflinePlaybackProofTests)..."
-(
-  cd "$IOS_DIR"
-  export TALUS_LEADVILLE_PACK_DIR="$PACK_DIR"
-  nice -n 10 swift test
-)
+if [ "$SKIP_UNIT_TESTS" -eq 0 ]; then
+  echo "==> Running Swift 6 TalusPackCoreTests (including Issue #5 OfflinePlaybackProofTests)..."
+  (
+    cd "$IOS_DIR"
+    export TALUS_LEADVILLE_PACK_DIR="$PACK_DIR"
+    nice -n 10 swift test
+  )
+else
+  echo "==> Skipping the Swift 6 unit suite (--skip-unit-tests; it runs in CI)."
+fi
 
 DEVICES_JSON="$CACHE_ROOT/simctl-devices.json"
 if ! simctl_devices_file "$DEVICES_JSON"; then
