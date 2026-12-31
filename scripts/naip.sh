@@ -153,6 +153,24 @@ jq -n \
       gsdMeters: $items[0][0].gsd,
       itemIds: ($items[0] | map(.id))
     },
+    vintage: {
+      acquisitionYear: $items[0][0].year,
+      captureDates: ($items[0] | map(select(.datetime != null) | .datetime) | unique),
+      note: "NAIP is single-vintage per flight, so every selected item shares one acquisition year."
+    },
+    datum: {
+      sourceCrs: ("EPSG:" + ($items[0][0].epsg | tostring)),
+      horizontalDatum: "NAD83",
+      outputCrs: "EPSG:3857"
+    },
+    rights: {
+      naip: "USDA NAIP is a public domain product; credit USDA FPAC Business Center"
+    },
+    inputBytes: {
+      sourceItems: ($items[0] | length),
+      sourceItemIds: ($items[0] | map(.id)),
+      note: "Declared source coverage only. Bytes actually received are measured as runtime.networkRxBytes by scripts/prep-metrics.sh."
+    },
     raster: {
       width: $raster[0].size[0],
       height: $raster[0].size[1],
@@ -166,6 +184,10 @@ jq -n \
   }' > "$stage/provenance.json"
 if ! jq -e '.schemaVersion == 1 and .dataset == "leadville-naip" and
   (.source.itemIds | length > 0) and
+  (.vintage | has("acquisitionYear") and has("captureDates")) and
+  .datum.sourceCrs == "EPSG:26913" and .datum.outputCrs == "EPSG:3857" and
+  (.rights.naip | type == "string" and length > 0) and
+  (.inputBytes.sourceItems > 0) and
   (.artifacts["naip-z17.tif"].sha256 | test("^[0-9a-f]{64}$")) and
   (.artifacts["naip.pmtiles"].sha256 | test("^[0-9a-f]{64}$")) and
   (.artifacts["naip-z17.tif"].bytes > 0) and
