@@ -192,6 +192,27 @@ jq -n \
       imageryServiceUrl: $imagery_url,
       imageryWkid: $imagery_meta[0].tileInfo.spatialReference.latestWkid
     },
+    vintage: {
+      demLastModified: $dem_last_modified,
+      demCaptureDate: null,
+      imageryCaptureDate: null,
+      note: "3DEP publishes no per-tile capture date, so the S3 Last-Modified header is the only source timestamp. The USGS imagery cache publishes no per-tile capture year."
+    },
+    datum: {
+      elevationCrs: "EPSG:32613",
+      elevationHorizontalDatum: "NAD83",
+      elevationVerticalDatum: "NAVD88",
+      outputCrs: "EPSG:3857"
+    },
+    rights: {
+      dem: "3DEP is a public domain product of the USGS National Map",
+      imagery: "USGS Imagery Only from the National Map; see publisher metadata for terms"
+    },
+    inputBytes: {
+      demDeclared: (if $dem_content_length == "" then null else ($dem_content_length | tonumber) end),
+      imageryDeclared: null,
+      note: "Declared source sizes only. Bytes actually received are measured as runtime.networkRxBytes by scripts/prep-metrics.sh."
+    },
     rasters: {
       elevation: {
         width: $elev_info[0].size[0],
@@ -215,6 +236,11 @@ jq -n \
   }' > "$stage/provenance.json"
 if ! jq -e '.schemaVersion == 1 and .dataset == "leadville-terrain" and
   .sources.imageryWkid == 3857 and
+  (.vintage | has("demLastModified") and has("demCaptureDate") and has("imageryCaptureDate")) and
+  .datum.elevationCrs == "EPSG:32613" and .datum.elevationVerticalDatum == "NAVD88" and
+  .datum.outputCrs == "EPSG:3857" and
+  (.rights.dem | type == "string" and length > 0) and (.rights.imagery | length > 0) and
+  (.inputBytes | has("demDeclared") and has("imageryDeclared")) and
   (.artifacts | to_entries | length == 4 and all(.[]; (.value.sha256 | test("^[0-9a-f]{64}$")) and .value.bytes > 0))' \
   "$stage/provenance.json" >/dev/null; then
   echo "Terrain provenance receipt validation failed" >&2

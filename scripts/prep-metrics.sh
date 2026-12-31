@@ -8,6 +8,10 @@
 # cgroup (process working set, excluding page cache), and peak bytes under
 # <scratch-dir> sampled every 250 ms. Run it as the container entry command;
 # it needs cgroup v2. networkRxBytes is null without /sys/class/net/eth0.
+#
+# Set TALUS_PREP_PROVENANCE to a dataset provenance.json to fold the measured
+# runtime into that receipt, so one file records the static provenance and the
+# measured wall time, received bytes, peak memory and peak scratch.
 set -eu
 
 if [ "$#" -lt 4 ] || [ "$3" != "--" ]; then
@@ -53,5 +57,14 @@ peak_disk=$(awk 'BEGIN { m = 0 } $2 > m { m = $2 } END { print m }' "$samples")
 if [ -n "$rx0" ] && [ -r "$net" ]; then rx=$(( $(cat "$net") - rx0 )); else rx=null; fi
 printf '{"exitStatus":%s,"wallMs":%s,"networkRxBytes":%s,"peakAnonMemoryBytes":%s,"peakScratchBytes":%s}\n' \
   "$status" "$(( (end - start) / 1000000 ))" "$rx" "$peak_anon" "$peak_disk" > "$metrics"
+
+# Fold the measured runtime into the dataset receipt when the caller names one.
+if [ -n "${TALUS_PREP_PROVENANCE:-}" ]; then
+  script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+  # shellcheck source=scripts/lib/provenance-runtime.sh
+  . "$script_dir/lib/provenance-runtime.sh"
+  talus_merge_provenance_runtime "$TALUS_PREP_PROVENANCE" "$metrics"
+fi
+
 cat "$metrics"
 exit "$status"

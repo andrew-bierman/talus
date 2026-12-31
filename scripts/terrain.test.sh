@@ -54,7 +54,12 @@ trap 'rm -rf -- "$scratch"' EXIT
   sha256sum -c SHA256SUMS
 )
 cmp "$inputs/SHA256SUMS" "$scratch/rebuilt/SHA256SUMS"
-jq -e '.schemaVersion == 1 and .dataset == "leadville-terrain" and .sources.imageryWkid == 3857 and (.artifacts | length == 4)' \
+jq -e '.schemaVersion == 1 and .dataset == "leadville-terrain" and .sources.imageryWkid == 3857 and (.artifacts | length == 4)
+  and (.vintage | has("demLastModified") and has("demCaptureDate") and has("imageryCaptureDate"))
+  and .datum.elevationCrs == "EPSG:32613" and .datum.elevationVerticalDatum == "NAVD88"
+  and .datum.outputCrs == "EPSG:3857"
+  and (.rights.dem | length > 0) and (.rights.imagery | length > 0)
+  and (.inputBytes | has("demDeclared") and has("imageryDeclared"))' \
   "$scratch/rebuilt/provenance.json" >/dev/null
 if [ -f "$inputs/provenance.json" ]; then
   cmp "$inputs/provenance.json" "$scratch/rebuilt/provenance.json"

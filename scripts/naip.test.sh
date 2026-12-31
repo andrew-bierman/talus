@@ -46,7 +46,11 @@ trap 'rm -rf -- "$scratch"' EXIT
 "$recipe" "$scratch/rebuilt" "$inputs"
 (cd "$scratch/rebuilt" && sha256sum -c SHA256SUMS)
 cmp "$inputs/SHA256SUMS" "$scratch/rebuilt/SHA256SUMS"
-jq -e '.schemaVersion == 1 and .dataset == "leadville-naip" and (.source.itemIds | length > 0) and (.artifacts["naip.pmtiles"].sha256 | test("^[0-9a-f]{64}$"))' \
+jq -e '.schemaVersion == 1 and .dataset == "leadville-naip" and (.source.itemIds | length > 0) and (.artifacts["naip.pmtiles"].sha256 | test("^[0-9a-f]{64}$"))
+  and (.vintage | has("acquisitionYear") and has("captureDates")) and (.vintage.captureDates | length > 0)
+  and .datum.sourceCrs == "EPSG:26913" and .datum.outputCrs == "EPSG:3857"
+  and (.rights.naip | length > 0)
+  and (.inputBytes.sourceItems > 0) and (.inputBytes.sourceItemIds | length > 0)' \
   "$scratch/rebuilt/provenance.json" >/dev/null
 if [ -f "$inputs/provenance.json" ]; then
   cmp "$inputs/provenance.json" "$scratch/rebuilt/provenance.json"

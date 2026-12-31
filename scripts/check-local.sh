@@ -10,7 +10,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-GATES="repo-hygiene beads-hygiene bun-workspace search-recipes go-suite docker-compose ios-contracts android-unit browser-headless"
+GATES="repo-hygiene beads-hygiene bun-workspace search-recipes prep-provenance go-suite docker-compose ios-contracts android-unit browser-headless"
 
 usage() {
   echo "Usage: scripts/check-local.sh [--only <gate>]"
@@ -297,6 +297,15 @@ gate_search_recipes() {
   done
   sh "$REPO_ROOT/scripts/photon-region.test.sh"
   sh "$REPO_ROOT/scripts/regional-search-baseline.test.sh"
+}
+
+gate_prep_provenance() {
+  for tool in jq; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      skip_with "prep provenance tests need $tool"
+    fi
+  done
+  sh "$REPO_ROOT/scripts/provenance-runtime.test.sh"
 }
 
 gate_go_suite() {
@@ -624,6 +633,7 @@ run_gate "repo-hygiene"     "Public-readiness path, lockfile, size & docker.sock
 run_gate "beads-hygiene"    "Beads .beads/issues.jsonl schema & uniqueness check"       gate_beads_hygiene
 run_gate "bun-workspace"    "Bun frozen install, Turborepo compile & Portless dev test" gate_bun_workspace
 run_gate "search-recipes"   "Colorado Photon and FTS5 recipe guards"                    gate_search_recipes
+run_gate "prep-provenance"   "Preparation provenance receipt runtime merge guard"             gate_prep_provenance
 run_gate "go-suite"         "Go vet and full race-detector test suite"                  gate_go_suite
 run_gate "docker-compose"   "Docker Compose v5.8.1 config validation (all profiles)"    gate_docker_compose
 run_gate "ios-contracts"    "iOS Swift 6 hygiene & OpenAPI / Leadville pack parity"     gate_ios_contracts
