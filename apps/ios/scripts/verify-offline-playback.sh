@@ -520,6 +520,24 @@ print("unknown")
 PY
 )"
 
+# An explicit --udid names a device that may not be the default --device, so
+# report the name the Simulator actually has for that UDID.
+SIMULATOR_RESOLVED_NAME="$(python3 - "$SIMULATOR_UDID" "$DEVICES_JSON" <<'PY'
+import json, sys
+udid = sys.argv[1]
+devices = json.load(open(sys.argv[2])).get("devices", {})
+for runtime, items in devices.items():
+    for d in items:
+        if d.get("udid") == udid:
+            print(d.get("name") or "unknown")
+            raise SystemExit(0)
+print("unknown")
+PY
+)"
+if [ "$SIMULATOR_RESOLVED_NAME" = "unknown" ]; then
+  SIMULATOR_RESOLVED_NAME="$SIMULATOR_NAME"
+fi
+
 WAS_BOOTED=0
 if xcrun simctl list devices | grep "$SIMULATOR_UDID" | grep -q "(Booted)"; then
   WAS_BOOTED=1
@@ -574,7 +592,7 @@ if [ "$SKIP_BUILD" -eq 0 ] || [ ! -d "$APP_BUNDLE" ]; then
 fi
 
 if [ "$WAS_BOOTED" -eq 0 ]; then
-  echo "==> Booting iOS Simulator $SIMULATOR_NAME ($SIMULATOR_UDID)..."
+  echo "==> Booting iOS Simulator $SIMULATOR_RESOLVED_NAME ($SIMULATOR_UDID)..."
   xcrun simctl boot "$SIMULATOR_UDID"
 fi
 xcrun simctl bootstatus "$SIMULATOR_UDID" -b >/dev/null
@@ -894,7 +912,7 @@ REPORT_PATH="$OUTPUT_DIR/device-report.txt"
   echo "macOS Version:      $(sw_vers -productVersion 2>/dev/null || echo unknown) ($(sw_vers -buildVersion 2>/dev/null || echo unknown))"
   echo "Xcode Version:      $("$XCODEBUILD_CMD" -version | tr '\n' ' ' | sed 's/ *$//')"
   echo "Swift Version:      $(swift --version 2>/dev/null | grep -m 1 'Swift version')"
-  echo "Simulator Device:   $SIMULATOR_NAME ($SIMULATOR_UDID)"
+  echo "Simulator Device:   $SIMULATOR_RESOLVED_NAME ($SIMULATOR_UDID)"
   echo "Simulator Runtime:  $SIMULATOR_RUNTIME"
   echo "Interrupted At:     $INTERRUPTED_MAP_BYTES of $MAP_BYTES map.pmtiles bytes staged (ok=$INTERRUPT_OK)"
   echo "Resumed From Byte:  ${RESUME_START_BYTES:-<none>} (ok=$RESUME_OK)"
