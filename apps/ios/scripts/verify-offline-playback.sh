@@ -21,6 +21,7 @@
 #   --throttle <bytes>   Relay rate in bytes/second before the interruption (default: 262144)
 #   --interrupt-at <n>   Staged map.pmtiles bytes that trigger the interruption (default: 524288)
 #   --skip-build         Reuse existing DerivedData build and skip xcodebuild
+#   --skip-unit-tests    Skip the Swift 6 TalusPackCoreTests suite (it runs in CI)
 #   --dry-run            Validate configuration and exit without invoking Xcode/Simulator
 #   --self-test          Look up a staged partial map in a fixture directory and exit
 #   -h, --help           Show this help message
@@ -43,11 +44,12 @@ WAIT_SECONDS="${TALUS_WAIT_SECONDS:-60}"
 THROTTLE_BYTES_PER_SECOND="${TALUS_RELAY_THROTTLE:-262144}"
 INTERRUPT_AFTER_BYTES="${TALUS_INTERRUPT_AFTER_BYTES:-524288}"
 SKIP_BUILD=0
+SKIP_UNIT_TESTS=0
 DRY_RUN=0
 SELF_TEST=0
 
 usage() {
-  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ "$#" -gt 0 ]; do
@@ -90,6 +92,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --skip-build)
       SKIP_BUILD=1
+      shift
+      ;;
+    --skip-unit-tests)
+      SKIP_UNIT_TESTS=1
       shift
       ;;
     --dry-run)
@@ -464,12 +470,16 @@ fi
 
 mkdir -p "$TMPDIR" "$OUTPUT_DIR" "$DERIVED_DATA"
 
-echo "==> Running Swift 6 TalusPackCoreTests (including Issue #5 OfflinePlaybackProofTests)..."
-(
-  cd "$IOS_DIR"
-  export TALUS_LEADVILLE_PACK_DIR="$PACK_DIR"
-  nice -n 10 swift test
-)
+if [ "$SKIP_UNIT_TESTS" -eq 0 ]; then
+  echo "==> Running Swift 6 TalusPackCoreTests (including Issue #5 OfflinePlaybackProofTests)..."
+  (
+    cd "$IOS_DIR"
+    export TALUS_LEADVILLE_PACK_DIR="$PACK_DIR"
+    nice -n 10 swift test
+  )
+else
+  echo "==> Skipping the Swift 6 unit suite (--skip-unit-tests; it runs in CI)."
+fi
 
 DEVICES_JSON="$CACHE_ROOT/simctl-devices.json"
 if ! simctl_devices_file "$DEVICES_JSON"; then
@@ -509,6 +519,24 @@ for runtime, items in devices.items():
 print("unknown")
 PY
 )"
+
+# An explicit --udid names a device that may not be the default --device, so
+# report the name the Simulator actually has for that UDID.
+SIMULATOR_RESOLVED_NAME="$(python3 - "$SIMULATOR_UDID" "$DEVICES_JSON" <<'PY'
+import json, sys
+udid = sys.argv[1]
+devices = json.load(open(sys.argv[2])).get("devices", {})
+for runtime, items in devices.items():
+    for d in items:
+        if d.get("udid") == udid:
+            print(d.get("name") or "unknown")
+            raise SystemExit(0)
+print("unknown")
+PY
+)"
+if [ "$SIMULATOR_RESOLVED_NAME" = "unknown" ]; then
+  SIMULATOR_RESOLVED_NAME="$SIMULATOR_NAME"
+fi
 
 WAS_BOOTED=0
 if xcrun simctl list devices | grep "$SIMULATOR_UDID" | grep -q "(Booted)"; then
@@ -564,7 +592,7 @@ if [ "$SKIP_BUILD" -eq 0 ] || [ ! -d "$APP_BUNDLE" ]; then
 fi
 
 if [ "$WAS_BOOTED" -eq 0 ]; then
-  echo "==> Booting iOS Simulator $SIMULATOR_NAME ($SIMULATOR_UDID)..."
+  echo "==> Booting iOS Simulator $SIMULATOR_RESOLVED_NAME ($SIMULATOR_UDID)..."
   xcrun simctl boot "$SIMULATOR_UDID"
 fi
 xcrun simctl bootstatus "$SIMULATOR_UDID" -b >/dev/null
@@ -884,7 +912,7 @@ REPORT_PATH="$OUTPUT_DIR/device-report.txt"
   echo "macOS Version:      $(sw_vers -productVersion 2>/dev/null || echo unknown) ($(sw_vers -buildVersion 2>/dev/null || echo unknown))"
   echo "Xcode Version:      $("$XCODEBUILD_CMD" -version | tr '\n' ' ' | sed 's/ *$//')"
   echo "Swift Version:      $(swift --version 2>/dev/null | grep -m 1 'Swift version')"
-  echo "Simulator Device:   $SIMULATOR_NAME ($SIMULATOR_UDID)"
+  echo "Simulator Device:   $SIMULATOR_RESOLVED_NAME ($SIMULATOR_UDID)"
   echo "Simulator Runtime:  $SIMULATOR_RUNTIME"
   echo "Interrupted At:     $INTERRUPTED_MAP_BYTES of $MAP_BYTES map.pmtiles bytes staged (ok=$INTERRUPT_OK)"
   echo "Resumed From Byte:  ${RESUME_START_BYTES:-<none>} (ok=$RESUME_OK)"
