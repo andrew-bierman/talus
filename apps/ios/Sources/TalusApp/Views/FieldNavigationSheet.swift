@@ -1059,6 +1059,19 @@ public struct FieldNavigationSheet: View {
             .disabled(track.points.isEmpty)
             .accessibilityLabel("\(isFollowed ? "Stop following" : "Follow") \(track.name)")
 
+            #if os(macOS)
+            // On its own row: a fourth button below would not fit the column.
+            Button {
+                save(shareURL, as: track.name)
+            } label: {
+                Label("Save to File…", systemImage: "folder")
+                    .font(.caption.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel("Save \(track.name) to a file")
+            #endif
+
             HStack(spacing: 8) {
                 Button {
                     model.focusTrack(track)
@@ -1083,20 +1096,6 @@ public struct FieldNavigationSheet: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-
-                #if os(macOS)
-                Button {
-                    save(shareURL, as: track.name)
-                } label: {
-                    Label("Save…", systemImage: "folder")
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .accessibilityLabel("Save \(track.name) to a file")
-                #endif
 
                 Spacer()
 
