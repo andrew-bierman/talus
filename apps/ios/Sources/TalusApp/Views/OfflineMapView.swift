@@ -1,10 +1,20 @@
 #if canImport(SwiftUI)
 import SwiftUI
 import TalusPackCore
-#if canImport(MapLibre) && canImport(UIKit)
+#if canImport(MapLibre)
 import CoreLocation
 import MapLibre
+#if canImport(UIKit)
 import UIKit
+private typealias MapColor = UIColor
+private typealias MapEdgeInsets = UIEdgeInsets
+private typealias MapViewRepresentable = UIViewRepresentable
+#else
+import AppKit
+private typealias MapColor = NSColor
+private typealias MapEdgeInsets = NSEdgeInsets
+private typealias MapViewRepresentable = NSViewRepresentable
+#endif
 #endif
 
 /// Cross-platform representation of a Duo/foldable `.division` reserved region for testable layout math.
@@ -199,7 +209,7 @@ public struct OfflineMapView: View {
     }
 
     public var body: some View {
-        #if canImport(MapLibre) && canImport(UIKit)
+        #if canImport(MapLibre)
         MapLibrePMTilesRepresentable(
             pack: pack,
             selectedPlace: selectedPlace,
@@ -240,8 +250,8 @@ public struct OfflineMapView: View {
     }
 }
 
-#if canImport(MapLibre) && canImport(UIKit)
-private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
+#if canImport(MapLibre)
+private struct MapLibrePMTilesRepresentable: MapViewRepresentable {
     let pack: InstalledPack
     let selectedPlace: Place?
     let waypoints: [FieldWaypoint]
@@ -256,16 +266,28 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
         Coordinator()
     }
 
-    func makeUIView(context: Context) -> MLNMapView {
+    #if canImport(UIKit)
+    func makeUIView(context: Context) -> MLNMapView { makeMapView(context: context) }
+    func updateUIView(_ mapView: MLNMapView, context: Context) { updateMapView(mapView, context: context) }
+    #else
+    func makeNSView(context: Context) -> MLNMapView { makeMapView(context: context) }
+    func updateNSView(_ mapView: MLNMapView, context: Context) { updateMapView(mapView, context: context) }
+    #endif
+
+    private func makeMapView(context: Context) -> MLNMapView {
         let mapView = MLNMapView(frame: .zero)
         mapView.delegate = context.coordinator
         mapView.logoView.isHidden = true
+        #if canImport(UIKit)
         mapView.attributionButton.isHidden = true
+        #endif
         context.coordinator.onRender = onRender
         #if os(iOS)
         context.coordinator.layoutPolicy = TalusSheetLayoutPolicy(
             horizontalSizeClass: TalusLayoutSizeClass(context.environment.horizontalSizeClass)
         )
+        #else
+        context.coordinator.layoutPolicy = TalusSheetLayoutPolicy(horizontalSizeClass: .regular)
         #endif
         context.coordinator.configure(mapView: mapView, with: pack)
         context.coordinator.syncOverlays(
@@ -281,12 +303,14 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
         return mapView
     }
 
-    func updateUIView(_ mapView: MLNMapView, context: Context) {
+    private func updateMapView(_ mapView: MLNMapView, context: Context) {
         context.coordinator.onRender = onRender
         #if os(iOS)
         context.coordinator.layoutPolicy = TalusSheetLayoutPolicy(
             horizontalSizeClass: TalusLayoutSizeClass(context.environment.horizontalSizeClass)
         )
+        #else
+        context.coordinator.layoutPolicy = TalusSheetLayoutPolicy(horizontalSizeClass: .regular)
         #endif
         if context.coordinator.loadedPackVersion != pack.versionID {
             context.coordinator.configure(mapView: mapView, with: pack)
@@ -353,7 +377,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
             let pad = layoutPolicy.mapEdgePadding
             mapView.setVisibleCoordinateBounds(
                 MLNCoordinateBounds(sw: sw, ne: ne),
-                edgePadding: UIEdgeInsets(top: pad, left: pad, bottom: pad, right: pad),
+                edgePadding: MapEdgeInsets(top: pad, left: pad, bottom: pad, right: pad),
                 animated: false,
                 completionHandler: nil
             )
@@ -364,10 +388,12 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
             guard let onRender else { return }
             var counts: [String: Int] = [:]
             for layerID in InstalledPack.offlineStyleVectorLayerIDs {
-                counts[layerID] = mapView.visibleFeatures(
-                    in: mapView.bounds,
-                    styleLayerIdentifiers: [layerID]
-                ).count
+                #if canImport(UIKit)
+                let features = mapView.visibleFeatures(in: mapView.bounds, styleLayerIdentifiers: [layerID])
+                #else
+                let features = mapView.visibleFeatures(in: mapView.bounds, styleLayerIdentifiers: [layerID], predicate: nil)
+                #endif
+                counts[layerID] = features.count
             }
             onRender(counts)
         }
@@ -385,9 +411,16 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
             let shouldRefocus = focusRequest != lastFocusRequest
             lastFocusRequest = focusRequest
 
+            #if !canImport(UIKit)
+            // MapLibre for macOS draws no user location, so the puck below always stands in.
+            let showsHardwareUserLocation = false
+            #endif
+
+            #if canImport(UIKit)
             if mapView.showsUserLocation != showsHardwareUserLocation {
                 mapView.showsUserLocation = showsHardwareUserLocation
             }
+            #endif
 
             // 1. Simulated / explicit GPS puck fallback when hardware CoreLocation stream is inactive
             if !showsHardwareUserLocation, let fix = gpsFix {
@@ -468,7 +501,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
                     mapView.addAnnotation(annotation)
                     activePlaceAnnotation = annotation
                     pendingPackBounds = nil
-                    mapView.setCenter(coordinate, zoomLevel: 13.5, animated: true)
+                    focus(mapView, on: coordinate)
                 }
             }
 
@@ -480,7 +513,7 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
                         longitude: selectedWaypoint.longitude
                     )
                     pendingPackBounds = nil
-                    mapView.setCenter(coord, zoomLevel: 13.5, animated: true)
+                    focus(mapView, on: coord)
                 }
             }
 
@@ -495,11 +528,21 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
                         sw: CLLocationCoordinate2D(latitude: bounds.south, longitude: bounds.west),
                         ne: CLLocationCoordinate2D(latitude: bounds.north, longitude: bounds.east)
                     ),
-                    edgePadding: UIEdgeInsets(top: trackPad, left: trackPad, bottom: trackPad, right: trackPad),
+                    edgePadding: MapEdgeInsets(top: trackPad, left: trackPad, bottom: trackPad, right: trackPad),
                     animated: true,
                     completionHandler: nil
                 )
             }
+        }
+
+        private func focus(_ mapView: MLNMapView, on coordinate: CLLocationCoordinate2D) {
+            #if canImport(UIKit)
+            mapView.setCenter(coordinate, zoomLevel: 13.5, animated: true)
+            #else
+            // MapLibre for macOS sets the center and the zoom level apart.
+            mapView.setCenter(coordinate, animated: false)
+            mapView.zoomLevel = 13.5
+            #endif
         }
 
         nonisolated func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
@@ -516,8 +559,8 @@ private struct MapLibrePMTilesRepresentable: UIViewRepresentable {
             }
         }
 
-        nonisolated func mapView(_ mapView: MLNMapView, strokeColorForShapeAnnotation annotation: MLNShape) -> UIColor {
-            UIColor(red: 0x31 / 255.0, green: 0x56 / 255.0, blue: 0x44 / 255.0, alpha: 0.92)
+        nonisolated func mapView(_ mapView: MLNMapView, strokeColorForShapeAnnotation annotation: MLNShape) -> MapColor {
+            MapColor(red: 0x31 / 255.0, green: 0x56 / 255.0, blue: 0x44 / 255.0, alpha: 0.92)
         }
 
         nonisolated func mapView(_ mapView: MLNMapView, lineWidthForPolylineAnnotation annotation: MLNPolyline) -> CGFloat {
