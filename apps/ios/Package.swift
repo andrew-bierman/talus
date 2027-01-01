@@ -12,6 +12,16 @@ var corePlugins: [Target.PluginUsage] = []
 var appDependencies: [Target.Dependency] = ["TalusPackCore", "TalusCompanionCore"]
 var testDependencies: [Target.Dependency] = ["TalusPackCore"]
 
+let mapLibreTargets: [Target] = enableMapLibre
+    ? [
+        .binaryTarget(
+            name: "MapLibreMac",
+            url: "https://github.com/maplibre/maplibre-native/releases/download/macos-v7.0.0/MapLibre.dynamic.xcframework.zip",
+            checksum: "0379312ae349e362c2a70a65e69963fc61440c40387b8c98bd06040b013fcd3e"
+        ),
+    ]
+    : []
+
 #if os(Linux)
 let systemTargets: [Target] = [
     .systemLibrary(
@@ -43,6 +53,8 @@ if enableMapLibre {
             condition: .when(platforms: [.iOS])
         )
     )
+    // The distribution package above carries iOS slices only.
+    appDependencies.append(.target(name: "MapLibreMac", condition: .when(platforms: [.macOS])))
 }
 
 if enableOpenAPIPlugin {
@@ -77,7 +89,7 @@ let package = Package(
         .library(name: "TalusApp", targets: ["TalusApp"]),
     ],
     dependencies: packageDependencies,
-    targets: systemTargets + [
+    targets: systemTargets + mapLibreTargets + [
         .target(
             name: "TalusPackCore",
             dependencies: coreDependencies,

@@ -32,8 +32,7 @@
       "height": 1800,
       "corner_radius": 32,
       "bezel_width": 12,
-      "device_family": "mac",
-      "slides": ["search", "navigation", "integrity", "connect"]
+      "device_family": "mac"
     }
   },
   "slides": [

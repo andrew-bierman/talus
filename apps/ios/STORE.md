@@ -104,7 +104,12 @@ ASC_KEY_PATH="$HOME/.config/appstoreconnect/AuthKey_<KEY_ID>.p8" \
 
 For a manual upload, use a `CURRENT_PROJECT_VERSION` above every earlier upload under the same `MARKETING_VERSION`, then commit that number to `project.yml` so CI builds stay above it.
 
-CI uploads iOS only. `TalusMac` has the App Sandbox entitlement (network client and location), but a signed macOS upload has not been tried. A sandboxed build keeps its data in its own container, so packs downloaded by an earlier unsandboxed Mac build will not appear.
+On macOS the map is drawn by MapLibre Native's macOS XCFramework (7.0.0, linked when `TALUS_IOS_MAPLIBRE=1`). That
+framework ships in a flat layout that macOS refuses, so a `TalusMac` build phase
+(`scripts/version-macos-framework.sh`) rewrites the embedded copy. Check the Mac app in a Release configuration when
+either changes.
+
+A new tag uploads iOS only. For the Mac app, run the TestFlight workflow on a tag with `platform: macos`. `TalusMac` has the App Sandbox entitlement (network client and location). A sandboxed build keeps its data in its own container, so packs downloaded by an earlier unsandboxed Mac build will not appear.
 
 ## Automatic TestFlight Uploads
 

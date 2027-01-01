@@ -109,6 +109,8 @@ done
   const generated = join(scratch, "xcodegen.log");
   writeFileSync(join(bin, "xcodegen"), '#!/bin/bash\nprintf "%s" "${ENABLE_CARPLAY-unset}" > "$GENERATED"\n', { mode: 0o755 });
   writeFileSync(join(bin, "plutil"), '#!/bin/bash\n[ "$1" = -extract ] && echo "$ARCHIVED"\nexit 0\n', { mode: 0o755 });
+  const signed = join(scratch, "codesign.log");
+  writeFileSync(join(bin, "codesign"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$SIGNED"\n', { mode: 0o755 });
   writeFileSync(key, "not a real key\n");
 
   function archive(args: string[], env: Record<string, string> = {}): { code: number; stdout: string; stderr: string; calls: string[] } {
@@ -120,6 +122,7 @@ done
         HOME: scratch,
         CALLS: calls,
         GENERATED: generated,
+        SIGNED: signed,
         OUTPUT_DIR: join(scratch, "out"),
         DEVELOPMENT_TEAM: "ABCDE12345",
         ...env,
@@ -155,6 +158,15 @@ done
     expect(run.calls[1]).toContain("-exportArchive");
     expect(run.calls[1]).toContain(`-allowProvisioningUpdates -authenticationKeyPath ${key}`);
     expect(readFileSync(join(scratch, "out/ExportOptions.plist"), "utf8")).toContain("<string>upload</string>");
+  });
+
+  test("signs an unsigned Mac archive ad hoc so export keeps its entitlements", () => {
+    writeFileSync(signed, "");
+    const run = archive(["--platform", "macos", "--unsigned-archive", "--upload"], { ...asc, MARKETING_VERSION: "0.2.1" });
+    expect(run.stderr).toBe("");
+    expect(run.calls[0]).toContain("CODE_SIGNING_ALLOWED=NO");
+    expect(readFileSync(signed, "utf8")).toContain("--sign - --options runtime --entitlements");
+    expect(readFileSync(signed, "utf8")).toContain("TalusMac.entitlements");
   });
 
   test("does not upload an archive without the sample region", () => {
@@ -202,7 +214,6 @@ done
       [[], { ASC_KEY_ID: "KEYID" }, /must all be provided together/],
       [["--upload", "--archive-only"], {}, /cannot be combined/],
       [["--upload"], { MARKETING_VERSION: "0.0.0" }, /Check out a version tag/],
-      [["--unsigned-archive", "--platform", "both"], {}, /ios only/],
       [["--unsigned-archive"], { ENABLE_CARPLAY: "1" }, /needs a signed archive/],
       [[], { ENABLE_CARPLAY: "yes" }, /ENABLE_CARPLAY must be 0 or 1/],
     ];

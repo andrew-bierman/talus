@@ -128,6 +128,12 @@ targets:
         ENABLE_HARDENED_RUNTIME: YES
         # Browsing the declared _http._tcp service needs only network.client. Importing a GPX file needs read access.
         CODE_SIGN_ENTITLEMENTS: AppHost/TalusMac.entitlements
+        # The build phase below rewrites the embedded MapLibre framework.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    postBuildScripts:
+      - name: Version the MapLibre framework
+        script: sh "$SRCROOT/scripts/version-macos-framework.sh"
+        basedOnDependencyAnalysis: false
     info:
       path: AppHost/Info-macOS.plist
       properties:
