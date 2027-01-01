@@ -440,3 +440,7 @@ Plan: [`docs/plans/2026-12-25-1930-feat-follow-a-line-plan.md`](plans/2026-12-25
 - The first screen offers **Try the Sample Region**, which installs the trip pack in `apps/ios/SampleRegion/` (built by `apps/ios/scripts/sample-region.sh`, not in Git). `archive-testflight.sh --upload` refuses an archive without it.
 - Verified on the Mac mini at 3119576 with the Leadville pack built on Linux: `swift test`, three UI tests on an iPhone 18 Pro simulator with MapLibre, and a `TalusMac` build.
 - Not run: the TestFlight workflow's `sample-region` job (needs a version tag) and a real device. Android has no sample region.
+
+## Save GPX to a file on the Mac (1 January 2027)
+
+The Mac share menu cannot save to a file, so Field Navigation has "Save All to File…" and a per-track "Save to File…". `TalusMac.entitlements` now grants `files.user-selected.read-write`. Checked on macOS 27.3 with an ad hoc signed sandboxed build: both exports wrote a file, and Import GPX File read each one back (1 waypoint; 1 track). `bun test scripts/project-config.test.ts` passes. Not checked: a store-signed or TestFlight build.
