@@ -133,7 +133,16 @@ public struct TalusRootView: View {
     private func sidebarButton(for tab: TalusAdaptiveTab, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(tab.title, systemImage: tab.systemImage)
+            #if os(macOS)
+                // The plain style below shrinks the hit area to the label without this.
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            #endif
         }
+        #if os(macOS)
+        // A bordered button keeps its own tint, which is unreadable on the selected row.
+        .buttonStyle(.plain)
+        #endif
         .tag(tab)
     }
 
