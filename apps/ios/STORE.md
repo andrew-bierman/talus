@@ -109,7 +109,7 @@ framework ships in a flat layout that macOS refuses, so a `TalusMac` build phase
 (`scripts/version-macos-framework.sh`) rewrites the embedded copy. Check the Mac app in a Release configuration when
 either changes.
 
-A new tag uploads iOS only. For the Mac app, run the TestFlight workflow on a tag with `platform: macos`. `TalusMac` has the App Sandbox entitlement (network client and location). A sandboxed build keeps its data in its own container, so packs downloaded by an earlier unsandboxed Mac build will not appear.
+A new tag uploads iOS only. For the Mac app, run the TestFlight workflow on a tag with `platform: macos`. `TalusMac` has the App Sandbox entitlement (network client, location and read-write access to files the user picks). A sandboxed build keeps its data in its own container, so packs downloaded by an earlier unsandboxed Mac build will not appear.
 
 ## Automatic TestFlight Uploads
 

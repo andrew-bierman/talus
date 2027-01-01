@@ -47,7 +47,7 @@ describe("Files and background use", () => {
       expect(JSON.stringify(info(off, target, "UTImportedTypeDeclarations") ?? null)).toContain('"gpx"');
     }
     const entitlements = readFileSync(join(IOS, "AppHost/TalusMac.entitlements"), "utf8");
-    expect(entitlements).toMatch(/files\.user-selected\.read-only<\/key>\s*<true\/>/);
+    expect(entitlements).toMatch(/files\.user-selected\.read-write<\/key>\s*<true\/>/);
   });
 });
 

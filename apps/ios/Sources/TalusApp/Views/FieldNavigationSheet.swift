@@ -26,6 +26,9 @@ public struct FieldNavigationSheet: View {
     @State private var didSeedInitialDraft = false
     @State private var pendingDeletion: PendingDeletion?
     @State private var isChoosingFile = false
+    #if os(macOS)
+    @State private var fileToSave: (document: GPXFileDocument, name: String)?
+    #endif
     @State private var foldDivision: TalusFoldDivision?
     @State private var waypointFilterQuery = ""
     @State private var waypointFilterCategory: WaypointCategory?
@@ -151,6 +154,22 @@ public struct FieldNavigationSheet: View {
                 case .failure(let error): model.errorMessage = error.localizedDescription
                 }
             }
+            #if os(macOS)
+            // On its own view: a second file dialog modifier on the importer's view can stop one of them opening.
+            .background {
+                Color.clear.fileExporter(
+                    isPresented: Binding(get: { fileToSave != nil }, set: { if !$0 { fileToSave = nil } }),
+                    document: fileToSave?.document,
+                    contentType: Self.gpxTypes[0],
+                    defaultFilename: fileToSave?.name
+                ) { result in
+                    switch result {
+                    case .success(let url): model.statusBanner = "Saved \(url.lastPathComponent)"
+                    case .failure(let error): model.errorMessage = error.localizedDescription
+                    }
+                }
+            }
+            #endif
             .navigationTitle("Field Navigation & GPX")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -417,6 +436,16 @@ public struct FieldNavigationSheet: View {
         #endif
     }
 
+    #if os(macOS)
+    private func save(_ source: URL, as name: String) {
+        do {
+            fileToSave = (GPXFileDocument(data: try Data(contentsOf: source)), name)
+        } catch {
+            model.errorMessage = "Could not prepare the GPX export. \(error.localizedDescription)"
+        }
+    }
+    #endif
+
     // MARK: - Units & Combined GPX 1.1 ShareLink Card
 
     private var exportAndUnitsCard: some View {
@@ -458,6 +487,18 @@ public struct FieldNavigationSheet: View {
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
+                #if os(macOS)
+                // The Mac share menu has no "save to a file", so the sheet offers its own.
+                Button {
+                    save(exportURL, as: "talus-field-export")
+                } label: {
+                    Label("Save All to File…", systemImage: "folder")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("navigation.saveGPX")
+                #endif
             } else {
                 Text("Pin a waypoint or record a track to enable offline GPX 1.1 file export.")
                     .font(.caption)
@@ -1018,6 +1059,19 @@ public struct FieldNavigationSheet: View {
             .disabled(track.points.isEmpty)
             .accessibilityLabel("\(isFollowed ? "Stop following" : "Follow") \(track.name)")
 
+            #if os(macOS)
+            // On its own row: a fourth button below would not fit the column.
+            Button {
+                save(shareURL, as: track.name)
+            } label: {
+                Label("Save to File…", systemImage: "folder")
+                    .font(.caption.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel("Save \(track.name) to a file")
+            #endif
+
             HStack(spacing: 8) {
                 Button {
                     model.focusTrack(track)
@@ -1068,4 +1122,21 @@ public struct FieldNavigationSheet: View {
         )
     }
 }
+#if os(macOS)
+/// The bytes of an exported GPX file, handed to the save panel.
+private struct GPXFileDocument: FileDocument {
+    static let readableContentTypes = [UTType(importedAs: "com.topografix.gpx")]
+    let data: Data
+
+    init(data: Data) { self.data = data }
+
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+#endif
 #endif
