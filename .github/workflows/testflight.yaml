@@ -5,6 +5,12 @@ name: TestFlight
 on:
   workflow_dispatch:
     inputs:
+      platform:
+        description: App to upload (a new tag uploads iOS)
+        required: false
+        type: choice
+        default: ios
+        options: [ios, macos]
       force_upload:
         description: Bypass 60m upload cooldown and already-uploaded guards
         required: false
@@ -73,6 +79,7 @@ jobs:
           ASC_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
           FORCE_UPLOAD: ${{ inputs.force_upload == true }}
+          PLATFORM: ${{ inputs.platform || 'ios' }}
         run: |
           set -euo pipefail
           umask 077
@@ -88,7 +95,7 @@ jobs:
           uv run --no-project --with 'pyjwt>=2.9,<3' --with 'cryptography>=43' \
             python3 _asc_shared/scripts/apple_upload_guard.py \
             --bundle-id com.biermancollective.talus.app \
-            --platform ios \
+            --platform "$PLATFORM" \
             --cooldown-minutes 60 \
             --version "${GITHUB_REF_NAME#v}" \
             --force "$FORCE_UPLOAD"
@@ -309,11 +316,12 @@ jobs:
           ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID || secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID || secrets.ASC_ISSUER_ID }}
           CURRENT_PROJECT_VERSION: ${{ steps.version.outputs.build_number }}
+          PLATFORM: ${{ inputs.platform || 'ios' }}
         run: |
           set -euo pipefail
           export OUTPUT_DIR="$RUNNER_TEMP/talus-ios-release"
           export EXPECTED_VERSION="${GITHUB_REF_NAME#v}"
-          bash apps/ios/scripts/archive-testflight.sh --platform ios --unsigned-archive --upload
+          bash apps/ios/scripts/archive-testflight.sh --platform "$PLATFORM" --unsigned-archive --upload
           echo "Uploaded $EXPECTED_VERSION ($CURRENT_PROJECT_VERSION) to TestFlight." >> "$GITHUB_STEP_SUMMARY"
       - name: Remove the App Store Connect key
         if: always()

@@ -24,8 +24,9 @@ Options:
                  Archive without signing and let -exportArchive sign with the
                  cloud-managed distribution certificate. For CI: a signed archive
                  creates a new Apple Development certificate on every clean
-                 machine until the account limit is reached. iOS only, and the
-                 App Store Connect key needs the Admin role.
+                 machine until the account limit is reached. On macOS the app is
+                 signed ad hoc with its entitlements so that export keeps them.
+                 The App Store Connect key needs the Admin role.
   --upload       Export and upload directly to App Store Connect / TestFlight
   --dry-run      Validate prerequisites and print planned commands without archiving
   -h, --help     Show this help text
@@ -105,11 +106,6 @@ esac
 
 if [[ "${ARCHIVE_ONLY}" -eq 1 && "${UPLOAD_MODE}" -eq 1 ]]; then
   echo "ERROR: --archive-only and --upload cannot be combined." >&2
-  exit 2
-fi
-if [[ "${UNSIGNED_ARCHIVE}" -eq 1 && "${TARGET_PLATFORM}" != "ios" ]]; then
-  # An unsigned macOS archive carries no entitlements, so export would drop App Sandbox.
-  echo "ERROR: --unsigned-archive supports --platform ios only." >&2
   exit 2
 fi
 bash "${SCRIPT_DIR}/check-carplay-flag.sh"
@@ -239,6 +235,17 @@ run_platform_archive() {
     DEVELOPMENT_TEAM="${TEAM_ID}" \
     ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} \
     "${signing_args[@]}"
+
+  if [[ "${UNSIGNED_ARCHIVE}" -eq 1 && "${scheme}" == "TalusMac" ]]; then
+    # Export takes entitlements from the signature in the archive; without one it would drop App Sandbox.
+    local app="${archive_out}/Products/Applications/Talus.app"
+    local framework
+    for framework in "${app}"/Contents/Frameworks/*.framework; do
+      [[ -e "${framework}" ]] && codesign --force --sign - "${framework}"
+    done
+    codesign --force --sign - --options runtime --entitlements "${IOS_DIR}/AppHost/TalusMac.entitlements" "${app}"
+    codesign --verify --deep --strict "${app}"
+  fi
 
   if [[ -n "${EXPECTED_VERSION:-}" ]]; then
     local archived
